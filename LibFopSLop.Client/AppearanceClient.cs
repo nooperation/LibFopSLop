@@ -84,11 +84,44 @@ namespace LibFopSLop.Client
             return GetConnectedSession().AddOutfitItemAsync(itemId, replace, cancellationToken);
         }
 
+        /// <summary>Adds several clothing/body-part items in one COF rewrite and one bake request.</summary>
+        public Task<OutfitChangeResult> AddItemsAsync(IReadOnlyList<Guid> itemIds, bool replace = false, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(itemIds);
+            foreach (var id in itemIds)
+            {
+                ValidateOutfitId(id);
+            }
+
+            return GetConnectedSession().AddOutfitItemsAsync(itemIds, replace, cancellationToken);
+        }
+
+        /// <summary>Removes the COF links of several target items in one rewrite, never deleting the items.</summary>
+        public Task<OutfitChangeResult> RemoveItemsAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(itemIds);
+            foreach (var id in itemIds)
+            {
+                ValidateOutfitId(id);
+            }
+
+            return GetConnectedSession().RemoveOutfitItemsAsync(itemIds, cancellationToken);
+        }
+
         /// <summary>Removes a COF link by its link ID, never deleting the target item.</summary>
         public Task<OutfitChangeResult> RemoveItemAsync(Guid linkId, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(linkId);
             return GetConnectedSession().RemoveOutfitItemAsync(linkId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Rewrites the Current Outfit Folder unchanged to increment its version and requests a server bake, so edits saved
+        /// to a worn wearable's asset reach the region's appearance. Returns the new version and the bake stage.
+        /// </summary>
+        public Task<OutfitChangeResult> RefreshBakeAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RefreshOutfitBakeAsync(cancellationToken);
         }
 
         /// <summary>Replaces the specified COF item link with a compatible personal inventory item.</summary>

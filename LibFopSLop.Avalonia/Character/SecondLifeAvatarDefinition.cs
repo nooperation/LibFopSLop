@@ -20,6 +20,24 @@ namespace LibFopSLop.Avalonia.Character
     public sealed record SecondLifeDrivenParameterInfo(int DrivenId, float Min1, float Max1, float Max2, float Min2);
 
     /// <summary>
+    /// The appearance-editor attributes of an avatar_lad param (LLVisualParamInfo::parseXml): the owning wearable type
+    /// name, the edit group the panel lists it under (llpaneleditwearable.cpp:268-314 subpart groups), its order there,
+    /// the slider label with its end labels, and the hint thumbnail camera (LLViewerVisualParamInfo::parseXml,
+    /// llviewervisualparam.cpp:88-96): distance (default 0.5 m), angle in degrees with the official +180 already added,
+    /// and elevation, all around the subpart's target joint.
+    /// </summary>
+    public sealed record SecondLifeVisualParamEditorInfo(
+        string Wearable,
+        string EditGroup,
+        float EditGroupOrder,
+        string Label,
+        string LabelMin,
+        string LabelMax,
+        float CameraDistance,
+        float CameraAngle = 180f,
+        float CameraElevation = 0f);
+
+    /// <summary>
     /// Metadata for one entry in avatar_lad.xml. Morph and texture parameters share this shape; only skeleton and
     /// driver parameters carry deformations.
     /// </summary>
@@ -36,8 +54,10 @@ namespace LibFopSLop.Avalonia.Character
             IReadOnlyList<SecondLifeSkeletalBoneDelta> boneDeltas,
             IReadOnlyList<SecondLifeDrivenParameterInfo> drivenParameters,
             bool isMorph,
-            bool isClothingMorph)
+            bool isClothingMorph,
+            SecondLifeVisualParamEditorInfo? editor = null)
         {
+            Editor = editor;
             Id = id;
             Name = name;
             Group = group;
@@ -72,6 +92,9 @@ namespace LibFopSLop.Avalonia.Character
         public bool IsMorph { get; }
 
         public bool IsClothingMorph { get; }
+
+        /// <summary>Editor metadata, null for params without a wearable (internal and driven-only entries).</summary>
+        public SecondLifeVisualParamEditorInfo? Editor { get; }
 
         /// <summary>True for the two groups the viewer transmits one byte at a time in AvatarAppearance.</summary>
         public bool IsTransmitted => Group is 0 or 3;
@@ -300,6 +323,67 @@ namespace LibFopSLop.Avalonia.Character
         public IReadOnlyDictionary<string, SecondLifeGlobalColorDefinition> GlobalColors { get; }
 
         public IReadOnlyDictionary<int, SecondLifeVisualParamDefinition> ParametersById => _paramsById;
+
+        private HashSet<int>? _skeletonParameters;
+        private HashSet<int>? _morphParameters;
+
+        /// <summary>
+        /// True when the param moves or scales skeleton joints, through its own bone deltas or a driven param's. Such a
+        /// param shows on any body, mesh bodies included, through the skin palette alone.
+        /// </summary>
+        public bool AffectsSkeleton(int id)
+        {
+            return Classified(ref _skeletonParameters, static parameter => parameter.BoneDeltas.Count > 0).Contains(id);
+        }
+
+        /// <summary>True when the param morphs the classic body mesh, itself or through a driven param.</summary>
+        public bool AffectsMorph(int id)
+        {
+            return Classified(ref _morphParameters, static parameter => parameter.IsMorph).Contains(id);
+        }
+
+        private HashSet<int> Classified(ref HashSet<int>? cache, Func<SecondLifeVisualParamDefinition, bool> direct)
+        {
+            var set = Volatile.Read(ref cache);
+            if (set is null)
+            {
+                set = [];
+                foreach (var parameter in _paramsById.Values)
+                {
+                    if (Reaches(parameter, direct, 0))
+                    {
+                        set.Add(parameter.Id);
+                    }
+                }
+
+                Volatile.Write(ref cache, set);
+            }
+
+            return set;
+        }
+
+        private bool Reaches(SecondLifeVisualParamDefinition parameter, Func<SecondLifeVisualParamDefinition, bool> direct, int depth)
+        {
+            if (direct(parameter))
+            {
+                return true;
+            }
+
+            if (depth > 4)
+            {
+                return false;
+            }
+
+            foreach (var driven in parameter.DrivenParameters)
+            {
+                if (_paramsById.TryGetValue(driven.DrivenId, out var target) && Reaches(target, direct, depth + 1))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         /// <summary>The unique parameters in groups 0 and 3, sorted by id, in AvatarAppearance wire order.</summary>
         public IReadOnlyList<SecondLifeVisualParamDefinition> TransmittedParameters { get; }
@@ -773,6 +857,19 @@ namespace LibFopSLop.Avalonia.Character
             var morphElement = element.Element("param_morph");
             var isMorph = morphElement is not null;
             var isClothingMorph = SecondLifeSkeleton.ParseBoolAttribute(element, "clothing_morph", false);
+            var wearable = SecondLifeSkeleton.ParseStringAttribute(element, "wearable");
+            var editor = wearable.Length == 0
+                ? null
+                : new SecondLifeVisualParamEditorInfo(
+                    wearable,
+                    SecondLifeSkeleton.ParseStringAttribute(element, "edit_group"),
+                    SecondLifeSkeleton.ParseFloatAttribute(element, "edit_group_order", 0),
+                    SecondLifeSkeleton.ParseStringAttribute(element, "label", name),
+                    SecondLifeSkeleton.ParseStringAttribute(element, "label_min"),
+                    SecondLifeSkeleton.ParseStringAttribute(element, "label_max"),
+                    SecondLifeSkeleton.ParseFloatAttribute(element, "camera_distance", 0.5f),
+                    SecondLifeSkeleton.ParseFloatAttribute(element, "camera_angle", 0f) + 180f,
+                    SecondLifeSkeleton.ParseFloatAttribute(element, "camera_elevation", 0f));
 
             return new SecondLifeVisualParamDefinition(
                 id,
@@ -785,7 +882,8 @@ namespace LibFopSLop.Avalonia.Character
                 boneDeltas.AsReadOnly(),
                 drivenParameters.AsReadOnly(),
                 isMorph,
-                isClothingMorph);
+                isClothingMorph,
+                editor);
         }
 
         private static SecondLifeMeshDefinition ParseMesh(XElement element)

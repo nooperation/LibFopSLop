@@ -26,6 +26,12 @@ namespace LibFopSLop.Protocol.Http
         public Uri Seed { get; }
 
         /// <summary>
+        /// The login response's secure_session_id (gAgent's secure session). Legacy asset uploads derive their asset id from
+        /// it (LLTransactionID::makeAssetID(gAgent.getSecureSessionID()), llviewerassetstorage.cpp:151); empty when absent.
+        /// </summary>
+        public Guid SecureSession { get; init; }
+
+        /// <summary>
         /// The login response's agent_appearance_service base URL. Server-baked avatar textures are fetched from
         /// <c>&lt;base&gt;/texture/&lt;avatar&gt;/&lt;part&gt;/&lt;texture&gt;</c>; null when the login omitted it.
         /// </summary>

@@ -51,6 +51,86 @@ namespace LibFopSLop.Client
             return transaction;
         }
 
+        /// <summary>Most entries one folder offer carries (LLGiveInventory MAX_ITEMS, llgiveinventory.cpp:54).</summary>
+        internal const int MaximumFolderOfferEntries = 42;
+
+        /// <summary>
+        /// Offers a personal folder and its giveable descendants (LLGiveInventory::commitGiveInventoryCategory,
+        /// llgiveinventory.cpp:481-591). The bucket is the folder entry followed by every subfolder (both typed with the
+        /// category asset type 8) and every item (its asset type), 17 bytes each. Items follow LLGiveable
+        /// (llgiveinventory.cpp:68-91): transferable, and worn objects/clothing/body parts left out. The official viewer
+        /// asks before giving no-copy items away; this call refuses them, as the single-item offer does.
+        /// </summary>
+        public async Task<Guid> OfferInventoryFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds, CancellationToken token)
+        {
+            const uint transfer = 0x2000;
+            const uint copy = 0x8000;
+            const byte categoryType = 8;
+            if (recipient == AgentId)
+            {
+                throw new InvalidOperationException("A folder cannot be offered to yourself.");
+            }
+
+            var contents = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, MaximumInventoryDepth, token).ConfigureAwait(false);
+            if (contents.Folder.PreferredType is InventoryAis.CurrentOutfit or 14 or 8)
+            {
+                throw new InvalidOperationException("The Current Outfit, Trash and root folders cannot be offered.");
+            }
+
+            var items = new List<InventoryItem>(contents.Items.Count);
+            foreach (var item in contents.Items)
+            {
+                var wearableOrObject = item.AssetType is 5 or 6 or 13;
+                if ((wearableOrObject && wornItemIds?.Contains(item.Id) == true)
+                    || item.OwnerMask is not { } mask || (mask & transfer) == 0 || item.AssetType is not (>= 0 and <= 127 and not (24 or 25)))
+                {
+                    continue;
+                }
+
+                if ((mask & copy) == 0)
+                {
+                    throw new InvalidOperationException($"{item.Name} is not copyable; give no-copy items one at a time.");
+                }
+
+                items.Add(item);
+            }
+
+            var count = contents.Folders.Count + items.Count;
+            if (count == 0)
+            {
+                throw new InvalidOperationException("The folder has nothing that can be given.");
+            }
+
+            if (count > MaximumFolderOfferEntries)
+            {
+                throw new InvalidOperationException($"A folder offer carries at most {MaximumFolderOfferEntries} items and subfolders.");
+            }
+
+            var bucket = new byte[17 * (count + 1)];
+            var offset = 0;
+            void Write(byte type, Guid id)
+            {
+                bucket[offset] = type;
+                id.TryWriteBytes(bucket.AsSpan(offset + 1), bigEndian: true, out _);
+                offset += 17;
+            }
+
+            Write(categoryType, contents.Folder.Id);
+            foreach (var folder in contents.Folders)
+            {
+                Write(categoryType, folder.Id);
+            }
+
+            foreach (var item in items)
+            {
+                Write((byte)item.AssetType!.Value, item.Id);
+            }
+
+            var transaction = Guid.NewGuid();
+            await QueueResidentInstantAsync(recipient, transaction, InstantDialog.InventoryOffered, contents.Folder.Name, bucket, token).ConfigureAwait(false);
+            return transaction;
+        }
+
         public async Task RespondToInventoryOfferAsync(Guid transaction, Guid? folder, CancellationToken token)
         {
             var context = GetRegionContext();

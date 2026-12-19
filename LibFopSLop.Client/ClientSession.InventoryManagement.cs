@@ -79,14 +79,16 @@ namespace LibFopSLop.Client
             string? description,
             uint? ownerMask,
             uint? nextOwnerMask,
-            CancellationToken token)
+            CancellationToken token,
+            uint? groupMask = null,
+            uint? everyoneMask = null)
         {
             var (item, map) = await ReadInventoryManagementItemAsync(itemId, token).ConfigureAwait(false);
             await ReadInventoryManagementFolderAsync(item.ParentId, token).ConfigureAwait(false);
 
             var nameChanged = name is not null && item.Name != name;
             var descriptionChanged = description is not null && item.Description != description;
-            var permissionsChanged = ownerMask is not null || nextOwnerMask is not null;
+            var permissionsChanged = ownerMask is not null || nextOwnerMask is not null || groupMask is not null || everyoneMask is not null;
             if (nameChanged == false && descriptionChanged == false && permissionsChanged == false)
             {
                 return InventoryAis.ReadDetails(item, map);
@@ -118,6 +120,10 @@ namespace LibFopSLop.Client
                     unchecked((int)(ownerMask ?? InventoryAis.Bits(permissions, "owner_mask") ?? 0)));
                 values["next_owner_mask"] = new LlsdXml.Scalar<int>(
                     unchecked((int)(nextOwnerMask ?? InventoryAis.Bits(permissions, "next_owner_mask") ?? 0)));
+                values["group_mask"] = new LlsdXml.Scalar<int>(
+                    unchecked((int)(groupMask ?? InventoryAis.Bits(permissions, "group_mask") ?? 0)));
+                values["everyone_mask"] = new LlsdXml.Scalar<int>(
+                    unchecked((int)(everyoneMask ?? InventoryAis.Bits(permissions, "everyone_mask") ?? 0)));
                 updates["permissions"] = new LlsdXml.Map(values);
             }
 
@@ -135,7 +141,9 @@ namespace LibFopSLop.Client
                 {
                     var result = InventoryAis.ReadDetails(refreshed, refreshedMap);
                     if ((ownerMask is null || result.OwnerMask == ownerMask)
-                        && (nextOwnerMask is null || result.NextOwnerMask == nextOwnerMask))
+                        && (nextOwnerMask is null || result.NextOwnerMask == nextOwnerMask)
+                        && (groupMask is null || result.GroupMask == groupMask)
+                        && (everyoneMask is null || result.EveryoneMask == everyoneMask))
                     {
                         return result;
                     }
@@ -152,32 +160,35 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Sets or clears an item or link thumbnail with the viewer's partial PATCH body:
-        /// <c>{"thumbnail":{"asset_id":"&lt;uuid&gt;"}}</c> or an empty map (llfloaterchangeitemthumbnail.cpp:1088-1106).
+        /// <c>{"thumbnail":{"asset_id":"&lt;uuid&gt;"}}</c>, or <c>{"thumbnail":undef}</c> to clear
+        /// (llfloaterchangeitemthumbnail.cpp:1082-1092, "No thumbnail instead of 'null id thumbnail'"). The grid rejects an
+        /// empty map (live 2026-12-18).
         /// The AIS item route serves link rows too, and the viewer applies the same update to both object kinds.
         /// </summary>
         public async Task<InventoryObjectMetadata> UpdateInventoryObjectThumbnailAsync(Guid objectId, Guid? thumbnailAssetId, CancellationToken token)
         {
-            var value = thumbnailAssetId is { } id
+            LlsdXml.Value value = thumbnailAssetId is { } id
                 ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
                 {
                     ["asset_id"] = new LlsdXml.Scalar<string>(id.ToString("D")),
                 })
-                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+                : new LlsdXml.Undefined();
             return await UpdateInventoryObjectMetadataAsync(objectId, "thumbnail", value, metadata => metadata.ThumbnailId == thumbnailAssetId, token).ConfigureAwait(false);
         }
 
         /// <summary>
         /// Toggles an item or link favorite with the viewer's partial PATCH body: <c>{"favorite":{"toggled":true}}</c>
-        /// or an empty map to clear it (llinventoryfunctions.cpp:2505-2526).
+        /// or <c>{"favorite":undef}</c> to clear it (favorite_send, llinventoryfunctions.cpp:2506-2516). The grid
+        /// refuses an empty map (live 2026-12-18).
         /// </summary>
         public async Task<InventoryObjectMetadata> UpdateInventoryObjectFavoriteAsync(Guid objectId, bool favorite, CancellationToken token)
         {
-            var value = favorite
+            LlsdXml.Value value = favorite
                 ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
                 {
                     ["toggled"] = new LlsdXml.Scalar<bool>(true),
                 })
-                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+                : new LlsdXml.Undefined();
             return await UpdateInventoryObjectMetadataAsync(objectId, "favorite", value, metadata => metadata.Favorite == favorite, token).ConfigureAwait(false);
         }
 

@@ -37,6 +37,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _scriptErrorsInWindow;
         private bool _sendTypingIndicators;
         private bool _autoReplace;
+        private bool _autocompleteGestures;
         private bool _logChat;
         private double _masterVolume;
         private double _uiVolume;
@@ -106,6 +107,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _scriptErrorsInWindow = settings.ScriptErrorsInWindow;
             _sendTypingIndicators = settings.SendTypingIndicators;
             _autoReplace = settings.AutoReplace;
+            _autocompleteGestures = settings.ChatAutocompleteGestures;
             _logChat = settings.LogChat;
             _masterVolume = Percent(settings.AudioLevelMaster);
             _uiVolume = Percent(settings.AudioLevelUi);
@@ -138,6 +140,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _colorizeJellyDolls = settings.WorldAvatarColorizeJellyDolls;
             _volumeLodIndex = NearestVolumeLodIndex(settings.WorldVolumeLodBias);
             _tonemap = settings.WorldTonemap;
+            GameControl = new GameControlPreferencesViewModel(settings.GameControl);
             _casSharpnessIndex = NearestCasSharpnessIndex(settings.WorldCasSharpness);
             _antiAliasingIndex = Math.Clamp(settings.WorldAntiAliasing, 0, 2);
             _depthOfField = settings.WorldDepthOfField;
@@ -488,6 +491,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _autoReplace, value);
         }
 
+        public bool AutocompleteGestures
+        {
+            get => _autocompleteGestures;
+            set => SetProperty(ref _autocompleteGestures, value);
+        }
+
         // Sound & Media (panel_preferences_sound.xml): levels are shown as 0-100.
         public double MasterVolume { get => _masterVolume; set => SetProperty(ref _masterVolume, value); }
         public double UiVolume { get => _uiVolume; set => SetProperty(ref _uiVolume, value); }
@@ -508,6 +517,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>MediaSoundsEarLocation: hear sounds from the camera (0) or the avatar (1).</summary>
         public int EarLocationIndex { get => _earLocationIndex; set => SetProperty(ref _earLocationIndex, value); }
+
+        /// <summary>The Game control page (controller mappings, speed, roll, device options).</summary>
+        public GameControlPreferencesViewModel GameControl { get; }
 
         public IReadOnlyList<string> EarLocationOptions { get; } = ["Camera position", "Avatar position"];
 
@@ -585,6 +597,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.ScriptErrorsInWindow = ScriptErrorsInWindow;
             settings.SendTypingIndicators = SendTypingIndicators;
             settings.AutoReplace = AutoReplace;
+            settings.ChatAutocompleteGestures = AutocompleteGestures;
             settings.LogChat = LogChat;
             settings.AudioLevelMaster = Level(MasterVolume);
             settings.AudioLevelUi = Level(UiVolume);
@@ -603,6 +616,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.EnableCollisionSounds = EnableCollisionSounds;
             settings.PlaySoundNewConversation = PlaySoundNewConversation;
             settings.MediaSoundsEarLocation = Math.Clamp(EarLocationIndex, 0, 1);
+            // A new object, so the gamepad poll recompiles its bindings on the next sample.
+            settings.GameControl = GameControl.ToSettings();
             var accountDefault = ViewerPaths.LogsDirectory(settings.PathAccountName);
             settings.ChatLogDirectory = string.Equals(ChatLogDirectory.Trim(), accountDefault, StringComparison.OrdinalIgnoreCase)
                 ? string.Empty

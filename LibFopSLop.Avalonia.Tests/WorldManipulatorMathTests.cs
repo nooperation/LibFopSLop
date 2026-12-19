@@ -191,6 +191,26 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AxisHotspotsFollowTheGridAxesTheArrowsAreDrawnOn()
+        {
+            // A rotated grid (local, attachment or HUD) draws its arrows off the world axes; the hit test must use the
+            // same axes or presses on a drawn arrow miss it.
+            var viewProjection = Matrix4x4.CreateOrthographic(16f / 9f, 1f, -10f, 10f);
+            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+            var axisX = Vector3.Transform(Vector3.UnitX, rotation);
+            var axisY = Vector3.Transform(Vector3.UnitY, rotation);
+            var axisZ = Vector3.Transform(Vector3.UnitZ, rotation);
+            const float length = 0.1f;
+            Assert.True(WorldManipulatorMath.TryProjectToScreen(axisX * (length * 0.7f), viewProjection, 1600, 900, out var onRotatedX, out _));
+
+            Assert.True(WorldManipulatorMath.TryHitAxis(viewProjection, onRotatedX, 1600, 900, Vector3.Zero, length, axisX, axisY, axisZ, out var hit));
+            Assert.Equal(0, hit.Index);
+            // The world-axis overload sees world Y there instead.
+            Assert.True(WorldManipulatorMath.TryHitAxis(viewProjection, onRotatedX, 1600, 900, Vector3.Zero, length, out var worldHit));
+            Assert.NotEqual(0, worldHit.Index);
+        }
+
+        [Fact]
         public void RotationRingHotspotFindsTheRingAndMissesTheCentre()
         {
             var view = Matrix4x4.CreateLookAt(new Vector3(0, 0, 10), Vector3.Zero, Vector3.UnitY);
@@ -450,17 +470,6 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.True(WorldManipulatorMath.GrabUpdateAllowed(593.9f, 600));
             Assert.False(WorldManipulatorMath.GrabUpdateAllowed(594, 600));
             Assert.False(WorldManipulatorMath.GrabUpdateAllowed(0, 600));
-        }
-
-        [Fact]
-        public void CornerSnapQuantizesTheDiagonalDistance()
-        {
-            Assert.Equal(1.3f, WorldManipulatorMath.SnapScaleFactor(1.3f, 10f, 0.5f), 4);
-            Assert.Equal(1.3056f, WorldManipulatorMath.SnapScaleFactor(1.3f, 10.34f, 0.5f), 4);
-            // Invalid inputs leave the factor alone instead of producing NaN.
-            Assert.Equal(1.3f, WorldManipulatorMath.SnapScaleFactor(1.3f, 0f, 0.5f), 4);
-            Assert.Equal(float.PositiveInfinity, WorldManipulatorMath.SnapScaleFactor(
-                float.PositiveInfinity, 10f, 0.5f));
         }
 
         [Fact]

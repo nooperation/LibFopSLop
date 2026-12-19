@@ -343,6 +343,52 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task BatchTransformsEditWornAttachmentRootsInAttachmentSpace()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var attachmentId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var flags = ObjectFlags.CanModify | ObjectFlags.CanMove | ObjectFlags.OwnedByYou;
+                // The agent's own avatar (pcode 47) sets the avatar local id the worn-root test uses.
+                grid.Simulator.Send(MessageId.ObjectUpdate, 120, SeatedAvatarBody(GridFixture.Agent, 0, new Vector3(128, 128, 25), localId: 99));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 121, ObjectFull(62, attachmentId, new Vector3(0.1f, -0.2f, 0.3f), flags, parentLocalId: 99, state: 1));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == attachmentId);
+
+                // Offsets beyond MAX_ATTACHMENT_DIST are refused before anything is sent.
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.Objects.SetTransformsAsync(new[]
+                {
+                    new ObjectBatchTransform(attachmentId, new ObjectTransform(Position: new Vector3(4f, 0f, 0f))),
+                }, token));
+
+                // A negative attachment-local position is valid and sent as is.
+                var moving = client.Objects.SetTransformsAsync(new[]
+                {
+                    new ObjectBatchTransform(attachmentId, new ObjectTransform(Position: new Vector3(0.1f, -0.5f, 0.3f))),
+                }, token);
+                var packet = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(1, packet.Body[32]);
+                Assert.Equal(62u, BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(33)));
+                Assert.Equal(-0.5f, BinaryPrimitives.ReadSingleLittleEndian(packet.Body.AsSpan(43)));
+
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(62, attachmentId, new Vector3(0.1f, -0.5f, 0.3f), flags, parentLocalId: 99, state: 1));
+                var confirmed = await moving;
+                Assert.Equal(new Vector3(0.1f, -0.5f, 0.3f), confirmed[0].Position);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task BatchTransformsRouteEachRootToItsOwnRegion()
         {
             using var deadline = Watchdog();

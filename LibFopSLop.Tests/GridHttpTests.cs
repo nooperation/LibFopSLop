@@ -57,6 +57,7 @@ namespace LibFopSLop.Tests
 
             Assert.Equal(GridFixture.Agent, result.Agent);
             Assert.Equal(GridFixture.Session, result.Session);
+            Assert.Equal(GridFixture.SecureSession, result.SecureSession);
             Assert.Equal(GridFixture.CircuitCode, result.CircuitCode);
             Assert.Equal(GridFixture.Simulator, result.Simulator);
             Assert.Equal(GridFixture.RegionHandle, result.RegionHandle);

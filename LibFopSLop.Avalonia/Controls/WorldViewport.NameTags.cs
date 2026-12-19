@@ -46,6 +46,14 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly List<NameTagDrawItem> _nameTagDrawItems = [];
         private readonly Dictionary<Guid, int> _nameTagRigidSlots = [];
         private readonly Dictionary<Guid, float> _nameTagHeadHeights = [];
+        // Skeleton-derived tag anchors (head joint + 0.17 x body height above the root) for avatars with no measured
+        // rigid head attachment: LLVOAvatar::idleCalcNameTagPosition (llvoavatar.cpp:3965-3981) with
+        // NAMETAG_VERT_OFFSET_WEIGHT (:206) and computeBodySize's height (:5173-5180).
+        private readonly Dictionary<Guid, float> _nameTagJointAnchors = [];
+        private static readonly int s_nameTagHeadJoint = Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mHead");
+        private static readonly int s_nameTagSkullJoint = Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mSkull");
+        private static readonly int s_nameTagFootJoint = Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mFootLeft");
+        private const float NameTagVerticalOffsetWeight = 0.17f;
         private WorldSkinLayout? _nameTagRigidSlotLayout;
         // llSetText hover text shares the tag program, VAO and draw list. The object list is rebuilt
         // only when the scene revision/generation changes; the textures are keyed by text + color.
@@ -213,6 +221,52 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(ChatBubbleDirectoryProperty);
             set => SetValue(ChatBubbleDirectoryProperty, value);
+        }
+
+        /// <summary>
+        /// Anchors each posed avatar's tag at its published head joint plus the official body-size ellipsoid offset.
+        /// The fixed 1.95 m full-geometry guess sat about a metre above a typical head, and the self avatar is never in
+        /// the remote palette the rigid head measurement reads, so its tag always used that guess.
+        /// </summary>
+        private void ResolveNameTagJointAnchors(WorldScene scene, List<WorldSceneObject> avatars)
+        {
+            _nameTagJointAnchors.Clear();
+            if (s_nameTagHeadJoint < 0 || s_nameTagFootJoint < 0)
+            {
+                return;
+            }
+
+            lock (scene.AvatarSkinFrameLock)
+            {
+                var poses = scene.CaptureAvatarSkinFrame().Poses;
+                if (poses.Count == 0)
+                {
+                    return;
+                }
+
+                foreach (var avatar in avatars)
+                {
+                    if (poses.TryGetValue(avatar.Id, out var pose) == false
+                        || pose.WorldMatrices.Length <= Math.Max(s_nameTagHeadJoint, Math.Max(s_nameTagFootJoint, s_nameTagSkullJoint))
+                        || (_remoteSkin.State.TryGetRootMatrix(avatar.Id, out var root) == false
+                            && _selfSkin.State.TryGetRootMatrix(avatar.Id, out root) == false))
+                    {
+                        continue;
+                    }
+
+                    var head = pose.WorldMatrices[s_nameTagHeadJoint].Translation;
+                    var skull = s_nameTagSkullJoint >= 0
+                        ? (pose.WorldMatrices[s_nameTagSkullJoint].Translation - head).Length()
+                        : 0.08f;
+                    var bodyHeight = (head.Z - pose.WorldMatrices[s_nameTagFootJoint].Translation.Z) + (MathF.Sqrt(2f) * skull);
+                    var headAboveRoot = Vector3.TransformNormal(head, root).Z;
+                    var anchor = headAboveRoot + (NameTagVerticalOffsetWeight * bodyHeight);
+                    if (float.IsFinite(anchor) && anchor > 0.1f && anchor < 8f)
+                    {
+                        _nameTagJointAnchors[avatar.Id] = anchor;
+                    }
+                }
+            }
         }
 
         private sealed class NameTagTexture
@@ -406,7 +460,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var iconsLive = HasLiveScriptErrorIcons(Stopwatch.GetTimestamp());
             var drawInfoLive = HasAvatarDrawInfo;
-            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && iconsLive == false && drawInfoLive == false)
+            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && _snapGuideLabels.Count == 0 && iconsLive == false && drawInfoLive == false)
                 || pixelWidth <= 0
                 || pixelHeight <= 0)
             {
@@ -461,6 +515,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _remoteSkin.State,
                 _nameTagRigidSlots,
                 _nameTagHeadHeights);
+            ResolveNameTagJointAnchors(scene, avatars);
             var pixelScale = Bounds.Width > 0.5 ? pixelWidth / (float)Bounds.Width : 1f;
             var now = Stopwatch.GetTimestamp();
             if (now < _nameTagRasterRetryAfter)
@@ -496,7 +551,8 @@ namespace LibFopSLop.Avalonia.Controls
                     // Use the presented root when the skinned overlay has one, so the tag follows the
                     // dead-reckoned body between simulator updates instead of lagging at the raw sample.
                     var rootPosition = avatar.Position;
-                    if (_remoteSkin.State.TryGetRootMatrix(avatar.Id, out var rootMatrix))
+                    if (_remoteSkin.State.TryGetRootMatrix(avatar.Id, out var rootMatrix)
+                        || _selfSkin.State.TryGetRootMatrix(avatar.Id, out rootMatrix))
                     {
                         rootPosition = rootMatrix.Translation;
                     }
@@ -507,7 +563,9 @@ namespace LibFopSLop.Avalonia.Controls
                     var headHeight = _nameTagHeadHeights.TryGetValue(avatar.Id, out var measuredHeadHeight)
                         && measuredHeadHeight > 0.1f
                         ? WorldAvatarNameTagLayout.WithHeadClearance(measuredHeadHeight)
-                        : WorldAvatarNameTagLayout.EstimateHeadHeight(avatar);
+                        : _nameTagJointAnchors.TryGetValue(avatar.Id, out var jointAnchor)
+                            ? jointAnchor
+                            : WorldAvatarNameTagLayout.EstimateHeadHeight(avatar);
                     var headPosition = SecondLifeCoordinates.ToRenderPosition(
                         rootPosition + new Vector3(0, 0, headHeight));
                     // Chat keeps the name text visible to 40 m (LLVOAvatar sets CHAT_NORMAL_RADIUS * 2
@@ -647,6 +705,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (_debugBeacons.Count > 0)
             {
                 CollectDebugBeaconLabels(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            if (_snapGuideLabels.Count > 0)
+            {
+                CollectSnapGuideLabels(api, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
             }
 
             if (iconsLive)
@@ -1187,8 +1250,10 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var hudPoint = WorldHudLayout.GetPointPosition(point);
-                var screenX = pixelWidth * 0.5f - (aspect * hudPoint.Y + local.Y) * pixelHeight;
-                var screenY = (0.5f - (hudPoint.Z + local.Z + worldObject.Scale.Z * 0.6f)) * pixelHeight;
+                // The HUD zoom scales HUD positions about the screen centre (get_hud_matrices).
+                var hudScale = pixelHeight * _hudCurrentZoom;
+                var screenX = pixelWidth * 0.5f - (aspect * hudPoint.Y + local.Y) * hudScale;
+                var screenY = pixelHeight * 0.5f - (hudPoint.Z + local.Z + worldObject.Scale.Z * 0.6f) * hudScale;
                 var color = worldObject.HoverTextColor;
                 var colorKey = (PackColorByte(color.X) << 24)
                     | (PackColorByte(color.Y) << 16)

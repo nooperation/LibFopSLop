@@ -122,7 +122,7 @@ namespace LibFopSLop.Client
                 IsOffline = message.Offline != 0,
             };
             var body = SimMessages.OfflineInstantMessageBody(instant, bucket, unchecked((uint)message.ParentEstateId), message.RegionId, message.Position, message.Timestamp);
-            PublishInstantMessage(body, login.Agent, login.RegionHandle);
+            PublishInstantMessage(body, login.Agent, login.RegionHandle, message.AssetId);
         }
 
         public Task RequestLegacyOfflineMessagesAsync(CancellationToken token)

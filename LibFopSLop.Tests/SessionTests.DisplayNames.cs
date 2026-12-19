@@ -859,7 +859,8 @@ namespace LibFopSLop.Tests
                     (_, _, _, _) => Task.FromResult(
                         login ?? new LoginData(Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
                         {
-                            Benefits = Benefits
+                            Benefits = Benefits,
+                            SecureSession = GridFixture.SecureSession,
                         }
                     ),
                     _http.GrantSeedAsync,

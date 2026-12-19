@@ -331,6 +331,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            // A HUD selection's silhouette draws in the HUD stage (DrawHudSilhouettes).
+            if (SelectionIsHud())
+            {
+                return;
+            }
+
             var color = _selectionIsContext == true ? ContextSelectionColor : NormalSelectionColor;
             DrawHighlightLayer(
                 api,

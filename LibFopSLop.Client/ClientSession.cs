@@ -265,7 +265,7 @@ namespace LibFopSLop.Client
         internal void SetTurnRates(float yaw, float pitch)
         {
             static float Rate(float value, string name) => float.IsFinite(value)
-                ? Math.Clamp(value, 0f, 1f)
+                ? Math.Clamp(value, 0f, 2f)
                 : throw new ArgumentOutOfRangeException(name, "A finite rate is required.");
             _motion.SetTurnRates(Rate(yaw, nameof(yaw)), Rate(pitch, nameof(pitch)));
         }

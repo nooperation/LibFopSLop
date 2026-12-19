@@ -33,6 +33,67 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task FolderOfferBucketsTheFolderSubfoldersAndGiveableItems(bool noCopyInside)
+        {
+            var peer = new SimulatorFixture();
+            var sub = Guid.NewGuid();
+            var shirt = Guid.NewGuid();
+            var worn = Guid.NewGuid();
+            var locked = Guid.NewGuid();
+            var note = Guid.NewGuid();
+            static string Item(Guid id, Guid parent, string type, int mask) => $"""
+                <key>{id:D}</key><map><key>item_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid>
+                <key>name</key><string>Item</string><key>desc</key><string></string>
+                <key>type</key><string>{type}</string><key>inv_type</key><string>{type}</string>
+                <key>asset_id</key><uuid>{Guid.NewGuid():D}</uuid><key>permissions</key><map>
+                <key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid><key>owner_mask</key><integer>{mask}</integer></map></map>
+                """;
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                Assert.Equal(ManagementFolderPath(s_managementFolder), request.RequestUri!.AbsolutePath);
+                Assert.Equal("?depth=50", request.RequestUri.Query);
+                var items = Item(shirt, s_managementFolder, "clothing", 0x7FFFFFFF)
+                    + Item(worn, sub, "clothing", 0x7FFFFFFF)
+                    // No transfer: LLGiveable leaves it out.
+                    + Item(locked, sub, "notecard", 0x7FFFFFFF & ~0x2000)
+                    + Item(note, sub, "notecard", noCopyInside ? 0x7FFFFFFF & ~0x8000 : 0x7FFFFFFF);
+                return Task.FromResult(GridFixture.Ok($"""
+                    <llsd><map><key>category_id</key><uuid>{s_managementFolder:D}</uuid><key>parent_id</key><uuid>{s_managementRoot:D}</uuid>
+                    <key>name</key><string>Gift box</string><key>type_default</key><integer>-1</integer><key>version</key><integer>3</integer>
+                    <key>_embedded</key><map><key>categories</key><map><key>{sub:D}</key><map>
+                    <key>category_id</key><uuid>{sub:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+                    <key>name</key><string>Inner</string><key>type_default</key><integer>-1</integer><key>version</key><integer>1</integer></map></map>
+                    <key>items</key><map>{items}</map><key>links</key><map/></map></map></llsd>
+                    """));
+            }, async (client, token) =>
+            {
+                if (noCopyInside)
+                {
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.OfferFolderAsync(GridFixture.Session, s_managementFolder, [worn], token));
+                    return;
+                }
+
+                var transaction = await client.Inventory.OfferFolderAsync(GridFixture.Session, s_managementFolder, [worn], token);
+                var packet = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var message, out var bucket));
+                Assert.Equal(InstantDialog.InventoryOffered, message.Dialog);
+                Assert.Equal(transaction, message.Conversation);
+                Assert.Equal("Gift box", message.Text);
+                // Folder, subfolder, shirt, notecard: the worn shirt and the no-transfer notecard stay home.
+                Assert.Equal(4 * 17, bucket.Length);
+                Assert.Equal(8, bucket[0]);
+                Assert.Equal(s_managementFolder, new Guid(bucket[1..17], bigEndian: true));
+                Assert.Equal(8, bucket[17]);
+                Assert.Equal(sub, new Guid(bucket[18..34], bigEndian: true));
+                var given = new[] { (bucket[34], new Guid(bucket[35..51], bigEndian: true)), (bucket[51], new Guid(bucket[52..68], bigEndian: true)) };
+                Assert.Contains(((byte)5, shirt), given);
+                Assert.Contains(((byte)7, note), given);
+            }, peer);
+        }
+
+        [Theory]
         [InlineData(true)]
         [InlineData(false)]
         public async Task ResidentOfferHandlesDeliveredCopyAndConfirmsItsParent(bool accept)

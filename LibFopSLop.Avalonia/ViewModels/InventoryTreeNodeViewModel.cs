@@ -39,6 +39,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string? _wornDetail;
         private bool _isVisible = true;
         private int _itemPage;
+        private bool _isFavorite;
+        private bool _hasFavorites;
 
         private InventoryTreeNodeViewModel(
             InventoryViewModel owner,
@@ -74,7 +76,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid TargetId { get; private init; }
         public bool IsLink { get; private init; }
         public bool IsFolderLink { get; private init; }
-        public InventoryItem? Item { get; private init; }
+        public InventoryItem? Item { get; private set; }
         public InventoryTreeNodeViewModel? ParentFolder { get; private init; }
 
         public ObservableCollection<InventoryTreeNodeViewModel> Children { get; } = [];
@@ -113,6 +115,40 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsFolder => Kind == InventoryNodeKind.Folder;
         public bool IsItem => Kind == InventoryNodeKind.Item;
+
+        private Guid? _folderThumbnailId;
+
+        /// <summary>The thumbnail asset an item or folder carries (AIS thumbnail), null for none.</summary>
+        public Guid? ThumbnailId => IsFolder ? _folderThumbnailId : Item?.ThumbnailId;
+
+        /// <summary>True when the row has a thumbnail to show: combination view puts such items in the gallery.</summary>
+        public bool HasThumbnail => ThumbnailId is { } id && id != Guid.Empty;
+
+        /// <summary>Applies a thumbnail change made in the thumbnail editor (or a refetch) to the row.</summary>
+        internal bool SetThumbnail(Guid? thumbnailId)
+        {
+            if (ThumbnailId == thumbnailId)
+            {
+                return false;
+            }
+
+            if (IsFolder)
+            {
+                _folderThumbnailId = thumbnailId;
+            }
+            else if (Item is { } item)
+            {
+                Item = item with { ThumbnailId = thumbnailId };
+                if (IsLink == false)
+                {
+                    ParentFolder?.ReplaceLoadedItem(Item);
+                }
+            }
+
+            OnPropertyChanged(nameof(ThumbnailId));
+            OnPropertyChanged(nameof(HasThumbnail));
+            return true;
+        }
         public bool IsLoadMore => Kind == InventoryNodeKind.LoadMore;
         public bool IsPlaceholder => Kind == InventoryNodeKind.Placeholder;
 
@@ -121,11 +157,155 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _isExpanded;
             set
             {
-                if (SetProperty(ref _isExpanded, value) && value == true && IsFolder == true && _isLoaded == false)
+                if (SetProperty(ref _isExpanded, value) == false)
+                {
+                    return;
+                }
+
+                if (_hasFavorites)
+                {
+                    // The hollow star shows only on closed folders (LLFolderViewItem::drawFavoriteIcon).
+                    NotifyFavoriteDisplayChanged();
+                }
+
+                if (value == true && IsFolder == true && _isLoaded == false)
                 {
                     Owner.EnsureFolderLoaded(this);
                 }
             }
+        }
+
+        /// <summary>The AIS favourite flag (a link shows its target's), ignored in the Trash like mIsFavorite.</summary>
+        public bool IsFavorite => _isFavorite && IsInTrash == false;
+
+        /// <summary>A folder holding a favourite somewhere below it (mHasFavorites); the root never does.</summary>
+        public bool HasFavorites => _hasFavorites;
+
+        /// <summary>True inside the Trash folder or for the Trash itself.</summary>
+        public bool IsInTrash
+        {
+            get
+            {
+                for (var node = IsFolder ? this : ParentFolder; node is not null; node = node.ParentFolder)
+                {
+                    if (node.IsTrash)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// The favourite icon: a full star on favourites (InventoryFavoritesUseStar), a hollow star on closed folders
+        /// holding one (InventoryFavoritesUseHollowStar).
+        /// </summary>
+        public string FavoriteMark
+        {
+            get
+            {
+                if (IsFavorite && Owner.FavoritesUseStar)
+                {
+                    return "★";
+                }
+
+                return IsFolder && _hasFavorites && _isExpanded == false && Owner.FavoritesUseHollowStar && IsInTrash == false
+                    ? "☆"
+                    : string.Empty;
+            }
+        }
+
+        public bool HasFavoriteMark => FavoriteMark.Length > 0;
+
+        /// <summary>InventoryFavoritesColorText: favourites draw in the favourite colour.</summary>
+        public bool IsFavoriteHighlighted => IsFavorite && Owner.FavoritesColorText;
+
+        internal void SetFavorite(bool favorite)
+        {
+            if (_isFavorite == favorite)
+            {
+                return;
+            }
+
+            _isFavorite = favorite;
+            if (Item is { } item && item.Favorite != favorite)
+            {
+                Item = item with { Favorite = favorite };
+                if (IsLink == false)
+                {
+                    ParentFolder?.ReplaceLoadedItem(Item);
+                }
+            }
+
+            OnPropertyChanged(nameof(IsFavorite));
+            NotifyFavoriteDisplayChanged();
+            ParentFolder?.RefreshFavoriteState();
+        }
+
+        /// <summary>Keeps the folder's fetched item record in step with an edited row.</summary>
+        internal void ReplaceLoadedItem(InventoryItem item)
+        {
+            var index = AllItems.FindIndex(existing => existing.Id == item.Id);
+            if (index >= 0)
+            {
+                AllItems[index] = item;
+            }
+        }
+
+        internal void NotifyFavoriteDisplayChanged()
+        {
+            OnPropertyChanged(nameof(FavoriteMark));
+            OnPropertyChanged(nameof(HasFavoriteMark));
+            OnPropertyChanged(nameof(IsFavoriteHighlighted));
+        }
+
+        /// <summary>
+        /// Recomputes mHasFavorites from the loaded items and subfolders and propagates a change upward, stopping at
+        /// the root (LLFolderViewFolder::onIdleUpdateFavorites). Items not fetched yet cannot count.
+        /// </summary>
+        internal void RefreshFavoriteState()
+        {
+            if (IsFolder == false)
+            {
+                return;
+            }
+
+            var has = false;
+            if (IsRoot == false && IsTrash == false)
+            {
+                foreach (var item in AllItems)
+                {
+                    if (item.Favorite)
+                    {
+                        has = true;
+                        break;
+                    }
+                }
+
+                if (has == false)
+                {
+                    foreach (var folder in Subfolders)
+                    {
+                        if (folder._isFavorite || folder._hasFavorites)
+                        {
+                            has = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (has == _hasFavorites)
+            {
+                return;
+            }
+
+            _hasFavorites = has;
+            OnPropertyChanged(nameof(HasFavorites));
+            NotifyFavoriteDisplayChanged();
+            ParentFolder?.RefreshFavoriteState();
         }
 
         public bool IsLoaded
@@ -437,7 +617,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             InventorySource source,
             int preferredType,
             InventoryTreeNodeViewModel? parentFolder = null,
-            int? version = null)
+            int? version = null,
+            bool favorite = false,
+            Guid? thumbnailId = null)
         {
             var node = new InventoryTreeNodeViewModel(
                 owner,
@@ -451,6 +633,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ParentFolder = parentFolder,
                 Version = version,
+                _isFavorite = favorite,
+                _folderThumbnailId = thumbnailId,
             };
             node.RebuildChildren();
             return node;
@@ -482,6 +666,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 TargetId = item.Id,
                 IsFolderLink = isFolderLink,
                 ParentFolder = parentFolder,
+                _isFavorite = item.Favorite,
             };
         }
 
@@ -527,6 +712,22 @@ namespace LibFopSLop.Avalonia.ViewModels
             ParentFolder?.NotifyCountsChanged();
         }
 
+        /// <summary>Detaches a moved or purged subfolder row.</summary>
+        internal void RemoveSubfolder(InventoryTreeNodeViewModel folder)
+        {
+            if (Subfolders.Remove(folder) == false)
+            {
+                return;
+            }
+
+            RebuildChildren();
+            NotifyCountsChanged();
+            if (folder._isFavorite || folder._hasFavorites)
+            {
+                RefreshFavoriteState();
+            }
+        }
+
         public void AddSubfolder(InventoryTreeNodeViewModel folder)
         {
             if (Subfolders.Any(existing => existing.Id == folder.Id) == true)
@@ -538,6 +739,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             Subfolders.Sort(CompareSubfolders);
             RebuildChildren();
             NotifyCountsChanged();
+            if (folder._isFavorite || folder._hasFavorites)
+            {
+                RefreshFavoriteState();
+            }
         }
 
         /// <summary>
@@ -576,6 +781,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AllItems.AddRange(items);
             AllLinks.AddRange(links);
             IsLoaded = true;
+            RefreshFavoriteState();
             AppendItemPage(pageSize);
             NotifyCountsChanged();
         }

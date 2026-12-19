@@ -51,6 +51,24 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Maps a HUD offset (x into the screen, y left, z up) into the build manipulator's HUD space, an
+        /// SL-convention frame whose render position is (right, up, toward the viewer) in viewport heights:
+        /// HUD x -> +Y, HUD y -> -X, HUD z -> +Z, a quarter turn about Z.
+        /// </summary>
+        public static Quaternion ManipulatorRotation { get; } = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f);
+
+        /// <summary>
+        /// The attachment frame of a HUD point in manipulator HUD space. Like the HUD pass, only the point anchor
+        /// spreads to the viewport edges with the aspect; the root's own offset stays in uniform HUD units. Depth
+        /// is HUD x itself, with no near-plane shift.
+        /// </summary>
+        public static WorldRigidPose ManipulatorFrame(byte attachmentPoint, float aspect)
+        {
+            var point = GetPointPosition(attachmentPoint);
+            return new WorldRigidPose(new Vector3(-aspect * point.Y, point.X, point.Z), ManipulatorRotation);
+        }
+
+        /// <summary>
         /// True when a HUD batch's bounding sphere overlaps the orthographic viewport. The HUD pass
         /// maps x to ±aspect/2 and y to ±0.5; batches entirely outside that range can be skipped
         /// without affecting anything on screen (large worn HUD linksets contain many such prims).

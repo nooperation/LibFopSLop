@@ -89,8 +89,8 @@ namespace LibFopSLop.Client
                     // metadata the viewer would show rather than by the personal item id.
                     var matches = after.Items.Where(item => item.Details.Item.Id != itemId
                         && existing.Contains(item.Details.Item.Id) == false
-                        && item.Details.Item.Name == details.Item.Name
-                        && item.Details.Item.Description == details.Item.Description
+                        && TaskCopyNameMatches(details.Item.Name, item.Details.Item.Name)
+                        && TaskCopyDescriptionMatches(details.Item.Description, item.Details.Item.Description)
                         && item.Details.Item.AssetType == details.Item.AssetType
                         && item.Details.Item.InventoryType == details.Item.InventoryType
                         && item.Details.OwnerId == AgentId
@@ -104,7 +104,10 @@ namespace LibFopSLop.Client
                         var actual = ToWireInventoryItem(match.Details, "TaskInventoryInsertion");
                         if (match.Details.IsGroupOwned == true || TaskInventoryCopyMetadataMatches(wire, actual) == false)
                         {
-                            throw new ObjectException("TaskInventoryInsertionReadbackMismatch", objectId);
+                            throw new ObjectException("TaskInventoryInsertionReadbackMismatch", objectId)
+                            {
+                                Detail = match.Details.IsGroupOwned == true ? "group owned" : DescribeInventoryDifferences(wire, actual),
+                            };
                         }
                         _events.TryWrite(new ObjectInventoryItemInsertedEvent(objectId, itemId, match));
                         return match;

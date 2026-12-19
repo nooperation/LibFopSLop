@@ -1,0 +1,39 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.GridOptionsWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Grid Options"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Grid options">
+  <!-- LLFloaterBuildOptions (floater_build_options.xml); the ruler mode lives on the build floater officially. -->
+  <Grid Margin="12" ColumnDefinitions="Auto,170" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" Width="300">
+    <TextBlock Text="Units (meters)" VerticalAlignment="Center" Margin="0,0,8,6" />
+    <NumericUpDown Grid.Column="1" Value="{Binding GridResolution, Mode=TwoWay}" Minimum="0.01" Maximum="5"
+                   Increment="0.01" FormatString="0.00" Margin="0,0,0,6" AutomationProperties.Name="Grid units"
+                   ToolTip.Tip="The world grid unit (GridResolution)" />
+    <TextBlock Grid.Row="1" Text="Extents (meters)" VerticalAlignment="Center" Margin="0,0,8,6" />
+    <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding GridDrawSize, Mode=TwoWay}" Minimum="1" Maximum="50"
+                   Increment="0.5" FormatString="0.0" Margin="0,0,0,6" AutomationProperties.Name="Grid extents"
+                   ToolTip.Tip="How far the planar snapping grid reaches (GridDrawSize)" />
+    <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Content="Snap to sub-units" IsChecked="{Binding GridSubUnit, Mode=TwoWay}"
+              Margin="0,0,0,6" AutomationProperties.Name="Snap to sub-units"
+              ToolTip.Tip="Snap to as fine as 1/32 of a unit when zoomed in close enough (GridSubUnit)" />
+    <TextBlock Grid.Row="3" Text="Grid opacity" VerticalAlignment="Center" Margin="0,0,8,6" />
+    <Slider Grid.Row="3" Grid.Column="1" Value="{Binding GridOpacity, Mode=TwoWay}" Minimum="0" Maximum="1"
+            SmallChange="0.05" LargeChange="0.1" TickFrequency="0.05" IsSnapToTickEnabled="True"
+            AutomationProperties.Name="Grid opacity" ToolTip.Tip="Grid opacity" />
+    <TextBlock Grid.Row="4" Text="Ruler mode" VerticalAlignment="Center" Margin="0,0,8,6" />
+    <ComboBox Grid.Row="4" Grid.Column="1" SelectedIndex="{Binding GridModeIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+              Margin="0,0,0,6" AutomationProperties.Name="Ruler mode">
+      <ComboBoxItem Content="World" />
+      <ComboBoxItem Content="Local" />
+      <ComboBoxItem Content="Reference" />
+    </ComboBox>
+    <Button Grid.Row="5" Grid.Column="1" Content="Close" IsCancel="True" HorizontalAlignment="Right" MinWidth="80"
+            Click="OnCloseClick" />
+  </Grid>
+</Window>

@@ -53,6 +53,46 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Posed world frame of a worn root's attachment point: the root's posed transform
+        /// (<see cref="Compose"/> = local * point * bone * avatar) with its own local offset and rotation
+        /// removed. Manipulator edits of worn roots happen in this frame, like the official
+        /// "handle attachments in local space" branches (llmaniptranslate.cpp:695-713).
+        /// </summary>
+        public static bool TryGetPointFrame(Matrix4x4 posedRoot, Vector3 localPosition, Quaternion localRotation, out WorldRigidPose frame)
+        {
+            frame = default;
+            if (Matrix4x4.Decompose(posedRoot, out _, out var posedRotation, out var posedPosition) == false)
+            {
+                return false;
+            }
+
+            var local = NormalizeOrIdentity(localRotation);
+            var rotation = NormalizeOrIdentity(Quaternion.Multiply(NormalizeOrIdentity(posedRotation), Quaternion.Conjugate(local)));
+            frame = new WorldRigidPose(posedPosition - Vector3.Transform(localPosition, rotation), rotation);
+            return float.IsFinite(frame.Position.X + frame.Position.Y + frame.Position.Z);
+        }
+
+        /// <summary>
+        /// Clamps a worn root's offset to MAX_ATTACHMENT_DIST (llpanelobject.cpp:96), as
+        /// LLViewerJointAttachment::clampObjectPosition does after every manipulator edit (llviewerjointattachment.cpp:382-397).
+        /// </summary>
+        public static Vector3 ClampOffset(Vector3 offset)
+        {
+            var length = offset.Length();
+            return length > LibFopSLop.Client.ObjectsClient.MaximumAttachmentOffset
+                ? offset * (LibFopSLop.Client.ObjectsClient.MaximumAttachmentOffset / length)
+                : offset;
+        }
+
+        private static Quaternion NormalizeOrIdentity(Quaternion rotation)
+        {
+            var lengthSquared = rotation.LengthSquared();
+            return float.IsFinite(lengthSquared) && lengthSquared > 0.000001f
+                ? Quaternion.Normalize(rotation)
+                : Quaternion.Identity;
+        }
+
+        /// <summary>
         /// Applies one child object's rigid local transform below an already-resolved attachment
         /// transform. The child's own scale is applied at render time, not inherited by its own children.
         /// </summary>

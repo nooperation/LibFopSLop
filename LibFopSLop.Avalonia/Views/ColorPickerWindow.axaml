@@ -1,0 +1,102 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ColorPickerWindow"
+        x:DataType="vm:ColorPickerViewModel"
+        Title="Color Picker"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterScreen"
+        ShowActivated="True"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Color picker">
+  <StackPanel Margin="14" Spacing="10">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto">
+      <!-- Hue (x) / saturation (y) at luminance 0.5, like the official 256x256 "RGB" area. -->
+      <Border BorderThickness="1" BorderBrush="Black" Width="258" Height="258" VerticalAlignment="Top">
+        <Panel x:Name="HueSaturationArea" Width="256" Height="256" Cursor="Cross"
+               PointerPressed="OnAreaPointerPressed" PointerMoved="OnAreaPointerMoved" PointerReleased="OnPointerReleased"
+               AutomationProperties.Name="Hue and saturation">
+          <Image x:Name="HueSaturationImage" Width="256" Height="256" Stretch="Fill" />
+          <Canvas IsHitTestVisible="False">
+            <Line x:Name="CrossHorizontal" Stroke="Black" StrokeThickness="1" />
+            <Line x:Name="CrossVertical" Stroke="Black" StrokeThickness="1" />
+          </Canvas>
+        </Panel>
+      </Border>
+      <Border Grid.Column="1" Margin="10,0,0,0" BorderThickness="1" BorderBrush="Black" Width="18" Height="258" VerticalAlignment="Top">
+        <Panel x:Name="LuminanceStrip" Width="16" Height="256" Cursor="Hand"
+               PointerPressed="OnStripPointerPressed" PointerMoved="OnStripPointerMoved" PointerReleased="OnPointerReleased"
+               AutomationProperties.Name="Luminance" />
+      </Border>
+      <Canvas Grid.Column="2" Width="12" Height="258" IsHitTestVisible="False" VerticalAlignment="Top">
+        <Polygon x:Name="LuminanceMarker" Fill="{DynamicResource ViewerText}" Points="0,0 10,-6 10,6" />
+      </Canvas>
+      <StackPanel Grid.Column="3" Margin="10,0,0,0" Spacing="6" Width="230">
+        <StackPanel Orientation="Horizontal">
+          <Border Width="56" Height="36" BorderThickness="1" BorderBrush="Black" ToolTip.Tip="Original color">
+            <Border.Background>
+              <SolidColorBrush Color="{Binding OriginalColor}" />
+            </Border.Background>
+          </Border>
+          <Border Width="56" Height="36" BorderThickness="1" BorderBrush="Black" ToolTip.Tip="Current color">
+            <Border.Background>
+              <SolidColorBrush Color="{Binding CurrentColor}" />
+            </Border.Background>
+          </Border>
+        </StackPanel>
+        <Grid ColumnDefinitions="40,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="2">
+          <TextBlock Text="Red" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Column="1" Minimum="0" Maximum="255" Increment="1" FormatString="0" Value="{Binding RedValue, Mode=TwoWay}" AutomationProperties.Name="Red" />
+          <TextBlock Grid.Row="1" Text="Green" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="255" Increment="1" FormatString="0" Value="{Binding GreenValue, Mode=TwoWay}" AutomationProperties.Name="Green" />
+          <TextBlock Grid.Row="2" Text="Blue" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="255" Increment="1" FormatString="0" Value="{Binding BlueValue, Mode=TwoWay}" AutomationProperties.Name="Blue" />
+          <TextBlock Grid.Row="3" Text="Hue" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="360" Increment="1" FormatString="0.#" Value="{Binding HueValue, Mode=TwoWay}" AutomationProperties.Name="Hue" />
+          <TextBlock Grid.Row="4" Text="Sat" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" Value="{Binding SaturationValue, Mode=TwoWay}" AutomationProperties.Name="Saturation" />
+          <TextBlock Grid.Row="5" Text="Lum" VerticalAlignment="Center" />
+          <NumericUpDown Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" Value="{Binding LuminanceValue, Mode=TwoWay}" AutomationProperties.Name="Luminance" />
+          <TextBlock Grid.Row="6" Text="Hex" VerticalAlignment="Center" />
+          <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding Hex, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                   FontFamily="Consolas,monospace" AutomationProperties.Name="Hex color" />
+        </Grid>
+      </StackPanel>
+    </Grid>
+
+    <!-- 16x4 palette: rows 1-2 fixed, rows 3-4 user slots (right-click stores the current color). -->
+    <ItemsControl ItemsSource="{Binding Palette}">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <UniformGrid Columns="16" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:ColorPaletteEntry">
+          <Border Width="18" Height="18" Margin="1" BorderThickness="1" BorderBrush="Black" Cursor="Hand"
+                  PointerPressed="OnPalettePointerPressed"
+                  ToolTip.Tip="Click to use this color. Right-click a bottom-row swatch to store the current color.">
+            <Border.Background>
+              <SolidColorBrush Color="{Binding Color}" />
+            </Border.Background>
+          </Border>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+    <Grid ColumnDefinitions="*,Auto,Auto">
+      <StackPanel Orientation="Horizontal" Spacing="10">
+        <ToggleButton Content="Pipette" IsChecked="{Binding IsPipetteActive, Mode=TwoWay}"
+                      ToolTip.Tip="Click a surface in the world to take its color" />
+        <CheckBox Content="Apply now" IsChecked="{Binding ApplyImmediately, Mode=TwoWay}" VerticalAlignment="Center"
+                  ToolTip.Tip="Preview every change on the avatar while picking" />
+        <ComboBox x:Name="CopyFormatBox" ItemsSource="{x:Static vm:ColorPickerViewModel.CopyFormats}" SelectedIndex="0"
+                  SelectionChanged="OnCopyFormatChanged" ToolTip.Tip="Copy the current color to the clipboard"
+                  AutomationProperties.Name="Copy color as" />
+      </StackPanel>
+      <Button Grid.Column="1" Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="72" Margin="0,0,8,0" />
+      <Button Grid.Column="2" Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="72" />
+    </Grid>
+  </StackPanel>
+</Window>

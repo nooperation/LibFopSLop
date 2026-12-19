@@ -791,7 +791,10 @@ namespace LibFopSLop.Client
                 {
                     var (id, transform) = transforms[index];
                     states[index] = Find(id);
-                    if (states[index].ParentLocalId != 0)
+                    // A worn attachment root is parented to its avatar and edited in attachment-point space
+                    // (LLManipTranslate "handle attachments in local space", llmaniptranslate.cpp:695-713).
+                    var wornRoot = states[index].ParentLocalId != 0 && IsWornAttachmentRoot(states[index]);
+                    if (states[index].ParentLocalId != 0 && wornRoot == false)
                     {
                         throw new ObjectException("TransformRequiresRootObject", id);
                     }
@@ -813,7 +816,14 @@ namespace LibFopSLop.Client
                     }
                     if (transform.Position is { } position)
                     {
-                        ObjectsClient.ValidatePosition(position);
+                        if (wornRoot)
+                        {
+                            ObjectsClient.ValidateAttachmentPosition(position);
+                        }
+                        else
+                        {
+                            ObjectsClient.ValidatePosition(position);
+                        }
                     }
                     if (transform.Scale is { } scale)
                     {
@@ -1809,7 +1819,12 @@ namespace LibFopSLop.Client
                     }
                 }
 
-                faces[face] = faces[face] with { TextureId = textureId };
+                // Face -1 sets every face in one ObjectImage (a Shift texture drop, dropTextureAllFaces).
+                for (var index = face < 0 ? 0 : face; index < (face < 0 ? faces.Length : face + 1); index++)
+                {
+                    faces[index] = faces[index] with { TextureId = textureId };
+                }
+
                 byte[] encoded;
                 try
                 {
@@ -1822,7 +1837,7 @@ namespace LibFopSLop.Client
 
                 var agent = login();
                 await SendObjectAsync(id, MessageId.ObjectImage, SimMessages.ObjectImage(agent.Agent, agent.Session, state.LocalId, mediaUrl, encoded), linked.Token).ConfigureAwait(false);
-                await ConfirmSurfaceAsync(id, face, textureId, faces, linked.Token).ConfigureAwait(false);
+                await ConfirmSurfaceAsync(id, Math.Max(face, 0), textureId, faces, linked.Token).ConfigureAwait(false);
                 var surface = new ObjectSurface(id, face, textureId, faces.Length);
                 publish(new ObjectSurfaceUpdatedEvent(surface));
                 return surface;
@@ -2395,16 +2410,20 @@ namespace LibFopSLop.Client
             }
         }
 
-        private bool IsPermissionRoot(WorldObjectSnapshot state)
+        private bool IsPermissionRoot(WorldObjectSnapshot state) =>
+            state.ParentLocalId == 0 || IsWornAttachmentRoot(state);
+
+        /// <summary>
+        /// A worn attachment's linkset root is parented directly to its avatar. Its children are parented to
+        /// prims and still reject root-only edits, matching the viewer's root-only selection semantics.
+        /// </summary>
+        private bool IsWornAttachmentRoot(WorldObjectSnapshot state)
         {
             if (state.ParentLocalId == 0)
             {
-                return true;
+                return false;
             }
 
-            // A worn attachment's linkset root is parented directly to its avatar. Its children are
-            // parented to prims and still reject permission edits, matching the viewer's root-only
-            // selection semantics.
             if (_avatarLocalId?.Invoke() is uint avatarLocalId
                 && avatarLocalId != 0
                 && state.ParentLocalId == avatarLocalId)

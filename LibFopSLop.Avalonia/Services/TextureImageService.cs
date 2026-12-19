@@ -82,6 +82,18 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>The texture's downloaded codestream from the shared session cache, or null when it cannot be fetched.</summary>
+        public async Task<byte[]?> GetTextureBytesAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
+        {
+            if (assetId == Guid.Empty)
+            {
+                return null;
+            }
+
+            var download = await GetDownloadTask(client, assetId).WaitAsync(cancellationToken).ConfigureAwait(true);
+            return download?.Texture;
+        }
+
         /// <summary>Returns the uploader information embedded in a texture's JPEG2000 comment, if present.</summary>
         public async Task<TextureComment?> GetCommentAsync(SecondLifeClient client, Guid assetId, CancellationToken cancellationToken)
         {

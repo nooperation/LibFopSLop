@@ -1,5 +1,6 @@
 using System.Numerics;
 using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -67,6 +68,39 @@ public sealed class ObjectWorldPoseResolverTests
 
         Assert.False(resolver.TryGetWorldPose(orphan.Id, out _, out _));
         Assert.False(resolver.TryToParentLocal(orphan.Id, Vector3.Zero, null, out _, out _));
+    }
+
+    [Fact]
+    public void AWornRootAndItsChildrenResolveThroughTheAttachmentPointFrame()
+    {
+        var avatar = Snapshot(5, 0, new Vector3(100, 100, 20), Quaternion.Identity) with { Pcode = 47 };
+        var worn = Snapshot(6, 5, new Vector3(0.2f, 0, 0), Quaternion.Identity);
+        var child = Snapshot(7, 6, new Vector3(0, 0.5f, 0), Quaternion.Identity);
+        var frame = new WorldRigidPose(new Vector3(100, 100, 21.5f), QuarterTurn());
+        var framed = new ObjectWorldPoseResolver([avatar, worn, child], new Dictionary<Guid, WorldRigidPose> { [worn.Id] = frame });
+
+        Assert.True(framed.IsFramedAttachmentRoot(worn.Id));
+        Assert.True(framed.IsParentedToAvatar(worn.Id));
+        Assert.False(framed.IsParentedToAvatar(child.Id));
+        Assert.True(framed.TryGetWorldPose(worn.Id, out var wornPosition, out _));
+        // The 0.2 m offset along point-local +X lies along world +Y after the point's quarter turn.
+        Assert.Equal(100f, wornPosition.X, 3);
+        Assert.Equal(100.2f, wornPosition.Y, 3);
+        Assert.Equal(21.5f, wornPosition.Z, 3);
+        Assert.True(framed.TryGetWorldPose(child.Id, out var childPosition, out _));
+        Assert.Equal(99.5f, childPosition.X, 3);
+        Assert.Equal(100.2f, childPosition.Y, 3);
+
+        // A world target converts back into the attachment-relative offset the simulator stores.
+        Assert.True(framed.TryToParentLocal(worn.Id, new Vector3(100, 100.5f, 21.5f), null, out var offset, out _));
+        Assert.Equal(0.5f, offset.X, 3);
+        Assert.Equal(0f, offset.Y, 3);
+        Assert.Equal(0f, offset.Z, 3);
+
+        // Without the frame a worn root is still recognised as worn, so the commit can refuse it.
+        var unframed = new ObjectWorldPoseResolver([avatar, worn]);
+        Assert.False(unframed.IsFramedAttachmentRoot(worn.Id));
+        Assert.True(unframed.IsParentedToAvatar(worn.Id));
     }
 
     private static Quaternion QuarterTurn()

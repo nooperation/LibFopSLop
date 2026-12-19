@@ -141,6 +141,10 @@ General rules the library follows:
   `llviewerobject.cpp:3733-3763`). Inventory text is sanitized by the viewer (`llinventory.cpp:178-185,522-535`:
   nonstandard ASCII and `|` replaced, names trimmed; LF kept), so reject noncanonical text instead of sending
   something whose readback can never match. `RequestTaskInventory` reports zero asset ids.
+  Live (Sandbox Cordova, 2026-12-18), a task copy made by `UpdateTaskInventory` differs from its personal item:
+  the simulator renames it "Name N" when the contents already hold that name ("Object 1" … "Object 5"), and drops
+  the item's group (an item taken under the active group lands groupless). Match readbacks on the uniquified name
+  and an empty or equal group.
 - **Rez from inventory:** `RezObject` (Low 293; `lltooldraganddrop.cpp:1842-2006`): empty task/target ids, ray end
   doubled when simulator raycasting is on, `RayEndIsIntersection=false`, permission slam fields forwarded. The
   inventory block carries no asset id; checksum per `llinventory.cpp:494-518`, `llpermissions.cpp:127-134`,
@@ -151,6 +155,11 @@ General rules the library follows:
   recipient's inventory before the IM arrives (`llviewermessage.cpp:1715-1719`); the incoming id is that copy.
   Resident accept/decline sends nothing: decline moves the copy to Trash (`LLDiscardAgentOffer`). Object/group
   offers use the task-style accept/decline responses.
+- **Folder offers:** same dialog with the folder name as text; the bucket is 17 bytes per entry, the folder first,
+  then every descendant folder (all typed 8, the category asset type), then every giveable item by asset type
+  (`commitGiveInventoryCategory`, `llgiveinventory.cpp:481-591`). At most 42 entries (`MAX_ITEMS`, line 54).
+  Giveable (`LLGiveable`, 68-91; `itemTransferCommonlyAllowed`, `llinventoryfunctions.cpp:2827-2845`): transferable,
+  and objects/clothing/body parts only when not worn; no-copy items are given after a confirmation.
 
 ## Map and money
 
@@ -163,6 +172,10 @@ General rules the library follows:
   credit/commitment, description; optional TransactionInfo with type, source/dest, flags, amount)
   (`llstatusbar.cpp:430-452`; `llviewermessage.cpp:4517-4688`). No request id, so freshness is by packet
   sequence after the send. Never log amounts.
+  - The payment notification is built from TransactionInfo. Null source and destination mean a pure balance update
+    (no notice). A source equal to self gives PaymentSent or PaymentFailure, and anything else gives PaymentReceived.
+  - Gift (5001) with the description "Payment" means no reason was typed. A muted payer's reason is dropped
+    (`llviewermessage.cpp:4581-4800`).
 
 ## UDP, movement and chat
 
@@ -251,6 +264,12 @@ General rules the library follows:
   each part's own local id with parent-relative values and no linked-set flag. Live: a combined position+rotation+
   scale+uniform packet ignored the rotation — send uniform position/scale and rotation separately
   (`llmanipscale.cpp:1148-1172`). Readback tolerances: 2 cm, 1 mm, quaternion |dot| ≥ 0.999999.
+  Worn attachment roots (parented to the avatar) take the same root rows with the linked-set flag, but position
+  and rotation are attachment-point-relative (`llmaniptranslate.cpp:695-720`); the viewer clamps the offset to
+  `MAX_ATTACHMENT_DIST` 3.5 m (`llpanelobject.cpp:96`). Live (Ahern): an Avatar Center attachment with move but no
+  modify rights accepted an offset (0, 0, 0.1177) and a −12° local Y rotation, and read both back.
+  Sandbox Cordova: a worn cube took uniform corner scale and a non-uniform face scale with the matching
+  attachment-relative position in the same root row.
 - **RequestMultipleObjects** (`llviewerregion.cpp:2937-2962`), cache-miss type 0 = full data.
 - **ObjectMaterial** (`llviewerobject.cpp:5279-5292`): legacy physical material; base mask `0x0F`
   (`material_codes.h:42`), keep upper bits. Changing material resets custom density/friction/restitution/gravity
@@ -286,7 +305,8 @@ General rules the library follows:
   initial offset, region grab position, elapsed ms) → `ObjectDeGrab` (Low 119) (`lltoolgrab.cpp:390-425,859-899,
   1170-1228`). Menu Touch sends grab + degrab with zero offset, **unreliable** (`sendMessage`), ObjectGrab
   zero-coded, DeGrab unencoded; unknown pick = face −1, UV/ST (−1,−1), zero vectors (`llviewerwindow.cpp:6416-6434`).
-- **ObjectImage** (Low 96; `llviewerobject.cpp:5311-5328`): local id, media URL, packed TextureEntry. TE packing
+- **ObjectImage** (Low 96; `llviewerobject.cpp:5311-5328`): local id, media URL, packed TextureEntry. A Shift
+  texture drop sets every face in one message (`dropTextureAllFaces`); live, all six cube faces read back. TE packing
   (`llprimitive.cpp:1049-1285`): per field a default value then 7-bit face-exception bitfields + zero terminator
   (last field unterminated). Order: UUID, colour (stored as 255 − value), scale S/T, offset S/T, rotation,
   bump/shiny/fullbright, media flags, glow, material UUID. Resend the observed media URL or it is cleared.
@@ -357,6 +377,12 @@ General rules the library follows:
 - **Bans:** `GroupAPIv1` with `group_id` in the query (`getGroupBanRequestCoro`, `postGroupBanRequestCoro`).
 - **Notices:** send dialog 32 with `subject|message` and an empty bucket (text only). `GroupNoticesListRequest`
   pages have no total/final marker and may contain a null-id placeholder; a requested notice is dialog 37.
+- **Received notices:**
+  - Live UDP notices always carry the binary bucket header: has_inventory, asset_type, 16-byte group id, then a
+    NUL-terminated item name. The IM session id is the attachment offer's transaction id, not the group.
+  - Only offline capability rows use the aux form: `asset_id` is the group id and the bucket is the text
+    `asset_type|wearable_type|item_name` (`llimprocessing.cpp:685-733`; `llviewermessage.cpp:2179-2195` passes no
+    aux id). Reading the session id as the group broke every group lookup for live notices (fixed 2026-12-18).
 
 ## Chat sessions and IM
 
@@ -380,9 +406,12 @@ General rules the library follows:
   `category/current/links` for the COF; responses hold `_embedded` categories/items/links maps (embedded link
   targets are not direct children). Read folder versions from AIS, never increment locally. Permission masks can be
   LLSD integers above `Int32.MaxValue` (decoded as `uint`). Partial `UpdateCategory`/`UpdateItem` PATCHes:
-  `thumbnail: {asset_id}` or `{}` to clear; `favorite: {toggled: true}` or `{}`
-  (`llfloaterchangeitemthumbnail.cpp:1088-1106`, `llinventoryfunctions.cpp:2505-2526`); the item route serves links
-  too. Reply deltas (`parseMeta`, `llaisapi.cpp:1115-1195`): `_categories_removed`, `_category_items_removed`,
+  `thumbnail: {asset_id}` (id as a string) or `thumbnail: undef` to clear (the grid refuses an empty map, live
+  2026-12-18); `favorite: {toggled: true}` or `favorite: undef` (an empty map is refused too;
+  `llfloaterchangeitemthumbnail.cpp:1078-1092`, `llinventoryfunctions.cpp:2506-2516`); the item route serves links too. `InventoryThumbnailUpload` binds the new
+  asset to the uploaded item itself. Thumbnails are square, 64-256 px: files are stretched to
+  `biasedDimToPowerOfTwo(longest side, 256)` (`llviewertexturelist.cpp:1493,1540-1546`), and existing textures over
+  256 px are re-uploaded scaled (`llfloaterchangeitemthumbnail.cpp:720-777`). Reply deltas (`parseMeta`, `llaisapi.cpp:1115-1195`): `_categories_removed`, `_category_items_removed`,
   `_removed_items`, `_broken_links_removed`, `_created_items`, `_created_categories`, `_updated_category_versions`.
 - **Create folder:** `CreateInventory` with a transaction UUID and a `categories` array. Moves use UDP
   `MoveInventoryItem`/`MoveInventoryFolder`, not AIS patches. `PurgeDescendents` = DELETE
@@ -390,6 +419,12 @@ General rules the library follows:
   (`,depth=0` for one folder) with a `Destination` header (`llaisapi.cpp:255-299`, `llcorehttputil.cpp:1131-1143`).
 - **CopyInventoryItem:** reliable with a callback id; the result arrives as EQ `BulkUpdateInventory` (LLSD
   `CallbackID` binary is network order) or UDP `UpdateCreateInventoryItem`.
+- **Purge one trashed folder:** AIS `DELETE category/<id>` removes it with everything below
+  (`AISAPI::RemoveCategory`, `llaisapi.cpp:182-215`; `remove_inventory_category`). Live 2026-12-18: the parent
+  listing drops it and a later fetch of the id fails. A folder moved to Trash by UDP `MoveInventoryFolder` may need a
+  short retry before AIS sees the new parent.
+- **Protected folder types** (`llfoldertype.cpp:88-128`, first `FolderEntry` flag): every system type is protected.
+  Only `FT_NONE` (-1), `FT_OUTFIT` (47) and the marketplace types (53-55) may be moved, deleted or dragged.
 - **Delete** = move to Trash and restamp (`LLItemBridge::removeItem`). Removing an original never deletes its links
   automatically for every type.
 - **Server-side appearance** (`llappearancemgr.cpp` `serverAppearanceUpdateCoro`): see own avatar, fetch COF, POST
@@ -946,9 +981,20 @@ Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
   estate `terrain upload filename` (`llxfer.cpp:186-359`, `llxfermanager.cpp`).
 - **UpdateTaskInventory masks** are normalized by the simulator (`LLPermissions::fix`/`fixFairUse`): everyone loses
   Modify; a nonzero next-owner mask gains Move.
-- **Legacy asset upload:** asset id = MD5(transaction UUID bytes + session UUID bytes); `AssetUploadRequest` (Low 333)
-  inlines data when `size + 100 < 1200`, otherwise serves it by xfer on request; `AssetUploadComplete` (UUID, S8 type,
-  success) (`llviewerassetstorage.cpp:141-257`).
+- **Legacy asset upload:** asset id = MD5(transaction UUID bytes + **secure** session UUID bytes, the login's
+  `secure_session_id`; hashing the plain session id makes `AssetUploadComplete` never match, verified live
+  2026-12-18); `AssetUploadRequest` (Low 333) inlines data when `size + 100 < 1200`, otherwise serves it by xfer on
+  request; `AssetUploadComplete` (UUID, S8 type, success) (`llviewerassetstorage.cpp:141-257`). A ~1.3 KB wearable
+  (xfer path) completes in ~4 s on Ahern.
+- **Wearable save:** the asset text is `LLWearable::exportStream` (version 22, permissions and sale_info blocks, `type`,
+  every param of the type in id order with `terse_F32_to_string` weights, every local texture slot of the type). Store
+  it with the legacy upload (body part 13, clothing 5), then AIS PATCH the item with `hash_id` = transaction id (and
+  `name`). Save As creates the item with `CreateInventoryItem` (inv type 18, subtype = wearable type) from the
+  transaction id. The bake service only rebuilds for a new COF version: the viewer re-links the item, and rewriting the
+  COF links unchanged also bumps the version before `UpdateAvatarAppearance` (`llpaneleditwearable.cpp:1087-1144`,
+  `llagentwearables.cpp:310-430,877-892`). A new wearable (`createWearable`, llagentwearables.cpp:1573-1621) is the same
+  upload plus `CreateInventoryItem` in the type's system folder (Body Parts 13 / Clothing 5) with next-owner mask
+  `getNextOwnerPerms("Wearables")`, by default MOVE|COPY|MODIFY|TRANSFER = 0x8E000; verified live 2026-12-18.
 - **Wear on arrival** (buy contents): the first `BulkUpdateInventory` after arming records its transaction id; InvType
   18 rows in it are worn (replace). InvType is at byte 156 in both message forms.
 - **Task insertion** of any item type: the simulator assigns a new task item UUID; accept copy normalization.

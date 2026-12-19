@@ -79,28 +79,7 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Decodes and scales to power-of-two sides; null when the bytes are not an image this reader handles.</summary>
         public static TextureImageService.DecodedTexture? Decode(byte[] bytes)
         {
-            if (bytes.Length == 0)
-            {
-                return null;
-            }
-
-            int width;
-            int height;
-            byte[] rgba;
-            if (IsJpeg2000(bytes))
-            {
-                var image = Jpeg2000Decoder.DecodeRgba(bytes);
-                (width, height, rgba) = (image.Width, image.Height, image.Rgba);
-            }
-            else if (DecodeWithSkia(bytes) is { } skia)
-            {
-                (width, height, rgba) = skia;
-            }
-            else if (DecodeTga(bytes) is { } tga)
-            {
-                (width, height, rgba) = tga;
-            }
-            else
+            if (DecodeOriginal(bytes) is not var (width, height, rgba))
             {
                 return null;
             }
@@ -114,6 +93,23 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return new TextureImageService.DecodedTexture(width, height, rgba, HasAlpha(rgba));
+        }
+
+        /// <summary>Decodes to RGBA at the file's own size; null when the bytes are not an image this reader handles.</summary>
+        public static (int Width, int Height, byte[] Rgba)? DecodeOriginal(byte[] bytes)
+        {
+            if (bytes.Length == 0)
+            {
+                return null;
+            }
+
+            if (IsJpeg2000(bytes))
+            {
+                var image = Jpeg2000Decoder.DecodeRgba(bytes);
+                return (image.Width, image.Height, image.Rgba);
+            }
+
+            return DecodeWithSkia(bytes) ?? DecodeTga(bytes);
         }
 
         internal static bool IsJpeg2000(ReadOnlySpan<byte> bytes) =>
@@ -148,7 +144,8 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private static byte[] Scale(byte[] rgba, int width, int height, int targetWidth, int targetHeight)
+        /// <summary>Resamples unpremultiplied RGBA with Skia's Mitchell filter.</summary>
+        internal static byte[] Scale(byte[] rgba, int width, int height, int targetWidth, int targetHeight)
         {
             var sourceInfo = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
             var targetInfo = new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Unpremul);
@@ -170,7 +167,7 @@ namespace LibFopSLop.Avalonia.Services
             return output;
         }
 
-        private static bool HasAlpha(byte[] rgba)
+        internal static bool HasAlpha(byte[] rgba)
         {
             for (var index = 3; index < rgba.Length; index += 4)
             {

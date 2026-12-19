@@ -394,6 +394,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var previousBalance = Balance;
                     Balance = money.Balance.Amount;
                     PlayBalanceChangeSound(previousBalance, money.Balance.Amount);
+                    if (money.Balance.Transaction is { } transaction)
+                    {
+                        _ = NotifyPaymentAsync(transaction, money.Balance.Success);
+                    }
+
                     break;
                 }
                 case SimHealthEvent health:
@@ -707,6 +712,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
             var senderName = string.IsNullOrWhiteSpace(sender) ? "Second Life" : sender.Trim();
             AddSystemMessage(text, kind, senderName);
+            Notifications.Add(new NotificationHistoryEntry(
+                NotificationHistoryTab.System,
+                "SystemMessage",
+                senderName,
+                text,
+                string.Empty,
+                DateTimeOffset.UtcNow));
             if (_settings.AnnounceSystemMessages == true)
             {
                 Announcer.Announce(text, AnnouncementPriority.Polite);

@@ -1,4 +1,5 @@
 using System.Numerics;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -8,15 +9,22 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// transforms while linked children store parent-relative ones, so editing a child part through
     /// SetPartTransformAsync needs this composition. Rotations follow the viewer's row-vector
     /// convention: a child's world rotation applies its local rotation first, then its parent's.
+    /// Worn attachment roots store offsets from their attachment point; the caller supplies each
+    /// point's posed world frame, and the root's parent pose is that frame instead of the avatar.
     /// </summary>
     internal sealed class ObjectWorldPoseResolver
     {
+        private static readonly IReadOnlyDictionary<Guid, WorldRigidPose> s_noFrames = new Dictionary<Guid, WorldRigidPose>();
         private readonly IReadOnlyDictionary<Guid, WorldObjectSnapshot> _byId;
         private readonly Dictionary<(ulong RegionHandle, uint LocalId), WorldObjectSnapshot> _byLocalId;
+        private readonly IReadOnlyDictionary<Guid, WorldRigidPose> _attachmentFrames;
 
-        public ObjectWorldPoseResolver(IEnumerable<WorldObjectSnapshot> observed)
+        public ObjectWorldPoseResolver(
+            IEnumerable<WorldObjectSnapshot> observed,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             ArgumentNullException.ThrowIfNull(observed);
+            _attachmentFrames = attachmentFrames ?? s_noFrames;
             var byId = new Dictionary<Guid, WorldObjectSnapshot>();
             var byLocalId = new Dictionary<(ulong, uint), WorldObjectSnapshot>();
             foreach (var snapshot in observed)
@@ -37,6 +45,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             return _byId.TryGetValue(id, out snapshot!);
         }
 
+        /// <summary>True when the caller supplied an attachment-point frame for this worn root.</summary>
+        public bool IsFramedAttachmentRoot(Guid id) => _attachmentFrames.ContainsKey(id);
+
+        /// <summary>True when the prim is parented directly to an avatar (a worn attachment root).</summary>
+        public bool IsParentedToAvatar(Guid id)
+        {
+            return _byId.TryGetValue(id, out var snapshot)
+                && snapshot.ParentLocalId != 0
+                && _byLocalId.TryGetValue((snapshot.RegionHandle, snapshot.ParentLocalId), out var parent)
+                && parent.Pcode == 47;
+        }
+
         /// <summary>Composes the prim's world position and rotation from its snapshot and parent chain.</summary>
         public bool TryGetWorldPose(Guid id, out Vector3 position, out Quaternion rotation)
         {
@@ -55,7 +75,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             while (true)
             {
                 chain.Add(current);
-                if (current.ParentLocalId == 0)
+                if (current.ParentLocalId == 0 || _attachmentFrames.ContainsKey(current.Id))
                 {
                     break;
                 }
@@ -78,6 +98,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             position = rootPosition;
             rotation = Normalize(rootRotation);
+            if (_attachmentFrames.TryGetValue(root.Id, out var frame))
+            {
+                position = frame.Position + Vector3.Transform(rootPosition, frame.Rotation);
+                rotation = Normalize(Quaternion.Multiply(frame.Rotation, rotation));
+            }
+
             for (var index = chain.Count - 2; index >= 0; index--)
             {
                 if (chain[index].Position is not { } childPosition || chain[index].Rotation is not { } childRotation)
@@ -98,6 +124,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             parentPosition = default;
             parentRotation = Quaternion.Identity;
+            if (_attachmentFrames.TryGetValue(id, out var frame))
+            {
+                parentPosition = frame.Position;
+                parentRotation = Normalize(frame.Rotation);
+                return true;
+            }
+
             if (_byId.TryGetValue(id, out var snapshot) == false || snapshot.ParentLocalId == 0)
             {
                 return false;

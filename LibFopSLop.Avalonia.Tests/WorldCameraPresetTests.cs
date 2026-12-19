@@ -15,8 +15,9 @@ public sealed class WorldCameraPresetTests
         var distance = MathF.Sqrt(9f + 0.5625f) * 1.7f;
         var pose = WorldCamera.CalculateViewPose((Avatar, heading, 0.4f, pitch, distance));
 
-        // The pre-preset formula: focus one metre ahead and up; offset (-4, 0, -0.25) orbited and scaled.
-        var defaultOffset = new Vector3(-4f, 0f, -0.25f);
+        // Focus one metre ahead and up; the camera offset is measured from mThirdPersonHeadOffset (0, 0, 1), so the
+        // default eye-from-focus is (-4, 0, 0.75), orbited and scaled.
+        var defaultOffset = new Vector3(-4f, 0f, 0.75f);
         var viewHeading = Vector3.Transform(heading, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.4f));
         var focus = Avatar + heading + Vector3.UnitZ;
         var elevation = MathF.Atan2(defaultOffset.Z, -defaultOffset.X) + pitch - MathF.Atan2(0.75f, 3f);
@@ -36,14 +37,14 @@ public sealed class WorldCameraPresetTests
 
         var front = WorldCamera.CalculateViewPose(view, WorldCameraPreset.Front);
         Assert.True(Vector3.Distance(Avatar, front.Focus) < 1e-5f);
-        Assert.True(Vector3.Distance(Avatar + heading * 2.2f, front.Eye) < 1e-4f);
+        Assert.True(Vector3.Distance(Avatar + heading * 2.2f + Vector3.UnitZ, front.Eye) < 1e-4f);
 
         var side = WorldCamera.CalculateViewPose(view, WorldCameraPreset.Side);
         Assert.True(Vector3.Distance(Avatar + heading * 1.5f + left * 0.7f + Vector3.UnitZ, side.Focus) < 1e-5f);
-        Assert.True(Vector3.Distance(Avatar - heading + left * 0.7f + Vector3.UnitZ * 0.5f, side.Eye) < 1e-4f);
+        Assert.True(Vector3.Distance(Avatar - heading + left * 0.7f + Vector3.UnitZ * 1.5f, side.Eye) < 1e-4f);
 
         var rear = WorldCamera.CalculateViewPose(view, WorldCameraPreset.Rear);
-        Assert.True(Vector3.Distance(Avatar - heading * 3f + Vector3.UnitZ * 0.75f, rear.Eye) < 1e-4f);
+        Assert.True(Vector3.Distance(Avatar - heading * 3f + Vector3.UnitZ * 1.75f, rear.Eye) < 1e-4f);
     }
 
     [Fact]
@@ -56,5 +57,38 @@ public sealed class WorldCameraPresetTests
         Assert.Equal(0f, view.OrbitYaw);
         Assert.Equal(MathF.Atan2(0.75f, 3f), view.OrbitPitch, 5);
         Assert.Equal(WorldCameraPreset.Front, camera.Preset);
+    }
+
+    [Fact]
+    public void CustomizeZoomStaysWithinTheAppearanceRange()
+    {
+        var camera = new WorldCamera();
+        camera.Update(Avatar, Vector3.UnitX);
+        camera.AnimateTo(Avatar + new Vector3(-2f, 0f, 0f), Avatar);
+        camera.CustomizeZoomLimits = true;
+        camera.Zoom(-100f);
+        Settle(camera);
+        var far = camera.CapturePose();
+        Assert.Equal(8f, Vector3.Distance(far.Eye, far.Focus), 3);
+        camera.Zoom(200f);
+        Settle(camera);
+        var near = camera.CapturePose();
+        Assert.Equal(0.39f, Vector3.Distance(near.Eye, near.Focus), 3);
+
+        camera.CustomizeZoomLimits = false;
+        camera.Zoom(-100f);
+        Settle(camera);
+        var free = camera.CapturePose();
+        Assert.True(Vector3.Distance(free.Eye, free.Focus) > 8.5f);
+    }
+
+    /// <summary>Runs the camera past its transition and smoothing so the captured pose is the target.</summary>
+    private static void Settle(WorldCamera camera)
+    {
+        for (var step = 0; step < 200; step++)
+        {
+            camera.Update(Avatar, Vector3.UnitX);
+            camera.Advance(0.05f);
+        }
     }
 }

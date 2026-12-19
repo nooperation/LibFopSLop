@@ -86,10 +86,10 @@ namespace LibFopSLop.Tests
 
                 var setThumbnail = Assert.IsType<LlsdXml.Map>(patches[0].Entries["thumbnail"]);
                 Assert.Equal(s_metadataThumbnail.ToString("D"), Assert.IsType<LlsdXml.Scalar<string>>(setThumbnail.Entries["asset_id"]).Data);
-                Assert.Empty(Assert.IsType<LlsdXml.Map>(patches[1].Entries["thumbnail"]).Entries);
+                Assert.IsType<LlsdXml.Undefined>(patches[1].Entries["thumbnail"]);
                 var setFavorite = Assert.IsType<LlsdXml.Map>(patches[2].Entries["favorite"]);
                 Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(setFavorite.Entries["toggled"]).Data);
-                Assert.Empty(Assert.IsType<LlsdXml.Map>(patches[3].Entries["favorite"]).Entries);
+                Assert.IsType<LlsdXml.Undefined>(patches[3].Entries["favorite"]);
             });
         }
 
@@ -182,7 +182,7 @@ namespace LibFopSLop.Tests
                 Assert.False(unfavored.Favorite);
                 Assert.Equal(4, patches.Count);
                 Assert.True(Assert.IsType<LlsdXml.Scalar<bool>>(Assert.IsType<LlsdXml.Map>(patches[2].Entries["favorite"]).Entries["toggled"]).Data);
-                Assert.Empty(Assert.IsType<LlsdXml.Map>(patches[3].Entries["favorite"]).Entries);
+                Assert.IsType<LlsdXml.Undefined>(patches[3].Entries["favorite"]);
             });
         }
 

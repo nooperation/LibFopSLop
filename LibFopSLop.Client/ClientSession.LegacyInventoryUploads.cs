@@ -15,7 +15,7 @@ namespace LibFopSLop.Client
         {
             var login = _login ?? throw new AssetUploadException("AssetUploadSessionRequired");
             var transactionId = Guid.NewGuid();
-            var assetId = MakeLegacyAssetId(transactionId, login.Session);
+            var assetId = MakeLegacyAssetId(transactionId, LegacyAssetSession(login));
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var key = (assetId, (sbyte)assetType);
             lock (_legacyUploadGate)

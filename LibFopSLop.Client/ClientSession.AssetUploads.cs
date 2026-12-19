@@ -167,7 +167,7 @@ namespace LibFopSLop.Client
             var login = _login ?? throw new AssetUploadException("AssetUploadSessionRequired");
             var (assetType, inventoryType) = LegacyUploadTypes(request.Kind);
             var transactionId = Guid.NewGuid();
-            var assetId = MakeLegacyAssetId(transactionId, login.Session);
+            var assetId = MakeLegacyAssetId(transactionId, LegacyAssetSession(login));
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var key = (assetId, (sbyte)assetType);
             lock (_legacyUploadGate)
@@ -256,7 +256,14 @@ namespace LibFopSLop.Client
             };
         }
 
-        /// <summary>LLTransactionID::makeAssetID: MD5 of the transaction UUID bytes followed by the session UUID bytes.</summary>
+        /// <summary>The session the simulator hashes upload asset ids with: the secure session id, falling back to the session id
+        /// for logins that did not return one.</summary>
+        private static Guid LegacyAssetSession(LoginData login)
+        {
+            return login.SecureSession != Guid.Empty ? login.SecureSession : login.Session;
+        }
+
+        /// <summary>LLTransactionID::makeAssetID: MD5 of the transaction UUID bytes followed by the secure session UUID bytes.</summary>
         private static Guid MakeLegacyAssetId(Guid transactionId, Guid session)
         {
             Span<byte> input = stackalloc byte[32];

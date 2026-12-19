@@ -641,26 +641,6 @@ namespace LibFopSLop.Avalonia.World
                 MathF.Min(DistanceToSegment(point, c, d, out _), DistanceToSegment(point, d, a, out _)));
         }
 
-        /// <summary>
-        /// Snaps a uniform corner-stretch factor so the opposite-to-dragged-corner diagonal lands
-        /// on the build grid. LLManipScale's corner snap quantizes the drag distance along the
-        /// scale direction to grid subdivisions; snapping that diagonal distance is the closest
-        /// single-factor equivalent.
-        /// </summary>
-        public static float SnapScaleFactor(float factor, float diagonalMeters, float gridMeters)
-        {
-            if (float.IsFinite(factor) == false
-                || float.IsFinite(diagonalMeters) == false
-                || diagonalMeters <= 0.0001f
-                || gridMeters <= 0
-                || float.IsFinite(gridMeters) == false)
-            {
-                return factor;
-            }
-
-            return MathF.Round(factor * diagonalMeters / gridMeters) * gridMeters / diagonalMeters;
-        }
-
         /// <summary>Rounds each delta component to a world-space grid when snapping is on.</summary>
         public static Vector3 SnapDelta(Vector3 delta, float gridMeters)
         {
@@ -693,8 +673,26 @@ namespace LibFopSLop.Avalonia.World
             float tolerancePixels,
             out RingHit hit)
         {
-            hit = default;
             var (u, v) = AxisRingBasis(axisIndex);
+            var found = TryHitRing(viewProjection, pointer, viewportWidth, viewportHeight, pivot, radius, u, v, tolerancePixels, out hit);
+            hit = hit with { AxisIndex = axisIndex };
+            return found;
+        }
+
+        /// <summary>Ring hit test for a ring in an arbitrary plane spanned by <paramref name="u"/> and <paramref name="v"/>.</summary>
+        public static bool TryHitRing(
+            Matrix4x4 viewProjection,
+            Vector2 pointer,
+            float viewportWidth,
+            float viewportHeight,
+            Vector3 pivot,
+            float radius,
+            Vector3 u,
+            Vector3 v,
+            float tolerancePixels,
+            out RingHit hit)
+        {
+            hit = default;
             var found = false;
             var bestDistance = float.MaxValue;
             var bestDepth = float.MaxValue;
@@ -736,7 +734,7 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
-            hit = new RingHit(axisIndex, bestDistance, bestDepth);
+            hit = new RingHit(-1, bestDistance, bestDepth);
             return true;
         }
 
@@ -802,13 +800,42 @@ namespace LibFopSLop.Avalonia.World
             float arrowLengthMeters,
             out AxisHit hit)
         {
+            return TryHitAxis(
+                viewProjection,
+                pointer,
+                viewportWidth,
+                viewportHeight,
+                pivot,
+                arrowLengthMeters,
+                AxisDirection(0),
+                AxisDirection(1),
+                AxisDirection(2),
+                out hit);
+        }
+
+        /// <summary>
+        /// Hit-tests the axis hotspots along the given render-space axes: the grid frame's axes, which differ from
+        /// the world axes for local, reference, attachment and HUD grids.
+        /// </summary>
+        public static bool TryHitAxis(
+            Matrix4x4 viewProjection,
+            Vector2 pointer,
+            float viewportWidth,
+            float viewportHeight,
+            Vector3 pivot,
+            float arrowLengthMeters,
+            Vector3 axisX,
+            Vector3 axisY,
+            Vector3 axisZ,
+            out AxisHit hit)
+        {
             hit = default;
             var found = false;
             var bestDistance = float.MaxValue;
             var bestDepth = float.MaxValue;
             for (var index = 0; index < 3; index++)
             {
-                var axis = AxisDirection(index);
+                var axis = index switch { 0 => axisX, 1 => axisY, _ => axisZ };
                 if (TryProjectToScreen(
                         pivot + axis * (arrowLengthMeters * HotspotStart),
                         viewProjection,

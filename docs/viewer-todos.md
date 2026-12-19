@@ -21,31 +21,56 @@ Official-source scan round 7 (2026-12-18): chat transcripts. Official paths are 
   live-checked, because that needs logging switched on in the user's settings. **Open: the default.** `LogChat`
   is still off; ask the user before turning logging on by default, since it writes chat to disk.
 
+Official-source scan round 13 (2026-12-18, started; floaters compared by feature, not by window name). Official paths
+are under `D:\libs\viewer\indra\newview`. Not yet reviewed in depth: the Statistics floater, the camera and move
+control floaters, group invite (`InviteToGroupAsync` exists), Window size, the debug settings editor and read-only
+Region/Estate info.
+
+- [ ] **SE1. Script editor parity.** Ours (`EditorWindow`, `EditorViewModel`) is a plain text box with Save/Reload;
+  compile errors show as one text block. Official `LLScriptEdCore` (`llpreviewscript.cpp`):
+  - an error list whose rows jump to the line (`onErrorList`, line 1264) and a line/column readout;
+  - find/replace (`LLFloaterScriptSearch`, line 212) and go to line (`LLFloaterGotoLine`,
+    `llfloatergotoline.cpp:38,139`);
+  - insert function and keyword help from the region's syntax (`onBtnInsertFunction` 1132, `updateDynamicHelp` 814,
+    `processKeywords` 580); our library already reads ScriptDefinitions/LSLSyntax (`ScriptsClient.cs:70`);
+  - load from and save to a file (`onBtnLoadFromFile` 1368, `onBtnSaveToFile` 1403).
+  Syntax highlighting needs a text control with coloured runs: Avalonia's TextBox has none. Either write one or use
+  a third-party editor package (**ask the user before adding a package**).
+- [ ] **SE2. Edit scripts inside objects.** `LLLiveLSLEditor` edits a script in an object's contents with Running
+  and Mono checkboxes and Reset (`onRunningCheckboxClicked` 2504, `onReset` 2526). The library has everything:
+  `GetObjectScriptSourceAsync`, `UploadObjectScriptAsync` (running, target, experience), `SetScriptRunningAsync`,
+  `RequestScriptResetAsync`. The viewer exposes only the bulk reset/run menu (`MainViewModel.Roster.cs:2299`).
+  Live check on a sandbox sim with a rezzed test object; clean up afterwards.
+
+Official-source scan round 12 (2026-12-18): official floaters whose library support exists but which the viewer
+does not expose, plus build-grid parity. Gesture autocomplete, default permissions (DP1), the item thumbnail
+editor (TH1b), build grid snapping (BG1), inventory favourites/settings (IS1), the notification well (NH1) and the
+inventory gallery and combination views (IS3) from the same scan are done (archive "Gesture autocomplete", "Default
+permissions", "Item thumbnail editor", "Build grid", "Inventory settings", "Inventory gallery"). Skipped on purpose:
+- estate- and region-owner floaters (combat settings, restart schedule): smoke accounts own neither;
+- web-only floaters (grid status, destinations, marketplace);
+- Toybox: our toolbar layout is our own.
+
+- [ ] **DN1. Change display name.** `LLFloaterDisplayName` (`llfloaterdisplayname.cpp`): the new name typed twice,
+  the "change again after" date from `LLAvatarName::mNextUpdate`, and a reset-to-username button. Our library
+  already has `SetDisplayNameAsync` (`ClientSession.DisplayNames.cs:36`) with the SetDisplayName capability and the
+  event-queue reply. Only the window is missing. The grid allows one change a week, so a live check changes a
+  smoke account's name for 7 days: ask the user before running it.
+- [ ] **SM1. Shared media on prim faces.** The library reads, writes and navigates ObjectMedia
+  (`ClientSession.ObjectMedia.cs`). The viewer neither renders media on faces nor offers `LLFloaterMediaSettings`
+  (home URL, auto-play, auto-scale, controls, whitelist and permissions). The settings window and a "media here"
+  face indicator can be built now. Rendering web pages into a face texture needs an embeddable browser engine:
+  WebView2 is Microsoft-published, but it has no supported off-screen texture path on every target, so ask the
+  user before choosing one.
+
 Official-source scan round 11 (2026-12-18): official floaters and tools with no counterpart here. Rendering
 items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
 
-- [ ] **AP1. Appearance editor (edit wearables).** The official Edit Appearance panel (`llpaneleditwearable.cpp`,
-  `llsidepanelappearance.cpp`) has:
-  - visual-param sliders per wearable type, with live morph preview;
-  - colour and texture pickers per layer (Local mode included);
-  - save and save-as (`llagentwearables.cpp:310` `saveWearable`, `:372` `saveWearableAs`; `llpaneleditwearable.cpp:1087` `saveChanges`): a new wearable asset
-    upload plus an inventory item update;
-  - a rebake after edits.
-
-  We have no wearable editing at all. The compositor and the visual-param tables already exist
-  (`SecondLifeWearableCompositor`, `SecondLifeAvatarDefinition`). Local textures on wearable layers
-  (`updateUserLayers`, `lllocalbitmaps.cpp:596`, the last part of LT2) depend on this panel.
-
 - [ ] **JS4. Gamepad: remaining LLGameControl pieces.** JS1/JS2 ported the avatar, captive, mouselook, cursor and
-  flycam modes, and GameControlData for scripts is done (archive). Still missing:
-  - the server frame rate in the send floor: the official tracks the simulator's reported rate
-    (`getMinSendPeriod`, `llgamecontrol.cpp:552-563`); ours keeps the 45 Hz default;
-  - flycam Orbit (right shoulder): focal point by raycast, radial rate (`llagentcamera.cpp:3300-3370`);
-  - roll and Unroll;
-  - Toggle speak (needs voice);
-  - the Game Control preferences panel (`llpanelpreferencegamecontrol.cpp`): rebinding, inversion, dead zone, speed
-    factors, device options;
-  - non-XInput pads (SDL in the official).
+  flycam modes; GameControlData for scripts and the Game control preferences page are done (archive). Still missing:
+  - Toggle speak (needs voice; the action is bound and decoded, nothing consumes it);
+  - non-XInput pads (SDL in the official), and with them the panel's device list, per-device channel remapping,
+    `auto_calibrate` and the live axis/button state readouts (`llpanelpreferencegamecontrol.cpp:785-830`).
   Live check of the simulated clicks still pending: they need the viewer in the foreground with nobody using the
   desktop.
 

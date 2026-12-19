@@ -173,6 +173,37 @@ public sealed class WorldMeshSkinPaletteTests
     }
 
     [Fact]
+    public void Resting_remote_root_follows_a_region_crossing_shift_without_a_new_update()
+    {
+        // AV1: a crossing re-bases the scene by 256 m but a resting neighbour sends no new update, so its motion
+        // timestamp is unchanged. The presented root must still move with the shifted scene.
+        var avatarId = Guid.NewGuid();
+        var stamp = System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency;
+        var before = new WorldAvatarRoot(new Vector3(2, 254, 40), Quaternion.Identity, Vector3.One, Vector3.Zero, Vector3.Zero, stamp, false);
+        var layout = new WorldSkinLayout(
+            new List<Guid> { Guid.Empty, avatarId },
+            new List<WorldAvatarRoot> { WorldAvatarRoot.Identity, before },
+            new List<WorldSkinSlot>());
+        var state = new WorldSkinPaletteState();
+        state.Attach(layout);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        state.Advance(Frame(avatarId, before, 1), Guid.Empty, null, now, 1 / 60.0);
+        Assert.True(state.TryGetRootMatrix(avatarId, out var first));
+        Assert.Equal(254f, first.Translation.Y, 3);
+
+        var shifted = before with { Position = before.Position - new Vector3(0, 256, 0) };
+        state.Advance(Frame(avatarId, shifted, 2), Guid.Empty, null, now, 1 / 60.0);
+        Assert.True(state.TryGetRootMatrix(avatarId, out var second));
+        Assert.Equal(-2f, second.Translation.Y, 3);
+
+        static WorldAvatarSkinFrame Frame(Guid id, WorldAvatarRoot root, long version) => WorldAvatarSkinFrame.Empty with
+        {
+            Roots = new Dictionary<Guid, WorldAvatarRoot> { [id] = root },
+            Version = version,
+        };
+    }
+
+    [Fact]
     public void BuildPoseDefaultIntoRepeatedCallsDoNotAllocate()
     {
         var pose = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();

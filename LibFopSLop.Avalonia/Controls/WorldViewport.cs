@@ -659,6 +659,9 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _hudIndexBuffer;
         private WorldMesh? _activeHudMesh;
         private long _hudRevision = -1;
+        // Position-only updates of worn prims (sliding scripted HUDs, the HUD drag preview) advance only the
+        // object transform version; the HUD signature still skips rebuilds for unrelated motion.
+        private long _hudTransformVersion = -1;
         private long _hudAvatarVersion = -1;
         private long _hudTextureRevision = -1;
         private long _hudGeneration = -1;
@@ -960,12 +963,8 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly SkinPaletteBinding _remoteSkin = new();
         // Mouselook eye height: the self avatar's posed head measured from its rigid head attachments,
         // reusing the name-tag anchor resolver's layout indexing and scratch storage.
-        private readonly List<WorldSceneObject> _selfHeadForest = [];
-        private readonly Dictionary<Guid, int> _selfHeadRigidSlots = [];
-        private readonly Dictionary<Guid, float> _selfHeadHeights = [];
-        private WorldSkinLayout? _selfHeadRigidSlotLayout;
         private long _lastSelfHeadMeasureTimestamp;
-        private float _mouselookEyeHeightSmoothed = 1.65f;
+        private float _mouselookEyeHeightSmoothed = 0.7f;
         private bool _hasMouselookEyeHeight;
         private long _lastSkinTimestamp;
         private int _shadowBaseTextureLocation;
@@ -2271,6 +2270,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             // The viewport owns the WASD/E movement keys while the World tab is selected.
             Focusable = true;
+            WireInventoryDrop();
             // DispatcherTimer defaults to Background priority in Avalonia 12, which is below
             // Input, Default and Render. Under a streaming region or a continuously compositing
             // world view the background timer never runs, which stalls the animation-frame
@@ -2479,9 +2479,29 @@ namespace LibFopSLop.Avalonia.Controls
         {
             // Looking or a locked tool drag hides the cursor; otherwise restore the last hover feedback
             // kind (arrow by default).
-            Cursor = _mouselookMode || _flycamMode || _dragCursorLocked
+            Cursor = _mouselookMode || (_flycamMode && _flycamHideCursor) || _dragCursorLocked
                 ? new Cursor(StandardCursorType.None)
                 : new Cursor(_hoverCursor);
+        }
+
+        private bool _flycamHideCursor = true;
+
+        /// <summary>
+        /// Game control "Hide cursor in flycam" (default on). This flycam steers with the pointer, so the official
+        /// reveal-on-move with its 5 s / 1 s re-hide timeout (LLAgentCamera::updateFlycamCursorVisibility) collapses to
+        /// hidden while flying, or always visible when off.
+        /// </summary>
+        public bool FlycamHideCursor
+        {
+            get => _flycamHideCursor;
+            set
+            {
+                if (_flycamHideCursor != value)
+                {
+                    _flycamHideCursor = value;
+                    UpdateLookCursor();
+                }
+            }
         }
 
         /// <summary>True while a grab or camera drag owns the hidden, recentered cursor.</summary>
@@ -2632,6 +2652,41 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private WorldFlycamAxes _flycamAxes;
+
+        /// <summary>
+        /// Engages or releases the flycam orbit on the modifier's edges. The rising edge traces the view centre (the
+        /// flycam's forward axis) like llagentcamera.cpp:3321-3352 and pivots on the hit, or 20 m ahead when nothing is hit
+        /// within 512 m; the pick runs only on that edge.
+        /// </summary>
+        private void UpdateFlycamOrbit()
+        {
+            if (Camera is not { } camera)
+            {
+                return;
+            }
+
+            var held = _flycamAxes.Orbit && camera.Flycam;
+            if (held == camera.FlycamOrbitEngaged)
+            {
+                return;
+            }
+
+            var focalDistance = WorldCamera.FlycamOrbitDefaultFocalDistance;
+            if (held
+                && Bounds.Width > 0
+                && Bounds.Height > 0
+                && TryPickAt(new Point(Bounds.Width * 0.5, Bounds.Height * 0.5), includeTerrain: true, out _, out var hit, out var isHud)
+                && isHud == false)
+            {
+                var distance = Vector3.Distance(hit, camera.CapturePose().Eye);
+                if (float.IsFinite(distance) && distance > 0.01f && distance <= WorldCamera.FlycamOrbitMaximumTraceDistance)
+                {
+                    focalDistance = distance;
+                }
+            }
+
+            camera.SetFlycamOrbit(held, focalDistance);
+        }
 
         /// <summary>Relative pointer motion in free-fly mode.</summary>
         public event EventHandler<WorldMouselookLookRequest>? FlycamLookRequested;
@@ -4258,6 +4313,13 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (clickCount == 1
+                && string.Equals(button, "left", StringComparison.OrdinalIgnoreCase)
+                && TryHandlePipetteClick(new Point(x, y)))
+            {
+                return;
+            }
+
             if (clickCount >= 2
                 && string.Equals(button, "left", StringComparison.OrdinalIgnoreCase)
                 && TryHandleDoubleClickNavigation(new Point(x, y), modifiers))
@@ -5012,7 +5074,9 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorHoverPlane = -1;
                 RequestNextFrameRendering();
             }
-            if (change.Property == ManipulatorSnapEnabledProperty)
+            if (change.Property == ManipulatorSnapEnabledProperty
+                || change.Property == GridModeProperty
+                || change.Property == GridResolutionProperty)
             {
                 RequestNextFrameRendering();
             }
@@ -5307,6 +5371,15 @@ namespace LibFopSLop.Avalonia.Controls
                 && TryHandleScriptErrorIconClick(point.Position))
             {
                 // LLToolPie::handleLeftClickPick: a click on a script error icon opens that object's Script Debug tab.
+                e.Handled = true;
+                return;
+            }
+
+            if (string.Equals(button, "left", StringComparison.Ordinal)
+                && e.ClickCount == 1
+                && TryHandlePipetteClick(point.Position))
+            {
+                // The pipette is a transient tool: its click picks a face and does nothing else.
                 e.Handled = true;
                 return;
             }
@@ -5724,13 +5797,20 @@ namespace LibFopSLop.Avalonia.Controls
                     });
                 }
             }
-            else if ((modifiers & KeyModifiers.Shift) != 0)
+            // The Shift/Ctrl offset tweaks apply only while the camera follows the avatar (mFocusOnAvatar,
+            // llagentcamera.cpp:2184); on a clicked focus point the wheel always zooms toward it, even with Ctrl or
+            // Alt still held from the focus click.
+            else if ((modifiers & KeyModifiers.Shift) != 0 && Camera?.IsFollowingAvatar == true)
             {
-                Camera?.AdjustFocusHeight(-0.1f * notches);
+                Camera.AdjustFocusHeight(-0.1f * notches);
             }
-            else if ((modifiers & KeyModifiers.Control) != 0)
+            else if ((modifiers & KeyModifiers.Control) != 0 && Camera?.IsFollowingAvatar == true)
             {
-                Camera?.AdjustCameraHeight(-0.1f * notches);
+                Camera.AdjustCameraHeight(-0.1f * notches);
+            }
+            else if (TryZoomHud(notches))
+            {
+                // A HUD selection in build mode: the wheel zoomed the HUD instead of the camera.
             }
             else if (Camera?.WheelZoom(notches) == true)
             {
@@ -5888,6 +5968,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             TrackFocusedObject();
+            UpdateFlycamOrbit();
             if (_flycamInput != WorldFlycamInput.None || _flycamAxes.IsZero == false)
             {
                 Camera?.ApplyFlycamInput(_flycamInput, _flycamAxes, frameDelta);
@@ -6304,6 +6385,7 @@ namespace LibFopSLop.Avalonia.Controls
             SetSpotShadowUniforms(api);
             SetMirrorUniforms(api);
             CompletePendingImpostorBake(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
+            CompleteAppearanceHint(api, renderFramebuffer, pixelWidth, pixelHeight);
             CompletePendingBufferCensus(api);
             UpdateImpostorBakes(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
             ProfileAvatarRenderTimes(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
@@ -6420,6 +6502,12 @@ namespace LibFopSLop.Avalonia.Controls
             if (_snapshotFrame == false || _snapshotIncludeHud)
             {
                 DrawHud(api, framebuffer, outputWidth, outputHeight);
+            }
+
+            if (_snapshotFrame == false || _snapshotIncludeInterface)
+            {
+                // SELECT_TYPE_HUD handles draw over the HUD with the HUD camera (render_hud_elements).
+                DrawHudManipulator(api, framebuffer, outputWidth, outputHeight);
             }
 
             if (_snapshotFrame == false || _snapshotIncludeInterface)
@@ -6969,17 +7057,25 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private const double MouselookEyeMeasureSeconds = 0.05;
-        private const float ClassicMouselookEyeHeight = 1.65f;
+        private static readonly int s_eyeLeftJoint = Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mEyeLeft");
+        private static readonly Lazy<float> s_defaultEyeHeight = new(() =>
+        {
+            // The unposed default skeleton's eye above its root: the fallback before the self pose is published.
+            var skeleton = Character.SecondLifeAvatarGeometryBuilder.Skeleton;
+            var pose = skeleton.CreatePose();
+            var pelvis = skeleton.IndexOf("mPelvis");
+            return s_eyeLeftJoint >= 0 && pelvis >= 0
+                ? pose.WorldMatrices[s_eyeLeftJoint].Translation.Z - pose.WorldMatrices[pelvis].Translation.Z
+                : 0.7f;
+        });
 
         /// <summary>
-        /// Feeds the first-person eye height from the self avatar's posed head. LLAgentCamera places the
-        /// mouselook eye at the animated eye joint's world position (llagentcamera.cpp:1862-1898;
-        /// LLVOAvatar::updateHeadOffset reads mEyeLeftp), smoothed over HEAD_MOVEMENT_AVG_TIME. The
-        /// closest posed source this renderer already resolves is the rigid head-attachment height the
-        /// name tags measure, so small/chibi and mesh-body avatars whose head sits far below the classic
-        /// height get a correct eye. The classic 1.65 m is a ceiling: a hat or hair attachment at the
-        /// skull point must not lift the eye above the classic eye level, and it remains the fallback for
-        /// avatars whose head geometry is only a rigged mesh.
+        /// Feeds the first-person eye height from the self avatar's posed left eye joint, as
+        /// LLVOAvatar::updateHeadOffset does: the eye's world Z minus the avatar root's
+        /// (llvoavatar.cpp:5100-5119), eased over HEAD_MOVEMENT_AVG_TIME, added to the root in the mouselook
+        /// branch of LLAgentCamera::calcCameraPositionTargetGlobal (llagentcamera.cpp:1862-1898). The root is the
+        /// simulator's avatar position, about pelvis height, so the result is roughly 0.7 m for a default shape.
+        /// Before the pose is published the default skeleton's eye height stands in.
         /// </summary>
         private void UpdateMouselookEyeHeight()
         {
@@ -7000,29 +7096,24 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _lastSelfHeadMeasureTimestamp = now;
-            var target = ClassicMouselookEyeHeight;
-            if (_selfSkin.State.Layout is { } layout)
+            var target = _hasMouselookEyeHeight ? _mouselookEyeHeightSmoothed : s_defaultEyeHeight.Value;
+            var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
+            if (selfId != Guid.Empty && s_eyeLeftJoint >= 0)
             {
-                if (ReferenceEquals(layout, _selfHeadRigidSlotLayout) == false)
+                lock (scene.AvatarSkinFrameLock)
                 {
-                    WorldAvatarNameTagAnchorResolver.BuildRigidSlotIndex(layout, _selfHeadRigidSlots);
-                    _selfHeadRigidSlotLayout = layout;
-                }
-
-                if (_selfHeadRigidSlots.Count > 0)
-                {
-                    var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
-                    scene.CaptureAvatarForest(_selfHeadForest);
-                    WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(
-                        _selfHeadForest,
-                        _selfSkin.State,
-                        _selfHeadRigidSlots,
-                        _selfHeadHeights);
-                    if (selfId != Guid.Empty
-                        && _selfHeadHeights.TryGetValue(selfId, out var measured)
-                        && measured > 0.1f)
+                    if (scene.CaptureAvatarSkinFrame().Poses.TryGetValue(selfId, out var pose)
+                        && pose.WorldMatrices.Length > s_eyeLeftJoint
+                        && _selfSkin.State.TryGetRootMatrix(selfId, out var root))
                     {
-                        target = MathF.Min(measured, ClassicMouselookEyeHeight);
+                        // Measured against the camera's own base (the simulator root plus hover), so the offset lands
+                        // exactly on the rendered eye whatever origin the skin root matrix uses.
+                        var eye = (pose.WorldMatrices[s_eyeLeftJoint] * root).Translation;
+                        var height = eye.Z - camera.Capture().Position.Z;
+                        if (float.IsFinite(height))
+                        {
+                            target = height;
+                        }
                     }
                 }
             }
@@ -7434,7 +7525,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteVertexArrays(1, ref _flexibleVertexArray);
             }
-            foreach (var skin in new[] { _selfSkin, _remoteSkin })
+            foreach (var skin in new[] { _selfSkin, _remoteSkin, _hintSkin })
             {
                 if (skin.Texture != 0)
                 {
@@ -8759,6 +8850,7 @@ namespace LibFopSLop.Avalonia.Controls
             _remoteAvatarTriangleCount = 0;
             _selfSkin.Reset();
             _remoteSkin.Reset();
+            _hintSkin.Reset();
             _lastSkinTimestamp = 0;
             _particleVertexArray = 0;
             _particleVertexBuffer = 0;
@@ -14021,64 +14113,64 @@ namespace LibFopSLop.Avalonia.Controls
         /// then takes <c>display colour * alpha</c>, so only glowing faces bloom (no brightness
         /// threshold).
         /// </summary>
-        // Opaque glow is additive, so its order is free: grouped by vertex array, skinning and map class.
-        private static readonly Comparison<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin)> s_compareGlowBatches = static (left, right) =>
-        {
-            var order = left.VertexArray.CompareTo(right.VertexArray);
-            if (order != 0)
-            {
-                return order;
-            }
-
-            order = (left.Skin is null).CompareTo(right.Skin is null);
-            if (order != 0)
-            {
-                return order;
-            }
-
-            var leftMaterial = left.Batch.Material;
-            var rightMaterial = right.Batch.Material;
-            order = (leftMaterial.NormalTextureId == Guid.Empty).CompareTo(rightMaterial.NormalTextureId == Guid.Empty);
-            if (order != 0)
-            {
-                return order;
-            }
-
-            order = (leftMaterial.PbrEmissiveTextureId == Guid.Empty).CompareTo(rightMaterial.PbrEmissiveTextureId == Guid.Empty);
-            return order != 0 ? order : leftMaterial.TextureId.CompareTo(rightMaterial.TextureId);
-        };
-
-        /// <summary>
-        /// In-pass glow (E7): after the opaque phase, clear the scene alpha and add every opaque glowing batch into it, so
-        /// the transparent lists can suppress it with their own alpha factors instead of a redraw per blended face.
-        /// </summary>
-        private void DrawOpaqueSceneGlow(OpenGlApi api)
-        {
-            _sceneGlowOpaqueDraws = 0;
-            _sceneGlowBlendDraws = 0;
-            SetVariantPassTag(api, 4);
-            api.ColorMask(false, false, false, true);
-            api.ClearColor(0f, 0f, 0f, 0f);
-            api.Clear(OpenGlApi.ColorBufferBit);
-            if (_glowBatches.Count > 0)
-            {
-                _glowBatches.Sort(s_compareGlowBatches);
-                foreach (var entry in _glowBatches)
-                {
-                    if (entry.Batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                    {
-                        continue;
-                    }
-
-                    api.BindVertexArray(entry.VertexArray);
-                    DrawBatch(api, entry.Batch, entry.Skin, glowMask: true);
-                    _sceneGlowOpaqueDraws++;
-                }
-            }
-
-            RestoreSceneColorMask(api);
-        }
-
+        // Opaque glow is additive, so its order is free: grouped by vertex array, skinning and map class.
+        private static readonly Comparison<(WorldDrawBatch Batch, uint VertexArray, SkinPaletteBinding? Skin)> s_compareGlowBatches = static (left, right) =>
+        {
+            var order = left.VertexArray.CompareTo(right.VertexArray);
+            if (order != 0)
+            {
+                return order;
+            }
+
+            order = (left.Skin is null).CompareTo(right.Skin is null);
+            if (order != 0)
+            {
+                return order;
+            }
+
+            var leftMaterial = left.Batch.Material;
+            var rightMaterial = right.Batch.Material;
+            order = (leftMaterial.NormalTextureId == Guid.Empty).CompareTo(rightMaterial.NormalTextureId == Guid.Empty);
+            if (order != 0)
+            {
+                return order;
+            }
+
+            order = (leftMaterial.PbrEmissiveTextureId == Guid.Empty).CompareTo(rightMaterial.PbrEmissiveTextureId == Guid.Empty);
+            return order != 0 ? order : leftMaterial.TextureId.CompareTo(rightMaterial.TextureId);
+        };
+
+        /// <summary>
+        /// In-pass glow (E7): after the opaque phase, clear the scene alpha and add every opaque glowing batch into it, so
+        /// the transparent lists can suppress it with their own alpha factors instead of a redraw per blended face.
+        /// </summary>
+        private void DrawOpaqueSceneGlow(OpenGlApi api)
+        {
+            _sceneGlowOpaqueDraws = 0;
+            _sceneGlowBlendDraws = 0;
+            SetVariantPassTag(api, 4);
+            api.ColorMask(false, false, false, true);
+            api.ClearColor(0f, 0f, 0f, 0f);
+            api.Clear(OpenGlApi.ColorBufferBit);
+            if (_glowBatches.Count > 0)
+            {
+                _glowBatches.Sort(s_compareGlowBatches);
+                foreach (var entry in _glowBatches)
+                {
+                    if (entry.Batch.Material.AlphaMode == WorldAlphaMode.Blend)
+                    {
+                        continue;
+                    }
+
+                    api.BindVertexArray(entry.VertexArray);
+                    DrawBatch(api, entry.Batch, entry.Skin, glowMask: true);
+                    _sceneGlowOpaqueDraws++;
+                }
+            }
+
+            RestoreSceneColorMask(api);
+        }
+
         private void DrawGlowMask(OpenGlApi api, bool sceneTarget, int renderFramebuffer, int width, int height)
         {
             _glowMaskValid = false;
@@ -18767,6 +18859,7 @@ namespace LibFopSLop.Avalonia.Controls
             var aspectChanged = MathF.Abs(aspect - _hudAspect) >= 0.001f;
             var identityChanged = version.Generation != _hudGeneration || selfId != _hudSelfId || aspectChanged;
             var contentChanged = version.Revision != _hudRevision
+                || version.ObjectTransformVersion != _hudTransformVersion
                 || version.AvatarGeometryVersion != _hudAvatarVersion
                 || version.TextureRevision != _hudTextureRevision;
             if (identityChanged == false && contentChanged == false)
@@ -18775,7 +18868,9 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var now = Stopwatch.GetTimestamp();
+            // A HUD manipulator drag previews every frame; otherwise scans are capped at four a second.
             if (identityChanged == false
+                && (_manipulatorDragActive && _manipulatorHud) == false
                 && _hudScanTimestamp != 0
                 && Stopwatch.GetElapsedTime(_hudScanTimestamp, now).TotalSeconds < HudRebuildSeconds)
             {
@@ -18784,6 +18879,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _hudScanTimestamp = now;
             _hudRevision = version.Revision;
+            _hudTransformVersion = version.ObjectTransformVersion;
             _hudAvatarVersion = version.AvatarGeometryVersion;
             _hudTextureRevision = version.TextureRevision;
             _hudGeneration = version.Generation;
@@ -18948,6 +19044,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void DrawHud(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
         {
+            UpdateHudZoom();
             if (HudVisible == false
                 || _activeHudMesh is null
                 || _hudVertexArray == 0
@@ -18972,7 +19069,8 @@ namespace LibFopSLop.Avalonia.Controls
             InvalidateMaterialUniformCache();
             api.Uniform1i(_hdrSceneLocation, 0);
             var aspect = pixelWidth / (float)pixelHeight;
-            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            var zoom = _hudCurrentZoom;
+            var projection = HudProjection(aspect, zoom);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(projection));
             api.Uniform3f(_cameraPositionLocation, 0, 0, 0);
             api.Uniform1i(_lightCountLocation, 0);
@@ -18998,7 +19096,8 @@ namespace LibFopSLop.Avalonia.Controls
                 // x to +-aspect/2 and y to +-0.5). Large worn HUD linksets contain many prims that
                 // sit completely outside that range; skipping them avoids a draw call each without
                 // affecting anything on screen.
-                if (WorldHudLayout.IsBatchVisible(batch.SortCenter, batch.BoundingRadius, aspect) == false)
+                // The zoom scales the HUD about the screen centre, so cull the scaled sphere.
+                if (WorldHudLayout.IsBatchVisible(batch.SortCenter * zoom, batch.BoundingRadius * zoom, aspect) == false)
                 {
                     continue;
                 }
@@ -22088,6 +22187,11 @@ namespace LibFopSLop.Avalonia.Controls
                 handle = EnsureUvDebugCheckerTexture(api);
                 found = true;
             }
+            else if (unit == 0 && TryGetHintTextureOverride(textureId, out handle))
+            {
+                // An appearance slider hint's recomposed region, bound only while the hint draws.
+                found = true;
+            }
             else if (textureId != Guid.Empty && _gpuTextures.TryGetValue(textureId, out var texture) == true)
             {
                 texture.LastAccess = ++_textureAccessSequence;
@@ -23810,14 +23914,16 @@ namespace LibFopSLop.Avalonia.Controls
             Guid? onlyAvatar,
             Vector3 eye,
             Vector3 bakeTarget,
-            float halfHeight)
+            float halfHeight,
+            float? fieldOfView = null,
+            Vector4? clearColor = null)
         {
             // Bake draws are not part of any avatar's per-frame cost.
             var avatarTiming = _avatarDrawTimingActive;
             _avatarDrawTimingActive = false;
             try
             {
-                RenderAvatarBakeCore(api, avatarMesh, vertexArray, skin, onlyAvatar, eye, bakeTarget, halfHeight);
+                RenderAvatarBakeCore(api, avatarMesh, vertexArray, skin, onlyAvatar, eye, bakeTarget, halfHeight, fieldOfView, clearColor);
             }
             finally
             {
@@ -23833,10 +23939,13 @@ namespace LibFopSLop.Avalonia.Controls
             Guid? onlyAvatar,
             Vector3 eye,
             Vector3 bakeTarget,
-            float halfHeight)
+            float halfHeight,
+            float? fieldOfView,
+            Vector4? clearColor)
         {
             api.Viewport(0, 0, ImpostorBakeSize, ImpostorBakeSize);
-            api.ClearColor(0, 0, 0, 0);
+            var clear = clearColor ?? Vector4.Zero;
+            api.ClearColor(clear.X, clear.Y, clear.Z, clear.W);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
             SetCullFace(api, true);
@@ -23860,7 +23969,7 @@ namespace LibFopSLop.Avalonia.Controls
             // The lower bound admits distant avatars (a 3 m span at 100 m is ~1.7 degrees); without it
             // a far bake shrinks to a few pixels. The upper bound stops near avatars from using a
             // fisheye projection.
-            var bakeFieldOfView = Math.Clamp(
+            var bakeFieldOfView = fieldOfView ?? Math.Clamp(
                 2f * MathF.Atan(halfHeight / MathF.Max(bakeDistance, 0.5f)),
                 0.01f,
                 MathF.PI / 3f);
@@ -24795,7 +24904,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var aspect = viewportSize.X / viewportSize.Y;
-            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            var projection = HudProjection(aspect, _hudCurrentZoom);
             var pointer = new Vector2((float)pointerPosition.X, (float)pointerPosition.Y);
             return WorldMeshPicker.TryCreateRay(pointer, viewportSize, projection, out var ray) == true
                 && WorldMeshPicker.TryPickHud(_activeHudMesh, ray, out pick, cullBackFaces: true) == true;
@@ -25120,7 +25229,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var aspect = viewportSize.X / viewportSize.Y;
-            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            var projection = HudProjection(aspect, _hudCurrentZoom);
             if (WorldMeshPicker.TryCreateRay(
                     new Vector2((float)x, (float)y),
                     viewportSize,
@@ -25174,7 +25283,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var aspect = viewportSize.X / viewportSize.Y;
-            var projection = Matrix4x4.CreateOrthographic(aspect, 1f, 0.01f, 100f);
+            var projection = HudProjection(aspect, _hudCurrentZoom);
             if (WorldMeshPicker.TryCreateRay(
                     new Vector2((float)x, (float)y),
                     viewportSize,

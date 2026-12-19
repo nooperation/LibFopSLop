@@ -969,6 +969,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _impostorShaderFailed = false;
             DeleteImpostorBakeResources(api);
+            DeleteAppearanceHintResources(api);
         }
 
         /// <summary>Compiles the card program and creates its VAO on first use after context creation.</summary>

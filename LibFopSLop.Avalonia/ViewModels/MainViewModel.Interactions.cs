@@ -173,6 +173,81 @@ namespace LibFopSLop.Avalonia.ViewModels
             _pendingTeleportOffers[offer.TransactionId] = (offer, now);
         }
 
+        private NotificationHistoryViewModel? _notificationHistory;
+
+        /// <summary>The notification well (LLFloaterNotificationsTabbed) for this session.</summary>
+        public NotificationHistoryViewModel Notifications => _notificationHistory ??= new NotificationHistoryViewModel(this);
+
+        /// <summary>
+        /// process_money_balance_reply_extended: waits for the other party's name, then posts the payment line to chat
+        /// and the Transactions list. NotifyMoneySpend / NotifyMoneyReceived gate the two directions.
+        /// </summary>
+        private async Task NotifyPaymentAsync(MoneyTransaction transaction, bool success)
+        {
+            if (_session.Client is not { } client
+                || (transaction.SourceId == Guid.Empty && transaction.DestinationId == Guid.Empty))
+            {
+                return;
+            }
+
+            var youPaid = transaction.SourceId == _selfId;
+            if (youPaid ? _settings.NotifyMoneySpend == false : _settings.NotifyMoneyReceived == false)
+            {
+                return;
+            }
+
+            var partyId = youPaid ? transaction.DestinationId : transaction.SourceId;
+            var partyIsGroup = youPaid ? transaction.DestinationIsGroup : transaction.SourceIsGroup;
+            var partyName = partyIsGroup ? "a group" : "Someone";
+            if (partyId != Guid.Empty)
+            {
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    partyName = partyIsGroup
+                        ? (client.Names.FindCachedGroupName(partyId) ?? await client.Names.ResolveGroupNameAsync(partyId, timeout.Token).ConfigureAwait(true)).Name
+                        : DisplayNameFor(partyId, (await client.Names.ResolveAgentNameAsync(partyId, timeout.Token).ConfigureAwait(true)).FullName);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // The line still posts with a generic name, as the official SLURL would show its id.
+                }
+            }
+
+            var muted = youPaid == false && transaction.SourceId != Guid.Empty && client.Chat.IsMuted(transaction.SourceId);
+            if (NotificationHistoryViewModel.DescribePayment(transaction, success, _selfId, partyName, muted) is not { } payment)
+            {
+                return;
+            }
+
+            AddSystemMessage(payment.Message, success ? ChatMessageKind.Notice : ChatMessageKind.Error);
+            if (_settings.AnnounceNotifications == true)
+            {
+                Announcer.Announce(payment.Message, AnnouncementPriority.Polite);
+            }
+
+            var title = payment.NotificationName switch
+            {
+                "PaymentReceived" => "Payment received",
+                "PaymentFailure" => "Payment failed",
+                _ => "Payment sent",
+            };
+            Notifications.Add(new NotificationHistoryEntry(
+                NotificationHistoryTab.Transactions,
+                payment.NotificationName,
+                title,
+                payment.Message,
+                partyId == Guid.Empty ? string.Empty : partyName,
+                DateTimeOffset.UtcNow,
+                isCaution: success == false)
+            {
+                PartyId = payment.PartyId,
+                PartyIsGroup = payment.PartyIsGroup,
+            });
+            DiagnosticsHub.Record("notification-payment", payment.Message, new { payment.NotificationName, transaction.Type, transaction.Amount, partyId });
+        }
+
         /// <summary>
         /// Shows the offer dialog for a group notice attachment only when the reader asks for it.
         /// Opening the notice itself must never consume or accept its attachment.
@@ -487,6 +562,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await client.Groups.RespondToInvitationAsync(pending, accept, _sessionLifetime.Token).ConfigureAwait(true);
                 }
 
+                Notifications.RemoveInvitation(invitation);
                 AddSystemMessage(accept ? "Group invitation accepted." : "Group invitation declined.", ChatMessageKind.Notice);
             }
             catch (Exception exception)
@@ -739,6 +815,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
+            Notifications.Add(new NotificationHistoryEntry(
+                NotificationHistoryTab.System,
+                alert.Modal ? "AlertMessage" : "SystemMessageTip",
+                alert.Modal ? "Alert" : "Second Life",
+                alert.Message,
+                string.Empty,
+                DateTimeOffset.UtcNow,
+                isCaution: alert.Modal));
             Announcer.Announce(alert.Message, alert.Modal ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
             if (alert.Modal)
             {

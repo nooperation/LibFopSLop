@@ -74,7 +74,7 @@
               AutomationProperties.Name="Save preferences" />
     </StackPanel>
 
-    <TabControl AutomationProperties.Name="Preference categories">
+    <TabControl x:Name="PreferenceTabs" AutomationProperties.Name="Preference categories">
       <TabItem Header="Appearance" AutomationProperties.Name="Appearance preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">
@@ -425,12 +425,120 @@
               <Button Classes="compact" Content="Lists..." Click="OnAutoReplaceLists"
                       AutomationProperties.Name="Edit auto-replace lists" />
             </StackPanel>
+            <CheckBox Content="Auto-complete gestures in nearby chat" IsChecked="{Binding AutocompleteGestures}"
+                      AutomationProperties.Name="Auto-complete gestures in nearby chat"
+                      AutomationProperties.HelpText="Typing a slash lists the active gesture triggers that start with what you typed." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />
             <TextBox Text="{Binding ChatLogDirectory}"
                      AutomationProperties.Name="Chat log folder"
                      AutomationProperties.HelpText="Folder where local chat logs are written when logging is enabled." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Game control" AutomationProperties.Name="Game control preferences">
+        <ScrollViewer DataContext="{Binding GameControl}" x:DataType="vm:GameControlPreferencesViewModel">
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Controller (gamepad) settings. Each camera mode has its own action mappings; an input drives one action per mode."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <CheckBox Content="Send game control data to scripts" IsChecked="{Binding SendToServer}"
+                      AutomationProperties.Name="Send game control data to scripts"
+                      AutomationProperties.HelpText="Sends controller and movement input to scripts that have permission to read game controls, where the region allows it." />
+            <CheckBox Content="Allow flycam roll" IsChecked="{Binding AllowFlycamRoll}"
+                      AutomationProperties.Name="Allow flycam roll"
+                      AutomationProperties.HelpText="Lets the flycam Roll and Unroll actions tilt the camera. They are unbound by default." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Mode" VerticalAlignment="Center" FontWeight="SemiBold" />
+              <ComboBox ItemsSource="{Binding ModeOptions}" SelectedIndex="{Binding SelectedModeIndex}" MinWidth="160"
+                        AutomationProperties.Name="Game control mode"
+                        AutomationProperties.HelpText="Choose which camera mode's controller mappings to edit." />
+              <Button Classes="compact" Content="Restore mode defaults" Command="{Binding RestoreModeDefaultsCommand}"
+                      AutomationProperties.Name="Restore mode defaults" />
+            </StackPanel>
+            <StackPanel Spacing="8" IsVisible="{Binding IsFlycamSelected}">
+              <CheckBox Content="Show a crosshair in flycam" IsChecked="{Binding FlycamCrosshair}"
+                        AutomationProperties.Name="Show a crosshair in flycam" />
+              <CheckBox Content="Hide the mouse cursor in flycam" IsChecked="{Binding FlycamHideCursor}"
+                        AutomationProperties.Name="Hide the mouse cursor in flycam"
+                        AutomationProperties.HelpText="This flycam steers with the mouse; turning this off keeps the pointer visible while flying." />
+            </StackPanel>
+            <StackPanel DataContext="{Binding SelectedMode}" x:DataType="vm:GameControlModeEditor" Spacing="8">
+              <CheckBox Content="Use the controller in this mode" IsChecked="{Binding Enabled}"
+                        AutomationProperties.Name="Use the controller in this mode" />
+              <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding ShowSpeedFactor}">
+                <TextBlock Text="Speed (slow to fast)" VerticalAlignment="Center" />
+                <Slider Grid.Column="1" Minimum="0.5" Maximum="2" SmallChange="0.05" LargeChange="0.25" Value="{Binding SpeedFactor}" Margin="8,0"
+                        AutomationProperties.Name="Controller speed"
+                        AutomationProperties.HelpText="Scales avatar turning, mouselook turning and looking, or flycam movement, depending on the mode." />
+                <TextBlock Grid.Column="2" Text="{Binding SpeedFactor, StringFormat='{}{0:0.00}x'}" VerticalAlignment="Center" MinWidth="40" />
+              </Grid>
+              <TextBlock Text="Analog actions" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding Axes}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:GameControlAxisRow">
+                    <Grid ColumnDefinitions="190,*,Auto" ColumnSpacing="8" Margin="0,2" IsEnabled="{Binding IsAvailable}">
+                      <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding InputOptions}" SelectedIndex="{Binding InputIndex}" HorizontalAlignment="Stretch"
+                                AutomationProperties.Name="{Binding AccessibleName}" />
+                      <CheckBox Grid.Column="2" Content="Invert" IsChecked="{Binding Invert}"
+                                AutomationProperties.Name="{Binding Label, StringFormat='Invert {0}'}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock Text="Button actions" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding Buttons}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:GameControlButtonRow">
+                    <Grid ColumnDefinitions="190,*" ColumnSpacing="8" Margin="0,2" IsEnabled="{Binding IsAvailable}">
+                      <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                      <ComboBox Grid.Column="1" ItemsSource="{Binding InputOptions}" SelectedIndex="{Binding InputIndex}" HorizontalAlignment="Stretch"
+                                AutomationProperties.Name="{Binding AccessibleName}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Device options" VerticalAlignment="Center" FontWeight="SemiBold" />
+              <Button Classes="compact" Content="Restore device defaults" Command="{Binding RestoreDeviceDefaultsCommand}"
+                      AutomationProperties.Name="Restore device defaults" />
+            </StackPanel>
+            <ItemsControl ItemsSource="{Binding DeviceAxes}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:GameControlDeviceAxis">
+                  <Grid ColumnDefinitions="190,*,60,Auto" ColumnSpacing="8" Margin="0,2">
+                    <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                    <Slider Grid.Column="1" Minimum="0" Maximum="16384" SmallChange="256" LargeChange="1024" Value="{Binding DeadZone}"
+                            AutomationProperties.Name="{Binding AccessibleName}"
+                            AutomationProperties.HelpText="Raw axis values smaller than this read as zero. The default is 2048 of 32767." />
+                    <TextBlock Grid.Column="2" Text="{Binding DeadZone, StringFormat='{}{0:0}'}" VerticalAlignment="Center" />
+                    <CheckBox Grid.Column="3" Content="Invert" IsChecked="{Binding Inverted}"
+                              AutomationProperties.Name="{Binding Label, StringFormat='Invert {0} axis'}" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Expander x:Name="GameControlDataOutput" Header="Data sent to scripts" HorizontalAlignment="Stretch"
+                      AutomationProperties.Name="Data sent to scripts"
+                      AutomationProperties.HelpText="The last game control message sent: controller axes and buttons, then the values for the current mode. Refreshes four times a second while open.">
+              <StackPanel Spacing="6">
+                <TextBlock Text="{Binding DataOutputStatus}" Classes="muted" TextWrapping="Wrap" />
+                <ItemsControl ItemsSource="{Binding DataOutput}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:GameControlDataRow">
+                      <Grid ColumnDefinitions="32,*,80" ColumnSpacing="8">
+                        <TextBlock Text="{Binding Index}" Classes="muted" />
+                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontFamily="Consolas" />
+                        <TextBlock Grid.Column="2" Text="{Binding Value}" FontFamily="Consolas" HorizontalAlignment="Right" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Expander>
           </StackPanel>
         </ScrollViewer>
       </TabItem>

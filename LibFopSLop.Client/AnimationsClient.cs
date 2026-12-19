@@ -46,6 +46,12 @@ namespace LibFopSLop.Client
         /// <summary>ANIM_AGENT_DO_NOT_DISTURB: the id that drives the "Busy" name-tag state.</summary>
         public static Guid DoNotDisturbAnimationId { get; } = new("efcf670c-2d18-8128-973a-034ebc806b67");
 
+        /// <summary>ANIM_AGENT_CUSTOMIZE ("turn_180"): the avatar turns to face the appearance camera (llanimationstates.cpp:55).</summary>
+        public static Guid CustomizeAnimationId { get; } = new("038fcec9-5ebd-8a8e-0e2e-6e71a0a1ac53");
+
+        /// <summary>ANIM_AGENT_CUSTOMIZE_DONE: played when appearance editing ends (llagent.cpp:2381-2382).</summary>
+        public static Guid CustomizeDoneAnimationId { get; } = new("6883a61a-b27b-5914-a61e-dda118a9ee2c");
+
         /// <summary>
         /// Every built-in locomotion animation the simulator may signal as an avatar's base pose:
         /// the stand variants, walk/run variants (including female and crouch-walk), fly/flyslow and the

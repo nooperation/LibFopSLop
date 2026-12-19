@@ -6,19 +6,19 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        public Task<InventoryItem> CreatePersonalScriptAsync(Guid folderId, string name, string description, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalScriptAsync(Guid folderId, string name, string description, CancellationToken token, uint nextOwnerMask = 0x7FFFFFFF)
         {
             const byte ScriptAssetType = 10;
             const byte ScriptInventoryType = 10;
-            return CreatePersonalInventoryItemAsync(folderId, name, description, ScriptAssetType, ScriptInventoryType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, ScriptAssetType, ScriptInventoryType, token, nextOwnerMask: nextOwnerMask);
         }
 
-        public Task<InventoryItem> CreatePersonalGestureAsync(Guid folderId, string name, string description, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalGestureAsync(Guid folderId, string name, string description, CancellationToken token, uint nextOwnerMask = 0x7FFFFFFF)
         {
             const byte GestureAssetType = 21;
             // The grid refuses a gesture asset in any other inventory type: AT_GESTURE is 21, IT_GESTURE is 20.
             const byte GestureInventoryType = 20;
-            return CreatePersonalInventoryItemAsync(folderId, name, description, GestureAssetType, GestureInventoryType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, GestureAssetType, GestureInventoryType, token, nextOwnerMask: nextOwnerMask);
         }
         public Task<InventoryItem> CreateGenericInventoryItemAsync(
             Guid folderId,

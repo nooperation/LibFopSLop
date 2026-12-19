@@ -21,35 +21,38 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().GetMeshUploadPermissionAsync(cancellationToken);
         }
-        public Task<UploadedAsset> UploadTextureAsync(ReadOnlyMemory<byte> jpeg2000, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadTextureAsync(ReadOnlyMemory<byte> jpeg2000, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default, AssetUploadPermissions? permissions = null)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Texture, jpeg2000)
             {
                 Name = name,
                 Description = description,
                 FolderId = folderId,
+                Permissions = permissions ?? AssetUploadPermissions.Default,
             }, cancellationToken);
         }
 
         /// <summary>Uploads a sound asset, which the grid bills per the account's benefits and requires caller-encoded bytes.</summary>
-        public Task<UploadedAsset> UploadSoundAsync(ReadOnlyMemory<byte> sound, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadSoundAsync(ReadOnlyMemory<byte> sound, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default, AssetUploadPermissions? permissions = null)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Sound, sound)
             {
                 Name = name,
                 Description = description,
                 FolderId = folderId,
+                Permissions = permissions ?? AssetUploadPermissions.Default,
             }, cancellationToken);
         }
 
         /// <summary>Uploads an animation asset, which the grid bills per the account's benefits and requires the viewer's animation format.</summary>
-        public Task<UploadedAsset> UploadAnimationAsync(ReadOnlyMemory<byte> animation, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default)
+        public Task<UploadedAsset> UploadAnimationAsync(ReadOnlyMemory<byte> animation, string name, string description = "", Guid? folderId = null, CancellationToken cancellationToken = default, AssetUploadPermissions? permissions = null)
         {
             return UploadAsync(new AssetUploadRequest(AssetUploadKind.Animation, animation)
             {
                 Name = name,
                 Description = description,
                 FolderId = folderId,
+                Permissions = permissions ?? AssetUploadPermissions.Default,
             }, cancellationToken);
         }
 

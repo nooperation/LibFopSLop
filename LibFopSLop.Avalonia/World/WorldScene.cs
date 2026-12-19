@@ -3301,6 +3301,9 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public object AvatarSkinFrameLock { get; } = new();
 
+        /// <summary>Appearance-editor slider thumbnails waiting for a pose or a draw.</summary>
+        public WorldAppearanceHintQueue AppearanceHints { get; } = new();
+
         /// <summary>
         /// Publishes one animation tick of avatar placement. The renderer reads it every frame without copying the scene, so
         /// animation and movement never rebuild avatar geometry.
@@ -5781,6 +5784,13 @@ namespace LibFopSLop.Avalonia.World
     {
         public readonly record struct PresetShape(Vector3 Camera, Vector3 Focus, Vector2 Direction, float Elevation, float Length);
 
+        // LLAgentCamera::mThirdPersonHeadOffset (llagentcamera.cpp:149): the camera offset is measured from one metre
+        // above the avatar root, while the focus offset is from the root itself (calcCameraPositionTargetGlobal :1854,
+        // :1994). Leaving it out put the rear camera 0.25 m below its focus, looking up at the avatar.
+        // Declared before s_shapes: static initializers run in textual order.
+        internal static readonly Vector3 ThirdPersonHeadOffset = new(0f, 0f, 1f);
+
+
         private static readonly PresetShape[] s_shapes =
         [
             Create(new Vector3(-3f, 0f, 0.75f), new Vector3(1f, 0f, 1f)),
@@ -5796,7 +5806,7 @@ namespace LibFopSLop.Avalonia.World
 
         private static PresetShape Create(Vector3 camera, Vector3 focus)
         {
-            var local = camera - focus;
+            var local = camera + ThirdPersonHeadOffset - focus;
             var horizontal = MathF.Sqrt(local.X * local.X + local.Y * local.Y);
             var direction = horizontal > 1e-6f ? new Vector2(local.X / horizontal, local.Y / horizontal) : new Vector2(-1f, 0f);
             return new PresetShape(camera, focus, direction, MathF.Atan2(local.Z, horizontal), local.Length());
@@ -5815,6 +5825,36 @@ namespace LibFopSLop.Avalonia.World
         // 240 m region cap applies even with an unlimited draw distance.
         private const float MaximumFocusDistance = 240f;
         private const float MinimumFocusDistance = 0.02f;
+        // APPEARANCE_MIN_ZOOM / APPEARANCE_MAX_ZOOM: focused zoom range while customizing (llagentcamera.cpp:94-95, 999, 1061-1063).
+        private const float AppearanceMinimumZoom = 0.39f;
+        private const float AppearanceMaximumZoom = 8f;
+        private bool _customizeZoom;
+
+        /// <summary>
+        /// Appearance editing (CAMERA_MODE_CUSTOMIZE_AVATAR): focused zoom stays within 0.39-8 m of the focus, like the
+        /// official cameraZoomIn/handleScrollWheel clamps. Cleared when the editor closes.
+        /// </summary>
+        public bool CustomizeZoomLimits
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _customizeZoom;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _customizeZoom = value;
+                }
+            }
+        }
+
+        private float FocusedZoomMinimum => _customizeZoom ? AppearanceMinimumZoom : MinimumFocusDistance;
+
+        private float FocusedZoomMaximum => _customizeZoom ? AppearanceMaximumZoom : MaximumFocusDistance;
         // cameraOrbitOver/clamp: keep the orbit elevation just inside the poles (89 degrees).
         private const float MaximumOrbitPitch = 1.5533431f;
         private const float SmoothingHalfLife = 0.04f;
@@ -5847,6 +5887,13 @@ namespace LibFopSLop.Avalonia.World
         private Vector3 _focusOffset;
         private Vector3 _smoothedOffset;
         private bool _hasSmoothedOffset;
+
+        // LLAgentCamera::startCameraAnimation (llagentcamera.cpp:2622-2629, 1415-1452): a focus change, framing, return
+        // to the avatar or view reset glides eye and focus from where they were to the new target over ZoomTime
+        // (0.4 s) with a smoothstep, instead of snapping. Negative when idle.
+        internal const float TransitionSeconds = 0.4f;
+        private float _transitionElapsed = -1f;
+        private WorldCameraPose _transitionStart;
         private Vector4? _constraintPlane;
         private float _roll;
         private bool _mouselook;
@@ -5854,15 +5901,28 @@ namespace LibFopSLop.Avalonia.World
         private Vector3 _flycamEye;
         private float _flycamYaw;
         private float _flycamPitch;
+        private bool _flycamOrbitEngaged;
+        private float _flycamSpeedFactor = 1f;
+        private bool _flycamAllowRoll;
+        private float _unrollElapsed = -1f;
+        private float _unrollStart;
+        private Vector3 _flycamOrbitFocus;
+
+        /// <summary>LLFlycam's default orbit focal distance when the forward ray hits nothing (llagentcamera.cpp:3319).</summary>
+        public const float FlycamOrbitDefaultFocalDistance = 20f;
+
+        /// <summary>LLFlycam's orbit trace length (llagentcamera.cpp:3320).</summary>
+        public const float FlycamOrbitMaximumTraceDistance = 512f;
         private float _focusHeightOffset;
         private float _cameraHeightOffset;
         private float _fieldOfView = DefaultFieldOfView;
         private float _flycamFieldOfView = DefaultFieldOfView;
 
-        // LLAgentCamera CAMERA_MODE_MOUSELOOK: the eye sits at the avatar's animated head (the official
-        // camera uses the eye joint world position, llagentcamera.cpp:1862-1898). The viewport measures the
-        // self avatar's posed head each frame; 1.65 m is the classic-avatar fallback.
-        private float _mouselookEyeHeight = 1.65f;
+        // LLAgentCamera CAMERA_MODE_MOUSELOOK: the eye sits at the avatar's animated eye joint, measured above the
+        // avatar root (about pelvis height; llagentcamera.cpp:1862-1898, llvoavatar.cpp:5100-5119). The viewport
+        // feeds the posed value; 0.7 m is roughly a default shape's eye above its pelvis.
+        private const float DefaultMouselookEyeHeight = 0.7f;
+        private float _mouselookEyeHeight = DefaultMouselookEyeHeight;
 
         /// <summary>
         /// Height of the first-person eye above the avatar root, in Second Life metres. Fed from the
@@ -5881,7 +5941,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 lock (_gate)
                 {
-                    _mouselookEyeHeight = float.IsFinite(value) ? Math.Clamp(value, 0.2f, 4f) : 1.65f;
+                    _mouselookEyeHeight = float.IsFinite(value) ? Math.Clamp(value, -1f, 4f) : DefaultMouselookEyeHeight;
                 }
             }
         }
@@ -6103,6 +6163,124 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>True while the flycam orbits a fixed focal point (LLFlycam::isOrbitEngaged).</summary>
+        public bool FlycamOrbitEngaged
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycamOrbitEngaged;
+                }
+            }
+        }
+
+        /// <summary>The fixed orbit focal point in region coordinates, or null when orbit is off.</summary>
+        public Vector3? FlycamOrbitFocus
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycamOrbitEngaged ? _flycamOrbitFocus : null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// LLFlycam::setOrbitEngaged (llflycam.cpp:100-112): on the rising edge the focal point is fixed
+        /// <paramref name="focalDistance"/> metres along the current forward axis and stays put while orbit is held.
+        /// </summary>
+        public void SetFlycamOrbit(bool engaged, float focalDistance)
+        {
+            lock (_gate)
+            {
+                if (_flycam == false)
+                {
+                    _flycamOrbitEngaged = false;
+                    return;
+                }
+
+                if (engaged && _flycamOrbitEngaged == false)
+                {
+                    var distance = float.IsFinite(focalDistance) && focalDistance > 0f ? focalDistance : FlycamOrbitDefaultFocalDistance;
+                    _flycamOrbitFocus = _flycamEye + FlycamForward() * distance;
+                }
+
+                _flycamOrbitEngaged = engaged;
+            }
+        }
+
+        /// <summary>LLFlycam::setSpeedFactor: scales flycam translation, yaw, pitch and roll rates, clamped to [0.5, 2].</summary>
+        public float FlycamSpeedFactor
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycamSpeedFactor;
+                }
+            }
+
+            set
+            {
+                lock (_gate)
+                {
+                    _flycamSpeedFactor = float.IsFinite(value) ? Math.Clamp(value, 0.5f, 2f) : 1f;
+                }
+            }
+        }
+
+        /// <summary>LLFlycam mAllowRoll (Game Control "Allow Roll"): without it the analog roll channel is ignored.</summary>
+        public bool FlycamAllowRoll
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _flycamAllowRoll;
+                }
+            }
+
+            set
+            {
+                lock (_gate)
+                {
+                    _flycamAllowRoll = value;
+                }
+            }
+        }
+
+        /// <summary>True while an Unroll lerp is running.</summary>
+        public bool IsUnrolling
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _unrollElapsed >= 0f;
+                }
+            }
+        }
+
+        /// <summary>
+        /// FLYCAM_ACTION_UNROLL (llagentcamera.cpp:3270-3300): levels the roll over FLYCAM_UNROLL_DURATION (1 s) keeping
+        /// the position and forward axis; a no-op while roll is disallowed or already level.
+        /// </summary>
+        public void StartUnroll()
+        {
+            lock (_gate)
+            {
+                if (_flycamAllowRoll == false || _roll == 0)
+                {
+                    return;
+                }
+
+                _unrollStart = _roll;
+                _unrollElapsed = 0f;
+            }
+        }
+
         /// <summary>Leaves the free-fly camera; third person resumes on the next pose.</summary>
         public void ExitFlycam()
         {
@@ -6114,6 +6292,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _flycam = false;
+                _flycamOrbitEngaged = false;
                 _hasSmoothedOffset = false;
             }
         }
@@ -6166,6 +6345,7 @@ namespace LibFopSLop.Avalonia.World
             var yaw = Channel(input, WorldFlycamInput.YawLeft, WorldFlycamInput.YawRight, analog.Pan);
             var pitch = Channel(input, WorldFlycamInput.PitchUp, WorldFlycamInput.PitchDown, analog.Tilt);
             var zoom = Math.Clamp(float.IsFinite(analog.Zoom) ? analog.Zoom : 0f, -1f, 1f);
+            var roll = Math.Clamp(float.IsFinite(analog.Roll) ? analog.Roll : 0f, -1f, 1f);
             lock (_gate)
             {
                 if (_flycam == false)
@@ -6173,19 +6353,45 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
+                // Flycam input has no effect until an Unroll lerp completes (LLFlycam::integrate).
+                if (_unrollElapsed >= 0f)
+                {
+                    return;
+                }
+
+                var speed = _flycamSpeedFactor;
+
+                // Orbit (llagentcamera.cpp:3354-3367): Truck adds into yaw (both negated, "determined empirically" upstream)
+                // and Dolly becomes the radial rate, a fraction of the focal distance per second.
+                var radialRate = 0f;
+                if (_flycamOrbitEngaged)
+                {
+                    yaw = Math.Clamp(yaw - truck, -1f, 1f);
+                    radialRate = -dolly;
+                    truck = 0f;
+                    dolly = 0f;
+                }
+
                 const float MaximumSpeed = 10f;
                 const float YawRate = 0.9f;
                 const float PitchRate = 0.75f;
+                const float RollRate = 0.9f;
                 const float FullZoomPeriod = 5f;
                 var viewScale = _flycamFieldOfView / DefaultFieldOfView;
                 if (yaw != 0)
                 {
-                    _flycamYaw = MathF.IEEERemainder(_flycamYaw + yaw * YawRate * viewScale * deltaSeconds, MathF.Tau);
+                    _flycamYaw = MathF.IEEERemainder(_flycamYaw + yaw * YawRate * speed * viewScale * deltaSeconds, MathF.Tau);
                 }
 
                 if (pitch != 0)
                 {
-                    _flycamPitch = Math.Clamp(_flycamPitch + pitch * PitchRate * viewScale * deltaSeconds, -MaximumOrbitPitch, MaximumOrbitPitch);
+                    _flycamPitch = Math.Clamp(_flycamPitch + pitch * PitchRate * speed * viewScale * deltaSeconds, -MaximumOrbitPitch, MaximumOrbitPitch);
+                }
+
+                if (roll != 0 && _flycamAllowRoll)
+                {
+                    // ROLL_RATE_FACTOR 0.9 rad/s at full deflection (llflycam.cpp:77-82), applied as the view roll.
+                    _roll = MathF.IEEERemainder(_roll + roll * RollRate * speed * deltaSeconds, MathF.Tau);
                 }
 
                 if (zoom != 0)
@@ -6194,13 +6400,30 @@ namespace LibFopSLop.Avalonia.World
                         _flycamFieldOfView - deltaSeconds * zoom * (MaximumFieldOfView - MinimumFieldOfView) / FullZoomPeriod);
                 }
 
+                if (_flycamOrbitEngaged)
+                {
+                    // LLFlycam::integrate (llflycam.cpp:241-256): re-derive the eye from the rotated forward axis so the
+                    // camera stays the (radially scaled) distance from the fixed focal point, facing it.
+                    const float MinimumOrbitDistance = 0.1f;
+                    var distance = MathF.Max(
+                        Vector3.Distance(_flycamEye, _flycamOrbitFocus) * (1f + deltaSeconds * radialRate),
+                        MinimumOrbitDistance);
+                    _flycamEye = _flycamOrbitFocus - FlycamForward() * distance;
+                }
+
                 if (dolly != 0 || truck != 0 || boom != 0)
                 {
                     var forward = FlycamForward();
                     var right = Vector3.Cross(forward, Vector3.UnitZ);
                     right = right.LengthSquared() < 0.000001f ? Vector3.UnitY : Vector3.Normalize(right);
                     var up = Vector3.Normalize(Vector3.Cross(right, forward));
-                    _flycamEye += (forward * dolly - right * truck + up * boom) * (MaximumSpeed * deltaSeconds);
+                    var translation = (forward * dolly - right * truck + up * boom) * (MaximumSpeed * speed * deltaSeconds);
+                    _flycamEye += translation;
+                    if (_flycamOrbitEngaged)
+                    {
+                        // Boom drags the focal point along so the next frame measures the same radius (:266-273).
+                        _flycamOrbitFocus += translation;
+                    }
                 }
             }
         }
@@ -6252,6 +6475,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _focus = null;
                     _hasSmoothedOffset = false;
+                    _transitionElapsed = -1f;
                 }
                 _position = position;
                 _heading = Vector3.Normalize(heading);
@@ -6353,6 +6577,28 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_transitionElapsed >= 0f)
+                {
+                    _transitionElapsed += deltaSeconds;
+                    if (_transitionElapsed >= TransitionSeconds)
+                    {
+                        _transitionElapsed = -1f;
+                    }
+                }
+
+                if (_unrollElapsed >= 0f)
+                {
+                    const float UnrollSeconds = 1f;
+                    _unrollElapsed += deltaSeconds;
+                    var t = MathF.Min(_unrollElapsed / UnrollSeconds, 1f);
+                    _roll = _unrollStart * (1f - t * t * (3f - 2f * t));
+                    if (t >= 1f)
+                    {
+                        _roll = 0f;
+                        _unrollElapsed = -1f;
+                    }
+                }
+
                 var target = CaptureTargetPose();
                 var offset = target.Eye - target.Focus;
                 var amount = 1 - MathF.Pow(0.5f, deltaSeconds / SmoothingHalfLife);
@@ -6401,6 +6647,7 @@ namespace LibFopSLop.Avalonia.World
                     offset *= MinimumFocusDistance / length;
                 }
 
+                StartTransition(pose);
                 _focus = position;
                 _focusOffset = offset;
                 _smoothedOffset = offset;
@@ -6427,6 +6674,7 @@ namespace LibFopSLop.Avalonia.World
                 var length = offset.Length();
                 var direction = length < 0.0001f ? Vector3.UnitX : offset / length;
                 var clamped = Math.Clamp(distance, MinimumFocusDistance, MaximumFocusDistance);
+                StartTransition(pose);
                 _focus = position;
                 _focusOffset = direction * clamped;
                 _smoothedOffset = _focusOffset;
@@ -6460,6 +6708,33 @@ namespace LibFopSLop.Avalonia.World
         /// orbit angles and smoothing. Region coordinates, the same space <see cref="CapturePose"/> uses.
         /// A later focus/orbit/zoom input still works from the new offset.
         /// </summary>
+        /// <summary>
+        /// setCameraPosAndFocusGlobal with an animated transition (llagentcamera.cpp:2765): glides from the current pose to
+        /// the given eye and focus, region coordinates. Used by the appearance customize camera.
+        /// </summary>
+        public void AnimateTo(Vector3 eye, Vector3 focus)
+        {
+            if (IsFinite(eye) == false || IsFinite(focus) == false)
+            {
+                return;
+            }
+
+            var offset = eye - focus;
+            if (offset.LengthSquared() < 0.0001f)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                StartTransition(CapturePoseCore());
+                _focus = focus;
+                _focusOffset = offset;
+                _smoothedOffset = offset;
+                _hasSmoothedOffset = true;
+            }
+        }
+
         public void SetPose(Vector3 eye, Vector3 focus)
         {
             if (IsFinite(eye) == false || IsFinite(focus) == false)
@@ -6552,7 +6827,7 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                var target = Math.Clamp(radius * factor, MinimumFocusDistance, MaximumFocusDistance);
+                var target = Math.Clamp(radius * factor, FocusedZoomMinimum, FocusedZoomMaximum);
                 _focusOffset *= target / radius;
                 return;
             }
@@ -6760,6 +7035,16 @@ namespace LibFopSLop.Avalonia.World
         {
             var target = CaptureTargetPose();
             var pose = _hasSmoothedOffset ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus) : target;
+            if (_transitionElapsed >= 0f)
+            {
+                // llsmoothstep(0, 1, time / duration) on a linear lerp of both points.
+                var t = Math.Clamp(_transitionElapsed / TransitionSeconds, 0f, 1f);
+                var smooth = t * t * (3f - (2f * t));
+                pose = new WorldCameraPose(
+                    Vector3.Lerp(_transitionStart.Eye, pose.Eye, smooth),
+                    Vector3.Lerp(_transitionStart.Focus, pose.Focus, smooth));
+            }
+
             if (_shakeStartTimestamp == 0)
             {
                 return pose;
@@ -6898,7 +7183,7 @@ namespace LibFopSLop.Avalonia.World
                 if (_focus is not null)
                 {
                     var radius = _focusOffset.Length();
-                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), MinimumFocusDistance, MaximumFocusDistance) / radius;
+                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), FocusedZoomMinimum, FocusedZoomMaximum) / radius;
                     return;
                 }
 
@@ -6910,6 +7195,11 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                if (_focus is not null)
+                {
+                    StartTransition(CapturePoseCore());
+                }
+
                 _focus = null;
                 _orbitYaw = 0;
                 _orbitPitch = s_defaultPitch;
@@ -6920,11 +7210,36 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                StartTransition(CapturePoseCore());
                 _focus = null;
                 _orbitYaw = 0;
                 _orbitPitch = s_defaultPitch;
                 _distance = s_defaultDistance;
             }
+        }
+
+        /// <summary>True while a focus/reset transition is gliding (diagnostics, and keeps frames coming).</summary>
+        public bool IsTransitioning
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _transitionElapsed >= 0f;
+                }
+            }
+        }
+
+        // Called under _gate with the pose currently on screen, before the target changes.
+        private void StartTransition(WorldCameraPose current)
+        {
+            if (_flycam || _mouselook || IsFinite(current.Eye) == false || IsFinite(current.Focus) == false)
+            {
+                return;
+            }
+
+            _transitionStart = current;
+            _transitionElapsed = 0f;
         }
 
         private static bool IsFinite(Vector3 value)

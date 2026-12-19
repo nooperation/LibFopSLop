@@ -1,0 +1,20 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.InventoryFolderWindow"
+        x:DataType="vm:InventoryFolderViewModel"
+        Title="{Binding Title}"
+        Width="460"
+        Height="560"
+        MinWidth="320"
+        MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Inventory folder window">
+  <DockPanel Margin="12">
+    <TextBlock DockPanel.Dock="Top" Text="{Binding Inventory.Status}" Classes="muted" Margin="0,0,0,6"
+               TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+    <views:InventoryFolderPanel x:Name="Panel" />
+  </DockPanel>
+</Window>

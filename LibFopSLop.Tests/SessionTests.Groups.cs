@@ -289,7 +289,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task GroupNoticeAuxFormCarriesADeferredAttachmentOffer()
+        public async Task LiveGroupNoticeReadsTheGroupFromTheBucketAndTheOfferFromTheSessionId()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -300,27 +300,35 @@ namespace LibFopSLop.Tests
             await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var requestedReader = requested.ReadAllAsync(token).GetAsyncEnumerator(token);
             var group = Guid.Parse("00000000-0000-0000-0000-000000000042");
+            var transaction = Guid.Parse("00000000-0000-0000-0000-0000000000a7");
             var sender = Guid.NewGuid();
             try
             {
                 await grid.ConnectAsync(client, token);
-                var bucket = System.Text.Encoding.UTF8.GetBytes("6||Gift");
+                // notice_bucket_header_t (llimprocessing.cpp:708-733): has_inventory, asset_type, group id, then the
+                // NUL-terminated item name. The live session id is the attachment's transaction id.
+                var name = System.Text.Encoding.UTF8.GetBytes("Gift");
+                var bucket = new byte[18 + name.Length + 1];
+                bucket[0] = 1;
+                bucket[1] = 6;
+                group.TryWriteBytes(bucket.AsSpan(2), bigEndian: true, out _);
+                name.CopyTo(bucket, 18);
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 104, SimMessages.InstantMessage(sender, Guid.Empty,
-                    new SimInstantMessage(sender, GridFixture.Agent, group, InstantDialog.GroupNotice, "Fixture Resident", "Subject|Text", false),
+                    new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.GroupNotice, "Fixture Resident", "Subject|Text", false),
                     bucket));
                 var received = await ExpectEventAsync<GroupNoticeEvent>(noticeReader, item => item.GroupId == group);
                 Assert.Equal(("Fixture Resident", "Subject", "Text", true),
                     (received.SenderName, received.Subject, received.Text, received.HasAttachment));
-                Assert.Equal((group, 6, "Gift"),
+                Assert.Equal((transaction, 6, "Gift"),
                     (received.AttachmentTransactionId, received.AttachmentAssetType, received.AttachmentName));
 
                 // A GroupNoticeRequested answer carries the same deferred offer without opening it.
                 grid.Simulator.Send(MessageId.ImprovedInstantMessage, 105, SimMessages.InstantMessage(sender, Guid.Empty,
-                    new SimInstantMessage(sender, GridFixture.Agent, group, InstantDialog.GroupNoticeRequested, "Fixture Resident", "Subject|Text", false),
+                    new SimInstantMessage(sender, GridFixture.Agent, transaction, InstantDialog.GroupNoticeRequested, "Fixture Resident", "Subject|Text", false),
                     bucket));
                 var requestedNotice = await ExpectEventAsync<RequestedGroupNoticeEvent>(requestedReader, item => item.Notice.GroupId == group);
                 Assert.True(requestedNotice.Notice.HasAttachment);
-                Assert.Equal(group, requestedNotice.Notice.AttachmentTransactionId);
+                Assert.Equal(transaction, requestedNotice.Notice.AttachmentTransactionId);
             }
             finally
             {

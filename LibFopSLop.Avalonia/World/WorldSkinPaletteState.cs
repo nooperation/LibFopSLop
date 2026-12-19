@@ -100,6 +100,32 @@ namespace LibFopSLop.Avalonia.World
             SlotsDirty = false;
         }
 
+        /// <summary>
+        /// Fills this palette as an off-screen variant of <paramref name="source"/>: the same layout and presented roots,
+        /// with slot matrices from <paramref name="frame"/> (appearance hints draw the self overlay with an overridden
+        /// skeleton). The next upload sends every row.
+        /// </summary>
+        public void PresentVariant(WorldSkinPaletteState source, WorldAvatarSkinFrame frame)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(frame);
+            if (source.Layout is not { } layout)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(Layout, layout) == false)
+            {
+                Attach(layout);
+            }
+
+            Version++;
+            var rootFloats = layout.Roots.Count * WorldSkinPalette.FloatsPerMatrix;
+            source._data.AsSpan(0, Math.Min(rootFloats, Math.Min(source._data.Length, _data.Length))).CopyTo(_data);
+            WorldSkinPalette.WriteSlots(_data, layout, frame);
+            SlotsDirty = true;
+        }
+
         /// <summary>The root's presented position in render space, used for culling and sorting skinned batches.</summary>
         public Vector3 GetRootRenderPosition(int rootIndex)
         {

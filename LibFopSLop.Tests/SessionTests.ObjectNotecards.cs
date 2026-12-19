@@ -425,7 +425,7 @@ namespace LibFopSLop.Tests
                 var uploaded = NotecardCodec.DecodeContents(upload.Body.AsSpan(21, inlineLength));
                 Assert.Equal("replacement", uploaded.Text);
                 Assert.Equal(NotecardCodec.DecodeContents(previous).Items[0].Raw, Assert.Single(uploaded.Items).Raw);
-                newAsset = LegacyAssetId(transactionId, GridFixture.Session);
+                newAsset = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 134, AssetUploadCompleteBody(newAsset, 7, true), PacketFlags.Reliable);
                 var uploadCompleted = await ExpectEventAsync<AssetUploadCompletedEvent>(uploadReader, _ => true);
                 Assert.Equal((newAsset, (sbyte)7, true), (uploadCompleted.AssetId, uploadCompleted.AssetType, uploadCompleted.Success));

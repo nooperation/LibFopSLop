@@ -38,6 +38,8 @@ public partial class MainWindow
     private long _gamepadLastPoll;
     private Vector2 _gamepadCursorRemainder;
     private GamepadSample _gameControlPad;
+    private GameControlSettings? _gamepadBindingsSource;
+    private object? _gameControlSendClient;
 
     /// <summary>Diagnostics: the controls the gamepad currently holds and whether a controller is connected.</summary>
     internal object GamepadDiagnostics => new
@@ -55,8 +57,80 @@ public partial class MainWindow
         mouseButtons = _gamepadMouseButtons.ToString(),
         flycam = _flycamMode,
         mouselook = _viewModel?.IsMouselook,
+        zoom = _gamepadLastZoom,
+        scroll = _gamepadLastScroll,
+        bindings = GamepadBindingDiagnostics(),
         gameControl = GameControlDiagnostics(),
     };
+
+    private float _gamepadLastZoom;
+    private float _gamepadLastScroll;
+
+    /// <summary>Diagnostics: the compiled bindings of every mode (canonical input to action) and the device options.</summary>
+    private object GamepadBindingDiagnostics()
+    {
+        var bindings = CurrentGamepadBindings();
+        var modes = new Dictionary<string, object>(GamepadBindings.ModeNames.Length);
+        for (var mode = 0; mode < GamepadBindings.ModeNames.Length; mode++)
+        {
+            var table = bindings.Table((GamepadMode)mode);
+            var axes = new Dictionary<string, string>();
+            for (var axis = 0; axis < GamepadBindings.AxisCount; axis++)
+            {
+                var binding = table.AxisBinding(axis);
+                if (binding.Action != GamepadAxisAction.None)
+                {
+                    axes[GamepadBindings.AxisInputNames[axis]] = GamepadBindings.Label(binding.Action) + (binding.Invert ? " (inverted)" : string.Empty);
+                }
+            }
+
+            var buttons = new Dictionary<string, string>();
+            for (var button = 0; button < GamepadBindings.ButtonCount; button++)
+            {
+                if (table.ButtonAction(button) is var action and not GamepadButtonAction.None)
+                {
+                    buttons[GamepadBindings.ButtonInputNames[button]] = GamepadBindings.Label(action);
+                }
+            }
+
+            modes[GamepadBindings.ModeNames[mode]] = new { enabled = table.Enabled, speedFactor = table.SpeedFactor, axes, buttons };
+        }
+
+        var deadZones = new short[GamepadBindings.AxisCount];
+        var inverted = new bool[GamepadBindings.AxisCount];
+        for (var axis = 0; axis < GamepadBindings.AxisCount; axis++)
+        {
+            deadZones[axis] = bindings.DeadZone(axis);
+            inverted[axis] = bindings.AxisInverted(axis);
+        }
+
+        return new { bindings.SendToServer, bindings.AllowFlycamRoll, bindings.FlycamCrosshair, bindings.FlycamHideCursor, deadZones, inverted, modes };
+    }
+
+    /// <summary>
+    /// The bindings compiled from the saved Game Control preferences; recompiled only when Preferences replaces the
+    /// settings object, so the 60 Hz poll pays one reference compare.
+    /// </summary>
+    private GamepadBindings CurrentGamepadBindings()
+    {
+        var source = _viewModel?.Settings.GameControl;
+        if (ReferenceEquals(source, _gamepadBindingsSource) == false)
+        {
+            _gamepadBindingsSource = source;
+            _gamepadTranslator.Bindings = new GamepadBindings(source);
+            _gameControlSendClient = null;
+            if (WorldViewport.Camera is { } camera)
+            {
+                camera.FlycamSpeedFactor = _gamepadTranslator.Bindings.Table(GamepadMode.Flycam).SpeedFactor;
+                camera.FlycamAllowRoll = _gamepadTranslator.Bindings.AllowFlycamRoll;
+            }
+
+            FlycamCrosshair.IsVisible = _flycamMode && _gamepadTranslator.Bindings.FlycamCrosshair;
+            WorldViewport.FlycamHideCursor = _gamepadTranslator.Bindings.FlycamHideCursor;
+        }
+
+        return _gamepadTranslator.Bindings;
+    }
 
     internal object? GameControlDiagnostics()
     {
@@ -100,13 +174,21 @@ public partial class MainWindow
             return;
         }
 
+        var bindings = CurrentGamepadBindings();
         var mode = GameControlStateBuilder.Mode(_gamepadCursorMode, _flycamMode, viewModel.IsMouselook, viewModel.IsSeated);
         var cursor = mode == GameControlMode.Cursor ? ReadGameControlCursor() : default;
         Span<short> axes = stackalloc short[6];
         Span<short> modeAxes = stackalloc short[7];
-        GameControlStateBuilder.Build(_gameControlPad, mode, KeyboardHeldControls(), viewModel.IsRunning, cursor, axes, out var buttons, modeAxes, out var modeButtons);
+        GameControlStateBuilder.Build(_gameControlPad, mode, KeyboardHeldControls(), viewModel.IsRunning, cursor, axes, out var buttons, modeAxes, out var modeButtons, bindings);
         try
         {
+            // "Send game control data to server" (game_control_to_server); applied once per session or preference change.
+            if (ReferenceEquals(_gameControlSendClient, client) == false)
+            {
+                client.GameControl.SendEnabled = bindings.SendToServer;
+                _gameControlSendClient = client;
+            }
+
             client.GameControl.Submit(mode, axes, buttons, modeAxes, modeButtons);
         }
         catch (InvalidOperationException)
@@ -197,14 +279,16 @@ public partial class MainWindow
             return;
         }
 
-        // LLAgent::updateGameControlMode: cursor, then flycam, then mouselook; seated (captive) uses the avatar bindings.
+        // LLAgent::updateGameControlMode: cursor, then flycam, then mouselook, then seated (captive), then avatar.
+        var bindings = CurrentGamepadBindings();
         var mode = _gamepadCursorMode ? GamepadMode.Cursor
             : _flycamMode ? GamepadMode.Flycam
             : _viewModel!.IsMouselook ? GamepadMode.Mouselook
+            : _viewModel.IsSeated ? GamepadMode.Captive
             : GamepadMode.Avatar;
         _gamepadMode = mode;
         _gameControlPad = sample;
-        var actions = _gamepadTranslator.Translate(sample, mode);
+        var actions = _gamepadTranslator.Translate(sample, mode, _flycamMode);
         var dt = _gamepadLastPoll == 0 ? 0f : MathF.Min((now - _gamepadLastPoll) / 1000f, 0.2f);
         _gamepadLastPoll = now;
         _gamepadLastCommands = actions.Commands == GamepadCommands.None ? _gamepadLastCommands : actions.Commands;
@@ -233,6 +317,18 @@ public partial class MainWindow
             _viewModel.SitStandCommand.Execute(null);
         }
 
+        if ((actions.Commands & GamepadCommands.Escape) != 0)
+        {
+            ResetGamepadToAvatarMode();
+        }
+
+        if ((actions.Commands & GamepadCommands.Unroll) != 0)
+        {
+            WorldViewport.Camera?.StartUnroll();
+        }
+
+        ApplyGamepadCameraZoom(actions.Zoom, actions.Scroll, dt);
+
         if (mode == GamepadMode.Cursor)
         {
             MoveGamepadCursor(actions.CursorX, actions.CursorY, dt);
@@ -241,20 +337,64 @@ public partial class MainWindow
         ApplyGamepadMouseButtons(actions.MouseButtons);
 
         // Flycam drives the free camera only; avatar controls stay released (LLAgent::applyExternalActions returns early).
-        WorldViewport.SetFlycamAxes(mode == GamepadMode.Flycam ? actions.Flycam
-            : mode == GamepadMode.Cursor && _flycamMode ? GamepadTranslator.FlycamAxes(sample, leftStick: false)
-            : default);
+        // Cursor over an engaged flycam merges the flycam mappings underneath, so the same actions carry its channels.
+        WorldViewport.SetFlycamAxes(_flycamMode && mode is GamepadMode.Flycam or GamepadMode.Cursor ? actions.Flycam : default);
         var controls = _flycamMode ? MovementControls.None : actions.Controls;
         var keyboard = KeyboardHeldControls();
-        // Turn/look speed follows the stick deflection (LLAgent::applyExternalActions moveYaw(|mYawAmplitude|), avatar
-        // speed factor 1.0); a held key wins with the full rate, as the keyboard's moveYaw(1) does.
+        // Turn/look speed follows the stick deflection (LLAgent::applyExternalActions moveYaw(|mYawAmplitude|)), scaled by
+        // the Slow..Fast slider: mouselook's for turn and look, avatar's for turn only (llagent.cpp:5310-5322). A held key
+        // wins with the full rate, as the keyboard's moveYaw(1) does.
         const MovementControls turn = MovementControls.TurnLeft | MovementControls.TurnRight;
         const MovementControls look = MovementControls.LookUp | MovementControls.LookDown;
+        var speed = bindings.Table(mode).SpeedFactor;
+        var turnFactor = mode is GamepadMode.Avatar or GamepadMode.Mouselook ? speed : 1f;
+        var lookFactor = mode == GamepadMode.Mouselook ? speed : 1f;
         SetGamepadTurnRates(
-            (controls & turn) != 0 && (keyboard & turn) == 0 ? Math.Abs(actions.YawAmplitude) : 1f,
-            (controls & look) != 0 && (keyboard & look) == 0 ? Math.Abs(actions.PitchAmplitude) : 1f);
+            (controls & turn) != 0 && (keyboard & turn) == 0 ? Math.Abs(actions.YawAmplitude) * turnFactor : 1f,
+            (controls & look) != 0 && (keyboard & look) == 0 ? Math.Abs(actions.PitchAmplitude) * lookFactor : 1f);
         ApplyGamepadControls(controls, keyboard, actions.Running, now);
         SubmitGameControl();
+    }
+
+    /// <summary>LLAgent::resetToAvatarMode (llagent.cpp:5438): ESC leaves cursor mode, flycam and mouselook.</summary>
+    private void ResetGamepadToAvatarMode()
+    {
+        _gamepadCursorMode = false;
+        if (_flycamMode)
+        {
+            ExitFlycam();
+        }
+
+        if (_viewModel?.IsMouselook == true)
+        {
+            ExitMouselook();
+        }
+    }
+
+    /// <summary>
+    /// "Zoom +/-" scales the field of view by 1.2^-amplitude per second (FOV_ZOOM_RATE) and "Scroll +/-" moves the camera
+    /// like 8 wheel clicks per second at full deflection (llagent.cpp:5340-5361). Both are unbound by default.
+    /// </summary>
+    private void ApplyGamepadCameraZoom(float zoom, float scroll, float dt)
+    {
+        _gamepadLastZoom = zoom;
+        _gamepadLastScroll = scroll;
+        if (dt <= 0 || (zoom == 0 && scroll == 0) || WorldViewport.Camera is not { } camera)
+        {
+            return;
+        }
+
+        if (zoom != 0)
+        {
+            camera.ZoomFieldOfView(MathF.Pow(1.2f, -zoom * dt));
+        }
+
+        if (scroll != 0 && _flycamMode == false && _viewModel?.IsMouselook != true)
+        {
+            camera.WheelZoom(scroll * 8f * dt);
+        }
+
+        WorldViewport.RequestNextFrameRendering();
     }
 
     /// <summary>Cursor mode: the stick moves the pointer at 1200 px/s at full deflection, kept inside the window.</summary>

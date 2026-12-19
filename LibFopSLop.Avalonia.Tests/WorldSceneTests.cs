@@ -275,10 +275,52 @@ public sealed class WorldSceneTests
         var target = pose.Eye + Vector3.UnitZ * 0.05f;
 
         camera.FocusAt(target);
+        camera.Advance(WorldCamera.TransitionSeconds);
 
         var focused = camera.CapturePose();
         Assert.Equal(target, focused.Focus);
         Assert.Equal(0.05f, Vector3.Distance(focused.Eye, focused.Focus), 3);
+    }
+
+    [Fact]
+    public void FocusChangesGlideWithASmoothstepLikeTheOfficialCameraAnimation()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(10, 20, 30), Vector3.UnitY);
+        camera.Advance(1f);
+        var start = camera.CapturePose();
+        var target = start.Focus + new Vector3(4, 0, 0);
+
+        camera.FocusAt(target);
+        Assert.True(camera.IsTransitioning);
+        // The eye stays put (Alt-click keeps the viewpoint); the focus glides over ZoomTime with llsmoothstep.
+        Assert.Equal(start.Focus, camera.CapturePose().Focus);
+        camera.Advance(WorldCamera.TransitionSeconds * 0.25f);
+        var quarter = camera.CapturePose();
+        Assert.Equal(start.Eye, quarter.Eye);
+        Assert.Equal(start.Focus.X + (4f * 0.15625f), quarter.Focus.X, 3);
+        camera.Advance(WorldCamera.TransitionSeconds);
+        Assert.False(camera.IsTransitioning);
+        Assert.Equal(target, camera.CapturePose().Focus);
+
+        // Returning to the avatar glides back too.
+        camera.FollowAvatar();
+        Assert.True(camera.IsTransitioning);
+        Assert.Equal(target, camera.CapturePose().Focus);
+    }
+
+    [Fact]
+    public void RearViewLooksDownAtTheAvatarFromAboveItsHead()
+    {
+        // CameraOffsetRearView (-3, 0, 0.75) from mThirdPersonHeadOffset (0, 0, 1), FocusOffsetRearView (1, 0, 1).
+        var camera = new WorldCamera();
+        var position = new Vector3(100, 100, 30);
+        camera.Update(position, Vector3.UnitX);
+        camera.Advance(1f);
+        var pose = camera.CapturePose();
+        Assert.Equal(position.X - 3f, pose.Eye.X, 3);
+        Assert.Equal(position.Z + 1.75f, pose.Eye.Z, 3);
+        Assert.Equal(position + new Vector3(1, 0, 1), pose.Focus);
     }
 
     [Fact]
@@ -306,7 +348,8 @@ public sealed class WorldSceneTests
 
         var pose = WorldCamera.CalculateViewPose(camera.CaptureView());
 
-        AssertVector(position - heading * 3 + Vector3.UnitZ * 0.75f, pose.Eye);
+        // CameraOffsetRearView is measured from mThirdPersonHeadOffset (0, 0, 1).
+        AssertVector(position - heading * 3 + Vector3.UnitZ * 1.75f, pose.Eye);
         AssertVector(position + heading + Vector3.UnitZ, pose.Focus);
     }
 
@@ -364,7 +407,9 @@ public sealed class WorldSceneTests
         // Two seconds of Shift+E rolls 90 degrees (llagentcamera.cpp ROLL_RATE 45 deg/s).
         camera.ApplyCameraInput(WorldCameraInput.RollRight, 2f);
         var rolled = camera.CapturePose();
-        Assert.InRange(MathF.Abs(Vector3.Dot(rolled.Up, new Vector3(0, 0, 1))), 0f, 0.01f);
+        // Rolling world-up 90 degrees about the (slightly pitched) view axis leaves only forward.z squared upward.
+        var viewForward = Vector3.Normalize(basePose.Focus - basePose.Eye);
+        Assert.Equal(viewForward.Z * viewForward.Z, MathF.Abs(Vector3.Dot(rolled.Up, new Vector3(0, 0, 1))), 3);
         Assert.Equal(basePose.Eye, rolled.Eye);
         Assert.Equal(basePose.Focus, rolled.Focus);
 
@@ -382,7 +427,8 @@ public sealed class WorldSceneTests
         camera.Mouselook = true;
 
         var pose = camera.CapturePose();
-        Assert.Equal(position + new Vector3(0, 0, 1.65f), pose.Eye);
+        // The root is the simulator position (about pelvis height); the default eye sits ~0.7 m above it.
+        Assert.Equal(position + new Vector3(0, 0, 0.7f), pose.Eye);
         var direction = Vector3.Normalize(pose.Focus - pose.Eye);
         Assert.InRange(Vector3.Dot(direction, Vector3.Normalize(heading)), 0.9999f, 1f);
 
@@ -397,15 +443,15 @@ public sealed class WorldSceneTests
         var position = new Vector3(5, 6, 7);
         camera.Update(position, Vector3.UnitX);
         camera.Mouselook = true;
-        Assert.Equal(position + new Vector3(0, 0, 1.65f), camera.CapturePose().Eye);
+        Assert.Equal(position + new Vector3(0, 0, 0.7f), camera.CapturePose().Eye);
 
-        // A small or mesh-body avatar's measured head lowers the first-person eye.
+        // The posed eye joint replaces the default.
         camera.MouselookEyeHeight = 0.95f;
         Assert.Equal(position + new Vector3(0, 0, 0.95f), camera.CapturePose().Eye);
 
-        // A non-finite height falls back to the classic avatar; absurd values clamp to the head range.
+        // A non-finite height falls back to the default; absurd values clamp.
         camera.MouselookEyeHeight = float.NaN;
-        Assert.Equal(1.65f, camera.MouselookEyeHeight);
+        Assert.Equal(0.7f, camera.MouselookEyeHeight);
         camera.MouselookEyeHeight = 20f;
         Assert.Equal(4f, camera.MouselookEyeHeight);
     }
@@ -453,6 +499,7 @@ public sealed class WorldSceneTests
         camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
         var initial = camera.CapturePose();
         camera.FocusAt(initial.Eye + Vector3.UnitX);
+        camera.Advance(WorldCamera.TransitionSeconds);
         var focused = camera.CapturePose();
 
         // The viewport feeds a tracked object's per-frame delta here (mTrackFocusObject).
@@ -472,7 +519,7 @@ public sealed class WorldSceneTests
         var start = camera.CapturePose();
         Assert.Equal(third.Eye, start.Eye);
         var forward = Vector3.Normalize(start.Focus - start.Eye);
-        Assert.InRange(Vector3.Dot(forward, Vector3.Normalize(third.Focus - third.Eye)), 0.9999f, 1f);
+        Assert.InRange(Vector3.Dot(forward, Vector3.Normalize(third.Focus - third.Eye)), 0.9999f, 1.0001f);
 
         // MAX_FLYCAM_SPEED is 10 m/s (llagentcamera.cpp updateFlycam); LLFlycam caps a frame at 0.2 s.
         for (var frame = 0; frame < 5; frame++)
@@ -491,11 +538,88 @@ public sealed class WorldSceneTests
 
         var turned = camera.CapturePose();
         var newForward = Vector3.Normalize(turned.Focus - turned.Eye);
-        var angle = MathF.Acos(Math.Clamp(Vector3.Dot(forward, newForward), -1f, 1f));
+        // Yaw turns about vertical; compare headings so the (pitched) default view does not shrink the angle.
+        var flatBefore = Vector3.Normalize(forward with { Z = 0 });
+        var flatAfter = Vector3.Normalize(newForward with { Z = 0 });
+        var angle = MathF.Acos(Math.Clamp(Vector3.Dot(flatBefore, flatAfter), -1f, 1f));
         Assert.InRange(angle, 0.89f, 0.91f);
 
         camera.ExitFlycam();
         Assert.NotEqual(moved.Eye, camera.CapturePose().Eye);
+    }
+
+    [Fact]
+    public void FlycamSpeedFactorRollAndUnrollFollowLLFlycam()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        camera.EnterFlycam();
+        var start = camera.CapturePose().Eye;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(1f, 0, 0, 0, 0, 0), 0.1f);
+        var normal = Vector3.Distance(start, camera.CapturePose().Eye);
+        camera.FlycamSpeedFactor = 5f;
+        Assert.Equal(2f, camera.FlycamSpeedFactor);
+        var before = camera.CapturePose().Eye;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(1f, 0, 0, 0, 0, 0), 0.1f);
+        Assert.Equal(normal * 2f, Vector3.Distance(before, camera.CapturePose().Eye), 3);
+
+        // Roll is ignored until Allow Roll; then 0.9 rad/s times the speed factor.
+        camera.FlycamSpeedFactor = 1f;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 0, 0, 0, 0) { Roll = 1f }, 0.1f);
+        Assert.Equal(0f, camera.RollAngle);
+        camera.FlycamAllowRoll = true;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 0, 0, 0, 0) { Roll = 1f }, 0.1f);
+        Assert.Equal(0.09f, camera.RollAngle, 4);
+
+        // Unroll levels the roll over one second and blocks flycam input meanwhile.
+        camera.StartUnroll();
+        Assert.True(camera.IsUnrolling);
+        camera.Advance(0.5f);
+        Assert.Equal(0.045f, camera.RollAngle, 3);
+        var held = camera.CapturePose().Eye;
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(1f, 0, 0, 0, 0, 0), 0.1f);
+        Assert.Equal(held, camera.CapturePose().Eye);
+        camera.Advance(0.6f);
+        Assert.False(camera.IsUnrolling);
+        Assert.Equal(0f, camera.RollAngle);
+    }
+
+    [Fact]
+    public void FlycamOrbitSweepsAroundAFixedFocalPointLikeLLFlycam()
+    {
+        var camera = new WorldCamera();
+        camera.Update(new Vector3(100, 100, 30), Vector3.UnitY);
+        camera.EnterFlycam();
+        var start = camera.CapturePose();
+        camera.SetFlycamOrbit(true, 10f);
+        var focus = camera.FlycamOrbitFocus!.Value;
+        Assert.Equal(10f, Vector3.Distance(start.Eye, focus), 3);
+
+        // Truck sweeps around the focal point instead of strafing: the radius holds and the camera keeps facing it.
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 1f, 0, 0, 0, 0), 0.2f);
+        var swept = camera.CapturePose();
+        Assert.Equal(10f, Vector3.Distance(swept.Eye, focus), 3);
+        Assert.True(Vector3.Distance(swept.Eye, start.Eye) > 0.5f);
+        Assert.InRange(Vector3.Dot(Vector3.Normalize(swept.Focus - swept.Eye), Vector3.Normalize(focus - swept.Eye)), 0.9999f, 1.0001f);
+
+        // Dolly forward is a radial rate (ORBIT_RADIAL_RATE_FACTOR 1): the radius shrinks by 1 - dt per step.
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(1f, 0, 0, 0, 0, 0), 0.1f);
+        Assert.Equal(9f, Vector3.Distance(camera.CapturePose().Eye, focus), 3);
+
+        // Boom drags the focal point along with the camera.
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 1f, 0, 0, 0), 0.1f);
+        var boomed = camera.FlycamOrbitFocus!.Value;
+        Assert.True(Vector3.Distance(boomed, focus) > 0.5f);
+        Assert.Equal(9f, Vector3.Distance(camera.CapturePose().Eye, boomed), 3);
+
+        // Releasing orbit makes Truck strafe again.
+        camera.SetFlycamOrbit(false, 0f);
+        Assert.Null(camera.FlycamOrbitFocus);
+        var before = camera.CapturePose();
+        camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 1f, 0, 0, 0, 0), 0.1f);
+        var after = camera.CapturePose();
+        Assert.InRange(Vector3.Dot(Vector3.Normalize(after.Focus - after.Eye), Vector3.Normalize(before.Focus - before.Eye)), 0.9999f, 1.0001f);
+        Assert.Equal(1f, Vector3.Distance(after.Eye, before.Eye), 2);
     }
 
     [Fact]
@@ -518,7 +642,8 @@ public sealed class WorldSceneTests
         // A long frame is capped at 0.2 s.
         before = camera.CapturePose().Eye;
         camera.ApplyFlycamInput(WorldFlycamInput.None, new WorldFlycamAxes(0, 0, 1f, 0, 0, 0), 2f);
-        Assert.InRange(camera.CapturePose().Eye.Z - before.Z, 1.99f, 2.01f);
+        // Boom follows the camera's up axis, so measure the distance rather than world Z.
+        Assert.InRange(Vector3.Distance(camera.CapturePose().Eye, before), 1.99f, 2.01f);
 
         // Zoom in narrows the view by (175 - 5) degrees / 5 s, and rotation then slows with the view.
         var fov = camera.CaptureFieldOfView();

@@ -7,6 +7,27 @@ namespace LibFopSLop.Tests
 {
     public sealed partial class SessionTests
     {
+        [Theory]
+        [InlineData("Object", "Object", true)]
+        [InlineData("Object", "Object 4", true)]
+        [InlineData("Object", "Object 12", true)]
+        [InlineData("Object", "Object4", false)]
+        [InlineData("Object", "Object x", false)]
+        [InlineData("Object", "Object ", false)]
+        [InlineData("Object", "Other 1", false)]
+        public void TaskCopyNamesAllowTheSimulatorsUniqueNumberSuffix(string expected, string actual, bool matches)
+        {
+            Assert.Equal(matches, ClientSession.TaskCopyNameMatches(expected, actual));
+        }
+
+        [Fact]
+        public void TaskCopyDescriptionsTreatEmptyAsTheSimulatorDefault()
+        {
+            Assert.True(ClientSession.TaskCopyDescriptionMatches("", "(No Description)"));
+            Assert.True(ClientSession.TaskCopyDescriptionMatches("Hat", "Hat"));
+            Assert.False(ClientSession.TaskCopyDescriptionMatches("Hat", "(No Description)"));
+        }
+
         [Fact]
         public async Task PersonalInventoryItemIsInsertedIntoTaskContentsAndReadBack()
         {

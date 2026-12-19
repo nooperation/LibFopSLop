@@ -25,10 +25,10 @@ namespace LibFopSLop.Client
         private const int GestureAssetType = 21;
         private readonly SemaphoreSlim _notecardGate = new(1, 1);
 
-        public Task<InventoryItem> CreatePersonalNotecardAsync(Guid folderId, string name, string description, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalNotecardAsync(Guid folderId, string name, string description, CancellationToken token, uint nextOwnerMask = 0x7FFFFFFF)
         {
             const byte NotecardType = 7;
-            return CreatePersonalInventoryItemAsync(folderId, name, description, NotecardType, NotecardType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, NotecardType, NotecardType, token, nextOwnerMask: nextOwnerMask);
         }
 
         public async Task<Guid> SavePersonalNotecardAsync(Guid itemId, byte[] asset, CancellationToken token)
@@ -284,6 +284,49 @@ namespace LibFopSLop.Client
                 if (after.Items.Any(item => item.Id == itemId) == true || after.Links.Any(link => link.Id == itemId) == true)
                 {
                     throw new InvalidOperationException("TrashedItemDeletionUnconfirmed");
+                }
+            }
+            finally
+            {
+                _inventoryLifecycleGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Purges a folder already inside Trash with everything below it: AIS DELETE category/{id}, the viewer's
+        /// remove_inventory_category / AISAPI::RemoveCategory (llaisapi.cpp). Confirms the parent no longer lists it.
+        /// </summary>
+        public async Task DeleteTrashedInventoryFolderAsync(Guid folderId, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _inventoryLifecycleGate.WaitAsync(stop.Token).ConfigureAwait(false);
+            try
+            {
+                var trashId = GetTrashId();
+                if (folderId == trashId)
+                {
+                    throw new InvalidOperationException("TrashedFolderRequired");
+                }
+
+                var folder = (await FetchInventoryFolderAsync(folderId, InventorySource.Personal, stop.Token).ConfigureAwait(false)).Folder;
+                var parentId = folder.ParentId;
+                var ancestor = parentId;
+                for (var depth = 0; ancestor != trashId; depth++)
+                {
+                    if (ancestor == Guid.Empty || depth >= 32)
+                    {
+                        throw new InvalidOperationException("TrashedFolderRequired");
+                    }
+
+                    ancestor = (await FetchInventoryFolderAsync(ancestor, InventorySource.Personal, stop.Token).ConfigureAwait(false)).Folder.ParentId;
+                }
+
+                await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Delete, stop.Token, null, null, $"category/{folderId:D}").ConfigureAwait(false);
+                var after = await FetchInventoryFolderAsync(parentId, InventorySource.Personal, stop.Token).ConfigureAwait(false);
+                if (after.Folders.Any(child => child.Id == folderId))
+                {
+                    throw new InvalidOperationException("TrashedFolderDeletionUnconfirmed");
                 }
             }
             finally

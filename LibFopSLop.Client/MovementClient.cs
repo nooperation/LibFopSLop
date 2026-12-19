@@ -111,9 +111,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Scales how fast held TurnLeft/TurnRight and LookUp/LookDown rotate, as a fraction (0-1) of the official
-        /// 90 degrees per second (llagent.cpp:2053-2062). Keyboard input uses 1; an analog stick passes its deflection,
-        /// as LLAgent::applyExternalActions does with mYawAmplitude/mPitchAmplitude. Takes effect on the next tick.
+        /// Scales how fast held TurnLeft/TurnRight and LookUp/LookDown rotate, as a multiple (0-2) of the official
+        /// 90 degrees per second (llagent.cpp:2053-2062). Keyboard input uses 1; an analog stick passes its deflection
+        /// times the Game Control speed factor (0.5-2), as LLAgent::applyExternalActions does with
+        /// mYawAmplitude/mPitchAmplitude. Takes effect on the next tick.
         /// </summary>
         public void SetTurnRates(float yawScale, float pitchScale)
         {

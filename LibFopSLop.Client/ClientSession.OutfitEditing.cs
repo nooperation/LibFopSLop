@@ -422,6 +422,38 @@ namespace LibFopSLop.Client
             }, token);
         }
 
+        /// <summary>
+        /// Adds several clothing/body-part items in one COF rewrite (LLAppearanceMgr::wearItemsOnAvatar with a selection,
+        /// llappearancemgr.cpp). With replace, the first item of each wearable type replaces the worn layers of that type and
+        /// later items of the same type in the set are layered on top, so wearing two shirts keeps both.
+        /// </summary>
+        public Task<OutfitChangeResult> AddOutfitItemsAsync(IReadOnlyList<Guid> ids, bool replace, CancellationToken token)
+        {
+            return EditOutfitAsync(async (_, current, ct) =>
+            {
+                var additions = new List<OutfitEntry>(ids.Count);
+                foreach (var id in ids.Distinct())
+                {
+                    var item = await FetchInventoryItemAsync(id, ct).ConfigureAwait(false);
+                    var addition = OutfitEntry.FromItem(item, item.Name, item.Description);
+                    if (addition.AssetType is InventoryAis.Object or InventoryAis.Gesture)
+                    {
+                        throw new InvalidOperationException("Batch outfit adds take clothing and body parts only; attach objects and activate gestures separately.");
+                    }
+
+                    additions.Add(addition);
+                }
+
+                return OutfitComposition.AddItems(current, additions, replace);
+            }, token);
+        }
+
+        /// <summary>Removes the COF links of several target items in one rewrite (LLAppearanceMgr::removeItemsFromAvatar).</summary>
+        public Task<OutfitChangeResult> RemoveOutfitItemsAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken token)
+        {
+            return EditOutfitAsync((_, current, _) => Task.FromResult(OutfitComposition.RemoveItems(current, itemIds)), token);
+        }
+
         public Task<OutfitChangeResult> RemoveOutfitItemAsync(Guid linkId, CancellationToken token)
         {
             return EditOutfitAsync((snapshot, current, _) =>
@@ -432,9 +464,21 @@ namespace LibFopSLop.Client
             }, token);
         }
 
+        /// <summary>
+        /// Rewrites the Current Outfit Folder's links unchanged so its version increments, then requests a server bake. The
+        /// appearance editor does this after saving a worn wearable: LLPanelEditWearable::saveChanges re-links the item
+        /// "to bump the COF version so texture baking service knows appearance has changed" (llpaneleditwearable.cpp:1125-1144),
+        /// and customize end requests the bake (LLVOAvatarSelf::onCustomizeEnd, llvoavatarself.cpp:2745-2765).
+        /// </summary>
+        public Task<OutfitChangeResult> RefreshOutfitBakeAsync(CancellationToken token)
+        {
+            return EditOutfitAsync((_, current, _) => Task.FromResult<IReadOnlyList<OutfitEntry>>(current), token, force: true);
+        }
+
         private async Task<OutfitChangeResult> EditOutfitAsync(
             Func<InventoryContents, IReadOnlyList<OutfitEntry>, CancellationToken, Task<IReadOnlyList<OutfitEntry>>> compose,
-            CancellationToken token)
+            CancellationToken token,
+            bool force = false)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -459,7 +503,7 @@ namespace LibFopSLop.Client
                 {
                     throw new InvalidOperationException("The proposed outfit has too many links.");
                 }
-                if (MatchesOutfit(snapshot, desired))
+                if (force == false && MatchesOutfit(snapshot, desired))
                 {
                     return new OutfitChangeResult(snapshot, false, null);
                 }

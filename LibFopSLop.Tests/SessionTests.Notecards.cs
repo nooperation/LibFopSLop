@@ -340,7 +340,7 @@ namespace LibFopSLop.Tests
                 var uploaded = NotecardCodec.DecodeContents(upload.Body.AsSpan(21, inlineLength));
                 Assert.Equal("replacement", uploaded.Text);
                 Assert.Equal(NotecardCodec.DecodeContents(previous).Items[0].Raw, Assert.Single(uploaded.Items).Raw);
-                newAsset = LegacyAssetId(transactionId, GridFixture.Session);
+                newAsset = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 120, AssetUploadCompleteBody(newAsset, 7, true), PacketFlags.Reliable);
 
                 Assert.Equal(newAsset, await saving.WaitAsync(token));

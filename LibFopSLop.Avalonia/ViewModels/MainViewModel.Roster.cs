@@ -22,6 +22,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         // official name tag. Updated from scene avatar updates, which carry FirstName/LastName/Title.
         private readonly Dictionary<Guid, string> _avatarTitles = [];
         private readonly Dictionary<Guid, SceneEntity> _avatarPositions = [];
+        // Seated avatars whose seat has not streamed in yet, keyed by avatar id (guarded by _avatarStateLock). Like
+        // LLViewerObjectList::orphanize (llviewerobjectlist.cpp:1954-1980) they stay invisible until the parent arrives;
+        // the animation pump places them once the seat resolves (FollowSeatedAvatarsCore).
+        private readonly Dictionary<Guid, SceneEntity> _avatarPendingSeats = [];
+
+        /// <summary>Diagnostics: seated avatars hidden until their seat streams in.</summary>
+        internal int PendingSeatedAvatarCount
+        {
+            get
+            {
+                lock (_avatarStateLock)
+                {
+                    return _avatarPendingSeats.Count;
+                }
+            }
+        }
         private IReadOnlyDictionary<string, string>? _selfNameValues;
         private readonly Dictionary<Guid, RadarObjectViewModel> _objectMap = [];
         private DateTimeOffset _lastRadarNameResolution = DateTimeOffset.MinValue;
@@ -1024,6 +1040,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _avatarTitles.Remove(changed.Entity.Id);
                 }
                 ForgetAvatarAnimationState(changed.Entity.Id);
+                lock (_avatarStateLock)
+                {
+                    _avatarPendingSeats.Remove(changed.Entity.Id);
+                }
+
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
                 RenderScene.Remove(changed.Entity.Id);
                 if (_avatarMap.Remove(changed.Entity.Id, out var removed))
@@ -1069,12 +1090,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                             Rotation = seatedTransform.Rotation,
                         };
                     }
-                    else if (_avatarPositions.TryGetValue(entity.Id, out var previous)
-                        && previous.Position is { } previousPosition)
+                    else
                     {
-                        // Keep the last standing position when the seat cannot be resolved.
-                        entity = entity with { Position = previousPosition };
+                        // The seat has not arrived (common for a neighbour region's child-agent stream). The position
+                        // is seat-relative, so using it as a region position drew the avatar at the region origin
+                        // (AV2). Hide it like an official orphan and let the animation pump place it when the seat
+                        // streams in.
+                        lock (_avatarStateLock)
+                        {
+                            _avatarPendingSeats[entity.Id] = entity;
+                        }
+
+                        RenderScene.Remove(entity.Id);
+                        return;
                     }
+                }
+
+                lock (_avatarStateLock)
+                {
+                    _avatarPendingSeats.Remove(entity.Id);
                 }
 
                 if (entity.ParentLocalId != 0)
@@ -3395,12 +3429,59 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleGroupNotice(GroupNoticeEvent notice)
         {
-            var groupName = _groupMap.TryGetValue(notice.GroupId, out var group) ? group.Name : "Group";
+            // The group name cache covers notices that arrive before the roster lists the group; failing that the
+            // well row is renamed once the lookup returns, as LLGroupNotificationListItem does.
+            var groupName = _groupMap.TryGetValue(notice.GroupId, out var group)
+                ? group.Name
+                : _session.Client?.Names.FindCachedGroupName(notice.GroupId)?.Name;
+            var groupNameKnown = groupName is not null;
+            groupName ??= "Group";
             var summary = notice.HasAttachment ? $"{notice.Subject} (with attachment)" : notice.Subject;
             AddSystemMessage($"Group notice from {groupName}, {notice.SenderName}: {summary}", ChatMessageKind.Notice);
+            var noticeEntry = new NotificationHistoryEntry(
+                NotificationHistoryTab.GroupNotices,
+                "GroupNotice",
+                string.IsNullOrWhiteSpace(notice.Subject) ? "Group notice" : notice.Subject,
+                notice.Text,
+                $"{notice.SenderName}, {groupName}",
+                DateTimeOffset.UtcNow)
+            {
+                Notice = notice,
+                GroupId = notice.GroupId,
+                GroupName = groupName,
+            };
+            Notifications.Add(noticeEntry);
+            if (groupNameKnown == false)
+            {
+                _ = RenameNoticeEntryAsync(noticeEntry, notice);
+            }
             if (_settings.AnnounceNotifications == true)
             {
                 Announcer.Announce($"Group notice from {groupName}: {notice.Subject}. {notice.Text}", AnnouncementPriority.Polite);
+            }
+        }
+
+        private async Task RenameNoticeEntryAsync(NotificationHistoryEntry entry, GroupNoticeEvent notice)
+        {
+            if (_session.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                var name = await client.Names.ResolveGroupNameAsync(notice.GroupId, timeout.Token).ConfigureAwait(true);
+                if (string.IsNullOrWhiteSpace(name.Name) == false)
+                {
+                    entry.GroupName = name.Name;
+                    entry.Sender = $"{notice.SenderName}, {name.Name}";
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // The row keeps the generic "Group" label.
             }
         }
 
@@ -3415,6 +3496,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             var fee = invitation.Fee > 0 ? $" Joining costs L${invitation.Fee}." : string.Empty;
             var text = $"{invitation.SenderName} invited you to join a group. {invitation.Text}{fee}";
             AddSystemMessage(text, ChatMessageKind.Notice);
+            var invitedGroupName = _groupMap.TryGetValue(invitation.GroupId, out var invitedGroup)
+                ? invitedGroup.Name
+                : _session.Client?.Names.FindCachedGroupName(invitation.GroupId)?.Name ?? string.Empty;
+            Notifications.Add(new NotificationHistoryEntry(
+                NotificationHistoryTab.GroupInvitations,
+                "JoinGroup",
+                string.IsNullOrWhiteSpace(invitedGroupName) ? "Group invitation" : invitedGroupName,
+                string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text,
+                invitation.SenderName,
+                DateTimeOffset.UtcNow)
+            {
+                Invitation = invitation,
+                GroupId = invitation.GroupId,
+                GroupName = invitedGroupName,
+            });
             Announcer.Announce(text, AnnouncementPriority.Polite);
             GroupInvitationReceived?.Invoke(this, invitation);
         }

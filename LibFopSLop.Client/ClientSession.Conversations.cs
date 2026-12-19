@@ -428,7 +428,11 @@ namespace LibFopSLop.Client
             return _circuit.Send(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, message), true, true, Now);
         }
 
-        private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle)
+        /// <param name="auxId">
+        /// The capability row's <c>asset_id</c> for offline messages (processNewMessage's aux_id); live UDP messages have
+        /// none (llviewermessage.cpp:2179-2195).
+        /// </param>
+        private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle, Guid auxId = default)
         {
             if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket, out var metadataBytes))
             {
@@ -475,7 +479,7 @@ namespace LibFopSLop.Client
             }
             else if (message.Dialog is InstantDialog.GroupNotice or InstantDialog.GroupNoticeRequested)
             {
-                PublishGroupNotice(message, bucket);
+                PublishGroupNotice(message, bucket, auxId);
             }
             else if (message.Dialog == InstantDialog.Direct && !message.FromGroup && message.Recipient == ownAgent)
             {

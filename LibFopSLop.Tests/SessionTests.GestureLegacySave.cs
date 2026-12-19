@@ -42,6 +42,7 @@ namespace LibFopSLop.Tests
             var baseLogin = GridFixture.Login();
             var login = new LoginData(baseLogin.Agent, baseLogin.Session, baseLogin.CircuitCode, baseLogin.Simulator, baseLogin.RegionHandle, baseLogin.Seed)
             {
+                SecureSession = GridFixture.SecureSession,
                 Gestures = [new LoginGesture(itemId, oldAsset)],
             };
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
@@ -57,7 +58,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, upload.Body[18]);
                 var inlineLength = BinaryPrimitives.ReadUInt16LittleEndian(upload.Body.AsSpan(19));
                 Assert.Equal("trigger", GestureCodec.Decode(upload.Body.AsSpan(21, inlineLength).ToArray()).Trigger);
-                newAsset = LegacyAssetId(transactionId, GridFixture.Session);
+                newAsset = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 120, AssetUploadCompleteBody(newAsset, 21, true), PacketFlags.Reliable);
 
                 Assert.Equal(newAsset, await saving.WaitAsync(token));
@@ -97,7 +98,7 @@ namespace LibFopSLop.Tests
                 var upload = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
                 var transactionId = new Guid(upload.Body.AsSpan(0, 16), bigEndian: true);
                 Assert.Equal(21, upload.Body[16]);
-                newAsset = LegacyAssetId(transactionId, GridFixture.Session);
+                newAsset = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 130, AssetUploadCompleteBody(newAsset, 21, true), PacketFlags.Reliable);
 
                 var update = await grid.Simulator.ExpectAsync(MessageId.UpdateTaskInventory, token);

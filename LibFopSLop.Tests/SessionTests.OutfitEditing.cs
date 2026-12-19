@@ -84,6 +84,47 @@ namespace LibFopSLop.Tests
 
             Assert.Throws<ArgumentOutOfRangeException>(() => OutfitComposition.MoveLayer([.. RequiredBodyParts(), shirt, pants], shirt.TargetId, -1));
         }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void OutfitBatchAddReplacesEachKindOnceAndKeepsEverySetMember(bool replace)
+        {
+            var oldShirt = new OutfitEntry(Guid.NewGuid(), "Old shirt", "@400", InventoryAis.Clothing, 4);
+            var pants = new OutfitEntry(Guid.NewGuid(), "Pants", "@500", InventoryAis.Clothing, 5);
+            var shirtA = new OutfitEntry(Guid.NewGuid(), "Shirt A", "", InventoryAis.Clothing, 4);
+            var shirtB = new OutfitEntry(Guid.NewGuid(), "Shirt B", "", InventoryAis.Clothing, 4);
+            var shapeA = BodyPart(0);
+            var shapeB = BodyPart(0);
+            var baseOutfit = new OutfitEntry(Guid.NewGuid(), "Outfit", "", OutfitEntry.FolderLink, null);
+
+            var result = OutfitComposition.AddItems([.. RequiredBodyParts(), oldShirt, pants, baseOutfit], [shirtA, shirtB, shapeA, shapeB], replace);
+
+            Assert.Equal(replace == false, result.Any(entry => entry.TargetId == oldShirt.TargetId));
+            Assert.Contains(result, entry => entry.TargetId == shirtA.TargetId);
+            Assert.Contains(result, entry => entry.TargetId == shirtB.TargetId);
+            Assert.Contains(pants, result);
+            Assert.Contains(baseOutfit, result);
+            Assert.Equal(shapeB.TargetId, Assert.Single(result, entry => entry.AssetType == InventoryAis.BodyPart && entry.LayerType == 0).TargetId);
+        }
+
+        [Fact]
+        public void OutfitBatchRemoveDropsOnlyTheChosenItems()
+        {
+            var shirt = new OutfitEntry(Guid.NewGuid(), "Shirt", "@400", InventoryAis.Clothing, 4);
+            var pants = new OutfitEntry(Guid.NewGuid(), "Pants", "@500", InventoryAis.Clothing, 5);
+            var hud = new OutfitEntry(Guid.NewGuid(), "HUD", "", InventoryAis.Object, null);
+            var baseOutfit = new OutfitEntry(Guid.NewGuid(), "Outfit", "", OutfitEntry.FolderLink, null);
+
+            var result = OutfitComposition.RemoveItems([.. RequiredBodyParts(), shirt, pants, hud, baseOutfit], [shirt.TargetId, hud.TargetId]);
+
+            Assert.DoesNotContain(result, entry => entry.TargetId == shirt.TargetId || entry.TargetId == hud.TargetId);
+            Assert.Contains(pants, result);
+            Assert.Contains(baseOutfit, result);
+            var body = RequiredBodyParts();
+            Assert.Throws<InvalidOperationException>(() => OutfitComposition.RemoveItems(body, [body[0].TargetId]));
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

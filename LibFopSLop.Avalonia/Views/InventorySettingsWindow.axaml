@@ -1,0 +1,48 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.InventorySettingsWindow"
+        x:DataType="vm:InventorySettingsViewModel"
+        Title="Inventory settings"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Inventory settings">
+  <StackPanel Margin="14" Spacing="6" Width="340">
+    <TextBlock Text="Double-click on folder in multi-folder view:" FontWeight="SemiBold" />
+    <ComboBox SelectedIndex="{Binding MultiFolderDoubleClickIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+              AutomationProperties.Name="Double-click on folder in multi-folder view">
+      <ComboBoxItem Content="Expands &amp; collapses folder" />
+      <ComboBoxItem Content="Opens a new window" />
+      <ComboBoxItem Content="Switches view" />
+    </ComboBox>
+    <TextBlock Text="Double-click on folder in single-folder view:" FontWeight="SemiBold" Margin="0,8,0,0" />
+    <ComboBox SelectedIndex="{Binding SingleFolderDoubleClickIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+              AutomationProperties.Name="Double-click on folder in single-folder view">
+      <ComboBoxItem Content="Stays in current window" />
+      <ComboBoxItem Content="Opens a new window" />
+    </ComboBox>
+    <TextBlock Text="Clicking on &quot;Show in inventory&quot; or &quot;Find original&quot;" FontWeight="SemiBold" Margin="0,8,0,0" />
+    <ComboBox SelectedIndex="{Binding FindOriginalIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+              AutomationProperties.Name="Clicking on Show in inventory or Find original">
+      <ComboBoxItem Content="Shows item in main inventory window" />
+      <ComboBoxItem Content="Opens a new single-folder window" />
+    </ComboBox>
+    <TextBlock Text="Favorites" FontWeight="SemiBold" Margin="0,8,0,0" />
+    <CheckBox Content="Star on favorite items" IsChecked="{Binding FavoritesUseStar, Mode=TwoWay}"
+              AutomationProperties.Name="Star on favorite items" />
+    <CheckBox Content="Star on folders containing a favorite" IsChecked="{Binding FavoritesUseHollowStar, Mode=TwoWay}"
+              AutomationProperties.Name="Star on folders containing a favorite"
+              ToolTip.Tip="A hollow star on closed folders with a favorite inside (among the items fetched so far)" />
+    <CheckBox Content="Colored text" IsChecked="{Binding FavoritesColorText, Mode=TwoWay}"
+              AutomationProperties.Name="Colored text for favorites" />
+    <TextBlock Text="Double-click or Enter on an attachment" FontWeight="SemiBold" Margin="0,8,0,0" />
+    <ComboBox SelectedIndex="{Binding AttachmentBehaviorIndex, Mode=TwoWay}" HorizontalAlignment="Stretch"
+              AutomationProperties.Name="Attachment double-click behavior">
+      <ComboBoxItem Content="Adds attachment (recommended)" />
+      <ComboBoxItem Content="Wear (removes attachment at that point)" />
+    </ComboBox>
+    <Button Content="Close" IsCancel="True" HorizontalAlignment="Right" MinWidth="80" Margin="0,8,0,0" Click="OnCloseClick" />
+  </StackPanel>
+</Window>

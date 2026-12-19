@@ -21,6 +21,39 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void GestureAutocompleteRowsFollowTheOfficialFilter()
+        {
+            var active = new[]
+            {
+                CreateGesture() with { Name = "Wave", Trigger = "/wave" },
+                CreateGesture() with { Name = "Wave again", Trigger = "/wave" },
+                CreateGesture() with { Name = "Wink", Trigger = "/Wink" },
+                CreateGesture() with { Name = "Plain", Trigger = "wow" },
+                CreateGesture() with { Name = "Bow", Trigger = "/bow" },
+                CreateGesture() with { Name = "Silent", Trigger = string.Empty },
+            };
+            var rows = new List<GestureAutocompleteRow>();
+
+            Assert.True(GestureClient.BuildAutocompleteRows(active, "/W", rows, out var total));
+            Assert.Equal(2, total);
+            Assert.Equal([new GestureAutocompleteRow("/Wink", "Wink"), new GestureAutocompleteRow("/wave", "Wave")], rows);
+
+            // A bare slash, a space in the line, a line without the slash or no match all close the list.
+            Assert.False(GestureClient.BuildAutocompleteRows(active, "/", rows, out _));
+            Assert.False(GestureClient.BuildAutocompleteRows(active, "/wave hi", rows, out _));
+            Assert.False(GestureClient.BuildAutocompleteRows(active, "wo", rows, out _));
+            Assert.False(GestureClient.BuildAutocompleteRows(active, "/x", rows, out total));
+            Assert.Empty(rows);
+            Assert.Equal(0, total);
+
+            var many = Enumerable.Range(0, 60).Select(i => CreateGesture() with { Name = $"G{i}", Trigger = $"/g{i:D2}" }).ToArray();
+            Assert.True(GestureClient.BuildAutocompleteRows(many, "/g", rows, out total));
+            Assert.Equal(60, total);
+            Assert.Equal(GestureClient.MaxAutocompleteRows, rows.Count);
+            Assert.Equal("/g49", rows[^1].Trigger);
+        }
+
+        [Fact]
         public void GestureTriggerRevisionMatchesTheOfficialTokenizer()
         {
             var wave = CreateGesture(new GestureChatStep("waves at")) with { Trigger = "wave", ReplaceText = "waves at" };

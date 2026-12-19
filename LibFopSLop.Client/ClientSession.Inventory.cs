@@ -268,24 +268,25 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<InventoryFolder> UpdateInventoryFolderThumbnailAsync(Guid folderId, Guid? thumbnailAssetId, CancellationToken token)
         {
-            var value = thumbnailAssetId is { } id
+            // Clearing sends undef, as the viewer does (llfloaterchangeitemthumbnail.cpp:1082-1092); an empty map is refused.
+            LlsdXml.Value value = thumbnailAssetId is { } id
                 ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
                 {
                     ["asset_id"] = new LlsdXml.Scalar<string>(id.ToString("D")),
                 })
-                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+                : new LlsdXml.Undefined();
             return UpdateInventoryFolderMetadataAsync(folderId, "thumbnail", value, folder => folder.ThumbnailId == thumbnailAssetId, token);
         }
 
-        /// <summary>Sets or clears a personal folder favorite (llinventoryfunctions.cpp:2505-2526).</summary>
+        /// <summary>Sets or clears a personal folder favorite; clearing sends undef (favorite_send, llinventoryfunctions.cpp:2506-2516).</summary>
         public Task<InventoryFolder> UpdateInventoryFolderFavoriteAsync(Guid folderId, bool favorite, CancellationToken token)
         {
-            var value = favorite
+            LlsdXml.Value value = favorite
                 ? new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
                 {
                     ["toggled"] = new LlsdXml.Scalar<bool>(true),
                 })
-                : new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal));
+                : new LlsdXml.Undefined();
             return UpdateInventoryFolderMetadataAsync(folderId, "favorite", value, folder => folder.Favorite == favorite, token);
         }
 

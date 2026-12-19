@@ -350,17 +350,18 @@ namespace LibFopSLop.Client
             await QueueGroupInstantAsync(group, Guid.Empty, InstantDialog.GroupNotice, _accountName, text, bucket, token).ConfigureAwait(false);
         }
 
-        private void PublishGroupNotice(SimInstantMessage message, ReadOnlySpan<byte> bucket)
+        private void PublishGroupNotice(SimInstantMessage message, ReadOnlySpan<byte> bucket, Guid auxId)
         {
             Guid group;
             bool attachment;
             byte assetType = 0;
             var itemName = string.Empty;
-            if (message.Conversation != Guid.Empty)
+            if (auxId != Guid.Empty)
             {
-                // Aux id form: the group id is the transaction id and the bucket is
-                // "asset_type|wearable_type|item_name" text (llimprocessing.cpp:685-705).
-                group = message.Conversation;
+                // Aux id form, offline capability rows only: asset_id is the group id and the bucket is
+                // "asset_type|wearable_type|item_name" text (llimprocessing.cpp:685-705). Live UDP notices always use the
+                // binary header below; their session id is the attachment's transaction id, not the group.
+                group = auxId;
                 attachment = bucket.Length > 1;
                 if (attachment == true)
                 {

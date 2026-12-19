@@ -3909,6 +3909,7 @@ namespace LibFopSLop.Avalonia.Services
                         none = rows.Count - full - impostors - proxies,
                         wornObjects = rows.Sum(row => row.WornObjects),
                         remoteIndices = rows.Sum(row => row.FullIndices),
+                        pendingSeats = _viewModel.PendingSeatedAvatarCount,
                     },
                     avatars = page,
                 };
@@ -5014,6 +5015,36 @@ namespace LibFopSLop.Avalonia.Services
                     ok = true,
                     action = "mouselook",
                     mouselook = mouselookState,
+                });
+            }
+
+            if (string.Equals(action, "mouselookLook", StringComparison.Ordinal) == true)
+            {
+                // Feeds a screen-space mouse delta (pixels, +y down) through the same LookMouselook path the
+                // recentred cursor uses, then reports the view so the pitch direction can be checked (CM1).
+                var lookDx = TryReadNumber(root, "deltaX", out var lookDxValue) ? (float)lookDxValue : 0f;
+                var lookDy = TryReadNumber(root, "deltaY", out var lookDyValue) ? (float)lookDyValue : 0f;
+                var lookState = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var viewport = _viewportAccessor()
+                        ?? throw new HttpRequestException(503, "The 3D viewport is not available.");
+                    var before = _viewModel.MouselookPitch;
+                    _viewModel.LookMouselook(lookDx, lookDy);
+                    return new
+                    {
+                        mouselook = viewport.MouselookMode,
+                        deltaX = lookDx,
+                        deltaY = lookDy,
+                        pitchBeforeDegrees = before * (180f / MathF.PI),
+                        pitchAfterDegrees = _viewModel.MouselookPitch * (180f / MathF.PI),
+                    };
+                });
+                DiagnosticsHub.Record("camera", "Mouselook look injected.", lookState);
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "mouselookLook",
+                    look = lookState,
                 });
             }
 
@@ -6538,6 +6569,130 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "objectTransform", StringComparison.Ordinal) == true)
+            {
+                // Agent utility: sets a root's stored transform exactly through SetTransformsAsync. A worn
+                // attachment root takes its attachment-relative offset/rotation (MAX_ATTACHMENT_DIST 3.5 m),
+                // so a manipulator check can restore the original values after a drag. `position` [x,y,z],
+                // `rotation` [x,y,z,w]; the response carries the confirmed snapshot.
+                var transformClient = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var transformId) == false || transformId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "objectTransform needs id.");
+                }
+
+                static float[]? ReadFloats(JsonElement element, string name, int count)
+                {
+                    if (element.TryGetProperty(name, out var array) == false || array.ValueKind != JsonValueKind.Array || array.GetArrayLength() != count)
+                    {
+                        return null;
+                    }
+
+                    var values = new float[count];
+                    var index = 0;
+                    foreach (var item in array.EnumerateArray())
+                    {
+                        values[index++] = item.GetSingle();
+                    }
+
+                    return values;
+                }
+
+                var transformPosition = ReadFloats(root, "position", 3) is { } p ? new Vector3(p[0], p[1], p[2]) : (Vector3?)null;
+                var transformRotation = ReadFloats(root, "rotation", 4) is { } q ? Quaternion.Normalize(new Quaternion(q[0], q[1], q[2], q[3])) : (Quaternion?)null;
+                if (transformPosition is null && transformRotation is null)
+                {
+                    throw new HttpRequestException(400, "objectTransform needs position [x,y,z] and/or rotation [x,y,z,w].");
+                }
+
+                var confirmedTransform = await transformClient.Objects.SetTransformsAsync(
+                    [new ObjectBatchTransform(transformId, new ObjectTransform(transformPosition, transformRotation, null))],
+                    token).ConfigureAwait(false);
+                var transformed = confirmedTransform.Count > 0 ? confirmedTransform[0] : null;
+                DiagnosticsHub.Record("object-transform", "Object transform set.", new
+                {
+                    id = transformId,
+                    position = transformed?.Position is { } tp ? new[] { tp.X, tp.Y, tp.Z } : null,
+                    rotation = transformed?.Rotation is { } tr ? new[] { tr.X, tr.Y, tr.Z, tr.W } : null,
+                });
+                return JsonResponse(200, new
+                {
+                    ok = transformed is not null,
+                    action = "objectTransform",
+                    id = transformId,
+                    position = transformed?.Position is { } rp ? new[] { rp.X, rp.Y, rp.Z } : null,
+                    rotation = transformed?.Rotation is { } rr ? new[] { rr.X, rr.Y, rr.Z, rr.W } : null,
+                });
+            }
+
+            if (string.Equals(action, "objectLifecycle", StringComparison.Ordinal) == true)
+            {
+                // Agent utility for sandbox object checks: `op` attach (`point` AttachmentPoint name, default
+                // Chest; wears a rezzed owned object), drop (worn root back to the ground), delete (to Trash,
+                // without the menu's confirmation) or take (into Objects; reports itemId). Pair with createObject
+                // to rez and clean up test objects.
+                var lifecycleClient = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                if (Guid.TryParse(ReadString(root, "id", string.Empty), out var lifecycleId) == false || lifecycleId == Guid.Empty)
+                {
+                    throw new HttpRequestException(400, "objectLifecycle needs id.");
+                }
+
+                var lifecycleOp = ReadString(root, "op", string.Empty);
+                WorldObjectSnapshot? lifecycleResult = null;
+                Guid? lifecycleItemId = null;
+                switch (lifecycleOp)
+                {
+                    case "take":
+                    {
+                        // Takes the object into Objects and reports the new inventory item (the id absent before the take).
+                        var objectsFolder = lifecycleClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 6)
+                            ?? throw new HttpRequestException(409, "No Objects folder.");
+                        var before = (await lifecycleClient.Inventory.FetchFolderAsync(objectsFolder.Id, InventorySource.Personal, token).ConfigureAwait(false))
+                            .Items.Select(item => item.Id).ToHashSet();
+                        await lifecycleClient.Objects.DeRezAsync([lifecycleId], ObjectDeRezDestination.TakeIntoAgentInventory, cancellationToken: token).ConfigureAwait(false);
+                        for (var attempt = 0; attempt < 30 && lifecycleItemId is null; attempt++)
+                        {
+                            await Task.Delay(500, token).ConfigureAwait(false);
+                            var after = await lifecycleClient.Inventory.FetchFolderAsync(objectsFolder.Id, InventorySource.Personal, token).ConfigureAwait(false);
+                            lifecycleItemId = after.Items.FirstOrDefault(item => before.Contains(item.Id) == false)?.Id;
+                        }
+
+                        break;
+                    }
+
+                    case "attach":
+                        if (Enum.TryParse<AttachmentPoint>(ReadString(root, "point", nameof(AttachmentPoint.Chest)), ignoreCase: true, out var lifecyclePoint) == false)
+                        {
+                            throw new HttpRequestException(400, "Unknown attachment point.");
+                        }
+
+                        lifecycleResult = await lifecycleClient.Objects.AttachAsync(lifecycleId, lifecyclePoint, cancellationToken: token).ConfigureAwait(false);
+                        break;
+                    case "drop":
+                        lifecycleResult = await lifecycleClient.Objects.DropAttachmentAsync(lifecycleId, token).ConfigureAwait(false);
+                        break;
+                    case "delete":
+                        await lifecycleClient.Objects.DeleteAsync(lifecycleId, token).ConfigureAwait(false);
+                        break;
+                    default:
+                        throw new HttpRequestException(400, "objectLifecycle op must be attach, drop, delete or take.");
+                }
+
+                DiagnosticsHub.Record("object-lifecycle", "Object lifecycle action.", new { id = lifecycleId, op = lifecycleOp, resultId = lifecycleResult?.Id, itemId = lifecycleItemId });
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "objectLifecycle",
+                    op = lifecycleOp,
+                    id = lifecycleId,
+                    resultId = lifecycleResult?.Id,
+                    itemId = lifecycleItemId,
+                    localId = lifecycleResult?.LocalId,
+                    parentLocalId = lifecycleResult?.ParentLocalId,
+                    position = lifecycleResult?.Position is { } lp ? new[] { lp.X, lp.Y, lp.Z } : null,
+                });
+            }
+
             if (string.Equals(action, "away", StringComparison.Ordinal) == true)
             {
                 // Drives LLAgent::setAFK/clearAFK without waiting for the 300 s window-idle timer:
@@ -7901,6 +8056,7 @@ namespace LibFopSLop.Avalonia.Services
                             restart?.RegionName,
                             remaining = restart?.RemainingSeconds(DateTimeOffset.UtcNow),
                             shaking = _viewModel.RenderCamera.IsShaking,
+                            transitioning = _viewModel.RenderCamera.IsTransitioning,
                         });
                         break;
                     }
@@ -8985,6 +9141,407 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "gameControlBindings":
+                    {
+                        // JS4 preferences: {settings:{...GameControlSettings JSON...}} replaces the saved Game Control
+                        // preferences (camelCase, official action labels and AXIS_*/BUTTON_* names), {reset:true} restores
+                        // the defaults, save:true also writes settings.json. Records gamepad-bindings with the compiled
+                        // per-mode tables the next poll uses.
+                        if (GetUiTopLevel() is not MainWindow bindingsWindow)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        if (ReadFlag(root, "reset"))
+                        {
+                            _viewModel.Settings.GameControl = new GameControlSettings();
+                        }
+                        else if (root.TryGetProperty("settings", out var bindingSettings) && bindingSettings.ValueKind == JsonValueKind.Object)
+                        {
+                            _viewModel.Settings.GameControl = bindingSettings.Deserialize<GameControlSettings>(ViewerSettings.SerializerOptions)
+                                ?? throw new HttpRequestException(400, "gameControlBindings settings did not parse.");
+                        }
+
+                        if (ReadFlag(root, "save"))
+                        {
+                            _viewModel.Settings.Save();
+                        }
+
+                        DiagnosticsHub.Record("gamepad-bindings", "Game Control bindings.", bindingsWindow.GamepadDiagnostics);
+                        break;
+                    }
+
+                    case "appearanceEditor":
+                    {
+                        // AP1 appearance editor. open:true opens it ({type} selects the first worn wearable of that
+                        // wearable type, {item} a worn item id); {param, value} sets one slider's weight on the selected
+                        // wearable (live preview); save:true / saveAs:true (with {name}) / revert:true run the buttons;
+                        // close:true closes it. Records appearance-editor with the worn list, the selection, its sections,
+                        // pending edits, the last preview pass timings and {param}'s current weight.
+                        if (GetUiTopLevel() is not MainWindow appearanceOwner)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        if (ReadFlag(root, "close"))
+                        {
+                            appearanceOwner.AppearanceEditor?.Close();
+                            DiagnosticsHub.Record("appearance-editor", "Appearance editor closed.", new { open = false });
+                            break;
+                        }
+
+                        var editorWindow = appearanceOwner.AppearanceEditor;
+                        if (ReadFlag(root, "open") || editorWindow is null)
+                        {
+                            int? openType = TryReadNumber(root, "type", out var typeNumber) ? (int)typeNumber : null;
+                            editorWindow = appearanceOwner.OpenAppearanceEditor(openType);
+                        }
+
+                        var editor = editorWindow?.ViewModel ?? throw new InvalidOperationException("The appearance editor is not available.");
+                        if (ReadFlag(root, "open") == false && TryReadNumber(root, "type", out var selectType))
+                        {
+                            editor.SelectType((int)selectType);
+                        }
+
+                        if (root.TryGetProperty("item", out var itemElement) && Guid.TryParse(itemElement.GetString(), out var editItem))
+                        {
+                            editor.SelectItem(editItem);
+                        }
+
+                        var paramSet = (bool?)null;
+                        var paramId = TryReadNumber(root, "param", out var paramNumber) ? (int)paramNumber : (int?)null;
+                        if (paramId is { } setId && TryReadNumber(root, "value", out var paramValue))
+                        {
+                            paramSet = editor.SetParam(setId, (float)paramValue);
+                        }
+
+                        if (root.TryGetProperty("name", out var nameElement) && nameElement.GetString() is { } editName)
+                        {
+                            editor.Name = editName;
+                        }
+
+                        // color: "#RRGGBB" goes through the colour section's swatch hex box; male: true|false the shape sex.
+                        if (root.TryGetProperty("color", out var colorElement) && colorElement.GetString() is { } colorHex
+                            && editor.Sections.FirstOrDefault(section => section.IsColor) is { } colorSection)
+                        {
+                            colorSection.Hex = colorHex;
+                        }
+
+                        // slot + texture (UUID, "default", "none") sets a texture picker; slot + invisible toggles an alpha slot.
+                        var textureSet = (bool?)null;
+                        if (TryReadNumber(root, "slot", out var slotNumber))
+                        {
+                            var slot = (int)slotNumber;
+                            if (root.TryGetProperty("texture", out var textureElement) && textureElement.GetString() is { } textureText)
+                            {
+                                var row = editor.Textures.FirstOrDefault(entry => entry.Slot == slot);
+                                textureSet = textureText switch
+                                {
+                                    "default" => row is not null && editor.SetTexture(slot, row.Picker.DefaultTexture),
+                                    "none" => editor.SetTexture(slot, Guid.Empty),
+                                    _ => Guid.TryParse(textureText, out var textureId) && editor.SetTexture(slot, textureId),
+                                };
+                            }
+
+                            if (root.TryGetProperty("invisible", out var invisibleElement)
+                                && invisibleElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                textureSet = editor.SetAlphaInvisible(slot, invisibleElement.GetBoolean());
+                            }
+                        }
+
+                        if (root.TryGetProperty("male", out var maleElement)
+                            && maleElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            editor.IsMale = maleElement.GetBoolean();
+                        }
+
+                        // create: a wearable type number; creates, wears and selects a new default wearable (async: read
+                        // Status on a later call).
+                        if (TryReadNumber(root, "create", out var createType))
+                        {
+                            _ = editor.CreateAsync((int)createType);
+                        }
+
+                        if (ReadFlag(root, "takeOff"))
+                        {
+                            _ = editor.TakeOffAsync();
+                        }
+
+                        // pickColor: an edit group whose colour section opens the colour picker; pickerHex / pickerHsl [h,s,l in 0..1] /
+                        // pickerPalette (index) / pickerApplyNow drive it; pickerOk / pickerCancel close it.
+                        if (root.TryGetProperty("pickColor", out var pickColorElement) && pickColorElement.GetString() is { Length: > 0 } pickGroup
+                            && editor.Sections.FirstOrDefault(section => section.EditGroup == pickGroup && section.IsColor) is { } pickSection)
+                        {
+                            _ = editorWindow.OpenColorPickerAsync(pickSection);
+                        }
+
+                        if (editorWindow.ActiveColorPicker is { } activePicker)
+                        {
+                            var pickerModel = activePicker.ViewModel;
+                            if (root.TryGetProperty("pickerApplyNow", out var applyNowElement) && applyNowElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                pickerModel.ApplyImmediately = applyNowElement.GetBoolean();
+                            }
+
+                            if (root.TryGetProperty("pickerHex", out var pickerHexElement) && pickerHexElement.GetString() is { } pickerHex)
+                            {
+                                pickerModel.Hex = pickerHex;
+                            }
+
+                            if (root.TryGetProperty("pickerHsl", out var hslElement) && hslElement.ValueKind == JsonValueKind.Array && hslElement.GetArrayLength() == 3)
+                            {
+                                pickerModel.SetHsl(hslElement[0].GetSingle(), hslElement[1].GetSingle(), hslElement[2].GetSingle());
+                            }
+
+                            if (TryReadNumber(root, "pickerPalette", out var paletteIndex))
+                            {
+                                pickerModel.SelectPalette((int)paletteIndex);
+                            }
+
+                            if (root.TryGetProperty("pickerPipette", out var pipetteElement) && pipetteElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                            {
+                                pickerModel.IsPipetteActive = pipetteElement.GetBoolean();
+                            }
+
+                            if (ReadFlag(root, "pickerOk"))
+                            {
+                                activePicker.Close(true);
+                            }
+                            else if (ReadFlag(root, "pickerCancel"))
+                            {
+                                activePicker.Close(false);
+                            }
+                        }
+
+                        // texturePipette: a picker slot whose texture the next world click replaces (the row's "From world").
+                        if (TryReadNumber(root, "texturePipette", out var pipetteSlot)
+                            && editor.Textures.FirstOrDefault(row => row.Slot == (int)pipetteSlot) is { } pipetteRow)
+                        {
+                            _viewModel.BeginPipette(material =>
+                            {
+                                if (material is not null && material.TextureId != Guid.Empty)
+                                {
+                                    pipetteRow.Set(material.TextureId);
+                                }
+                            });
+                        }
+
+                        // section: an edit group (shape_nose, skin_bodydetail, ...) to expand, which moves the customize camera.
+                        if (root.TryGetProperty("section", out var sectionElement) && sectionElement.GetString() is { Length: > 0 } sectionGroup)
+                        {
+                            if (editor.Sections.FirstOrDefault(section => section.EditGroup == sectionGroup) is { } expand)
+                            {
+                                expand.IsExpanded = true;
+                            }
+                        }
+
+                        if (ReadFlag(root, "revert"))
+                        {
+                            editor.RevertCommand.Execute(null);
+                        }
+                        else if (ReadFlag(root, "saveAs"))
+                        {
+                            editor.SaveAsCommand.Execute(null);
+                        }
+                        else if (ReadFlag(root, "save"))
+                        {
+                            editor.SaveCommand.Execute(null);
+                        }
+
+                        // hint: {param, weight, file} renders one slider thumbnail for the selected wearable now and
+                        // writes it as PNG; hintStep: {param, max} clicks that row's less/more hint (a tenth of the range).
+                        object? hintResult = null;
+                        if (TryReadNumber(root, "hint", out var hintNumber) && editor.SelectedWearable?.Worn is { } hintWorn)
+                        {
+                            var hintId = (int)hintNumber;
+                            var hintSection = editor.Sections.FirstOrDefault(section => section.Params.Any(row => row.Id == hintId));
+                            var hintWeight = TryReadNumber(root, "weight", out var hintWeightValue) ? (float)hintWeightValue : 0f;
+                            var hintStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                            var hintImage = await _viewModel.RenderParamHintImageAsync(
+                                hintWorn.Type,
+                                hintWorn.ItemId,
+                                hintSection?.EditGroup,
+                                hintId,
+                                hintWeight,
+                                CancellationToken.None,
+                                root.TryGetProperty("hintJoint", out var hintJoint) ? hintJoint.GetString() : null);
+                            string? hintPath = null;
+                            if (hintImage is not null && root.TryGetProperty("file", out var hintFile) && hintFile.GetString() is { Length: > 0 } hintFileName)
+                            {
+                                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(hintFileName))!);
+                                File.WriteAllBytes(hintFileName, PngEncoder.EncodeRgbaTopDown(hintImage.Width, hintImage.Height, hintImage.Rgba));
+                                hintPath = hintFileName;
+                                if (ReadFlag(root, "hintTextures") && _viewModel.LastAppearanceHintTextures is { } hintTextures)
+                                {
+                                    // The texture hint's recomposed regions beside the thumbnail: <file>.region<N>.png.
+                                    for (var regionIndex = 0; regionIndex < hintTextures.Count; regionIndex++)
+                                    {
+                                        var region = hintTextures[regionIndex];
+                                        File.WriteAllBytes(
+                                            Path.ChangeExtension(hintFileName, $".region{regionIndex}.png"),
+                                            PngEncoder.EncodeRgbaTopDown(region.Width, region.Height, region.Rgba));
+                                    }
+                                }
+                            }
+
+                            hintResult = new
+                            {
+                                param = hintId,
+                                weight = hintWeight,
+                                section = hintSection?.EditGroup,
+                                rendered = hintImage is not null,
+                                file = hintPath,
+                                milliseconds = Math.Round(System.Diagnostics.Stopwatch.GetElapsedTime(hintStarted).TotalMilliseconds, 1),
+                            };
+                        }
+
+                        if (TryReadNumber(root, "hintStep", out var hintStepNumber))
+                        {
+                            editor.Sections.SelectMany(section => section.Params).FirstOrDefault(row => row.Id == (int)hintStepNumber)
+                                ?.StepTowardHint(ReadFlag(root, "max"));
+                        }
+
+                        // dump: a directory; writes each region the last preview composed as <region>.png (top-down RGBA).
+                        string[]? dumped = null;
+                        if (root.TryGetProperty("dump", out var dumpElement) && dumpElement.GetString() is { Length: > 0 } dumpDirectory)
+                        {
+                            Directory.CreateDirectory(dumpDirectory);
+                            dumped = _viewModel.LastAppearanceComposition.Select(region =>
+                            {
+                                var path = Path.Combine(dumpDirectory, region.BodyRegion + ".png");
+                                File.WriteAllBytes(path, PngEncoder.EncodeRgbaTopDown(region.Width, region.Height, region.Rgba));
+                                return path;
+                            }).ToArray();
+                        }
+
+                        var selectedWorn = editor.SelectedWearable?.Worn;
+                        var edited = selectedWorn is null ? null : editor.EditedWearable(selectedWorn.ItemId);
+                        var customizeViewport = _viewportAccessor();
+                        var customize = customizeViewport?.LastCustomizeCamera;
+                        var cameraPose = customizeViewport?.Camera?.CapturePose();
+                        DiagnosticsHub.Record("appearance-editor", "Appearance editor state.", new
+                        {
+                            open = true,
+                            wearables = editor.Wearables.Select(entry => new
+                            {
+                                itemId = entry.Worn.ItemId,
+                                linkId = entry.Worn.LinkId,
+                                type = entry.Worn.Type,
+                                name = entry.Worn.Item.Name,
+                                assetId = entry.Worn.Item.AssetId,
+                                entry.Worn.CanModify,
+                                entry.Worn.CanCopy,
+                                parameters = entry.Worn.Wearable.Parameters.Count,
+                            }).ToArray(),
+                            selected = selectedWorn?.ItemId,
+                            editor.Name,
+                            sections = editor.Sections.Select(section => new { section.EditGroup, section.Title, section.IsExpanded, section.IsColor, count = section.Params.Count, hex = section.IsColor ? section.Hex : null }).ToArray(),
+                            colorPicker = editorWindow.ActiveColorPicker?.ViewModel is { } pickerState
+                                ? new { hex = pickerState.Hex, hue = pickerState.HueValue, saturation = pickerState.SaturationValue, luminance = pickerState.LuminanceValue, applyNow = pickerState.ApplyImmediately, changed = pickerState.IsChanged, pipette = pickerState.IsPipetteActive }
+                                : null,
+                            pipetteArmed = customizeViewport?.IsPipetteArmed,
+                            customizeCamera = customize is { } customizeShot ? new { eye = Vector3Array(customizeShot.Eye), focus = Vector3Array(customizeShot.Focus) } : null,
+                            cameraEye = cameraPose is { } customizeEyePose ? Vector3Array(customizeEyePose.Eye) : null,
+                            cameraFocus = cameraPose is { } customizeFocusPose ? Vector3Array(customizeFocusPose.Focus) : null,
+                            editor.IsShape,
+                            editor.IsMale,
+                            textures = editor.Textures.Select(row => new { row.Slot, row.Label, id = row.TextureId, row.Description, row.IsLocal, thumbnail = row.Thumbnail is { } swatch ? $"{swatch.PixelSize.Width}x{swatch.PixelSize.Height}" : null }).ToArray(),
+                            textureSet,
+                            editor.HasLocalTexture,
+                            dumped,
+                            editor.IsDirty,
+                            editor.CanSave,
+                            editor.CanSaveAs,
+                            editor.PendingEditCount,
+                            editor.IsBusy,
+                            editor.Status,
+                            paramSet,
+                            param = paramId,
+                            paramWeight = paramId is { } readId && edited is not null && edited.Parameters.TryGetValue(readId, out var weight) ? weight : (float?)null,
+                            preview = _viewModel.LastAppearancePreview,
+                            hint = hintResult,
+                            hintPasses = editor.HintPasses,
+                            hintsPosed = _viewModel.AppearanceHintsPosed,
+                            hintTickVisits = _viewModel.AppearanceHintTickVisits,
+                            hintQueue = new { waiting = _viewModel.RenderScene.AppearanceHints.WaitingCount, posed = _viewModel.RenderScene.AppearanceHints.HasPosed },
+                            hintsRendered = customizeViewport?.AppearanceHintStats.Rendered,
+                            lastHintMs = customizeViewport is { } hintViewport ? Math.Round(hintViewport.AppearanceHintStats.LastMilliseconds, 2) : (double?)null,
+                            lastHintMapMs = customizeViewport is { } mapViewport ? Math.Round(mapViewport.AppearanceHintStats.LastMapMilliseconds, 3) : (double?)null,
+                            lastHintReadbackFrames = customizeViewport?.LastAppearanceHintReadbackFrames,
+                            hintMorphsApplied = customizeViewport?.AppearanceHintMorphsApplied,
+                            hintBufferCopies = customizeViewport?.AppearanceHintBufferCopies,
+                            hintTexturesUploaded = customizeViewport?.AppearanceHintTexturesUploaded,
+                            hintTextureBinds = customizeViewport?.AppearanceHintTextureBinds,
+                            hintOverrideBatches = customizeViewport?.LastAppearanceHintOverrideBatches,
+                            hintBody = customizeViewport is { } bodyViewport
+                                ? new
+                                {
+                                    vertices = bodyViewport.LastAppearanceHintBody.Vertices,
+                                    slots = Enumerable.Range(0, 64).Where(slot => (bodyViewport.LastAppearanceHintBody.Slots & (1UL << slot)) != 0).ToArray(),
+                                }
+                                : null,
+                            hintMaps = customizeViewport is { } mapStatsViewport
+                                ? new { mapStatsViewport.AppearanceHintMapStats.Maps, mapStatsViewport.AppearanceHintMapStats.Slow, max = Math.Round(mapStatsViewport.AppearanceHintMapStats.MaxMilliseconds, 2) }
+                                : null,
+                            hintRows = editor.Sections.Where(section => section.IsExpanded).SelectMany(section => section.Params)
+                                .Where(row => row.HasHints)
+                                .Select(row => new { row.Id, row.Label, min = row.HintMin is not null, max = row.HintMax is not null })
+                                .ToArray(),
+                            composeCache = new { hits = _viewModel.AppearanceComposeCacheCounters.Hits, seeds = _viewModel.AppearanceComposeCacheCounters.Seeds, full = _viewModel.AppearanceComposeCacheCounters.Full },
+                        });
+                        break;
+                    }
+
+                    case "preferences":
+                    {
+                        // Opens Preferences (non-modal, owned by the main window) on {tab} (header text, default the first
+                        // tab); {mode} picks the Game control page's mode; close:true closes it; save:true applies it
+                        // like Save. Records a preferences event with the open state.
+                        if (GetUiTopLevel() is not MainWindow prefsOwner)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        var existing = prefsOwner.OwnedWindows.OfType<LibFopSLop.Avalonia.Views.PreferencesWindow>().FirstOrDefault();
+                        if (ReadFlag(root, "close"))
+                        {
+                            existing?.Close(false);
+                            DiagnosticsHub.Record("preferences", "Preferences closed.", new { open = false });
+                            break;
+                        }
+
+                        if (ReadFlag(root, "save"))
+                        {
+                            var saved = existing?.SaveForDiagnostics() == true;
+                            existing?.Close(true);
+                            DiagnosticsHub.Record("preferences", "Preferences saved.", new { open = false, saved });
+                            break;
+                        }
+
+                        if (existing is null)
+                        {
+                            existing = new LibFopSLop.Avalonia.Views.PreferencesWindow(_viewModel);
+                            existing.Show(prefsOwner);
+                        }
+
+                        var tabName = ReadString(root, "tab", string.Empty);
+                        var tabSelected = tabName.Length == 0 || existing.SelectTab(tabName);
+                        if (TryReadNumber(root, "mode", out var prefsMode) && existing.ViewModel is { } prefsModel)
+                        {
+                            prefsModel.GameControl.SelectedModeIndex = (int)prefsMode;
+                        }
+
+                        if (ReadFlag(root, "dataOutput"))
+                        {
+                            existing.ShowDataOutput();
+                        }
+
+                        existing.Activate();
+                        DiagnosticsHub.Record("preferences", "Preferences open.", new { open = true, tab = tabName, tabSelected });
+                        break;
+                    }
+
                     case "gameControl":
                     {
                         // JS4: read-only GameControlData snapshot (region gate, send count, last state, resend period);
@@ -9133,6 +9690,1123 @@ namespace LibFopSLop.Avalonia.Services
                             keyHandled,
                             text = completeBox.Text,
                             caret = completeBox.CaretIndex,
+                        });
+                        break;
+                    }
+
+                    case "worldDrop":
+                    {
+                        // IN5: drops inventory rows on the world view as a real drag would. items (ids) or folder (id) pick
+                        // the rows; x/y (viewport point) picks the target, or objectId (+face) / land [x,y,z] name it
+                        // directly; ctrl/shift/alt are the drag modifiers; planOnly reports without dropping.
+                        var dropMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        var dropInventory = dropMain.InventoryWindowInstance?.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        var dropViewport = _viewportAccessor() ?? throw new InvalidOperationException("The world view is not available.");
+                        if (root.TryGetProperty("items", out var dropItems) && dropItems.ValueKind == JsonValueKind.Array)
+                        {
+                            var ids = dropItems.EnumerateArray().Select(value => Guid.Parse(value.GetString()!)).ToArray();
+                            foreach (var id in ids)
+                            {
+                                await dropInventory.RevealForDiagnosticsAsync(id, isFolder: false).ConfigureAwait(true);
+                            }
+
+                            dropInventory.SelectForDiagnostics(ids);
+                        }
+                        else if (ReadString(root, "folder", string.Empty) is { Length: > 0 } dropFolder)
+                        {
+                            await dropInventory.SelectFolderForDiagnosticsAsync(Guid.Parse(dropFolder)).ConfigureAwait(true);
+                        }
+
+                        var dropRows = dropInventory.SelectionTargets();
+                        var dropModifiers = new WorldDropModifiers(ReadFlag(root, "ctrl"), ReadFlag(root, "shift"), ReadFlag(root, "alt"));
+                        WorldViewport.WorldInventoryDragPick? dropPick;
+                        var dropEye = dropViewport.Camera?.CapturePose().Eye ?? Vector3.Zero;
+                        if (ReadString(root, "objectId", string.Empty) is { Length: > 0 } dropObjectText)
+                        {
+                            var dropObjectId = Guid.Parse(dropObjectText);
+                            var dropAt = _viewModel.RenderScene.TryGetRenderTransform(dropObjectId, out var dropTransform) ? dropTransform.Translation : Vector3.Zero;
+                            dropPick = new WorldViewport.WorldInventoryDragPick(dropObjectId, root.TryGetProperty("face", out var dropFace) && dropFace.ValueKind == JsonValueKind.Number ? dropFace.GetInt32() : 0, false, false, dropAt, dropEye, KeyModifiers.None);
+                        }
+                        else if (root.TryGetProperty("land", out var dropLand) && dropLand.ValueKind == JsonValueKind.Array)
+                        {
+                            var values = dropLand.EnumerateArray().Select(value => value.GetSingle()).ToArray();
+                            dropPick = new WorldViewport.WorldInventoryDragPick(Guid.Empty, -1, false, true, new Vector3(values[0], values[1], values[2]), dropEye, KeyModifiers.None);
+                        }
+                        else
+                        {
+                            dropPick = dropViewport.PickForInventoryDrop(new Point(ReadNumber(root, "x"), ReadNumber(root, "y")), KeyModifiers.None);
+                        }
+
+                        var dropTarget = dropPick is { } pickValue
+                            ? dropInventory.ResolveWorldDropTarget(pickValue.ObjectId, pickValue.Face, pickValue.IsHud, pickValue.IsLand)
+                            : WorldDropTarget.None;
+                        var dropPlan = InventoryViewModel.PlanWorldDrop(dropRows, dropTarget, dropModifiers);
+                        if (ReadFlag(root, "planOnly") == false && dropPlan.CanDrop && dropPick is { } performed)
+                        {
+                            await dropInventory.DropOnWorldAsync(dropRows, dropTarget, performed.Hit, performed.Camera, dropModifiers).ConfigureAwait(true);
+                        }
+
+                        DiagnosticsHub.Record("world-drop", "Inventory drop on the world view.", new
+                        {
+                            pick = dropPick is { } shown ? new { objectId = shown.ObjectId, face = shown.Face, hud = shown.IsHud, land = shown.IsLand, hit = new[] { shown.Hit.X, shown.Hit.Y, shown.Hit.Z }, camera = new[] { shown.Camera.X, shown.Camera.Y, shown.Camera.Z } } : null,
+                            target = new { kind = dropTarget.Kind.ToString(), avatarId = dropTarget.AvatarId, hitId = dropTarget.Object?.HitId, rootId = dropTarget.Object?.RootId, face = dropTarget.Object?.Face, canModify = dropTarget.Object?.CanModify, youOwn = dropTarget.Object?.YouOwn, attachment = dropTarget.Object?.IsAttachment },
+                            acceptance = dropPlan.Acceptance.ToString(),
+                            canDrop = dropPlan.CanDrop,
+                            steps = dropPlan.Steps.Select(step => new { id = step.Row.Id, name = step.Row.Name, action = step.Action.ToString(), acceptance = step.Acceptance.ToString() }).ToArray(),
+                            status = dropInventory.Status,
+                            error = dropInventory.ErrorMessage,
+                        });
+                        break;
+                    }
+
+                    case "inventoryMulti":
+                    {
+                        // Inventory multi-selection (IN2): createProbes n makes n throwaway notecards in Notecards; select:true
+                        // puts every probe in the tree's selection set; favorite true|false runs Add to / Remove from Favorites on
+                        // the set; thumbnailFile (local image) opens the change-thumbnail model on the set's thumbnail targets and
+                        // uploads once; readBack:true fetches each probe's thumbnail and favourite flag; purge:true purges them.
+                        var multiMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (multiMain.InventoryWindowInstance is null)
+                        {
+                            multiMain.OpenInventoryWindow();
+                        }
+
+                        var multiInventory = multiMain.InventoryWindowInstance?.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        var multiClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        if (root.TryGetProperty("createProbes", out var probeCount) && probeCount.ValueKind == JsonValueKind.Number)
+                        {
+                            for (var index = 0; index < Math.Clamp(probeCount.GetInt32(), 1, 10); index++)
+                            {
+                                var created = await multiInventory.CreateFavoriteProbeAsync().ConfigureAwait(true)
+                                    ?? throw new InvalidOperationException("Could not create a probe notecard.");
+                                _multiProbeIds.Add(created.TargetId);
+                                await Task.Delay(1100).ConfigureAwait(true);
+                            }
+                        }
+
+                        if (ReadFlag(root, "createProbeFolder"))
+                        {
+                            _multiProbeFolderId = await multiInventory.CreateDropProbeFolderAsync().ConfigureAwait(true)
+                                ?? throw new InvalidOperationException("Could not create a drop probe folder.");
+                        }
+
+                        if (root.TryGetProperty("filter", out var multiFilter) && multiFilter.ValueKind == JsonValueKind.String)
+                        {
+                            multiInventory.FilterText = multiFilter.GetString() ?? string.Empty;
+                            await Task.Delay(300).ConfigureAwait(true);
+                        }
+
+                        if (ReadFlag(root, "selectProbeFolder") && _multiProbeFolderId is { } selectFolderId)
+                        {
+                            await multiInventory.SelectFolderForDiagnosticsAsync(selectFolderId).ConfigureAwait(true);
+                        }
+
+                        var candidates = new List<object>();
+                        if (root.TryGetProperty("findClothing", out var clothingCount) && clothingCount.ValueKind == JsonValueKind.Number)
+                        {
+                            // Unworn personal clothing from the Clothing folder tree, for set Wear/Add/Take off checks.
+                            var clothingFolder = multiClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 5)
+                                ?? throw new InvalidOperationException("No Clothing folder.");
+                            var contents = await multiClient.Inventory.FetchFolderAsync(clothingFolder.Id, InventorySource.Personal, 4, _viewModel.SessionToken).ConfigureAwait(true);
+                            var worn = multiInventory.CurrentOutfit.Select(entry => entry.ItemId).ToHashSet();
+                            foreach (var item in contents.Items.Where(item => item.AssetType == 5 && worn.Contains(item.Id) == false).Take(Math.Clamp(clothingCount.GetInt32(), 1, 6)))
+                            {
+                                candidates.Add(new { id = item.Id, name = item.Name, layer = item.Flags & 0xff });
+                            }
+                        }
+
+                        if (root.TryGetProperty("selectItems", out var selectItems) && selectItems.ValueKind == JsonValueKind.Array)
+                        {
+                            var ids = selectItems.EnumerateArray().Select(value => Guid.Parse(value.GetString()!)).ToArray();
+                            foreach (var id in ids)
+                            {
+                                await multiInventory.RevealForDiagnosticsAsync(id, isFolder: false).ConfigureAwait(true);
+                            }
+
+                            multiInventory.SelectForDiagnostics(ids);
+                        }
+
+                        if (ReadFlag(root, "select"))
+                        {
+                            multiInventory.SelectForDiagnostics(_multiProbeIds);
+                        }
+
+                        if (ReadString(root, "pasteFolder", string.Empty) is { Length: > 0 } pasteFolder)
+                        {
+                            // Selects a folder by id ("probe" = the drop probe folder) so command:"paste" in the same call lands there.
+                            await multiInventory.SelectFolderForDiagnosticsAsync(pasteFolder == "probe"
+                                ? _multiProbeFolderId ?? throw new InvalidOperationException("No probe folder.")
+                                : Guid.Parse(pasteFolder)).ConfigureAwait(true);
+                        }
+
+                        var multiCommandName = ReadString(root, "command", string.Empty);
+                        var multiCommand = multiCommandName switch
+                        {
+                            "wear" => multiInventory.WearSelectedCommand,
+                            "add" => multiInventory.AddSelectedCommand,
+                            "takeOff" => multiInventory.TakeOffSelectedCommand,
+                            "copy" or "cut" => null,
+                            "trash" => multiInventory.TrashSelectedCommand,
+                            "purgeSelected" => multiInventory.PurgeSelectedCommand,
+                            "paste" => multiInventory.PasteCommand,
+                            "" => null,
+                            var other => throw new InvalidOperationException($"Unknown inventoryMulti command '{other}'."),
+                        };
+                        if (multiCommandName == "copy")
+                        {
+                            multiInventory.CopyClipboardCommand.Execute(null);
+                        }
+                        else if (multiCommandName == "cut")
+                        {
+                            multiInventory.CutClipboardCommand.Execute(null);
+                        }
+
+                        if (multiCommand is not null)
+                        {
+                            if (multiCommand.CanExecute(null) == false)
+                            {
+                                throw new InvalidOperationException($"inventoryMulti command '{multiCommandName}' is not available for this selection.");
+                            }
+
+                            // autoConfirm answers the command's confirmation dialog (Move to Trash, Purge) with yes.
+                            var savedConfirm = _viewModel.ConfirmAsync;
+                            if (ReadFlag(root, "autoConfirm"))
+                            {
+                                _viewModel.ConfirmAsync = (_, _) => Task.FromResult(true);
+                            }
+
+                            try
+                            {
+                                multiCommand.Execute(null);
+                                var commandDeadline = DateTime.UtcNow.AddSeconds(90);
+                                while (multiCommand.IsRunning && DateTime.UtcNow < commandDeadline)
+                                {
+                                    await Task.Delay(100).ConfigureAwait(true);
+                                }
+                            }
+                            finally
+                            {
+                                _viewModel.ConfirmAsync = savedConfirm;
+                            }
+                        }
+
+
+                        bool? multiDropEffect = null;
+                        var multiDropTried = false;
+                        if (ReadString(root, "dropInto", string.Empty) is { Length: > 0 } dropInto)
+                        {
+                            // IN5: drop the selection set on a folder id, or "cof" for the Current Outfit folder (wears).
+                            multiDropTried = true;
+                            multiDropEffect = await multiInventory.DropSelectionForDiagnosticsAsync(
+                                dropInto == "cof" ? null : Guid.Parse(dropInto)).ConfigureAwait(true);
+                            await Task.Delay(3000).ConfigureAwait(true);
+                        }
+
+                        if (root.TryGetProperty("favorite", out var multiFavorite) && multiFavorite.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            (multiFavorite.ValueKind == JsonValueKind.True ? multiInventory.AddFavoriteCommand : multiInventory.RemoveFavoriteCommand).Execute(null);
+
+                            await Task.Delay(4000).ConfigureAwait(true);
+                        }
+
+                        bool? multiThumbnailResult = null;
+                        int multiThumbnailTargets = 0;
+                        if (root.TryGetProperty("thumbnailFile", out _))
+                        {
+                            var thumbnailNodes = multiInventory.ThumbnailTargets();
+                            multiThumbnailTargets = thumbnailNodes.Count;
+                            var multiModel = new ItemThumbnailViewModel(_viewModel, thumbnailNodes
+                                .Select(node => new ThumbnailTarget(node.Id, node.IsFolder, node.Name, node.Item?.ThumbnailId))
+                                .ToArray());
+                            multiThumbnailResult = await multiModel.UploadFileAsync(ReadString(root, "thumbnailFile")).ConfigureAwait(true);
+                        }
+
+                        var readBacks = new List<object>();
+                        if (ReadFlag(root, "readBack"))
+                        {
+                            foreach (var probeId in _multiProbeIds)
+                            {
+                                var details = await multiClient.Inventory.FetchItemDetailsAsync(probeId).ConfigureAwait(true);
+                                readBacks.Add(new { id = probeId, thumbnail = details.ThumbnailId, favorite = details.Item.Favorite });
+                            }
+                        }
+
+                        var rowBounds = new List<object>();
+                        if (ReadFlag(root, "rowBounds") && multiMain.InventoryWindowInstance is { } boundsWindow)
+                        {
+                            // Screen points (physical pixels) of the probe rows and the probe folder row headers, for real-mouse drags.
+                            var tree = boundsWindow.FindControl<TreeView>("InventoryTree");
+                            foreach (var item in tree?.GetVisualDescendants().OfType<TreeViewItem>() ?? [])
+                            {
+                                if (item.DataContext is not InventoryTreeNodeViewModel node || item.IsEffectivelyVisible == false
+                                    || (_multiProbeIds.Contains(node.TargetId) == false && node.Id != _multiProbeFolderId))
+                                {
+                                    continue;
+                                }
+
+                                var header = item.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.Name == "PART_Header") ?? (Control)item;
+                                var point = header.PointToScreen(new Point(Math.Min(120, header.Bounds.Width / 2), header.Bounds.Height / 2));
+                                rowBounds.Add(new { id = node.IsFolder ? node.Id : node.TargetId, folder = node.IsFolder, node.Name, x = point.X, y = point.Y });
+                            }
+                        }
+
+                        var parentReadBacks = new List<object>();
+                        if (ReadFlag(root, "parentReadBack"))
+                        {
+                            foreach (var probeId in _multiProbeIds)
+                            {
+                                var details = await multiClient.Inventory.FetchItemDetailsAsync(probeId).ConfigureAwait(true);
+                                parentReadBacks.Add(new { id = probeId, parent = details.Item.ParentId });
+                            }
+
+                            if (_multiProbeFolderId is { } readFolderId)
+                            {
+                                var folderContents = await multiClient.Inventory.FetchFolderAsync(readFolderId, InventorySource.Personal, _viewModel.SessionToken).ConfigureAwait(true);
+                                parentReadBacks.Add(new { id = readFolderId, parent = folderContents.Folder.ParentId, items = folderContents.Items.Count });
+                            }
+                        }
+
+                        var multiSet = multiInventory.SelectedSet;
+                        DiagnosticsHub.Record("inventory-multi", "Inventory multi-selection state.", new
+                        {
+                            dropTried = multiDropTried,
+                            dropEffect = multiDropEffect,
+                            probes = _multiProbeIds.ToArray(),
+                            selected = multiSet.Count,
+                            summary = multiInventory.SelectedSummary,
+                            multiple = multiInventory.HasMultipleSelection,
+                            favorites = multiSet.Count(node => node.IsFavorite),
+                            canAdd = multiInventory.AddFavoriteCommand.CanExecute(null),
+                            canRemove = multiInventory.RemoveFavoriteCommand.CanExecute(null),
+                            trashTargets = multiInventory.TrashTargets().Count,
+                            takeOffTargets = multiInventory.TakeOffTargets().Count,
+                            canWear = multiInventory.WearSelectedCommand.CanExecute(null),
+                            clipboard = multiInventory.ClipboardText,
+                            status = multiInventory.Status,
+                            worn = multiInventory.CurrentOutfit.Select(entry => entry.ItemId).ToArray(),
+                            candidates,
+                            probeFolder = _multiProbeFolderId,
+                            trashId = multiClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 14)?.Id,
+                            rowBounds,
+                            parentReadBacks,
+                            canPurge = multiInventory.PurgeSelectedCommand.CanExecute(null),
+                            thumbnailTargets = multiThumbnailTargets,
+                            multiThumbnailResult,
+                            readBacks,
+                        });
+                        if (ReadFlag(root, "purge"))
+                        {
+                            multiInventory.SelectedNodes.Clear();
+                            foreach (var probeId in _multiProbeIds)
+                            {
+                                await TrashInventoryItemAsync(multiClient, probeId, purge: true).ConfigureAwait(true);
+                            }
+
+                            _multiProbeIds.Clear();
+                        }
+
+                        if (ReadFlag(root, "purgeNamedProbes"))
+                        {
+                            // Pasted copies of probes get new ids: purge every Notecards item carrying the probe name.
+                            var notecards = multiClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 7)
+                                ?? throw new InvalidOperationException("No Notecards folder.");
+                            var contents = await multiClient.Inventory.FetchFolderAsync(notecards.Id, InventorySource.Personal, _viewModel.SessionToken).ConfigureAwait(true);
+                            var purged = 0;
+                            foreach (var item in contents.Items.Where(item => item.Name.StartsWith("LibFopSLop favorite probe", StringComparison.Ordinal)))
+                            {
+                                await TrashInventoryItemAsync(multiClient, item.Id, purge: true).ConfigureAwait(true);
+                                purged++;
+                            }
+
+                            // Drop-probe folders (IN4) left by an interrupted run: Trash, then purge with their contents.
+                            var trashFolderId = multiClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == 14)?.Id
+                                ?? throw new InvalidOperationException("No Trash folder.");
+                            var purgedFolders = 0;
+                            foreach (var probeFolder in contents.Folders.Where(folder => folder.Name.StartsWith("LibFopSLop drop probe", StringComparison.Ordinal)))
+                            {
+                                await multiClient.Inventory.MoveFolderAsync(probeFolder.Id, trashFolderId, stamp: true, _viewModel.SessionToken).ConfigureAwait(true);
+                                for (var attempt = 0; ; attempt++)
+                                {
+                                    try
+                                    {
+                                        await multiClient.Inventory.DeleteTrashedFolderAsync(probeFolder.Id, _viewModel.SessionToken).ConfigureAwait(true);
+                                        break;
+                                    }
+                                    catch (InvalidOperationException) when (attempt < 10)
+                                    {
+                                        // The UDP move lands a moment after it is sent.
+                                        await Task.Delay(500).ConfigureAwait(true);
+                                    }
+                                }
+
+                                purgedFolders++;
+                            }
+
+                            if (_multiProbeFolderId is { } goneId)
+                            {
+                                try
+                                {
+                                    await multiClient.Inventory.FetchFolderAsync(goneId, InventorySource.Personal, _viewModel.SessionToken).ConfigureAwait(true);
+                                }
+                                catch (Exception)
+                                {
+                                    _multiProbeFolderId = null;
+                                }
+                            }
+
+                            DiagnosticsHub.Record("inventory-multi-purge", "Purged named inventory probes.", new { purged, purgedFolders, probeFolderGone = _multiProbeFolderId is null });
+                        }
+
+                        break;
+                    }
+
+                    case "notifications":
+                    {
+                        // Notification well (NH1): open/close the window; tab 0-3 selects System, Transactions,
+                        // Invitations or Group; inject "system"|"payment"|"invitation"|"notice" adds a sample row through
+                        // the same list (payment uses the official wording with amount/type/received); expand/remove take
+                        // a row index on the current tab; deleteAll / collapseAll act on the current tab.
+                        var history = _viewModel.Notifications;
+                        var notificationsMain = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open"))
+                        {
+                            notificationsMain?.OpenNotifications();
+                        }
+
+                        if (ReadFlag(root, "startupToast"))
+                        {
+                            _ = _viewModel.ShowStartupToastNowAsync();
+                        }
+
+                        if (root.TryGetProperty("tab", out var tabValue) && tabValue.ValueKind == JsonValueKind.Number)
+                        {
+                            history.SelectedTabIndex = tabValue.GetInt32();
+                        }
+
+                        if (root.TryGetProperty("inject", out var injectValue) && injectValue.ValueKind == JsonValueKind.String)
+                        {
+                            var now = DateTimeOffset.UtcNow;
+                            var sampleGroup = Guid.Parse("6f9b2c1e-0d7a-4e8b-9a51-2c3d4e5f6a7b");
+                            switch (injectValue.GetString())
+                            {
+                                case "system":
+                                    history.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "SystemMessageTip", "Second Life",
+                                        root.TryGetProperty("message", out var systemText) ? systemText.GetString() ?? string.Empty : "Diagnostics system notification.",
+                                        string.Empty, now, isCaution: ReadFlag(root, "caution")));
+                                    break;
+                                case "payment":
+                                {
+                                    var received = ReadFlag(root, "received");
+                                    var party = Guid.Parse("11111111-2222-3333-4444-555555555555");
+                                    var amount = root.TryGetProperty("amount", out var amountValue) && amountValue.ValueKind == JsonValueKind.Number ? amountValue.GetInt32() : 10;
+                                    var type = root.TryGetProperty("type", out var typeValue) && typeValue.ValueKind == JsonValueKind.Number ? typeValue.GetInt32() : 5001;
+                                    var transaction = new MoneyTransaction(type, received ? party : _viewModel.SelfId, false, received ? _viewModel.SelfId : party, false, amount,
+                                        root.TryGetProperty("description", out var descriptionValue) ? descriptionValue.GetString() ?? string.Empty : "Payment");
+                                    var payment = NotificationHistoryViewModel.DescribePayment(transaction, ReadFlag(root, "failed") == false, _viewModel.SelfId, "Diagnostics Resident", false)
+                                        ?? throw new InvalidOperationException("Not a payment.");
+                                    history.Add(new NotificationHistoryEntry(NotificationHistoryTab.Transactions, payment.NotificationName,
+                                        received ? "Payment received" : "Payment sent", payment.Message, "Diagnostics Resident", now)
+                                    {
+                                        PartyId = payment.PartyId,
+                                    });
+                                    break;
+                                }
+                                case "invitation":
+                                    history.Add(new NotificationHistoryEntry(NotificationHistoryTab.GroupInvitations, "JoinGroup", "Diagnostics group",
+                                        "Come and join the diagnostics group.", "Diagnostics Resident", now)
+                                    {
+                                        Invitation = new GroupInvitationEvent(sampleGroup, Guid.NewGuid(), Guid.Empty, "Diagnostics Resident", "Come and join the diagnostics group.",
+                                            root.TryGetProperty("fee", out var feeValue) && feeValue.ValueKind == JsonValueKind.Number ? feeValue.GetInt32() : 0),
+                                        GroupId = sampleGroup,
+                                        GroupName = "Diagnostics group",
+                                    });
+                                    break;
+                                case "notice":
+                                    history.Add(new NotificationHistoryEntry(NotificationHistoryTab.GroupNotices, "GroupNotice", "Diagnostics notice",
+                                        "A group notice body that is long enough to wrap onto a second line when the row is collapsed, so expanding it shows the rest of the text.",
+                                        "Diagnostics Resident, Diagnostics group", now)
+                                    {
+                                        Notice = new GroupNoticeEvent(sampleGroup, "Diagnostics Resident", "Diagnostics notice", "Body", ReadFlag(root, "attachment"))
+                                        {
+                                            AttachmentTransactionId = ReadFlag(root, "attachment") ? Guid.NewGuid() : Guid.Empty,
+                                            AttachmentName = "Sample notecard",
+                                        },
+                                        GroupId = sampleGroup,
+                                        GroupName = "Diagnostics group",
+                                    });
+                                    break;
+                                case "offer":
+                                {
+                                    // A sample offer toast (NH2): the choice made later lands in lastOfferChoice.
+                                    var sampleOffer = new PendingOffer("UserGiveItem", "Inventory offer", "Diagnostics Resident offers you an item",
+                                        "Diagnostics sample offer.", "Asset type 7.", choice =>
+                                        {
+                                            _lastOfferChoice = choice.ToString();
+                                            return Task.CompletedTask;
+                                        })
+                                    {
+                                        AcceptLabel = "Accept into inventory",
+                                        ShowBlock = ReadFlag(root, "block"),
+                                    };
+                                    _lastOfferChoice = null;
+                                    notificationsMain?.ShowOfferToast(sampleOffer);
+                                    break;
+                                }
+                                default:
+                                    throw new InvalidOperationException("inject must be system, payment, invitation, notice or offer.");
+                            }
+                        }
+
+                        var currentList = history.ListFor((NotificationHistoryTab)history.SelectedTabIndex);
+                        if (root.TryGetProperty("expand", out var expandValue) && expandValue.ValueKind == JsonValueKind.Number
+                            && expandValue.GetInt32() is var expandIndex && expandIndex >= 0 && expandIndex < currentList.Count)
+                        {
+                            history.ToggleCommand.Execute(currentList[expandIndex]);
+                        }
+
+                        if (root.TryGetProperty("remove", out var removeValue) && removeValue.ValueKind == JsonValueKind.Number
+                            && removeValue.GetInt32() is var removeIndex && removeIndex >= 0 && removeIndex < currentList.Count)
+                        {
+                            history.Remove(currentList[removeIndex]);
+                        }
+
+                        if (ReadFlag(root, "collapseAll"))
+                        {
+                            history.CollapseAllOnCurrentTab();
+                        }
+
+                        // toastClose: index of an open offer toast to close unanswered; toastAnswer + choice answers one;
+                        // offerAnswer + choice answers a stored offer row on the current tab.
+                        static OfferChoice ReadChoice(JsonElement element) => Enum.Parse<OfferChoice>(ReadString(element, "choice", "Accept"), ignoreCase: true);
+                        var toasts = notificationsMain?.OfferToasts ?? [];
+                        if (root.TryGetProperty("toastClose", out var toastCloseValue) && toastCloseValue.ValueKind == JsonValueKind.Number
+                            && toastCloseValue.GetInt32() is var toastCloseIndex && toastCloseIndex >= 0 && toastCloseIndex < toasts.Count)
+                        {
+                            toasts[toastCloseIndex].Close();
+                        }
+
+                        if (root.TryGetProperty("toastAnswer", out var toastAnswerValue) && toastAnswerValue.ValueKind == JsonValueKind.Number
+                            && toastAnswerValue.GetInt32() is var toastAnswerIndex && toastAnswerIndex >= 0 && toastAnswerIndex < toasts.Count
+                            && toasts[toastAnswerIndex].Offer is { } toastOffer)
+                        {
+                            await toastOffer.RespondAsync(ReadChoice(root)).ConfigureAwait(true);
+                        }
+
+                        if (root.TryGetProperty("offerAnswer", out var offerAnswerValue) && offerAnswerValue.ValueKind == JsonValueKind.Number
+                            && offerAnswerValue.GetInt32() is var offerAnswerIndex && offerAnswerIndex >= 0 && offerAnswerIndex < currentList.Count
+                            && currentList[offerAnswerIndex].Offer is { } rowOffer)
+                        {
+                            await rowOffer.RespondAsync(ReadChoice(root)).ConfigureAwait(true);
+                        }
+
+                        await Task.Delay(100).ConfigureAwait(true);
+
+                        if (ReadFlag(root, "deleteAll"))
+                        {
+                            history.DeleteAllOnCurrentTab();
+                        }
+
+                        if (ReadFlag(root, "close"))
+                        {
+                            notificationsMain?.NotificationsWindowInstance?.Close();
+                        }
+
+                        static object Rows(IEnumerable<NotificationHistoryEntry> entries) => entries
+                            .Select(entry => new { entry.NotificationName, entry.Title, entry.Message, entry.Sender, entry.IsExpanded, entry.IsCaution, entry.CanJoin, entry.HasAttachment, entry.IsOffer })
+                            .ToArray();
+                        DiagnosticsHub.Record("notifications", "Notification well state.", new
+                        {
+                            history.SelectedTabIndex,
+                            titles = new[] { history.SystemTitle, history.TransactionsTitle, history.GroupInvitationsTitle, history.GroupNoticesTitle },
+                            history.MenuTitle,
+                            open = notificationsMain?.NotificationsWindowInstance is not null,
+                            system = Rows(history.System),
+                            transactions = Rows(history.Transactions),
+                            invitations = Rows(history.GroupInvitations),
+                            notices = Rows(history.GroupNotices),
+                            toasts = (notificationsMain?.OfferToasts ?? []).Select(toast => new { toast.Title, heading = toast.Offer?.Heading, answered = toast.Offer?.IsAnswered }).ToArray(),
+                            lastOfferChoice = _lastOfferChoice,
+                            startupToast = _viewModel.IsStartupToastVisible,
+                        });
+                        break;
+                    }
+
+                    case "inventoryFolderView":
+                    {
+                        // Single-folder inventory (IS2). See docs/viewer.md for the fields.
+                        var folderMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (ReadFlag(root, "open") || folderMain.InventoryWindowInstance is null)
+                        {
+                            folderMain.OpenInventoryWindow();
+                        }
+
+                        var folderWindow = folderMain.InventoryWindowInstance ?? throw new InvalidOperationException("The inventory window did not open.");
+                        var folderInventory = folderWindow.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        var folderSettings = new InventorySettingsViewModel(_viewModel, folderInventory);
+                        if (root.TryGetProperty("multi", out var multiValue) && multiValue.ValueKind == JsonValueKind.Number)
+                        {
+                            folderSettings.MultiFolderDoubleClickIndex = multiValue.GetInt32();
+                        }
+
+                        if (root.TryGetProperty("single", out var singleValue) && singleValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            folderSettings.SingleFolderDoubleClickIndex = singleValue.ValueKind == JsonValueKind.True ? 1 : 0;
+                        }
+
+                        if (root.TryGetProperty("findOriginalWindow", out var findValue) && findValue.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            folderSettings.FindOriginalIndex = findValue.ValueKind == JsonValueKind.True ? 1 : 0;
+                        }
+
+                        if (root.TryGetProperty("item", out _))
+                        {
+                            await folderInventory.RevealForDiagnosticsAsync(Guid.Parse(ReadString(root, "item")), ReadFlag(root, "folder")).ConfigureAwait(true);
+                        }
+
+                        var wantMode = ReadString(root, "mode", string.Empty);
+                        if (ReadFlag(root, "toggle")
+                            || (wantMode == "single" && folderInventory.IsSingleFolderMode == false)
+                            || (wantMode == "multi" && folderInventory.IsSingleFolderMode))
+                        {
+                            folderWindow.ToggleViewMode();
+                        }
+
+                        // window: index into the open folder windows; otherwise the main window's single-folder view.
+                        var windowIndex = root.TryGetProperty("window", out var windowValue) && windowValue.ValueKind == JsonValueKind.Number ? windowValue.GetInt32() : -1;
+                        var targetPanel = windowIndex >= 0 && windowIndex < folderWindow.FolderWindows.Count
+                            ? folderWindow.FolderWindows[windowIndex].FolderPanel
+                            : folderWindow.MainFolderView;
+                        var targetView = targetPanel.DataContext as InventoryFolderViewModel;
+                        var folderSettle = System.Diagnostics.Stopwatch.StartNew();
+                        // viewMode: list | gallery | combination (IS3).
+                        if (targetView is not null && ReadString(root, "viewMode", string.Empty) is { Length: > 0 } viewModeName
+                            && Enum.TryParse<InventoryFolderViewMode>(viewModeName, ignoreCase: true, out var viewMode))
+                        {
+                            targetView.ViewMode = viewMode;
+                        }
+
+                        if (root.TryGetProperty("navigate", out _) && targetView is not null
+                            && folderInventory.FindFolderById(Guid.Parse(ReadString(root, "navigate"))) is { } navigateFolder)
+                        {
+                            targetView.Navigate(navigateFolder);
+                        }
+
+                        if (targetView is not null)
+                        {
+                            if (ReadFlag(root, "back"))
+                            {
+                                targetView.GoBack();
+                            }
+
+                            if (ReadFlag(root, "forward"))
+                            {
+                                targetView.GoForward();
+                            }
+
+                            if (ReadFlag(root, "up"))
+                            {
+                                targetView.GoUp();
+                            }
+                        }
+
+                        if (root.TryGetProperty("selectRow", out _) && targetView?.Folder is { } selectFolder
+                            && await folderInventory.FindRowAsync(selectFolder, Guid.Parse(ReadString(root, "selectRow"))).ConfigureAwait(true) is { } selectRow)
+                        {
+                            targetPanel.SelectRow(selectRow);
+                        }
+
+                        // selectName: the first row of the shown folder with this name (the gallery scrolls a tile into view).
+                        if (ReadString(root, "selectName", string.Empty) is { Length: > 0 } selectName && targetView is not null)
+                        {
+                            targetView.FlushRowChanges();
+                            if (targetView.Rows.FirstOrDefault(row => string.Equals(row.Name, selectName, StringComparison.Ordinal)) is { } namedRow)
+                            {
+                                targetPanel.SelectRow(namedRow);
+                                // openName-style activation: a folder opens in this view (or as the double-click setting says).
+                                if (ReadFlag(root, "activate"))
+                                {
+                                    await folderWindow.ActivateFolderRowAsync(targetView, namedRow).ConfigureAwait(true);
+                                }
+                            }
+                        }
+
+                        if (root.TryGetProperty("doubleClick", out _))
+                        {
+                            var clickId = Guid.Parse(ReadString(root, "doubleClick"));
+                            if (folderInventory.IsSingleFolderMode || windowIndex >= 0)
+                            {
+                                if (targetView?.Folder is { } clickFolder
+                                    && await folderInventory.FindRowAsync(clickFolder, clickId).ConfigureAwait(true) is { } clickRow)
+                                {
+                                    targetPanel.SelectRow(clickRow);
+                                    await folderWindow.ActivateFolderRowAsync(targetView, clickRow).ConfigureAwait(true);
+                                }
+                            }
+                            else if (folderInventory.FindFolderById(clickId) is { } treeFolder
+                                     && folderInventory.HandleFolderDoubleClick(treeFolder, view: null) == false)
+                            {
+                                treeFolder.IsExpanded = !treeFolder.IsExpanded;
+                            }
+                        }
+
+                        if (root.TryGetProperty("openWindow", out _)
+                            && folderInventory.FindFolderById(Guid.Parse(ReadString(root, "openWindow"))) is { } windowFolder)
+                        {
+                            folderInventory.RequestFolderWindow(windowFolder, Guid.Empty);
+                        }
+
+                        if (ReadFlag(root, "findOriginal") && folderInventory.SelectedNode is { IsLink: true } linkRow)
+                        {
+                            await folderInventory.FindOriginalAsync(linkRow).ConfigureAwait(true);
+                        }
+
+                        if (ReadFlag(root, "closeWindows"))
+                        {
+                            foreach (var openFolderWindow in folderWindow.FolderWindows.ToArray())
+                            {
+                                openFolderWindow.Close();
+                            }
+                        }
+
+                        // uiSettleMs: the requested change through layout and the next render pass (container realization cost).
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        var folderSettleMs = folderSettle.Elapsed.TotalMilliseconds;
+
+                        // Let a folder load and a requested window open before reporting.
+                        await Task.Delay(ReadFlag(root, "noWait") ? 0 : 400).ConfigureAwait(true);
+                        static object? DescribeFolderView(InventoryFolderViewModel? view, LibFopSLop.Avalonia.Views.InventoryFolderPanel panel) => view is null ? null : new
+                        {
+                            viewMode = view.ViewMode.ToString(),
+                            view.ShowsList,
+                            view.ShowsGallery,
+                            listRows = view.ListRows.Count,
+                            tiles = view.GalleryTiles.Count,
+                            tileNames = view.GalleryTiles.Take(40).Select(tile => tile.Node.Name).ToArray(),
+                            tilesOnScreen = view.GalleryTiles.Count(tile => tile.IsOnScreen),
+                            thumbnailsShown = view.GalleryTiles.Count(tile => tile.Thumbnail is not null),
+                            thumbnailLoads = view.GalleryTiles.Sum(tile => tile.Loads),
+                            galleryColumns = view.GalleryColumns,
+                            galleryRows = view.GalleryRows.Count,
+                            selectedTiles = panel.SelectedTiles.Select(tile => tile.Node.Name).ToArray(),
+                            folderId = view.FolderId,
+                            title = view.Title,
+                            path = view.PathText,
+                            loaded = view.Folder?.IsLoaded,
+                            rows = view.Rows.Count,
+                            visibleRows = view.Rows.Count(row => row.IsVisible),
+                            names = view.Rows.Take(40).Select(row => row.Name).ToArray(),
+                            selected = panel.SelectedRow?.Name,
+                            view.CanGoBack,
+                            view.CanGoForward,
+                            view.CanGoUp,
+                            backward = view.Navigation.Backward,
+                            forward = view.Navigation.Forward,
+                        };
+
+                        var folderSelected = folderInventory.SelectedNode;
+                        DiagnosticsHub.Record("inventory-folder-view", "Inventory folder view.", new
+                        {
+                            singleFolderMode = folderInventory.IsSingleFolderMode,
+                            uiSettleMs = Math.Round(folderSettleMs, 2),
+                            main = DescribeFolderView(folderWindow.MainFolderView.DataContext as InventoryFolderViewModel, folderWindow.MainFolderView),
+                            windows = folderWindow.FolderWindows.Select(window => DescribeFolderView(window.View, window.FolderPanel)).ToArray(),
+                            selected = folderSelected is null ? null : new { folderSelected.Name, id = folderSelected.IsFolder ? folderSelected.Id : folderSelected.TargetId, folderSelected.IsFolder, expanded = folderSelected.IsExpanded },
+                            selectedCount = folderInventory.SelectedSet.Count,
+                            settings = new { folderSettings.MultiFolderDoubleClickIndex, folderSettings.SingleFolderDoubleClickIndex, folderSettings.FindOriginalIndex },
+                            status = folderInventory.Status,
+                        });
+                        break;
+                    }
+
+                    case "inventoryFavorite":
+                    {
+                        // Inventory favourites (IS1): open:true opens the inventory; createProbe:true makes a throwaway
+                        // notecard in the Notecards folder and selects it; item (id, folder:true for a folder) selects a
+                        // row; favorite true|false runs Add to / Remove from Favorites on the selected row; collapse:true
+                        // collapses its folder (for the hollow star); useStar/hollowStar/colorText booleans and
+                        // attachBehavior 0|1 set Inventory settings; openSettings:true opens that window; purge:true
+                        // trashes and purges the probe notecard.
+                        var favoriteMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (ReadFlag(root, "open") || favoriteMain.InventoryWindowInstance is null)
+                        {
+                            favoriteMain.OpenInventoryWindow();
+                        }
+
+                        var favoriteWindow = favoriteMain.InventoryWindowInstance ?? throw new InvalidOperationException("The inventory window did not open.");
+                        var favoriteInventory = favoriteWindow.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        if (ReadFlag(root, "createProbe"))
+                        {
+                            var favoriteProbe = await favoriteInventory.CreateFavoriteProbeAsync().ConfigureAwait(true)
+                                ?? throw new InvalidOperationException("Could not create the probe notecard.");
+                            _favoriteProbeId = favoriteProbe.TargetId;
+                        }
+
+                        if (root.TryGetProperty("item", out _))
+                        {
+                            await favoriteInventory.RevealForDiagnosticsAsync(Guid.Parse(ReadString(root, "item")), ReadFlag(root, "folder")).ConfigureAwait(true);
+                        }
+
+                        var settingsModel = new InventorySettingsViewModel(_viewModel, favoriteInventory);
+                        if (root.TryGetProperty("useStar", out var useStar) && useStar.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            settingsModel.FavoritesUseStar = useStar.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("hollowStar", out var hollowStar) && hollowStar.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            settingsModel.FavoritesUseHollowStar = hollowStar.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("colorText", out var colorText) && colorText.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            settingsModel.FavoritesColorText = colorText.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("attachBehavior", out var attachBehavior) && attachBehavior.ValueKind == JsonValueKind.Number)
+                        {
+                            settingsModel.AttachmentBehaviorIndex = attachBehavior.GetInt32();
+                        }
+
+                        if (ReadFlag(root, "openSettings"))
+                        {
+                            favoriteWindow.OpenSettingsWindow();
+                        }
+
+                        bool? favoriteResult = null;
+                        if (root.TryGetProperty("favorite", out var favoriteValue)
+                            && favoriteValue.ValueKind is JsonValueKind.True or JsonValueKind.False
+                            && favoriteInventory.SelectedNode is { } favoriteTarget)
+                        {
+                            favoriteResult = await favoriteInventory.SetFavoriteAsync(favoriteTarget, favoriteValue.ValueKind == JsonValueKind.True).ConfigureAwait(true);
+                        }
+
+                        var selected = favoriteInventory.SelectedNode;
+                        if (ReadFlag(root, "collapse") && selected?.ParentFolder is { } collapseFolder)
+                        {
+                            collapseFolder.IsExpanded = false;
+                        }
+
+                        var parentFolder = selected?.ParentFolder;
+                        var purgeProbe = ReadFlag(root, "purge") ? _favoriteProbeId : null;
+                        DiagnosticsHub.Record("inventory-favorite-state", "Inventory favourite state.", new
+                        {
+                            favoriteResult,
+                            selected = selected is null ? null : new
+                            {
+                                id = selected.IsFolder ? selected.Id : selected.TargetId,
+                                name = selected.Name,
+                                isFavorite = selected.IsFavorite,
+                                mark = selected.FavoriteMark,
+                                highlighted = selected.IsFavoriteHighlighted,
+                                canAdd = InventoryViewModel.CanSetFavorite(selected, true),
+                                canRemove = InventoryViewModel.CanSetFavorite(selected, false),
+                            },
+                            parent = parentFolder is null ? null : new
+                            {
+                                id = parentFolder.Id,
+                                name = parentFolder.Name,
+                                hasFavorites = parentFolder.HasFavorites,
+                                expanded = parentFolder.IsExpanded,
+                                mark = parentFolder.FavoriteMark,
+                            },
+                            settings = new
+                            {
+                                settingsModel.FavoritesUseStar,
+                                settingsModel.FavoritesUseHollowStar,
+                                settingsModel.FavoritesColorText,
+                                settingsModel.AttachmentBehaviorIndex,
+                            },
+                            settingsOpen = favoriteWindow.SettingsWindow is not null,
+                            purged = purgeProbe,
+                        });
+                        if (purgeProbe is { } favoritePurgeId)
+                        {
+                            _favoriteProbeId = null;
+                            var favoriteClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                            await TrashInventoryItemAsync(favoriteClient, favoritePurgeId, purge: true).ConfigureAwait(true);
+                        }
+
+                        break;
+                    }
+
+                    case "buildGrid":
+                    {
+                        // Build grid (BG1): resolution, drawSize, opacity (numbers), subUnit (bool) and mode
+                        // (world|local|reference) set the saved grid options; useSelection:true runs Use selection for
+                        // grid (Shift+G); openOptions/closeOptions show or close Grid Options. Drive a drag with
+                        // `manipulator` + `press`/`move`/`release` and read the frame, snap regime and guides here.
+                        var gridWindow = GetUiTopLevel() as MainWindow;
+                        if (root.TryGetProperty("resolution", out var gridResolution) && gridResolution.ValueKind == JsonValueKind.Number)
+                        {
+                            _viewModel.GridResolution = gridResolution.GetSingle();
+                        }
+
+                        if (root.TryGetProperty("drawSize", out var gridDrawSize) && gridDrawSize.ValueKind == JsonValueKind.Number)
+                        {
+                            _viewModel.GridDrawSize = gridDrawSize.GetSingle();
+                        }
+
+                        if (root.TryGetProperty("opacity", out var gridOpacity) && gridOpacity.ValueKind == JsonValueKind.Number)
+                        {
+                            _viewModel.GridOpacity = gridOpacity.GetSingle();
+                        }
+
+                        if (root.TryGetProperty("subUnit", out var gridSubUnit) && gridSubUnit.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.GridSubUnit = gridSubUnit.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("mode", out _))
+                        {
+                            _viewModel.GridModeIndex = ReadString(root, "mode").ToLowerInvariant() switch
+                            {
+                                "local" => 1,
+                                "reference" or "ref" => 2,
+                                _ => 0,
+                            };
+                        }
+
+                        bool? usedSelection = null;
+                        if (ReadFlag(root, "useSelection"))
+                        {
+                            usedSelection = gridWindow?.UseSelectionForGrid() ?? false;
+                        }
+
+                        if (ReadFlag(root, "openOptions"))
+                        {
+                            gridWindow?.OpenGridOptions();
+                        }
+
+                        if (ReadFlag(root, "closeOptions"))
+                        {
+                            gridWindow?.GridOptions?.Close();
+                        }
+
+                        var gridViewport = _viewportAccessor() ?? throw new InvalidOperationException("The 3D viewport is not available.");
+                        DiagnosticsHub.Record("build-grid", "Build grid state.", new
+                        {
+                            usedSelection,
+                            optionsOpen = gridWindow?.GridOptions is not null,
+                            grid = gridViewport.DescribeBuildGrid(),
+                        });
+                        break;
+                    }
+
+                    case "itemThumbnail":
+                    {
+                        // Change item thumbnail (TH1b): createProbe:true makes a root-folder notecard to work on; item (id,
+                        // folder:true for a folder) selects the target; file (local image path), texture (asset id), paste
+                        // (clipboard text), snapshot:true (256 x 256 view capture, TH1c) and remove:true run the floater's actions
+                        // and wait for them; readBack:true fetches
+                        // the item's thumbnail from the grid; purge:true trashes and purges the probe notecard.
+                        var thumbClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        if (ReadFlag(root, "createProbe"))
+                        {
+                            var skeleton = thumbClient.Inventory.GetSkeleton() ?? throw new InvalidOperationException("No inventory skeleton.");
+                            var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                            var probeItem = await thumbClient.Inventory.CreateNotecardAsync(skeleton.RootId, $"LibFopSLop thumbnail probe {stamp}").ConfigureAwait(true);
+                            _thumbnailProbeId = probeItem.Id;
+                            _thumbnailModel = new ItemThumbnailViewModel(_viewModel, probeItem.Id, isFolder: false, probeItem.Name, null);
+                        }
+
+                        if (root.TryGetProperty("item", out _))
+                        {
+                            var thumbTarget = Guid.Parse(ReadString(root, "item"));
+                            var isFolder = ReadFlag(root, "folder");
+                            var current = isFolder
+                                ? thumbClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.Id == thumbTarget)?.ThumbnailId
+                                : (await thumbClient.Inventory.FetchItemDetailsAsync(thumbTarget).ConfigureAwait(true)).ThumbnailId;
+                            _thumbnailModel = new ItemThumbnailViewModel(_viewModel, thumbTarget, isFolder, thumbTarget.ToString(), current);
+                        }
+
+                        var thumbModel = _thumbnailModel ?? throw new InvalidOperationException("Select an item first (item or createProbe).");
+                        bool? actionResult = null;
+                        if (root.TryGetProperty("file", out _))
+                        {
+                            actionResult = await thumbModel.UploadFileAsync(ReadString(root, "file")).ConfigureAwait(true);
+                        }
+                        else if (root.TryGetProperty("texture", out _))
+                        {
+                            actionResult = await thumbModel.UseTextureAsync(Guid.Parse(ReadString(root, "texture"))).ConfigureAwait(true);
+                        }
+                        else if (root.TryGetProperty("paste", out _))
+                        {
+                            actionResult = await thumbModel.PasteAsync(ReadString(root, "paste")).ConfigureAwait(true);
+                        }
+                        else if (ReadFlag(root, "remove"))
+                        {
+                            actionResult = await thumbModel.RemoveAsync().ConfigureAwait(true);
+                        }
+                        else if (ReadFlag(root, "snapshot"))
+                        {
+                            // LLFloaterSimpleSnapshot through the real window: capture 256 x 256, then Save.
+                            var thumbMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                            var snapshotWindow = new LibFopSLop.Avalonia.Views.ThumbnailSnapshotWindow(() => thumbMain.Viewport, thumbModel);
+                            snapshotWindow.Show(thumbMain);
+                            actionResult = await snapshotWindow.CaptureAsync().ConfigureAwait(true) && await snapshotWindow.SaveAsync().ConfigureAwait(true);
+                            if (snapshotWindow.IsVisible)
+                            {
+                                snapshotWindow.Close();
+                            }
+                        }
+
+                        Guid? readBack = null;
+                        if (ReadFlag(root, "readBack") && thumbModel.IsFolder == false)
+                        {
+                            readBack = (await thumbClient.Inventory.FetchItemDetailsAsync(thumbModel.ObjectId).ConfigureAwait(true)).ThumbnailId;
+                        }
+
+                        int? previewSize = thumbModel.Preview?.PixelSize.Width;
+                        var probeToPurge = ReadFlag(root, "purge") ? _thumbnailProbeId : null;
+                        DiagnosticsHub.Record("item-thumbnail", "Item thumbnail state.", new
+                        {
+                            objectId = thumbModel.ObjectId,
+                            thumbnail = thumbModel.ThumbnailId,
+                            readBack,
+                            actionResult,
+                            status = thumbModel.Status,
+                            previewSize,
+                            purged = probeToPurge,
+                        });
+                        if (probeToPurge is { } purgeId)
+                        {
+                            _thumbnailProbeId = null;
+                            _thumbnailModel = null;
+                            await TrashInventoryItemAsync(thumbClient, purgeId, purge: true).ConfigureAwait(true);
+                        }
+
+                        break;
+                    }
+
+                    case "defaultPermissions":
+                    {
+                        // Default permissions (DP1): open:true opens the window; set {Category:{nextOwnerCopy,nextOwnerModify,
+                        // nextOwnerTransfer,shareWithGroup,everyoneCopy}} edits the open window's rows (or a detached copy);
+                        // reset:true restores the official defaults; ok:true applies (saves, sends Objects); probe:true creates,
+                        // reads back and purges a notecard made the way the inventory's New Notecard makes it.
+                        var permissionsWindow = GetUiTopLevel() as MainWindow;
+                        if (ReadFlag(root, "open"))
+                        {
+                            _viewModel.RequestDefaultPermissions();
+                        }
+
+                        var permissionsModel = permissionsWindow?.DefaultPermissions?.ViewModel ?? new DefaultPermissionsViewModel(_viewModel);
+                        if (ReadFlag(root, "reset"))
+                        {
+                            foreach (var row in permissionsModel.Rows)
+                            {
+                                var official = LibFopSLop.Client.PermissionDefaults.Official(row.Category);
+                                row.NextOwnerCopy = row.IsSettings || official.NextOwnerCopy;
+                                row.NextOwnerModify = official.NextOwnerModify;
+                                row.NextOwnerTransfer = official.NextOwnerTransfer;
+                                row.ShareWithGroup = official.ShareWithGroup;
+                                row.EveryoneCopy = official.EveryoneCopy;
+                            }
+                        }
+
+                        if (root.TryGetProperty("set", out var permissionsSet) && permissionsSet.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var entry in permissionsSet.EnumerateObject())
+                            {
+                                if (Enum.TryParse<LibFopSLop.Client.PermissionDefaultsCategory>(entry.Name, ignoreCase: true, out var category) == false)
+                                {
+                                    throw new ArgumentException($"Unknown permission category '{entry.Name}'.");
+                                }
+
+                                var row = permissionsModel.Row(category);
+                                bool? Flag(string name) => entry.Value.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+                                row.NextOwnerCopy = Flag("nextOwnerCopy") ?? row.NextOwnerCopy;
+                                row.NextOwnerModify = Flag("nextOwnerModify") ?? row.NextOwnerModify;
+                                row.NextOwnerTransfer = Flag("nextOwnerTransfer") ?? row.NextOwnerTransfer;
+                                row.ShareWithGroup = Flag("shareWithGroup") ?? row.ShareWithGroup;
+                                row.EveryoneCopy = Flag("everyoneCopy") ?? row.EveryoneCopy;
+                            }
+                        }
+
+                        if (ReadFlag(root, "ok"))
+                        {
+                            if (permissionsWindow?.DefaultPermissions is { } openPermissions)
+                            {
+                                openPermissions.Accept();
+                            }
+                            else
+                            {
+                                permissionsModel.Apply();
+                            }
+                        }
+
+                        if (ReadFlag(root, "probe"))
+                        {
+                            var probeClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                            _ = DefaultPermissionsProbeAsync(probeClient);
+                        }
+
+                        DiagnosticsHub.Record("default-permissions", "Default permissions state.", new
+                        {
+                            windowOpen = permissionsWindow?.DefaultPermissions is not null,
+                            rows = Enum.GetValues<LibFopSLop.Client.PermissionDefaultsCategory>().Select(category =>
+                            {
+                                var saved = _viewModel.GetPermissionDefaults(category);
+                                var edited = permissionsModel.Row(category).ToDefaults();
+                                return new
+                                {
+                                    category = category.ToString(),
+                                    nextOwner = saved.NextOwnerMask,
+                                    group = saved.GroupMask,
+                                    everyone = saved.EveryoneMask,
+                                    editedNextOwner = edited.NextOwnerMask,
+                                    editedGroup = edited.GroupMask,
+                                    editedEveryone = edited.EveryoneMask,
+                                };
+                            }).ToArray(),
+                        });
+                        break;
+                    }
+
+                    case "gestureComplete":
+                    {
+                        // Gesture trigger autocomplete: target chat|world; text replaces the box text (a '/prefix' opens the
+                        // list); key up|down|tab|enter|escape drives it (enter fills in the trigger but does not send here).
+                        if (GetUiTopLevel() is not MainWindow gestureWindow)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        var gestureWorld = ReadString(root, "target", "chat") == "world";
+                        if (gestureWorld)
+                        {
+                            _viewModel.WorldChatOpen = true;
+                        }
+
+                        var gestureCompletion = gestureWorld ? gestureWindow.WorldChatGestureCompletion : gestureWindow.ComposerGestureCompletion;
+                        var gestureBox = gestureWindow.FindControl<TextBox>(gestureWorld ? "WorldChatComposer" : "Composer")
+                            ?? throw new InvalidOperationException("The chat box is not available.");
+                        if (root.TryGetProperty("text", out _))
+                        {
+                            gestureBox.Focus();
+                            var gestureText = ReadString(root, "text", string.Empty);
+                            gestureBox.Text = gestureText;
+                            gestureBox.CaretIndex = gestureText.Length;
+                            gestureCompletion.Refresh();
+                        }
+
+                        var gestureKey = ReadString(root, "key", string.Empty);
+                        var wasOpen = gestureCompletion.IsOpen;
+                        var gestureKeyHandled = gestureKey.Length > 0 && Enum.TryParse<Key>(gestureKey, ignoreCase: true, out var parsedGestureKey)
+                            && gestureCompletion.HandleKey(parsedGestureKey == Key.Return ? Key.Enter : parsedGestureKey);
+                        DiagnosticsHub.Record("gesture-complete", "Gesture completion state.", new
+                        {
+                            target = gestureCompletion.Name,
+                            open = gestureCompletion.IsOpen,
+                            wasOpen,
+                            count = gestureCompletion.Count,
+                            total = gestureCompletion.Total,
+                            selected = gestureCompletion.Selected,
+                            first = gestureCompletion.Peek(5),
+                            key = gestureKey,
+                            keyHandled = gestureKeyHandled,
+                            text = gestureBox.Text,
+                            active = _viewModel.ActiveGesturesForCompletion?.Count,
                         });
                         break;
                     }
@@ -10140,6 +11814,12 @@ namespace LibFopSLop.Avalonia.Services
                 eye = new[] { pose.Eye.X, pose.Eye.Y, pose.Eye.Z },
                 focus = new[] { pose.Focus.X, pose.Focus.Y, pose.Focus.Z },
                 followingAvatar = camera.IsFollowingAvatar,
+                transitioning = camera.IsTransitioning,
+                flycamOrbitFocus = camera.FlycamOrbitFocus is { } orbitFocus ? new[] { orbitFocus.X, orbitFocus.Y, orbitFocus.Z } : null,
+                rollDegrees = camera.RollAngle * (180f / MathF.PI),
+                unrolling = camera.IsUnrolling,
+                flycamSpeedFactor = camera.FlycamSpeedFactor,
+                flycamAllowRoll = camera.FlycamAllowRoll,
                 fieldOfView = camera.FieldOfView,
                 fieldOfViewDegrees = camera.FieldOfView * (180f / MathF.PI),
                 flycamFieldOfView = camera.FlycamFieldOfView,
@@ -10752,6 +12432,57 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        private Guid? _favoriteProbeId;
+        private string? _lastOfferChoice;
+        private readonly List<Guid> _multiProbeIds = [];
+        private Guid? _multiProbeFolderId;
+        private Guid? _thumbnailProbeId;
+        private ItemThumbnailViewModel? _thumbnailModel;
+
+        /// <summary>DP1 live probe: a notecard created as New Notecard creates it, its masks read back, then purged.</summary>
+        private async Task DefaultPermissionsProbeAsync(SecondLifeClient client)
+        {
+            var skeleton = client.Inventory.GetSkeleton();
+            if (skeleton is null)
+            {
+                DiagnosticsHub.Record("default-permissions-probe", "No inventory skeleton.", new { passed = false });
+                return;
+            }
+
+            var category = LibFopSLop.Client.PermissionDefaultsCategory.Notecards;
+            var expected = _viewModel.GetPermissionDefaults(category);
+            InventoryItem? item = null;
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+                var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                item = await client.Inventory.CreateNotecardAsync(skeleton.RootId, $"LibFopSLop default perms probe {stamp}", cancellationToken: timeout.Token, nextOwnerMask: expected.NextOwnerMask).ConfigureAwait(true);
+                await _viewModel.ApplyCreatedItemDefaultsAsync(client, item, category).ConfigureAwait(true);
+                var details = await client.Inventory.FetchItemDetailsAsync(item.Id, cancellationToken: timeout.Token).ConfigureAwait(true);
+                var passed = details.NextOwnerMask == expected.NextOwnerMask
+                    && details.GroupMask == expected.GroupMask
+                    && details.EveryoneMask == expected.EveryoneMask;
+                DiagnosticsHub.Record("default-permissions-probe", "Default permissions probe finished.", new
+                {
+                    passed,
+                    itemId = item.Id,
+                    expected = new { nextOwner = expected.NextOwnerMask, group = expected.GroupMask, everyone = expected.EveryoneMask },
+                    actual = new { nextOwner = details.NextOwnerMask, group = details.GroupMask, everyone = details.EveryoneMask, owner = details.OwnerMask, baseMask = details.BaseMask },
+                });
+            }
+            catch (Exception error)
+            {
+                DiagnosticsHub.Record("default-permissions-probe", "Default permissions probe failed.", new { passed = false, code = error.GetType().Name, error.Message });
+            }
+            finally
+            {
+                if (item is not null)
+                {
+                    await TrashInventoryItemAsync(client, item.Id, purge: true).ConfigureAwait(true);
+                }
+            }
+        }
+
         private static async Task TrashInventoryItemAsync(SecondLifeClient client, Guid itemId, bool purge)
         {
             try
@@ -10781,6 +12512,8 @@ namespace LibFopSLop.Avalonia.Services
                 // not worth crashing the diagnostics response for.
             }
         }
+
+        private static float[] Vector3Array(Vector3 value) => [value.X, value.Y, value.Z];
 
         private static double ReadNumber(JsonElement element, string name)
         {

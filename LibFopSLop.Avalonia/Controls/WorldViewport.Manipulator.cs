@@ -61,6 +61,7 @@ namespace LibFopSLop.Avalonia.Controls
         private int _manipulatorAlphaLocation = -1;
         private readonly List<float> _manipulatorVertices = [];
         private float[] _manipulatorVertexData = [];
+        private int _manipulatorVertexFloatCount;
         private int _manipulatorVertexCount;
         private bool _manipulatorVisible;
         // The gizmo is screen-constant, so its state and VBO depend on the camera projection and the
@@ -111,16 +112,26 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _manipulatorFaceDrag;
         private int _manipulatorFaceLocalAxis;
         private float _manipulatorFaceDeltaMeters;
-        private float _manipulatorFaceSnapBaselineMeters;
         private Vector3 _manipulatorFaceDragPlanePoint;
         private Vector3 _manipulatorFaceDragPlaneNormal;
         private Vector3 _manipulatorFaceDragStart;
         private float _manipulatorRotationStartAngle;
         private float _manipulatorRotationLastAngle;
         private float _manipulatorRotationAccumulated;
+        private Vector3 _manipulatorRotationPressDirectionSl = Vector3.UnitX;
+        private bool _rotateSnapRegime;
+        private float _rotateSnapAngle;
+        // Edge-on ring drags (LLManipRotate::mCamEdgeOn): pressed on the camera-facing plane, turned by the
+        // cursor's travel along "up from axis", snapped against the two planes either side of the ring.
+        private bool _rotateEdgeOn;
+        private float _rotateEdgePressUp;
+        private int _rotateSnapPlane;
         private Vector3 _manipulatorRotationAxisSl;
         private Quaternion _manipulatorRotationAnchorBaseline = Quaternion.Identity;
         private Quaternion _manipulatorAnchorRotationSl = Quaternion.Identity;
+        private WorldRigidPose? _manipulatorAnchorAttachmentFrame;
+        // The worn anchor's own offset (getPositionEdit), shown by the translate readout for attachments.
+        private Vector3 _manipulatorAnchorOffsetSl;
         private Vector3 _manipulatorAnchorScaleSl = Vector3.One;
         private Vector3 _manipulatorPivotRender;
         private Vector3 _manipulatorPivotSl;
@@ -135,7 +146,7 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _manipulatorCopyRequested;
         private Point _manipulatorDragPressScreen;
         private Guid _manipulatorDragAnchorId;
-        private (Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3 Position, Quaternion Rotation, Quaternion WorldRotation, Vector3 Scale)[] _manipulatorPreviewBaselines = [];
+        private (Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3 Position, Quaternion Rotation, Quaternion WorldRotation, Vector3 Scale, bool AttachmentRoot, WorldRigidPose AttachmentFrame)[] _manipulatorPreviewBaselines = [];
         private readonly Vector3[] _manipulatorAxisStartScreen = new Vector3[3];
         private readonly Vector3[] _manipulatorAxisEndScreen = new Vector3[3];
         private readonly bool[] _manipulatorAxisProjected = new bool[3];
@@ -219,13 +230,18 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        public sealed record WorldManipulatorMoveRequest(Guid AnchorId, IReadOnlyList<Guid> RootIds, Vector3 Delta);
+        public sealed record WorldManipulatorMoveRequest(
+            Guid AnchorId,
+            IReadOnlyList<Guid> RootIds,
+            Vector3 Delta,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? AttachmentFrames = null);
 
         public sealed record WorldManipulatorRotateRequest(
             Guid AnchorId,
             IReadOnlyList<Guid> RootIds,
             Quaternion Delta,
-            Vector3 Pivot);
+            Vector3 Pivot,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? AttachmentFrames = null);
 
         public sealed record WorldManipulatorRingDiagnostics(
             int Index,
@@ -251,13 +267,15 @@ namespace LibFopSLop.Avalonia.Controls
             Guid AnchorId,
             IReadOnlyList<Guid> RootIds,
             float Factor,
-            Vector3 OppositeCorner);
+            Vector3 OppositeCorner,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? AttachmentFrames = null);
 
         public sealed record WorldManipulatorFaceScaleRequest(
             Guid AnchorId,
             IReadOnlyList<Guid> RootIds,
             Vector3 Axis,
-            float DeltaMeters);
+            float DeltaMeters,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? AttachmentFrames = null);
 
         public sealed record WorldManipulatorBoxMemberDiagnostics(
             Guid Id,
@@ -325,7 +343,19 @@ namespace LibFopSLop.Avalonia.Controls
             IReadOnlyList<WorldManipulatorRingDiagnostics> Rings,
             IReadOnlyList<WorldManipulatorPlaneDiagnostics> Planes,
             IReadOnlyList<WorldManipulatorCornerDiagnostics> Corners,
-            IReadOnlyList<WorldManipulatorFaceDiagnostics> Faces);
+            IReadOnlyList<WorldManipulatorFaceDiagnostics> Faces)
+        {
+            /// <summary>True when the selection is edited in the HUD camera (SELECT_TYPE_HUD).</summary>
+            public bool Hud { get; init; }
+
+            /// <summary>LLAgentCamera::mHUDCurZoom and mHUDTargetZoom.</summary>
+            public float HudZoom { get; init; } = 1f;
+
+            public float HudTargetZoom { get; init; } = 1f;
+
+            /// <summary>The grid scale the move tool snaps to now.</summary>
+            public float GridScale { get; init; }
+        }
 
         /// <summary>Raised on release when a move drag should be committed through the library transform path.</summary>
         public event EventHandler<WorldManipulatorMoveRequest>? ManipulatorMoveRequested;
@@ -466,7 +496,13 @@ namespace LibFopSLop.Avalonia.Controls
                 rings,
                 planes,
                 corners,
-                faces);
+                faces)
+            {
+                Hud = _manipulatorHud,
+                HudZoom = _hudCurrentZoom,
+                HudTargetZoom = _hudTargetZoom,
+                GridScale = _manipulatorGridFrame.Scale.X,
+            };
         }
 
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetManipulatorShaderSources(
@@ -566,6 +602,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DeleteManipulatorResources(OpenGlApi api)
         {
+            DeleteHudSilhouetteResources(api);
             if (_manipulatorProgram != 0)
             {
                 api.DeleteProgram(_manipulatorProgram);
@@ -585,12 +622,27 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _manipulatorVertexData = [];
+            _manipulatorVertexFloatCount = 0;
             _manipulatorVertexCount = 0;
             _manipulatorVisible = false;
+            _snapGuideLabels.Clear();
         }
 
-        private void DrawMoveManipulator(OpenGlApi api, Matrix4x4 viewProjection, Vector3 eyeRender)
+        private void DrawMoveManipulator(OpenGlApi api, Matrix4x4 viewProjection, Vector3 eyeRender, bool hudPass = false)
         {
+            // A HUD selection draws in the HUD stage with the HUD camera; the world pass skips it.
+            if (SelectionIsHud() != hudPass)
+            {
+                return;
+            }
+
+            _manipulatorHud = hudPass;
+            if (hudPass)
+            {
+                viewProjection = HudManipulatorProjection();
+                eyeRender = CameraEyeRender();
+            }
+
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
             var selectionMayMove = ManipulatorSelectionMayMove();
             // A multi-root selection can have a non-anchor root move without changing the anchor
@@ -613,12 +665,15 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorRefreshTimestamp = now;
                 if (RefreshManipulatorState(viewportSize, eyeRender, viewProjection) == false)
                 {
+                    _snapGuideLabels.Clear();
                     PublishManipulatorReadout(string.Empty, false);
                     _manipulatorBufferDirty = false;
                     return;
                 }
 
-                BuildManipulatorGeometry(viewportSize.Y, eyeRender);
+                // The HUD eye follows the pivot just refreshed.
+                BuildManipulatorGeometry(viewportSize.Y, hudPass ? CameraEyeRender() : eyeRender);
+                AppendHudZoomOutline(viewportSize.X, viewportSize.Y);
                 _manipulatorBufferDirty = true;
             }
             else if (_manipulatorVisible == false)
@@ -626,7 +681,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            if (_manipulatorProgram == 0 || _manipulatorVertexCount == 0 || _manipulatorVertexData.Length == 0)
+            if (_manipulatorProgram == 0 || _manipulatorVertexCount == 0 || _manipulatorVertexFloatCount == 0)
             {
                 return;
             }
@@ -644,7 +699,7 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     api.BufferData(
                         OpenGlApi.ArrayBuffer,
-                        new IntPtr(_manipulatorVertexData.Length * sizeof(float)),
+                        new IntPtr(_manipulatorVertexFloatCount * sizeof(float)),
                         handle.AddrOfPinnedObject(),
                         OpenGlApi.DynamicDraw);
                 }
@@ -656,11 +711,24 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorBufferDirty = false;
             }
 
-            api.Enable(OpenGlApi.DepthTest);
             api.DepthMask(false);
             api.Enable(OpenGlApi.Blend);
             api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
             SetCullFace(api, false);
+            if (hudPass)
+            {
+                // The HUD stage has its own depth buffer in another depth mapping; HUD handles draw on top.
+                api.Disable(OpenGlApi.DepthTest);
+                api.Uniform1f(_manipulatorAlphaLocation, 1f);
+                api.DrawArrays(OpenGlApi.Triangles, 0, _manipulatorVertexCount);
+                api.Enable(OpenGlApi.DepthTest);
+                api.DepthMask(true);
+                api.Disable(OpenGlApi.Blend);
+                SetCullFace(api, true);
+                return;
+            }
+
+            api.Enable(OpenGlApi.DepthTest);
             // Official two-pass axes: the parts behind scene geometry stay faintly visible (GREATER),
             // then the visible parts draw at full alpha.
             api.DepthFunc(OpenGlApi.Greater);
@@ -705,6 +773,10 @@ namespace LibFopSLop.Avalonia.Controls
             hash.Add(_selectedObjectId);
             hash.Add(_selectionRoots.Count);
             hash.Add(ManipulatorModeIndex);
+            // The move tool's arrows follow the grid frame (BG1).
+            hash.Add(GridMode);
+            hash.Add(GridResolution);
+            hash.Add(_gridReferenceFrame);
             hash.Add(EditLinkedParts);
             hash.Add(_manipulatorHoverAxis);
             hash.Add(_manipulatorHoverPlane);
@@ -808,7 +880,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             var roots = _selectionRoots.Values
                 .Where(root => root.Shape != WorldPrimitiveShape.Avatar
-                    && (ActiveRegionHandle == 0 || root.RegionHandle == ActiveRegionHandle))
+                    && (ActiveRegionHandle == 0 || root.RegionHandle == ActiveRegionHandle)
+                    // One select type at a time: HUD roots edit in the HUD camera, the rest in the world.
+                    && IsHudObject(scene, root) == _manipulatorHud)
                 .ToArray();
             if (roots.Length == 0)
             {
@@ -823,8 +897,12 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorAnchorRotationSl = liveAnchorAvailable ? liveAnchor!.Rotation : anchorRoot.Rotation;
             _manipulatorAnchorScaleSl = liveAnchorAvailable ? liveAnchor!.Scale : anchorRoot.Scale;
             var anchorPositionSl = liveAnchorAvailable ? liveAnchor!.Position : anchorRoot.Position;
-            if (EditLinkedParts
-                && liveAnchorAvailable
+            _manipulatorAnchorAttachmentFrame = liveAnchorAvailable
+                && TryGetManipulatorAttachmentFrame(scene, liveAnchor!, out var anchorAttachmentFrame)
+                ? anchorAttachmentFrame
+                : null;
+            _manipulatorAnchorOffsetSl = liveAnchorAvailable ? liveAnchor!.Position : anchorRoot.Position;
+            if (liveAnchorAvailable
                 && liveAnchor!.ParentLocalId != 0
                 && TryResolveWorldPose(
                     scene,
@@ -833,15 +911,23 @@ namespace LibFopSLop.Avalonia.Controls
                     out var anchorWorldPosition,
                     out var anchorWorldRotation))
             {
-                // A linked child stores parent-relative values; the gizmo box and its fallback
-                // centre must use the composed world pose or they would sit at the linkset origin.
+                // A linked child stores parent-relative values and a worn root stores an offset from its
+                // attachment point; the gizmo box and its fallback centre must use the composed world pose.
                 _manipulatorAnchorRotationSl = anchorWorldRotation;
                 anchorPositionSl = anchorWorldPosition;
             }
             foreach (var root in roots)
             {
                 Vector3 position;
-                if (scene.TryGetRenderTransform(root.Id, out var secondLifeTransform))
+                if (root.ParentLocalId != 0
+                    && scene.TryGetObject(root.Id, out var liveRoot)
+                    && liveRoot is not null
+                    && TryGetManipulatorAttachmentFrame(scene, liveRoot, out var rootFrame))
+                {
+                    position = SecondLifeCoordinates.ToRenderPosition(
+                        rootFrame.Position + Vector3.Transform(liveRoot.Position, rootFrame.Rotation));
+                }
+                else if (scene.TryGetRenderTransform(root.Id, out var secondLifeTransform))
                 {
                     position = SecondLifeCoordinates.ToRenderSpaceTransform(secondLifeTransform).Translation;
                 }
@@ -872,12 +958,12 @@ namespace LibFopSLop.Avalonia.Controls
 
             _manipulatorPivotRender = pivot;
             _manipulatorPivotSl = SecondLifeCoordinates.ToSecondLifePosition(pivot);
-            _manipulatorArrowLengthMeters = WorldManipulatorMath.ScreenConstantMeters(
+            _manipulatorArrowLengthMeters = ManipulatorScreenMeters(
                 range,
                 viewportSize.Y,
                 WorldManipulatorMath.ArrowLengthPixels,
                 _currentFieldOfView);
-            _manipulatorRingRadiusMeters = WorldManipulatorMath.ScreenConstantMeters(
+            _manipulatorRingRadiusMeters = ManipulatorScreenMeters(
                 range,
                 viewportSize.Y,
                 WorldManipulatorMath.RotationRadiusPixels,
@@ -936,6 +1022,14 @@ namespace LibFopSLop.Avalonia.Controls
                 var parentLocalId = member.ParentLocalId;
                 var resolved = true;
                 var visited = new HashSet<uint>();
+                if (parentLocalId != 0 && TryGetManipulatorAttachmentFrame(scene, member, out var memberFrame))
+                {
+                    // A worn root sits in its posed attachment point frame, not the avatar's root frame.
+                    memberTransform *= Matrix4x4.CreateFromQuaternion(memberFrame.Rotation)
+                        * Matrix4x4.CreateTranslation(memberFrame.Position);
+                    parentLocalId = 0;
+                }
+
                 while (parentLocalId != 0)
                 {
                     if (visited.Add(parentLocalId) == false)
@@ -967,6 +1061,12 @@ namespace LibFopSLop.Avalonia.Controls
                         Matrix4x4.CreateFromQuaternion(parent.Rotation)
                         * Matrix4x4.CreateTranslation(parent.Position);
                     parentLocalId = parent.ParentLocalId;
+                    if (parentLocalId != 0 && TryGetManipulatorAttachmentFrame(scene, parent, out var parentFrame))
+                    {
+                        memberTransform *= Matrix4x4.CreateFromQuaternion(parentFrame.Rotation)
+                            * Matrix4x4.CreateTranslation(parentFrame.Position);
+                        break;
+                    }
                 }
 
                 if (resolved == false)
@@ -1016,8 +1116,16 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _manipulatorBoundsCenterSl = boundsCenter;
+            if (_manipulatorHud)
+            {
+                // LLManip::getPivotPoint: a HUD selection pivots on its bounding-box centre (llmanip.cpp:356-369).
+                _manipulatorPivotSl = boundsCenter;
+                _manipulatorPivotRender = SecondLifeCoordinates.ToRenderPosition(boundsCenter);
+            }
+
             _manipulatorBoxRotationSl = boxRotation;
             _manipulatorBoxHalfExtentsSl = boundsHalfExtents;
+            UpdateManipulatorGridFrame();
             for (var cornerIndex = 0; cornerIndex < 8; cornerIndex++)
             {
                 var cornerSl = boundsCenter + Vector3.Transform(
@@ -1109,7 +1217,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             for (var index = 0; index < 3; index++)
             {
-                var axis = WorldManipulatorMath.AxisDirection(index);
+                var axis = ManipulatorAxisRender(index);
                 var startProjected = WorldManipulatorMath.TryProjectToScreen(
                     pivot + axis * (_manipulatorArrowLengthMeters * WorldManipulatorMath.HotspotStart),
                     viewProjection,
@@ -1133,7 +1241,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                 // One sample per ring (angle 0) is enough for diagnostics/UI-Automation to aim an
                 // injected press at a visible point on each ring.
-                var (ringU, _) = WorldManipulatorMath.AxisRingBasis(index);
+                var (ringU, _) = ManipulatorRingBasisRender(index);
                 _manipulatorRingSampleProjected[index] = WorldManipulatorMath.TryProjectToScreen(
                     pivot + ringU * _manipulatorRingRadiusMeters,
                     viewProjection,
@@ -1150,7 +1258,7 @@ namespace LibFopSLop.Avalonia.Controls
             var cameraDirection = range > 0.0001f ? (eyeRender - pivot) / range : Vector3.UnitZ;
             for (var planeIndex = 0; planeIndex < 3; planeIndex++)
             {
-                var (u, v, normal) = WorldManipulatorMath.PlaneHandleAxes(planeIndex);
+                var (u, v, normal) = ManipulatorPlaneAxesRender(planeIndex);
                 if (MathF.Abs(Vector3.Dot(cameraDirection, normal))
                     <= WorldManipulatorMath.MinPlaneHandleDotProduct)
                 {
@@ -1218,13 +1326,15 @@ namespace LibFopSLop.Avalonia.Controls
         {
             if (IsStretchManipulator)
             {
+                _snapGuideLabels.Clear();
                 BuildStretchGeometry(viewportHeight, eyeRender);
                 return;
             }
 
             if (IsRotateManipulator)
             {
-                BuildRotationRingGeometry();
+                _snapGuideLabels.Clear();
+                BuildRotationRingGeometry(viewportHeight, eyeRender);
                 return;
             }
 
@@ -1234,7 +1344,7 @@ namespace LibFopSLop.Avalonia.Controls
             var toCamera = eyeRender - _manipulatorPivotRender;
             for (var index = 0; index < 3; index++)
             {
-                var axis = WorldManipulatorMath.AxisDirection(index);
+                var axis = ManipulatorAxisRender(index);
                 var color = s_manipulatorAxisColors[index];
                 var isHighlighted = index == highlighted;
                 color.W = isHighlighted ? 1f : (_manipulatorCanManipulate ? 0.82f : 0.6f);
@@ -1254,7 +1364,7 @@ namespace LibFopSLop.Avalonia.Controls
                 side = Vector3.Normalize(side);
                 var halfThickness = MathF.Max(
                     0.002f,
-                    WorldManipulatorMath.ScreenConstantMeters(range, viewportHeight, 1.5f * scale, _currentFieldOfView));
+                    ManipulatorScreenMeters(range, viewportHeight, 1.5f * scale, _currentFieldOfView));
                 var shaftStart = _manipulatorPivotRender + axis * (_manipulatorArrowLengthMeters * WorldManipulatorMath.HotspotStart);
                 var shaftEnd = _manipulatorPivotRender + axis * _manipulatorArrowLengthMeters;
                 AddManipulatorQuad(
@@ -1286,9 +1396,9 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var (u, v, _) = WorldManipulatorMath.PlaneHandleAxes(planeIndex);
-                var uColor = s_manipulatorAxisColors[AxisColorIndex(u)];
-                var vColor = s_manipulatorAxisColors[AxisColorIndex(v)];
+                var (uIndex, vIndex, _) = PlaneAxisIndices(planeIndex);
+                var uColor = s_manipulatorAxisColors[uIndex];
+                var vColor = s_manipulatorAxisColors[vIndex];
                 var isHighlighted = planeIndex == activePlane;
                 var alpha = isHighlighted ? 1f : (_manipulatorCanManipulate ? 0.8f : 0.45f);
                 uColor.W = alpha;
@@ -1301,21 +1411,28 @@ namespace LibFopSLop.Avalonia.Controls
                 AddManipulatorTriangle(c0, c2, c3, vColor);
             }
 
-            _manipulatorVertexData = _manipulatorVertices.ToArray();
-            _manipulatorVertexCount = _manipulatorVertexData.Length / 7;
+            AppendBuildGridGuides(viewportHeight, eyeRender);
+            PublishManipulatorVertices();
         }
 
-        private static int AxisColorIndex(Vector3 axis)
+        /// <summary>
+        /// Copies the built vertices into the upload array, reusing it across rebuilds: a drag rebuilds every frame
+        /// and the snap guides can reach tens of thousands of floats, which a per-frame ToArray would put on the LOH.
+        /// </summary>
+        private void PublishManipulatorVertices()
         {
-            if (Vector3.DistanceSquared(axis, WorldManipulatorMath.AxisX) < 0.01f)
+            var count = _manipulatorVertices.Count;
+            if (_manipulatorVertexData.Length < count)
             {
-                return 0;
+                _manipulatorVertexData = new float[Math.Max(count, (int)Math.Min(int.MaxValue, (long)_manipulatorVertexData.Length * 2))];
             }
 
-            return Vector3.DistanceSquared(axis, WorldManipulatorMath.AxisY) < 0.01f ? 1 : 2;
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_manipulatorVertices).CopyTo(_manipulatorVertexData);
+            _manipulatorVertexFloatCount = count;
+            _manipulatorVertexCount = count / 7;
         }
 
-        private void BuildRotationRingGeometry()
+        private void BuildRotationRingGeometry(float viewportHeight, Vector3 eyeRender)
         {
             _manipulatorVertices.Clear();
             var highlighted = _manipulatorDragActive ? _manipulatorDragAxis : _manipulatorHoverAxis;
@@ -1329,7 +1446,10 @@ namespace LibFopSLop.Avalonia.Controls
                 var scale = isHighlighted ? 1.05f : 1f;
                 var ringRadius = radius * scale;
                 var ringHalfWidth = halfWidth * scale;
-                var (u, v) = WorldManipulatorMath.AxisRingBasis(axisIndex);
+                var (u, v) = ManipulatorRingBasisRender(axisIndex);
+                // The orthographic HUD camera sees the rings around screen axes exactly edge-on, where a flat
+                // annulus has no width at all; those draw as camera-facing ribbons of the same width instead.
+                var edgeOn = _manipulatorHud && MathF.Abs(ManipulatorAxisRender(axisIndex).Z) < 0.05f;
                 const int steps = WorldManipulatorMath.RotationCircleSteps;
                 for (var step = 0; step < steps; step++)
                 {
@@ -1337,6 +1457,20 @@ namespace LibFopSLop.Avalonia.Controls
                     var angle1 = (step + 1) / (float)steps * MathF.PI * 2f;
                     var direction0 = u * MathF.Cos(angle0) + v * MathF.Sin(angle0);
                     var direction1 = u * MathF.Cos(angle1) + v * MathF.Sin(angle1);
+                    if (edgeOn)
+                    {
+                        var point0 = _manipulatorPivotRender + direction0 * ringRadius;
+                        var point1 = _manipulatorPivotRender + direction1 * ringRadius;
+                        var side = Vector3.Cross(point1 - point0, Vector3.UnitZ);
+                        if (side.LengthSquared() > 1e-12f)
+                        {
+                            side = Vector3.Normalize(side) * ringHalfWidth;
+                            AddManipulatorQuad(point0 - side, point0 + side, point1 + side, point1 - side, color);
+                        }
+
+                        continue;
+                    }
+
                     var inner0 = _manipulatorPivotRender + direction0 * (ringRadius - ringHalfWidth);
                     var outer0 = _manipulatorPivotRender + direction0 * (ringRadius + ringHalfWidth);
                     var inner1 = _manipulatorPivotRender + direction1 * (ringRadius - ringHalfWidth);
@@ -1345,8 +1479,12 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            _manipulatorVertexData = _manipulatorVertices.ToArray();
-            _manipulatorVertexCount = _manipulatorVertexData.Length / 7;
+            if (_manipulatorRotationDrag && ManipulatorSnapEnabled && GridOpacity > 0f)
+            {
+                AppendRotateSnapGuides(viewportHeight, eyeRender);
+            }
+
+            PublishManipulatorVertices();
         }
 
         private void BuildStretchGeometry(float viewportHeight, Vector3 eyeRender)
@@ -1393,7 +1531,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var half = WorldManipulatorMath.ScreenConstantMeters(
+                var half = ManipulatorScreenMeters(
                     range,
                     viewportHeight,
                     WorldManipulatorMath.StretchCornerPixels * (highlighted ? 1.2f : 1f),
@@ -1439,7 +1577,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var half = WorldManipulatorMath.ScreenConstantMeters(
+                var half = ManipulatorScreenMeters(
                     range,
                     viewportHeight,
                     WorldManipulatorMath.StretchCornerPixels * (highlighted ? 1.2f : 1f),
@@ -1447,8 +1585,12 @@ namespace LibFopSLop.Avalonia.Controls
                 AddStretchBox(face, half, color);
             }
 
-            _manipulatorVertexData = _manipulatorVertices.ToArray();
-            _manipulatorVertexCount = _manipulatorVertexData.Length / 7;
+            if (_manipulatorDragActive && _manipulatorStretchDrag && _stretchGuidesValid && ManipulatorSnapEnabled && GridOpacity > 0f)
+            {
+                AppendStretchSnapGuides(viewportHeight, eyeRender);
+            }
+
+            PublishManipulatorVertices();
         }
 
         private void AddStretchBox(Vector3 center, float half, Vector4 color)
@@ -1496,7 +1638,7 @@ namespace LibFopSLop.Avalonia.Controls
             side = Vector3.Normalize(side);
             var half = MathF.Max(
                 0.002f,
-                WorldManipulatorMath.ScreenConstantMeters(
+                ManipulatorScreenMeters(
                     Vector3.Distance(eyeRender, a),
                     viewportHeight,
                     pixels,
@@ -1543,6 +1685,12 @@ namespace LibFopSLop.Avalonia.Controls
                 : (_manipulatorDragActive
                     ? _manipulatorDragPivotStartSl + deltaSl
                     : _manipulatorPivotSl);
+            if (IsStretchManipulator == false && _manipulatorAnchorAttachmentFrame is not null)
+            {
+                // LLManipTranslate::renderText: an attachment selection shows the root's own offset from its
+                // attachment point (getPositionEdit, llmaniptranslate.cpp:1763-1778); the preview keeps it live.
+                position = _manipulatorAnchorOffsetSl;
+            }
 
             var text = string.Format(
                 CultureInfo.InvariantCulture,
@@ -1589,6 +1737,12 @@ namespace LibFopSLop.Avalonia.Controls
                 var rotation = _manipulatorRotationDrag
                     ? Quaternion.Multiply(ManipulatorRotationDelta(), _manipulatorRotationAnchorBaseline)
                     : _manipulatorAnchorRotationSl;
+                if (_manipulatorAnchorAttachmentFrame is { } frame)
+                {
+                    // getRotationEdit (llmaniprotate.cpp:352-360): a worn root reads relative to its attachment point.
+                    rotation = Quaternion.Normalize(Quaternion.Multiply(Quaternion.Conjugate(frame.Rotation), rotation));
+                }
+
                 var euler = SecondLifeRotation.ToDisplayEulerDegrees(rotation);
                 text += string.Format(
                     CultureInfo.InvariantCulture,
@@ -1608,23 +1762,25 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else if (_manipulatorDragActive)
             {
+                // Deltas read along the grid axes the handles were drawn on (local, attachment and HUD grids).
+                var gridDelta = Vector3.Transform(deltaSl, Quaternion.Conjugate(_manipulatorGridFrame.Rotation));
                 if (_manipulatorPlaneDrag)
                 {
                     text += string.Format(
                         CultureInfo.InvariantCulture,
                         "  Δ: {0:0.000}, {1:0.000}, {2:0.000} m",
-                        deltaSl.X,
-                        deltaSl.Y,
-                        deltaSl.Z);
+                        gridDelta.X,
+                        gridDelta.Y,
+                        gridDelta.Z);
                 }
                 else
                 {
                     var axisName = _manipulatorDragAxis switch { 0 => "X", 1 => "Y", _ => "Z" };
                     var component = _manipulatorDragAxis switch
                     {
-                        0 => deltaSl.X,
-                        1 => deltaSl.Y,
-                        _ => deltaSl.Z,
+                        0 => gridDelta.X,
+                        1 => gridDelta.Y,
+                        _ => gridDelta.Z,
                     };
                     text += string.Format(CultureInfo.InvariantCulture, "  Δ{0}: {1:0.000} m", axisName, component);
                 }
@@ -1645,14 +1801,19 @@ namespace LibFopSLop.Avalonia.Controls
             return text;
         }
 
+        /// <summary>
+        /// Outside the snap guide ring the drag snaps to absolute steps (WorldRotateSnap); inside it the free angle is
+        /// floored to RotationStep (dragConstrained, llmaniprotate.cpp:1690-1694).
+        /// </summary>
         private float ManipulatorRotationDegrees()
         {
-            var stepDegrees = ManipulatorSnapEnabled
-                ? WorldManipulatorMath.SnapRotationDegrees
-                : WorldManipulatorMath.RotationStepDegrees;
-            var step = stepDegrees * MathF.PI / 180f;
-            return WorldManipulatorMath.QuantizeAngle(_manipulatorRotationAccumulated, step)
-                * (180f / MathF.PI);
+            if (_rotateSnapRegime)
+            {
+                return _rotateSnapAngle * (180f / MathF.PI);
+            }
+
+            var step = WorldManipulatorMath.RotationStepDegrees * MathF.PI / 180f;
+            return WorldRotateSnap.TruncateToStep(_manipulatorRotationAccumulated, step) * (180f / MathF.PI);
         }
 
         private Quaternion ManipulatorRotationDelta()
@@ -1688,6 +1849,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private Vector3 CameraEyeRender()
         {
+            if (_manipulatorHud)
+            {
+                return HudManipulatorEyeRender();
+            }
+
             return Camera is { } camera
                 ? SecondLifeCoordinates.ToRenderPosition(camera.CapturePose().Eye)
                 : Vector3.Zero;
@@ -1711,7 +1877,8 @@ namespace LibFopSLop.Avalonia.Controls
                             viewportSize.Y,
                             _manipulatorPivotRender,
                             _manipulatorRingRadiusMeters,
-                            index,
+                            ManipulatorRingBasisRender(index).U,
+                            ManipulatorRingBasisRender(index).V,
                             WorldManipulatorMath.RotationHotspotPixels,
                             out var ringHit)
                         && ringHit.DistancePixels < bestDistance)
@@ -1735,6 +1902,10 @@ namespace LibFopSLop.Avalonia.Controls
                     viewportSize.Y,
                     _manipulatorPivotRender,
                     _manipulatorArrowLengthMeters,
+                    // The drawn arrows follow the grid frame (local, reference, attachment and HUD grids).
+                    ManipulatorAxisRender(0),
+                    ManipulatorAxisRender(1),
+                    ManipulatorAxisRender(2),
                     out var axisHit))
             {
                 bestAxis = axisHit.Index;
@@ -1844,11 +2015,12 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Hover pass; returns true when the pointer is over a live move axis.</summary>
         private bool UpdateManipulatorHover(Point position)
         {
-            if (ManipulatorEnabled == false || _renderedViewProjection is not { } viewProjection)
+            if (ManipulatorEnabled == false || _renderedViewProjection is not { } worldViewProjection)
             {
                 return false;
             }
 
+            var viewProjection = ManipulatorViewProjection(worldViewProjection);
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
             if (RefreshManipulatorState(viewportSize, CameraEyeRender(), viewProjection) == false
                 || _manipulatorCanManipulate == false)
@@ -1953,6 +2125,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _manipulatorRotationDrag = false;
+            _rotateSnapRegime = false;
+            _stretchSnapRegime = 0;
             _manipulatorPlaneDrag = false;
             _manipulatorDragAxis = -1;
             _manipulatorDragPlane = -1;
@@ -1980,6 +2154,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorScaleFactor = 1f;
                 _manipulatorStretchDrag = true;
                 CaptureManipulatorPreviewBaselines(roots);
+                BeginStretchSnapGuides(corner, -1);
                 var anchorBaseline = _manipulatorPreviewBaselines
                     .FirstOrDefault(baseline => baseline.Id == _manipulatorDragAnchorId);
                 _manipulatorScaleAnchorBaseline = anchorBaseline.Id == Guid.Empty
@@ -2030,21 +2205,16 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorFaceDragPlaneNormal = planeNormal;
             _manipulatorFaceDragStart = start;
             CaptureManipulatorPreviewBaselines(roots);
+            BeginStretchSnapGuides(-1, face);
             var faceAnchorBaseline = _manipulatorPreviewBaselines
                 .FirstOrDefault(baseline => baseline.Id == _manipulatorDragAnchorId);
             var anchorRotation = faceAnchorBaseline.Id == Guid.Empty
                 ? _manipulatorAnchorRotationSl
-                : faceAnchorBaseline.Rotation;
+                : faceAnchorBaseline.WorldRotation;
             _manipulatorScaleAnchorBaseline = faceAnchorBaseline.Id == Guid.Empty
                 ? _manipulatorAnchorScaleSl
                 : faceAnchorBaseline.Scale;
             _manipulatorFaceLocalAxis = WorldManipulatorMath.NearestLocalAxis(anchorRotation, axis);
-            _manipulatorFaceSnapBaselineMeters = _manipulatorFaceLocalAxis switch
-            {
-                0 => _manipulatorScaleAnchorBaseline.X,
-                1 => _manipulatorScaleAnchorBaseline.Y,
-                _ => _manipulatorScaleAnchorBaseline.Z,
-            };
             DiagnosticsHub.Record("manipulator", "Stretch face drag started.", new
             {
                 face,
@@ -2078,11 +2248,12 @@ namespace LibFopSLop.Avalonia.Controls
                 || _mouselookMode
                 || _flycamMode
                 || (modifiers & (KeyModifiers.Alt | KeyModifiers.Control)) != 0
-                || _renderedViewProjection is not { } viewProjection)
+                || _renderedViewProjection is not { } worldViewProjection)
             {
                 return false;
             }
 
+            var viewProjection = ManipulatorViewProjection(worldViewProjection);
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
             if (RefreshManipulatorState(viewportSize, CameraEyeRender(), viewProjection) == false
                 || _manipulatorCanManipulate == false)
@@ -2114,17 +2285,21 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            var axis = axisIndex >= 0 ? WorldManipulatorMath.AxisDirection(axisIndex) : Vector3.Zero;
+            var axis = axisIndex >= 0 ? ManipulatorAxisRender(axisIndex) : Vector3.Zero;
             Vector3 planeNormal;
             if (planeIndex >= 0)
             {
-                planeNormal = WorldManipulatorMath.PlaneHandleAxes(planeIndex).Normal;
+                planeNormal = ManipulatorPlaneAxesRender(planeIndex).Normal;
             }
             else if (IsRotateManipulator)
             {
-                // The rotation rings lie in the plane perpendicular to their axis; an edge-on ring
-                // cannot receive a stable angular drag, so reject the press and let selection run.
-                planeNormal = axis;
+                // The rotation rings lie in the plane perpendicular to their axis. A ring seen edge-on
+                // (|axis . centerToCam| < cos 80) is pressed on the camera-facing plane through the centre
+                // instead, as LLManipRotate::handleMouseDownOnPart does.
+                var toCamera = eye - _manipulatorPivotRender;
+                _rotateEdgeOn = toCamera.LengthSquared() > 1e-10f
+                    && WorldRotateSnap.IsEdgeOn(axis, Vector3.Normalize(toCamera));
+                planeNormal = _rotateEdgeOn ? Vector3.Normalize(toCamera) : axis;
             }
             else
             {
@@ -2166,25 +2341,42 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorDragAnchorId = roots.Contains(_selectedObjectId) ? _selectedObjectId : roots[0];
             _manipulatorDragPressScreen = position;
             _manipulatorDragShiftCopy = (modifiers & KeyModifiers.Shift) != 0;
+            BeginSnapHelpText();
             _manipulatorCopyRequested = false;
             CaptureManipulatorPreviewBaselines(roots);
             if (IsRotateManipulator && axisIndex >= 0)
             {
-                var (u, v) = WorldManipulatorMath.AxisRingBasis(axisIndex);
+                var (u, v) = ManipulatorRingBasisRender(axisIndex);
                 _manipulatorRotationDrag = true;
                 _manipulatorRotationAxisSl = SecondLifeCoordinates.ToSecondLifeDirection(axis);
                 _manipulatorRotationStartAngle = WorldManipulatorMath.AngleOnPlane(start, _manipulatorPivotRender, u, v);
+                var pressSl = SecondLifeCoordinates.ToSecondLifeDirection(start - _manipulatorPivotRender);
+                if (_rotateEdgeOn)
+                {
+                    pressSl = WorldRotateSnap.EdgeOnPressVector(
+                        pressSl,
+                        SecondLifeCoordinates.ToSecondLifeDirection(Vector3.Normalize(planeNormal)),
+                        _manipulatorRotationAxisSl,
+                        _manipulatorRingRadiusMeters,
+                        out _rotateEdgePressUp);
+                }
+
+                _manipulatorRotationPressDirectionSl = pressSl.LengthSquared() > 1e-10f ? Vector3.Normalize(pressSl) : Vector3.UnitX;
+                _rotateSnapRegime = false;
+                _stretchSnapRegime = 0;
                 _manipulatorRotationLastAngle = _manipulatorRotationStartAngle;
                 _manipulatorRotationAccumulated = 0;
                 var anchorBaseline = _manipulatorPreviewBaselines
                     .FirstOrDefault(baseline => baseline.Id == _manipulatorDragAnchorId);
                 _manipulatorRotationAnchorBaseline = anchorBaseline.Id == Guid.Empty
                     ? _manipulatorAnchorRotationSl
-                    : anchorBaseline.Rotation;
+                    : anchorBaseline.WorldRotation;
             }
             else
             {
                 _manipulatorRotationDrag = false;
+                _rotateSnapRegime = false;
+                _stretchSnapRegime = 0;
             }
 
             DiagnosticsHub.Record(
@@ -2251,10 +2443,13 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private void UpdateManipulatorDrag(Point position)
-        {            if (_manipulatorDragActive == false || _renderedViewProjection is not { } viewProjection)
+        {
+            if (_manipulatorDragActive == false || _renderedViewProjection is not { } worldViewProjection)
             {
                 return;
             }
+
+            var viewProjection = CurrentManipulatorViewProjection(worldViewProjection);
 
             var viewportSize = new Vector2((float)Bounds.Width, (float)Bounds.Height);
             MaybeRequestManipulatorCopy(position);
@@ -2280,12 +2475,10 @@ namespace LibFopSLop.Avalonia.Controls
                     var faceAxis = _manipulatorFaceAxisSl[_manipulatorDragFace];
                     var faceAxisRender = _manipulatorFaceAxisRender[_manipulatorDragFace];
                     var faceDelta = Vector3.Dot(faceCurrent - _manipulatorFaceDragStart, faceAxisRender);
-                    if (ManipulatorSnapEnabled)
+                    // Snapping applies only once the cursor leaves the stretch line (dragFace's snap regime).
+                    if (StretchFaceSnapDelta(position) is { } snappedDelta)
                     {
-                        var grid = WorldManipulatorMath.SnapGridMeters;
-                        var target = _manipulatorFaceSnapBaselineMeters + faceDelta;
-                        target = MathF.Round(target / grid) * grid;
-                        faceDelta = target - _manipulatorFaceSnapBaselineMeters;
+                        faceDelta = snappedDelta;
                     }
 
                     // Every family member scales, so clamp the shared delta against each member's
@@ -2312,12 +2505,9 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2((float)position.X, (float)position.Y),
                     _manipulatorScaleOppositeScreen,
                     _manipulatorScaleCornerScreen);
-                if (ManipulatorSnapEnabled)
+                if (StretchCornerSnapFactor(position) is { } snappedFactor)
                 {
-                    factor = WorldManipulatorMath.SnapScaleFactor(
-                        factor,
-                        _manipulatorScaleDiagonalMeters,
-                        WorldManipulatorMath.SnapGridMeters);
+                    factor = snappedFactor;
                 }
 
                 var scales = _manipulatorPreviewBaselines.Select(baseline => baseline.Scale).ToArray();
@@ -2349,10 +2539,19 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (_manipulatorRotationDrag)
             {
-                var (u, v) = WorldManipulatorMath.AxisRingBasis(_manipulatorDragAxis);
-                var angle = WorldManipulatorMath.AngleOnPlane(current, _manipulatorPivotRender, u, v);
-                _manipulatorRotationAccumulated += WorldManipulatorMath.WrapAngle(angle - _manipulatorRotationLastAngle);
-                _manipulatorRotationLastAngle = angle;
+                if (_rotateEdgeOn)
+                {
+                    UpdateEdgeOnRotation(ray.Origin, ray.Direction, current);
+                }
+                else
+                {
+                    var (u, v) = ManipulatorRingBasisRender(_manipulatorDragAxis);
+                    var angle = WorldManipulatorMath.AngleOnPlane(current, _manipulatorPivotRender, u, v);
+                    _manipulatorRotationAccumulated += WorldManipulatorMath.WrapAngle(angle - _manipulatorRotationLastAngle);
+                    _manipulatorRotationLastAngle = angle;
+                    UpdateRotateSnap(SecondLifeCoordinates.ToSecondLifeDirection(current - _manipulatorPivotRender));
+                }
+
                 ApplyManipulatorPreview();
                 RefreshManipulatorState(viewportSize, CameraEyeRender(), viewProjection);
                 RequestNextFrameRendering();
@@ -2361,13 +2560,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (_manipulatorPlaneDrag)
             {
-                var planeDelta = current - _manipulatorDragStart;
-                if (ManipulatorSnapEnabled)
-                {
-                    planeDelta = WorldManipulatorMath.SnapDelta(
-                        planeDelta,
-                        WorldManipulatorMath.SnapGridMeters);
-                }
+                var planeDelta = SnapPlaneDragDelta(current - _manipulatorDragStart, CameraEyeRender(), viewportSize.Y);
 
                 if (planeDelta.LengthSquared() > ManipulatorMaximumDragDistance * ManipulatorMaximumDragDistance)
                 {
@@ -2381,14 +2574,14 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var axis = WorldManipulatorMath.AxisDirection(_manipulatorDragAxis);
-            var delta = WorldManipulatorMath.DragTranslation(axis, _manipulatorDragStart, current);
-            if (ManipulatorSnapEnabled)
-            {
-                var grid = WorldManipulatorMath.SnapGridMeters;
-                var distance = MathF.Round(Vector3.Dot(delta, axis) / grid) * grid;
-                delta = axis * distance;
-            }
+            var axis = ManipulatorAxisRender(_manipulatorDragAxis);
+            var delta = SnapAxisDragDelta(
+                ray.Origin,
+                ray.Direction,
+                axis,
+                WorldManipulatorMath.DragTranslation(axis, _manipulatorDragStart, current),
+                CameraEyeRender(),
+                viewportSize.Y);
 
             if (delta.LengthSquared() > ManipulatorMaximumDragDistance * ManipulatorMaximumDragDistance)
             {
@@ -2425,7 +2618,6 @@ namespace LibFopSLop.Avalonia.Controls
                     _manipulatorDragFace = -1;
                     _manipulatorHoverFace = -1;
                     _manipulatorFaceDeltaMeters = 0;
-                    _manipulatorFaceSnapBaselineMeters = 0;
                     _manipulatorScaleFactor = 1f;
                     if (requestScale == false)
                     {
@@ -2439,7 +2631,8 @@ namespace LibFopSLop.Avalonia.Controls
                             anchorId,
                             rootIds,
                             faceAxis,
-                            deltaMeters));
+                            deltaMeters,
+                            ManipulatorAttachmentFrames()));
                         DiagnosticsHub.Record("manipulator", "Stretch face committed.", new
                         {
                             face,
@@ -2476,7 +2669,8 @@ namespace LibFopSLop.Avalonia.Controls
                             _manipulatorDragAnchorId,
                             _manipulatorDragRootIds,
                             factor,
-                            _manipulatorOppositeCornerSl));
+                            _manipulatorOppositeCornerSl,
+                            ManipulatorAttachmentFrames()));
                         DiagnosticsHub.Record("manipulator", "Stretch drag committed.", new
                         {
                             corner,
@@ -2499,6 +2693,8 @@ namespace LibFopSLop.Avalonia.Controls
                 var requestRotate = MathF.Abs(angle) >= 0.0005f;
                 _manipulatorDragActive = false;
                 _manipulatorRotationDrag = false;
+                _rotateSnapRegime = false;
+                _stretchSnapRegime = 0;
                 _manipulatorPlaneDrag = false;
                 _manipulatorDragAxis = -1;
                 _manipulatorDragPlane = -1;
@@ -2515,7 +2711,8 @@ namespace LibFopSLop.Avalonia.Controls
                         _manipulatorDragAnchorId,
                         _manipulatorDragRootIds,
                         delta,
-                        _manipulatorDragPivotStartSl));
+                        _manipulatorDragPivotStartSl,
+                        ManipulatorAttachmentFrames()));
                     DiagnosticsHub.Record("manipulator", "Rotate drag committed.", new
                     {
                         axis,
@@ -2551,13 +2748,15 @@ namespace LibFopSLop.Avalonia.Controls
                     handler(this, new WorldManipulatorMoveRequest(
                         _manipulatorDragAnchorId,
                         _manipulatorDragRootIds,
-                        deltaSl));
+                        deltaSl,
+                        ManipulatorAttachmentFrames()));
                     DiagnosticsHub.Record("manipulator", "Move drag committed.", new
                     {
                         axis,
                         anchorId = _manipulatorDragAnchorId,
                         roots = _manipulatorDragRootIds,
                         delta = new[] { deltaSl.X, deltaSl.Y, deltaSl.Z },
+                        wornRoots = ManipulatorAttachmentFrames()?.Count ?? 0,
                     });
                 }
                 else
@@ -2569,7 +2768,7 @@ namespace LibFopSLop.Avalonia.Controls
             RefreshManipulatorState(
                 new Vector2((float)Bounds.Width, (float)Bounds.Height),
                 CameraEyeRender(),
-                _renderedViewProjection ?? Matrix4x4.Identity);
+                CurrentManipulatorViewProjection(_renderedViewProjection ?? Matrix4x4.Identity));
             _manipulatorDragShiftCopy = false;
             _manipulatorCopyRequested = false;
             RequestNextFrameRendering();
@@ -2592,6 +2791,8 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorPlaneDrag = false;
                 _manipulatorDragDeltaRender = Vector3.Zero;
                 _manipulatorRotationDrag = false;
+                _rotateSnapRegime = false;
+                _stretchSnapRegime = 0;
                 _manipulatorRotationAccumulated = 0;
                 _manipulatorStretchDrag = false;
                 _manipulatorFaceDrag = false;
@@ -2599,7 +2800,6 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorDragFace = -1;
                 _manipulatorHoverFace = -1;
                 _manipulatorFaceDeltaMeters = 0;
-                _manipulatorFaceSnapBaselineMeters = 0;
                 _manipulatorScaleFactor = 1f;
                 _manipulatorScaleDiagonalMeters = 0;
                 return;
@@ -2613,6 +2813,8 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorPlaneDrag = false;
             _manipulatorDragDeltaRender = Vector3.Zero;
             _manipulatorRotationDrag = false;
+            _rotateSnapRegime = false;
+            _stretchSnapRegime = 0;
             _manipulatorRotationAccumulated = 0;
             _manipulatorStretchDrag = false;
             _manipulatorFaceDrag = false;
@@ -2620,7 +2822,6 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorDragFace = -1;
             _manipulatorHoverFace = -1;
             _manipulatorFaceDeltaMeters = 0;
-            _manipulatorFaceSnapBaselineMeters = 0;
             _manipulatorScaleFactor = 1f;
             _manipulatorScaleDiagonalMeters = 0;
             if (wasActive)
@@ -2660,11 +2861,14 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            var baselines = new List<(Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3 Position, Quaternion Rotation, Quaternion WorldRotation, Vector3 Scale)>(ids.Count);
+            var baselines = new List<(Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3 Position, Quaternion Rotation, Quaternion WorldRotation, Vector3 Scale, bool AttachmentRoot, WorldRigidPose AttachmentFrame)>(ids.Count);
             foreach (var id in ids)
             {
                 if (scene.TryGetObject(id, out var worldObject) && worldObject is not null)
                 {
+                    // Worn roots keep their attachment point frame from the press for the whole drag, as the
+                    // official manipulators work from mSavedPositionLocal in the parent xform's frame.
+                    var attachmentRoot = TryGetPosedAttachmentFrame(scene, worldObject, out var attachmentFrame);
                     baselines.Add((
                         id,
                         worldObject.RegionHandle,
@@ -2673,26 +2877,33 @@ namespace LibFopSLop.Avalonia.Controls
                         worldObject.Position,
                         worldObject.Rotation,
                         Quaternion.Identity,
-                        worldObject.Scale));
+                        worldObject.Scale,
+                        attachmentRoot,
+                        attachmentFrame));
                 }
             }
 
             // Composed world rotation for face scaling: the child's local rotation applied before
-            // each parent's rotation (row-vector convention), matching TryGetRenderTransform.
+            // each parent's rotation (row-vector convention), matching TryGetRenderTransform. A worn
+            // root's rotation is composed with its attachment point frame and ends the chain.
             var byLocalId = new Dictionary<(ulong RegionHandle, uint LocalId), (uint ParentLocalId, Quaternion Rotation)>();
             foreach (var baseline in baselines)
             {
                 if (baseline.LocalId != 0)
                 {
-                    byLocalId[(baseline.RegionHandle, baseline.LocalId)] = (baseline.ParentLocalId, baseline.Rotation);
+                    byLocalId[(baseline.RegionHandle, baseline.LocalId)] = baseline.AttachmentRoot
+                        ? (0u, WorldManipulatorMath.ComposeWorldRotation(baseline.AttachmentFrame.Rotation, baseline.Rotation))
+                        : (baseline.ParentLocalId, baseline.Rotation);
                 }
             }
 
             for (var index = 0; index < baselines.Count; index++)
             {
                 var baseline = baselines[index];
-                var rotation = baseline.Rotation;
-                var parentLocalId = baseline.ParentLocalId;
+                var rotation = baseline.AttachmentRoot
+                    ? WorldManipulatorMath.ComposeWorldRotation(baseline.AttachmentFrame.Rotation, baseline.Rotation)
+                    : baseline.Rotation;
+                var parentLocalId = baseline.AttachmentRoot ? 0u : baseline.ParentLocalId;
                 var visited = new HashSet<uint>();
                 while (parentLocalId != 0
                     && visited.Add(parentLocalId)
@@ -2713,7 +2924,9 @@ namespace LibFopSLop.Avalonia.Controls
                     baseline.Position,
                     baseline.Rotation,
                     rotation,
-                    baseline.Scale);
+                    baseline.Scale,
+                    baseline.AttachmentRoot,
+                    baseline.AttachmentFrame);
             }
 
             _manipulatorPreviewBaselines = baselines.ToArray();
@@ -2727,11 +2940,72 @@ namespace LibFopSLop.Avalonia.Controls
         /// until the simulator update (the dynamic model-matrix path excludes them).
         /// </summary>
         /// <summary>
+        /// Posed attachment point frame of a worn root (its posed transform without its own offset), or
+        /// false for anything that is not a worn root. Only worn roots carry a posed attachment transform.
+        /// </summary>
+        private bool TryGetPosedAttachmentFrame(WorldScene scene, WorldSceneObject worldObject, out WorldRigidPose frame)
+        {
+            // A HUD root's frame is its HUD point in manipulator HUD space, not the posed screen joint.
+            if (_manipulatorHud)
+            {
+                return TryGetHudAttachmentFrame(worldObject, out frame);
+            }
+
+            frame = default;
+            return worldObject.ParentLocalId != 0
+                && worldObject.AttachmentPoint != 0
+                && scene.TryGetAvatarAttachmentTransform(worldObject.Id, out var posed)
+                && WorldAttachmentTransforms.TryGetPointFrame(posed, worldObject.Position, worldObject.Rotation, out frame);
+        }
+
+        /// <summary>
+        /// Attachment point frame used by the manipulator: frozen at the press while a preview rewrites the
+        /// worn root's offset (the posed transform lags the preview by an animation tick), otherwise posed now.
+        /// </summary>
+        private bool TryGetManipulatorAttachmentFrame(WorldScene scene, WorldSceneObject worldObject, out WorldRigidPose frame)
+        {
+            if (worldObject.ParentLocalId == 0 || worldObject.AttachmentPoint == 0)
+            {
+                frame = default;
+                return false;
+            }
+
+            if (_manipulatorPreviewActive)
+            {
+                foreach (var baseline in _manipulatorPreviewBaselines)
+                {
+                    if (baseline.AttachmentRoot && baseline.Id == worldObject.Id)
+                    {
+                        frame = baseline.AttachmentFrame;
+                        return true;
+                    }
+                }
+            }
+
+            return TryGetPosedAttachmentFrame(scene, worldObject, out frame);
+        }
+
+        /// <summary>Attachment point frames of the worn roots in the current drag, for the commit request.</summary>
+        private IReadOnlyDictionary<Guid, WorldRigidPose>? ManipulatorAttachmentFrames()
+        {
+            Dictionary<Guid, WorldRigidPose>? frames = null;
+            foreach (var baseline in _manipulatorPreviewBaselines)
+            {
+                if (baseline.AttachmentRoot)
+                {
+                    (frames ??= [])[baseline.Id] = baseline.AttachmentFrame;
+                }
+            }
+
+            return frames;
+        }
+
+        /// <summary>
         /// World (region-space) position and rotation of a scene prim, composing its linkset parents.
         /// Child positions and rotations are parent-relative; the preview needs the parent frame to
         /// convert a world-space drag into a linkset-local edit.
         /// </summary>
-        private static bool TryResolveWorldPose(
+        private bool TryResolveWorldPose(
             WorldScene scene,
             ulong regionHandle,
             uint localId,
@@ -2747,11 +3021,24 @@ namespace LibFopSLop.Avalonia.Controls
 
             var chain = new List<WorldSceneObject>();
             var visited = new HashSet<uint>();
+            var hasFrame = false;
+            var frame = default(WorldRigidPose);
             while (current is not null && visited.Add(current.LocalId))
             {
                 chain.Add(current);
-                if (current.ParentLocalId == 0
-                    || scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) != true
+                if (current.ParentLocalId == 0)
+                {
+                    break;
+                }
+
+                // A worn root is placed by its posed attachment point, not by the avatar's root frame.
+                if (TryGetManipulatorAttachmentFrame(scene, current, out frame))
+                {
+                    hasFrame = true;
+                    break;
+                }
+
+                if (scene.TryGetObjectByLocalId(current.ParentLocalId, out var parent) != true
                     || parent is null)
                 {
                     break;
@@ -2766,6 +3053,11 @@ namespace LibFopSLop.Avalonia.Controls
             rotation = float.IsFinite(rotation.LengthSquared()) && rotation.LengthSquared() > 0.000001f
                 ? Quaternion.Normalize(rotation)
                 : Quaternion.Identity;
+            if (hasFrame)
+            {
+                position = frame.Position + Vector3.Transform(position, frame.Rotation);
+                rotation = Quaternion.Normalize(Quaternion.Multiply(frame.Rotation, rotation));
+            }
             for (var index = chain.Count - 2; index >= 0; index--)
             {
                 var child = chain[index];
@@ -2777,6 +3069,24 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             return true;
+        }
+
+        /// <summary>World frame a previewed member's local transform is expressed in: the frozen attachment
+        /// point frame for a worn root, otherwise its linkset parent's world pose.</summary>
+        private bool TryResolvePreviewParentFrame(
+            WorldScene scene,
+            (Guid Id, ulong RegionHandle, uint LocalId, uint ParentLocalId, Vector3 Position, Quaternion Rotation, Quaternion WorldRotation, Vector3 Scale, bool AttachmentRoot, WorldRigidPose AttachmentFrame) baseline,
+            out Vector3 parentPosition,
+            out Quaternion parentRotation)
+        {
+            if (baseline.AttachmentRoot)
+            {
+                parentPosition = baseline.AttachmentFrame.Position;
+                parentRotation = baseline.AttachmentFrame.Rotation;
+                return true;
+            }
+
+            return TryResolveWorldPose(scene, baseline.RegionHandle, baseline.ParentLocalId, out parentPosition, out parentRotation);
         }
 
         private void ApplyManipulatorPreview()
@@ -2822,7 +3132,9 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                     else
                     {
-                        var parentRotation = parentWorldRotations.TryGetValue(
+                        var parentRotation = baseline.AttachmentRoot
+                            ? baseline.AttachmentFrame.Rotation
+                            : parentWorldRotations.TryGetValue(
                             (baseline.RegionHandle, baseline.ParentLocalId),
                             out var parent)
                             ? parent
@@ -2838,6 +3150,10 @@ namespace LibFopSLop.Avalonia.Controls
                             axis,
                             Quaternion.Conjugate(parentRotation)) * (_manipulatorFaceDeltaMeters * 0.5f);
                         scaledPosition = baseline.Position + parentLocalShift;
+                        if (baseline.AttachmentRoot)
+                        {
+                            scaledPosition = WorldAttachmentTransforms.ClampOffset(scaledPosition);
+                        }
                     }
 
                     scene.AddOrUpdate(
@@ -2864,14 +3180,14 @@ namespace LibFopSLop.Avalonia.Controls
                                 current with { Position = scaledPosition, Scale = scaledScale },
                                 preserveGeometry: true);
                         }
-                        else if (EditLinkedParts)
+                        else if (EditLinkedParts || baseline.AttachmentRoot)
                         {
                             // Edit-linked stretch scales only the picked part about the same world
                             // corner; convert the resulting world offset back into its parent frame.
-                            var hasParent = TryResolveWorldPose(
+                            // A worn root does the same in its attachment point frame.
+                            var hasParent = TryResolvePreviewParentFrame(
                                 scene,
-                                baseline.RegionHandle,
-                                baseline.ParentLocalId,
+                                baseline,
                                 out var parentPosition,
                                 out var parentRotation);
                             var worldPosition = hasParent
@@ -2889,6 +3205,11 @@ namespace LibFopSLop.Avalonia.Controls
                                     scaledWorldPosition - parentPosition,
                                     Quaternion.Inverse(parentRotation))
                                 : scaledWorldPosition;
+                            if (baseline.AttachmentRoot)
+                            {
+                                localPosition = WorldAttachmentTransforms.ClampOffset(localPosition);
+                            }
+
                             scene.AddOrUpdate(
                                 current with { Position = localPosition, Scale = scaledScale },
                                 preserveGeometry: true);
@@ -2918,9 +3239,10 @@ namespace LibFopSLop.Avalonia.Controls
                     // Children follow the root's rotated parent transform; rewriting their local
                     // transforms would apply the rotation twice. Edit-linked parts are the selection
                     // itself and must rotate in their parent frame instead.
+                    // A worn root is the selection itself and rotates in its attachment point frame.
                     if (baseline.ParentLocalId != 0)
                     {
-                        if (EditLinkedParts == false)
+                        if (EditLinkedParts == false && baseline.AttachmentRoot == false)
                         {
                             continue;
                         }
@@ -2930,10 +3252,9 @@ namespace LibFopSLop.Avalonia.Controls
                             continue;
                         }
 
-                        var hasParent = TryResolveWorldPose(
+                        var hasParent = TryResolvePreviewParentFrame(
                             scene,
-                            baseline.RegionHandle,
-                            baseline.ParentLocalId,
+                            baseline,
                             out var parentPosition,
                             out var parentRotation);
                         var worldPosition = hasParent
@@ -2954,6 +3275,11 @@ namespace LibFopSLop.Avalonia.Controls
                         var localRotation = hasParent
                             ? Quaternion.Multiply(Quaternion.Inverse(parentRotation), rotatedWorldRotation)
                             : rotatedWorldRotation;
+                        if (baseline.AttachmentRoot)
+                        {
+                            localPosition = WorldAttachmentTransforms.ClampOffset(localPosition);
+                        }
+
                         scene.AddOrUpdate(
                             part with { Position = localPosition, Rotation = localRotation },
                             preserveGeometry: true);
@@ -2992,21 +3318,27 @@ namespace LibFopSLop.Avalonia.Controls
                             current with { Position = baseline.Position + offset },
                             preserveGeometry: true);
                     }
-                    else if (EditLinkedParts)
+                    else if (EditLinkedParts || baseline.AttachmentRoot)
                     {
                         // Edit-linked translation moves only the picked part; convert the world delta
-                        // into its parent's frame so the part slides within the linkset.
-                        var hasParent = TryResolveWorldPose(
+                        // into its parent's frame so the part slides within the linkset. A worn root
+                        // moves in its attachment point frame, clamped like clampAttachmentPositions.
+                        var hasParent = TryResolvePreviewParentFrame(
                             scene,
-                            baseline.RegionHandle,
-                            baseline.ParentLocalId,
+                            baseline,
                             out _,
                             out var parentRotation);
                         var localOffset = hasParent
                             ? Vector3.Transform(offset, Quaternion.Inverse(parentRotation))
                             : offset;
+                        var movedPosition = baseline.Position + localOffset;
+                        if (baseline.AttachmentRoot)
+                        {
+                            movedPosition = WorldAttachmentTransforms.ClampOffset(movedPosition);
+                        }
+
                         scene.AddOrUpdate(
-                            current with { Position = baseline.Position + localOffset },
+                            current with { Position = movedPosition },
                             preserveGeometry: true);
                     }
                 }
@@ -3059,7 +3391,9 @@ namespace LibFopSLop.Avalonia.Controls
                 "manipulator",
                 IsRotateManipulator
                     ? (success ? "Rotate committed." : "Rotate rejected.")
-                    : (success ? "Move committed." : "Move rejected."),
+                    : IsStretchManipulator
+                        ? (success ? "Stretch committed." : "Stretch rejected.")
+                        : (success ? "Move committed." : "Move rejected."),
                 new
                 {
                     success,

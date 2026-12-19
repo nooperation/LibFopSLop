@@ -118,6 +118,7 @@ namespace LibFopSLop.Protocol.Http
 
             return new LoginData(agent, session, circuitCode, new IPEndPoint(address, (int)port), regionHandle, seed)
             {
+                SecureSession = fields.ContainsKey("secure_session_id") ? ReadGuid(fields, "secure_session_id") : Guid.Empty,
                 AppearanceService = appearanceService,
                 AppearanceServiceStatus = appearanceStatus,
                 AppearanceServiceHost = appearanceHost,

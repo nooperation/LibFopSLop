@@ -179,11 +179,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var bytes = await File.ReadAllBytesAsync(FilePath, _owner.SessionToken).ConfigureAwait(true);
                 Status = "Uploading…";
                 var name = string.IsNullOrWhiteSpace(Name) ? Path.GetFileNameWithoutExtension(FilePath) : Name.Trim();
+                // LLFloaterNameDesc / LLFloaterBvhPreview / the image preview take the "Uploads" defaults.
+                var uploadPermissions = _owner.GetPermissionDefaults(PermissionDefaultsCategory.Uploads).ToUploadPermissions();
                 UploadedAsset result = kind switch
                 {
-                    AssetUploadKind.Texture => await client.Uploads.UploadTextureAsync(bytes, name, Description, cancellationToken: _owner.SessionToken).ConfigureAwait(true),
-                    AssetUploadKind.Sound => await client.Uploads.UploadSoundAsync(bytes, name, Description, cancellationToken: _owner.SessionToken).ConfigureAwait(true),
-                    AssetUploadKind.Animation => await client.Uploads.UploadAnimationAsync(bytes, name, Description, cancellationToken: _owner.SessionToken).ConfigureAwait(true),
+                    AssetUploadKind.Texture => await client.Uploads.UploadTextureAsync(bytes, name, Description, cancellationToken: _owner.SessionToken, permissions: uploadPermissions).ConfigureAwait(true),
+                    AssetUploadKind.Sound => await client.Uploads.UploadSoundAsync(bytes, name, Description, cancellationToken: _owner.SessionToken, permissions: uploadPermissions).ConfigureAwait(true),
+                    AssetUploadKind.Animation => await client.Uploads.UploadAnimationAsync(bytes, name, Description, cancellationToken: _owner.SessionToken, permissions: uploadPermissions).ConfigureAwait(true),
                     _ => await client.Uploads.UploadSnapshotAsync(bytes, name, Description, cancellationToken: _owner.SessionToken).ConfigureAwait(true),
                 };
                 Status = $"Uploaded {name} for L${result.UploadPrice:N0}. Inventory item {result.ItemId}.";

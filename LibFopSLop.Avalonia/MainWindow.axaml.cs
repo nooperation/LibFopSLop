@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Input;
 using LibFopSLop.Avalonia.Models;
@@ -84,6 +85,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private ObjectEditWindow? _objectEditWindow;
+    private AppearanceEditorWindow? _appearanceEditorWindow;
     private ContextMenu? _worldContextMenu;
     private bool _downHeld;
     private bool _flyHeld;
@@ -147,6 +149,19 @@ public partial class MainWindow : Window
         WorldChatEmojiCompletion = new EmojiCompletionController(WorldChatComposer, "world");
         ComposerEmojiCompletion.Committed += OnEmojiCompleted;
         WorldChatEmojiCompletion.Committed += OnEmojiCompleted;
+        // Gesture autocomplete belongs to nearby chat only (LLFloaterIMNearbyChat::onChatBoxKeystroke).
+        ComposerGestureCompletion = new GestureCompletionController(
+            Composer,
+            "chat",
+            () => _viewModel?.ActiveGesturesForCompletion,
+            () => _viewModel is { Settings.ChatAutocompleteGestures: true, SelectedConversation.Kind: ConversationKind.Nearby });
+        WorldChatGestureCompletion = new GestureCompletionController(
+            WorldChatComposer,
+            "world",
+            () => _viewModel?.ActiveGesturesForCompletion,
+            () => _viewModel is { Settings.ChatAutocompleteGestures: true });
+        ComposerGestureCompletion.Committed += OnGestureCompleted;
+        WorldChatGestureCompletion.Committed += OnGestureCompleted;
         StartGamepadPolling();
         // Any input defers the memory budget's idle compaction (a ~1 s pause) until the user stops.
         AddHandler(KeyDownEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -210,6 +225,8 @@ public partial class MainWindow : Window
         WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
         WorldViewport.PerformanceTuningChanged += (_, update) => _viewModel?.ApplyPerformanceTunerChanges(update);
         WorldViewport.ScriptErrorIconClicked += (_, objectId) => _viewModel?.OpenScriptDebugFor(objectId);
+        WorldViewport.InventoryDragEvaluator = EvaluateWorldInventoryDrag;
+        WorldViewport.InventoryDropped += OnWorldInventoryDropped;
         WorldViewport.ObjectTouchRequested += OnWorldObjectTouchRequested;
         WorldViewport.ObjectGrabStarted += OnWorldObjectGrabStarted;
         WorldViewport.ObjectGrabMoved += (_, move) => _viewModel?.MoveObjectGrab(move.GrabPosition);
@@ -378,6 +395,9 @@ public partial class MainWindow : Window
         viewModel.PerformanceRequested += OnPerformanceRequested;
         viewModel.EmojiPickerRequested += OnEmojiPickerRequested;
         viewModel.AutoReplaceRequested += OnAutoReplaceRequested;
+        viewModel.DefaultPermissionsRequested += OnDefaultPermissionsRequested;
+        viewModel.CustomizeCameraRequested += OnCustomizeCameraRequested;
+        viewModel.PipetteRequested += (_, callback) => WorldViewport.ArmPipette(callback);
         viewModel.ScriptDebugRequested += OnScriptDebugRequested;
         viewModel.BeaconsRequested += OnBeaconsRequested;
         viewModel.SnapshotRequested += OnSnapshotRequested;
@@ -2061,6 +2081,15 @@ public partial class MainWindow : Window
     /// <summary>Emoji autocomplete on the nearby chat bar (EP2).</summary>
     public EmojiCompletionController WorldChatEmojiCompletion { get; }
 
+    /// <summary>Gesture trigger autocomplete on the conversation composer while it targets nearby chat.</summary>
+    public GestureCompletionController ComposerGestureCompletion { get; }
+
+    /// <summary>Gesture trigger autocomplete on the nearby chat bar.</summary>
+    public GestureCompletionController WorldChatGestureCompletion { get; }
+
+    private static void OnGestureCompleted(string trigger) =>
+        DiagnosticsHub.Record("gesture-complete", "Gesture trigger completed.", new { trigger });
+
     private static void OnEmojiCompleted(EmojiEntry emoji, bool fullCode) =>
         DiagnosticsHub.Record("emoji-complete", "Emoji shortcode completed.", new { emoji.Character, emoji.Name, fullCode });
 
@@ -2068,6 +2097,13 @@ public partial class MainWindow : Window
     {
         // An open emoji completion list takes its navigation keys before the send/escape handling below.
         if (ComposerEmojiCompletion.HandleKey(e) || WorldChatEmojiCompletion.HandleKey(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        // The gesture list consumes its navigation keys; Enter fills in the trigger and falls through to send.
+        if (ComposerGestureCompletion.HandleKey(e) || WorldChatGestureCompletion.HandleKey(e))
         {
             e.Handled = true;
             return;
@@ -2169,7 +2205,8 @@ public partial class MainWindow : Window
 
             if (_flycamMode && e.Key == Key.Home && e.KeyModifiers == KeyModifiers.None)
             {
-                // key_bindings.xml flycam: Home is flycam_unroll; this free camera has no roll term.
+                // key_bindings.xml flycam: Home is flycam_unroll, a no-op unless Allow Roll is on (llagentcamera.cpp:3270-3274).
+                WorldViewport.Camera?.StartUnroll();
                 e.Handled = true;
                 return;
             }
@@ -2250,6 +2287,22 @@ public partial class MainWindow : Window
 
             if (TryHandleWorldSelectionShortcut(e))
             {
+                e.Handled = true;
+                return;
+            }
+
+            if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.B)
+            {
+                // menu_viewer.xml: Build > Options > Grid Options... (control|shift|B).
+                OpenGridOptions();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.KeyModifiers == KeyModifiers.Shift && e.Key == Key.G)
+            {
+                // menu_viewer.xml: Build > Options > Use Selection for Grid (shift|G).
+                UseSelectionForGrid();
                 e.Handled = true;
                 return;
             }
@@ -2745,6 +2798,15 @@ public partial class MainWindow : Window
         _flycamMode = true;
         _flycamKeys.Clear();
         WorldViewport.FlycamMode = true;
+        UpdateFlycamOverlay();
+    }
+
+    /// <summary>The Game control flycam crosshair and cursor options, applied on entering flycam and on preference changes.</summary>
+    private void UpdateFlycamOverlay()
+    {
+        var bindings = CurrentGamepadBindings();
+        FlycamCrosshair.IsVisible = _flycamMode && bindings.FlycamCrosshair;
+        WorldViewport.FlycamHideCursor = bindings.FlycamHideCursor;
     }
 
     private void ExitFlycam()
@@ -2758,6 +2820,7 @@ public partial class MainWindow : Window
         _flycamKeys.Clear();
         WorldViewport.SetFlycamInput(WorldFlycamInput.None);
         WorldViewport.FlycamMode = false;
+        FlycamCrosshair.IsVisible = false;
         WorldViewport.Camera?.ExitFlycam();
         WorldViewport.Camera?.FollowAvatar();
     }
@@ -2962,28 +3025,6 @@ public partial class MainWindow : Window
         return await window.ShowDialog<bool>(this);
     }
 
-    private async Task<(bool Accepted, bool Blocked)> ShowOfferWithBlockAsync(
-        string title,
-        string heading,
-        string message,
-        string sender = "",
-        string acceptLabel = "Accept",
-        string declineLabel = "Decline")
-    {
-        var window = new OfferWindow(
-            title,
-            heading,
-            message,
-            sender,
-            acceptLabel,
-            declineLabel,
-            showAccept: true,
-            showDecline: true,
-            showBlock: true);
-        var accepted = await window.ShowDialog<bool>(this);
-        return (accepted, window.BlockRequested);
-    }
-
     private void OnScriptDialogReceived(object? sender, ScriptDialogRequest request)
     {
         if (_viewModel is null)
@@ -3148,6 +3189,53 @@ public partial class MainWindow : Window
         };
         window.Show(this);
     }
+
+    /// <summary>
+    /// Opens (or focuses) the appearance editor, optionally on the first worn wearable of a type. One editor at a time, like
+    /// the official appearance side panel; a second request retargets the open window.
+    /// </summary>
+    public AppearanceEditorWindow? OpenAppearanceEditor(int? wearableType)
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (_appearanceEditorWindow is not { } window)
+        {
+            window = new AppearanceEditorWindow(new AppearanceEditorViewModel(_viewModel), _viewModel);
+            _appearanceEditorWindow = window;
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_appearanceEditorWindow, window))
+                {
+                    _appearanceEditorWindow = null;
+                }
+            };
+            window.Show(this);
+        }
+        else
+        {
+            window.ViewModel?.RefreshCommand.Execute(null);
+            window.Activate();
+        }
+
+        if (wearableType is { } type)
+        {
+            window.ViewModel?.SelectType(type);
+        }
+
+        DiagnosticsHub.Record("appearance-editor", "Appearance editor opened.", new
+        {
+            wearableType,
+            wearables = window.ViewModel?.Wearables.Count ?? 0,
+            selected = window.ViewModel?.SelectedWearable?.Display,
+        });
+        return window;
+    }
+
+    /// <summary>The open appearance editor, if any (diagnostics).</summary>
+    public AppearanceEditorWindow? AppearanceEditor => _appearanceEditorWindow;
 
     /// <summary>
     /// Shows the object/ground context menu for a right click in the world. The official viewer spawns its
@@ -3671,6 +3759,12 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.ResetSkeleton:
                 _ = _viewModel.ResetAvatarSkeletonAsync(request.ObjectId, resetAnimations: false);
                 break;
+            case WorldContextMenuAction.EditShape:
+                OpenAppearanceEditor(SecondLifeWearableTypes.Shape);
+                break;
+            case WorldContextMenuAction.EditOutfit:
+                OpenAppearanceEditor(null);
+                break;
             case WorldContextMenuAction.ResetSkeletonAndAnimations:
                 _ = _viewModel.ResetAvatarSkeletonAsync(request.ObjectId, resetAnimations: true);
                 break;
@@ -3833,7 +3927,8 @@ public partial class MainWindow : Window
                 request.AnchorId,
                 request.RootIds,
                 request.Factor,
-                request.OppositeCorner);
+                request.OppositeCorner,
+                request.AttachmentFrames);
             WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
             if (outcome.Success == false)
             {
@@ -3861,7 +3956,8 @@ public partial class MainWindow : Window
                 request.AnchorId,
                 request.RootIds,
                 request.Axis,
-                request.DeltaMeters);
+                request.DeltaMeters,
+                request.AttachmentFrames);
             WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
             if (outcome.Success == false)
             {
@@ -3889,7 +3985,8 @@ public partial class MainWindow : Window
                 request.AnchorId,
                 request.RootIds,
                 request.Delta,
-                request.Pivot);
+                request.Pivot,
+                request.AttachmentFrames);
             WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
             if (outcome.Success == false)
             {
@@ -3917,7 +4014,8 @@ public partial class MainWindow : Window
             var outcome = await _viewModel.ApplyObjectTranslationDeltaAsync(
                 request.AnchorId,
                 request.RootIds,
-                request.Delta);
+                request.Delta,
+                request.AttachmentFrames);
             WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
             if (outcome.Success == false)
             {
@@ -4033,6 +4131,78 @@ public partial class MainWindow : Window
             RunInBackground(() => _viewModel.WalkToWorldPointAsync(request.Position));
         }
     }
+
+    /// <summary>The open notification well, for diagnostics.</summary>
+    public NotificationsWindow? NotificationsWindowInstance { get; private set; }
+
+    private void OnNotificationsMenuClick(object? sender, RoutedEventArgs e) => OpenNotifications();
+
+    /// <summary>LLFloaterNotificationsTabbed::onStartUpToastClick: the startup toast opens the well.</summary>
+    private void OnStartupToastPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _viewModel?.DismissStartupToast();
+        OpenNotifications();
+    }
+
+    /// <summary>LLFloaterNotificationsTabbed, single instance.</summary>
+    public void OpenNotifications()
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (NotificationsWindowInstance is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var window = new NotificationsWindow(_viewModel.Notifications);
+        window.Closed += (_, _) => NotificationsWindowInstance = null;
+        NotificationsWindowInstance = window;
+        window.Show(this);
+    }
+
+    /// <summary>The open inventory window, for diagnostics.</summary>
+    public InventoryWindow? InventoryWindowInstance => _inventoryWindow;
+
+    /// <summary>IN5: drag-over acceptance for inventory rows over the world view (true copy, false move, null refuse).</summary>
+    private bool? EvaluateWorldInventoryDrag(WorldViewport.WorldInventoryDragPick pick)
+    {
+        if (_inventoryWindow?.ViewModel is not { ActiveDragRows: { Count: > 0 } rows } inventory)
+        {
+            return null;
+        }
+
+        var target = inventory.ResolveWorldDropTarget(pick.ObjectId, pick.Face, pick.IsHud, pick.IsLand);
+        var plan = InventoryViewModel.PlanWorldDrop(rows, target, WorldDropModifiersFrom(pick.Modifiers));
+        return plan.CanDrop
+            ? plan.Acceptance is WorldDropAcceptance.YesCopySingle or WorldDropAcceptance.YesCopyMulti
+            : null;
+    }
+
+    private void OnWorldInventoryDropped(object? sender, WorldViewport.WorldInventoryDragPick pick)
+    {
+        if (_inventoryWindow?.ViewModel is not { ActiveDragRows: { Count: > 0 } rows } inventory)
+        {
+            return;
+        }
+
+        var target = inventory.ResolveWorldDropTarget(pick.ObjectId, pick.Face, pick.IsHud, pick.IsLand);
+        var dropped = rows.ToArray();
+        RunInBackground(() => inventory.DropOnWorldAsync(dropped, target, pick.Hit, pick.Camera, WorldDropModifiersFrom(pick.Modifiers)));
+    }
+
+    private static WorldDropModifiers WorldDropModifiersFrom(KeyModifiers modifiers)
+    {
+        return new WorldDropModifiers(
+            (modifiers & KeyModifiers.Control) != 0,
+            (modifiers & KeyModifiers.Shift) != 0,
+            (modifiers & KeyModifiers.Alt) != 0);
+    }
+
+    public void OpenInventoryWindow() => OnInventoryRequested(this, EventArgs.Empty);
 
     private void OnInventoryRequested(object? sender, EventArgs e)
     {
@@ -4223,6 +4393,80 @@ public partial class MainWindow : Window
 
         box.Text = string.Concat(text.AsSpan(0, start), replacement, text.AsSpan(start + length));
         box.CaretIndex = caret + replacement.Length - length;
+    }
+
+    /// <summary>The appearance editor's customize camera: frame a subpart, or (null) return to the default camera.</summary>
+    private void OnCustomizeCameraRequested(object? sender, SecondLifeSubpartCamera? camera)
+    {
+        if (camera is null)
+        {
+            WorldViewport.EndCustomizeCamera();
+            return;
+        }
+
+        // The avatar may not have a skinned pose yet right after opening; one retry after the next layout pass.
+        if (WorldViewport.FocusCustomizeCamera(camera) == false)
+        {
+            Dispatcher.UIThread.Post(() => WorldViewport.FocusCustomizeCamera(camera), DispatcherPriority.Background);
+        }
+    }
+
+    private DefaultPermissionsWindow? _defaultPermissionsWindow;
+
+    /// <summary>The open default permissions window, for diagnostics.</summary>
+    public DefaultPermissionsWindow? DefaultPermissions => _defaultPermissionsWindow;
+
+    /// <summary>The open Grid Options window (LLFloaterBuildOptions), for diagnostics.</summary>
+    public GridOptionsWindow? GridOptions { get; private set; }
+
+    private void OnGridOptionsMenuClick(object? sender, RoutedEventArgs e) => OpenGridOptions();
+
+    private void OnUseSelectionForGridClick(object? sender, RoutedEventArgs e) => UseSelectionForGrid();
+
+    public void OpenGridOptions()
+    {
+        if (GridOptions is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var window = new GridOptionsWindow { DataContext = DataContext };
+        window.Closed += (_, _) => GridOptions = null;
+        GridOptions = window;
+        window.Show(this);
+    }
+
+    /// <summary>Tools.UseSelectionForGrid: the selection's box becomes the reference grid.</summary>
+    public bool UseSelectionForGrid()
+    {
+        var used = WorldViewport.UseSelectionForGrid();
+        DiagnosticsHub.Record("viewer", used ? "Selection used for the grid." : "Use selection for grid needs a selection.", new
+        {
+            used,
+            mode = WorldViewport.GridMode.ToString(),
+        });
+        return used;
+    }
+
+    private void OnDefaultPermissionsMenuClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestDefaultPermissions();
+
+    private void OnDefaultPermissionsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_defaultPermissionsWindow is not null)
+        {
+            _defaultPermissionsWindow.Activate();
+            return;
+        }
+
+        _defaultPermissionsWindow = new DefaultPermissionsWindow(new DefaultPermissionsViewModel(_viewModel));
+        _defaultPermissionsWindow.Closed += (_, _) => _defaultPermissionsWindow = null;
+        _defaultPermissionsWindow.Show(this);
     }
 
     private void OnAutoReplaceRequested(object? sender, EventArgs e)
@@ -4654,29 +4898,63 @@ public partial class MainWindow : Window
         });
     }
 
+    private readonly List<OfferWindow> _offerToasts = [];
+
+    /// <summary>The open offer toasts, for diagnostics.</summary>
+    public IReadOnlyList<OfferWindow> OfferToasts => _offerToasts;
+
+    /// <summary>
+    /// Shows an offer as a non-modal toast (LLToastNotifyPanel). Closing it unanswered stores the offer in the
+    /// notification well's System list (LLScreenChannel::storeToast) instead of declining it.
+    /// </summary>
+    public OfferWindow ShowOfferToast(PendingOffer offer, bool storeWhenClosed = true)
+    {
+        var window = new OfferWindow(offer);
+        window.ClosedUnanswered += (_, pending) =>
+        {
+            if (storeWhenClosed && _viewModel is { } model)
+            {
+                model.Notifications.AddPendingOffer(pending);
+                model.Announcer.Announce($"{pending.Heading}: kept in Notifications.", AnnouncementPriority.Polite);
+            }
+        };
+        window.Closed += (_, _) => _offerToasts.Remove(window);
+        _offerToasts.Add(window);
+        window.Show(this);
+        return window;
+    }
+
+    private void ReportOfferError(Exception exception)
+    {
+        _viewModel?.Announcer.Announce($"The offer could not be answered: {exception.Message}", AnnouncementPriority.Assertive);
+    }
+
     private void OnFriendshipOfferReceived(object? sender, FriendshipOfferEvent offer)
     {
-        if (_viewModel is null)
+        if (_viewModel is not { } model)
         {
             return;
         }
 
-        EnqueueInteraction(async () =>
-        {
-            var (accept, block) = await ShowOfferWithBlockAsync(
-                "Friendship offer",
-                $"{offer.SenderName} wants to be your friend",
-                string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
-                offer.IsOffline ? "This offer was delivered offline." : string.Empty);
-            if (block == true)
+        var pending = new PendingOffer(
+            "OfferFriendship",
+            "Friendship offer",
+            $"{offer.SenderName} wants to be your friend",
+            string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
+            offer.IsOffline ? "This offer was delivered offline." : string.Empty,
+            async choice =>
             {
-                await _viewModel.RespondToFriendshipOfferAsync(offer, accept: false);
-                await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
-                return;
-            }
-
-            await _viewModel.RespondToFriendshipOfferAsync(offer, accept);
-        });
+                await model.RespondToFriendshipOfferAsync(offer, accept: choice == OfferChoice.Accept);
+                if (choice == OfferChoice.Block)
+                {
+                    await model.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                }
+            })
+        {
+            ShowBlock = true,
+            OnError = ReportOfferError,
+        };
+        Dispatcher.UIThread.Post(() => ShowOfferToast(pending));
     }
 
     private void OnGroupInvitationReceived(object? sender, GroupInvitationEvent invitation)
@@ -4686,20 +4964,45 @@ public partial class MainWindow : Window
             return;
         }
 
-        EnqueueInteraction(async () =>
+        var model = _viewModel;
+        var payable = invitation.Fee > 0;
+        var message = (string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text)
+            + (payable
+                ? $"\n\nJoining costs L${invitation.Fee}. Paid group invitations cannot be accepted by this viewer; decline and join through the official viewer if you want to pay."
+                : "\n\nJoining is free.");
+        var pending = new PendingOffer(
+            "JoinGroup",
+            "Group invitation",
+            $"{invitation.SenderName} invites you to a group",
+            message,
+            string.Empty,
+            choice => model.RespondToGroupInvitationAsync(invitation, choice == OfferChoice.Accept))
         {
-            var payable = invitation.Fee > 0;
-            var message = (string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text)
-                + (payable
-                    ? $"\n\nJoining costs L${invitation.Fee}. Paid group invitations cannot be accepted by this viewer; decline and join through the official viewer if you want to pay."
-                    : "\n\nJoining is free.");
-            var accept = await ShowOfferAsync(
-                "Group invitation",
-                $"{invitation.SenderName} invites you to a group",
-                message,
-                showAccept: !payable,
-                acceptLabel: "Join group");
-            await _viewModel.RespondToGroupInvitationAsync(invitation, accept);
+            ShowAccept = !payable,
+            AcceptLabel = "Join group",
+            OnError = ReportOfferError,
+        };
+        Dispatcher.UIThread.Post(() =>
+        {
+            // Answered from the notification well already.
+            if (model.Notifications.IsInvitationPending(invitation) == false)
+            {
+                return;
+            }
+
+            // The invitation already waits in the Invitations list, so a closed toast stores nothing more; joining or
+            // declining there closes the toast.
+            var toast = ShowOfferToast(pending, storeWhenClosed: false);
+            void OnInvitationsChanged(object? s, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+            {
+                if (model.Notifications.IsInvitationPending(invitation) == false)
+                {
+                    toast.Close();
+                }
+            }
+
+            model.Notifications.GroupInvitations.CollectionChanged += OnInvitationsChanged;
+            toast.Closed += (_, _) => model.Notifications.GroupInvitations.CollectionChanged -= OnInvitationsChanged;
         });
     }
 
@@ -4710,16 +5013,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        EnqueueInteraction(async () =>
+        var model = _viewModel;
+        var pending = new PendingOffer(
+            "UserGiveItem",
+            "Inventory offer",
+            $"{offer.SenderName} offers you an item",
+            string.IsNullOrWhiteSpace(offer.Text) ? "An inventory item was offered." : offer.Text,
+            $"Asset type {offer.AssetType}. Accept to move it into your inventory.",
+            choice => model.RespondToInventoryOfferAsync(offer, choice == OfferChoice.Accept))
         {
-            var accept = await ShowOfferAsync(
-                "Inventory offer",
-                $"{offer.SenderName} offers you an item",
-                string.IsNullOrWhiteSpace(offer.Text) ? "An inventory item was offered." : offer.Text,
-                $"Asset type {offer.AssetType}. Accept to move it into your inventory.",
-                acceptLabel: "Accept into inventory");
-            await _viewModel.RespondToInventoryOfferAsync(offer, accept);
-        });
+            AcceptLabel = "Accept into inventory",
+            OnError = ReportOfferError,
+        };
+        Dispatcher.UIThread.Post(() => ShowOfferToast(pending));
     }
 
     private void OnCallingCardOfferReceived(object? sender, CallingCardOfferedEvent offer)
@@ -4729,16 +5035,20 @@ public partial class MainWindow : Window
             return;
         }
 
-        EnqueueInteraction(async () =>
+        var model = _viewModel;
+        var name = string.IsNullOrWhiteSpace(offer.SourceName) ? "A resident" : offer.SourceName;
+        var pending = new PendingOffer(
+            "OfferCallingCard",
+            "Calling card",
+            $"{name} offers you a calling card",
+            "Accepting adds the calling card to your inventory.",
+            string.Empty,
+            choice => model.RespondToCallingCardAsync(offer, choice == OfferChoice.Accept))
         {
-            var name = string.IsNullOrWhiteSpace(offer.SourceName) ? "A resident" : offer.SourceName;
-            var accept = await ShowOfferAsync(
-                "Calling card",
-                $"{name} offers you a calling card",
-                "Accepting adds the calling card to your inventory.",
-                acceptLabel: "Accept calling card");
-            await _viewModel.RespondToCallingCardAsync(offer, accept);
-        });
+            AcceptLabel = "Accept calling card",
+            OnError = ReportOfferError,
+        };
+        Dispatcher.UIThread.Post(() => ShowOfferToast(pending));
     }
 
     private void OnConferenceInvitationReceived(object? sender, ConferenceInvitationEvent invitation)
@@ -4748,22 +5058,21 @@ public partial class MainWindow : Window
             return;
         }
 
-        EnqueueInteraction(async () =>
+        var model = _viewModel;
+        var pending = new PendingOffer(
+            "ConferenceInvite",
+            "Conference invitation",
+            $"{invitation.SenderName} invites you to a conference",
+            string.IsNullOrWhiteSpace(invitation.InitialText) ? "Join the conference chat?" : invitation.InitialText,
+            string.Empty,
+            choice => choice == OfferChoice.Accept
+                ? model.AcceptConferenceInvitationAsync(invitation)
+                : model.DeclineConferenceInvitationAsync(invitation))
         {
-            var accept = await ShowOfferAsync(
-                "Conference invitation",
-                $"{invitation.SenderName} invites you to a conference",
-                string.IsNullOrWhiteSpace(invitation.InitialText) ? "Join the conference chat?" : invitation.InitialText,
-                acceptLabel: "Join conference");
-            if (accept)
-            {
-                await _viewModel.AcceptConferenceInvitationAsync(invitation);
-            }
-            else
-            {
-                await _viewModel.DeclineConferenceInvitationAsync(invitation);
-            }
-        });
+            AcceptLabel = "Join conference",
+            OnError = ReportOfferError,
+        };
+        Dispatcher.UIThread.Post(() => ShowOfferToast(pending));
     }
 
     private void OnTeleportOfferReceived(object? sender, TeleportMessageEvent offer)
@@ -4773,63 +5082,70 @@ public partial class MainWindow : Window
             return;
         }
 
-        EnqueueInteraction(async () =>
+        var model = _viewModel;
+        PendingOffer pending;
+        if (offer.Kind == TeleportMessageKind.Request)
         {
-            if (offer.Kind == TeleportMessageKind.Request)
+            pending = new PendingOffer(
+                "TeleportRequest",
+                "Teleport request",
+                $"{offer.SenderName} wants to teleport to you",
+                string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
+                string.Empty,
+                async choice =>
+                {
+                    switch (choice)
+                    {
+                        case OfferChoice.Block:
+                            await model.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                            break;
+                        case OfferChoice.Accept:
+                            await model.OfferTeleportToAsync(offer.SenderId, offer.SenderName, "Here is the teleport you requested.");
+                            break;
+                        default:
+                            model.AddSystemNotice($"Teleport request from {offer.SenderName} declined.", ChatMessageKind.System);
+                            break;
+                    }
+                })
             {
-                var (sendOffer, block) = await ShowOfferWithBlockAsync(
-                    "Teleport request",
-                    $"{offer.SenderName} wants to teleport to you",
-                    string.IsNullOrWhiteSpace(offer.Text) ? "No message was included." : offer.Text,
-                    acceptLabel: "Send teleport offer");
-                if (block == true)
-                {
-                    await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
-                    return;
-                }
-
-                if (sendOffer == true)
-                {
-                    await _viewModel.OfferTeleportToAsync(
-                        offer.SenderId,
-                        offer.SenderName,
-                        "Here is the teleport you requested.");
-                }
-                else
-                {
-                    _viewModel.AddSystemNotice($"Teleport request from {offer.SenderName} declined.", ChatMessageKind.System);
-                }
-
-                return;
-            }
-
+                AcceptLabel = "Send teleport offer",
+                ShowBlock = true,
+                OnError = ReportOfferError,
+            };
+        }
+        else
+        {
             var destination = offer.RegionPosition is { } position
                 ? $"Destination: {position.X:0}, {position.Y:0}, {position.Z:0}."
                 : string.Empty;
-            var (accept, blocked) = await ShowOfferWithBlockAsync(
+            pending = new PendingOffer(
+                "TeleportOffered",
                 "Teleport offer",
                 $"{offer.SenderName} offers you a teleport",
                 string.IsNullOrWhiteSpace(offer.Text) ? destination : $"{offer.Text}\n\n{destination}",
-                offer.RequiresMaturityIncrease
-                    ? "This destination requires raising your maturity preference."
-                    : string.Empty,
-                acceptLabel: "Teleport now");
-            if (blocked == true)
-            {
-                await _viewModel.DeclineTeleportOfferAsync(offer);
-                await _viewModel.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
-                return;
-            }
+                offer.RequiresMaturityIncrease ? "This destination requires raising your maturity preference." : string.Empty,
+                async choice =>
+                {
+                    if (choice == OfferChoice.Accept)
+                    {
+                        await model.AcceptTeleportOfferAsync(offer);
+                        return;
+                    }
 
-            if (accept)
+                    await model.DeclineTeleportOfferAsync(offer);
+                    if (choice == OfferChoice.Block)
+                    {
+                        await model.BlockResidentAsync(offer.SenderId, offer.SenderName, confirm: false);
+                    }
+                })
             {
-                await _viewModel.AcceptTeleportOfferAsync(offer);
-            }
-            else
-            {
-                await _viewModel.DeclineTeleportOfferAsync(offer);
-            }
-        });
+                AcceptLabel = "Teleport now",
+                ShowBlock = true,
+                OnError = ReportOfferError,
+            };
+        }
+
+        Dispatcher.UIThread.Post(() => ShowOfferToast(pending));
     }
 
     private void OnSimulatorAlertReceived(object? sender, SimulatorAlertEvent alert)

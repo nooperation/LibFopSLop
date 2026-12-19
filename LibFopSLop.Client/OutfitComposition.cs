@@ -98,6 +98,28 @@ namespace LibFopSLop.Client
             return body.Concat(ordered).Concat(other).ToArray();
         }
 
+        /// <summary>
+        /// Several clothing/body-part additions in one composition. With replace, each added (type, layer) drops the worn
+        /// entries of that kind, and every addition of that kind in the set is kept (body parts resolve last-wins in Normalize).
+        /// </summary>
+        internal static IReadOnlyList<OutfitEntry> AddItems(IReadOnlyList<OutfitEntry> current, IReadOnlyList<OutfitEntry> additions, bool replace)
+        {
+            var addedIds = additions.Select(addition => addition.TargetId).ToHashSet();
+            var replacedKinds = replace
+                ? additions.Select(addition => (addition.AssetType, addition.LayerType)).ToHashSet()
+                : [];
+            var retained = current.Where(entry => addedIds.Contains(entry.TargetId) == false
+                && (entry.IsFolder || replacedKinds.Contains((entry.AssetType, entry.LayerType)) == false));
+            return Normalize(retained.Concat(additions));
+        }
+
+        /// <summary>Drops the item entries whose target is in the set; the base-outfit folder link stays.</summary>
+        internal static IReadOnlyList<OutfitEntry> RemoveItems(IReadOnlyList<OutfitEntry> current, IReadOnlyCollection<Guid> itemIds)
+        {
+            var removed = itemIds as IReadOnlySet<Guid> ?? itemIds.ToHashSet();
+            return Normalize(current.Where(entry => entry.IsFolder || removed.Contains(entry.TargetId) == false));
+        }
+
         internal static IReadOnlyList<OutfitEntry> MoveLayer(IReadOnlyList<OutfitEntry> current, Guid targetId, int index)
         {
             var normalized = Normalize(current);

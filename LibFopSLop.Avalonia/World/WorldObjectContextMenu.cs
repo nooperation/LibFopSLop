@@ -60,6 +60,10 @@ namespace LibFopSLop.Avalonia.World
         ReloadAvatar,
         /// <summary>Write the avatar appearance genepool XML (menu_avatar_*.xml "Dump XML").</summary>
         DumpAvatarXml,
+        /// <summary>menu_avatar_self.xml "Shape...": the appearance editor on the worn shape.</summary>
+        EditShape,
+        /// <summary>menu_avatar_self.xml "Edit outfit parts...": the appearance editor on the first worn wearable.</summary>
+        EditOutfit,
         BlockParticleOwner,
         AboutLand,
         BuyLand,
@@ -283,9 +287,12 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (info.IsSelf == true)
                 {
-                    // The official self pie (menu_avatar_self.xml): sit/stand, fly/land, stop
-                    // animations, skeleton reset and render settings. Wardrobe/outfit entries live in
-                    // the inventory and outfit windows instead of the flat menu.
+                    // The official self pie (menu_avatar_self.xml): Shape / Edit outfit parts, sit/stand,
+                    // fly/land, stop animations, skeleton reset and render settings. Outfit lists and Take off
+                    // live in the inventory and outfit windows instead of the flat menu.
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditShape, "Shape…"));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditOutfit, "Edit outfit parts…"));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                     items.Add(new WorldContextMenuItem(
                         WorldContextMenuAction.SitStand,
                         info.IsSeated ? "Stand" : "Sit"));

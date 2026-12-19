@@ -269,6 +269,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public SecondLifeClient? Client => _session.Client;
 
+        /// <summary>An item's or folder's thumbnail was set or removed (object id, is folder, new thumbnail or null).</summary>
+        public event Action<Guid, bool, Guid?>? InventoryThumbnailChanged;
+
+        internal void RaiseInventoryThumbnailChanged(Guid objectId, bool isFolder, Guid? thumbnailId) =>
+            InventoryThumbnailChanged?.Invoke(objectId, isFolder, thumbnailId);
+
         public CancellationToken SessionToken => _sessionLifetime.Token;
 
         public Guid SelfId => _selfId;
@@ -938,6 +944,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var initialDrawDistance = EffectiveWorldDrawDistance;
+                // The previous account's file must not receive rows from this login.
+                SuspendNotificationStore();
                 await _session.ConnectAsync(
                     accountName,
                     credential,
@@ -948,6 +956,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     initialDrawDistance).ConfigureAwait(true);
 
                 _selfId = _session.SelfId;
+                SuspendNotificationStore();
+                Notifications.Clear();
                 SelfUsername = accountName;
                 _selfLegacyName = accountName.Contains(' ', StringComparison.Ordinal)
                     ? accountName
@@ -956,6 +966,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 UpdateSelfName();
                 State = SessionState.Connected;
                 BeginGesturePrefetch();
+                SendInitialDefaultPermissions();
                 if (initialDrawDistance != EffectiveWorldDrawDistance)
                 {
                     _ = UpdateSimulatorDrawDistanceAsync();
@@ -983,6 +994,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _ = LoadNearbyLogHistoryAsync();
                 _ = LoadConversationLogAsync();
                 _ = LoadTeleportHistoryAsync();
+                _ = LoadPersistentNotificationsAsync();
                 _ = InitializeSessionAsync(_sessionLifetime.Token);
                 _ = SyncInventoryCacheAsync(_selfId, _sessionLifetime.Token);
 

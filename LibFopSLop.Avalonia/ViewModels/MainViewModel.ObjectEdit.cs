@@ -18,7 +18,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public async Task<ObjectTransformBatchOutcome> ApplyObjectTranslationDeltaAsync(
             Guid anchorId,
             IReadOnlyList<Guid> rootIds,
-            Vector3 delta)
+            Vector3 delta,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -34,7 +35,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var ids = rootIds.Where(id => id != Guid.Empty).Distinct().Prepend(anchorId).Distinct().ToArray();
             var observedList = client.Objects.GetObserved();
             var observed = observedList.ToDictionary(snapshot => snapshot.Id);
-            var resolver = new ObjectWorldPoseResolver(observedList);
+            var resolver = new ObjectWorldPoseResolver(observedList, attachmentFrames);
             var rootTransforms = new List<ObjectBatchTransform>(ids.Length);
             var partTargets = new List<PartTransformTarget>(ids.Length);
             foreach (var id in ids)
@@ -191,7 +192,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid anchorId,
             IReadOnlyList<Guid> rootIds,
             Quaternion delta,
-            Vector3 pivot)
+            Vector3 pivot,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -210,7 +212,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var ids = rootIds.Where(id => id != Guid.Empty).Distinct().Prepend(anchorId).Distinct().ToArray();
             var observedList = client.Objects.GetObserved();
             var observed = observedList.ToDictionary(snapshot => snapshot.Id);
-            var resolver = new ObjectWorldPoseResolver(observedList);
+            var resolver = new ObjectWorldPoseResolver(observedList, attachmentFrames);
             var rootTransforms = new List<ObjectBatchTransform>(ids.Length);
             var partTargets = new List<PartTransformTarget>(ids.Length);
             foreach (var id in ids)
@@ -301,7 +303,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid anchorId,
             IReadOnlyList<Guid> rootIds,
             float factor,
-            Vector3 oppositeCorner)
+            Vector3 oppositeCorner,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -312,7 +315,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var ids = rootIds.Where(id => id != Guid.Empty).Distinct().Prepend(anchorId).Distinct().ToArray();
             var observedList = client.Objects.GetObserved();
             var observed = observedList.ToDictionary(snapshot => snapshot.Id);
-            var resolver = new ObjectWorldPoseResolver(observedList);
+            var resolver = new ObjectWorldPoseResolver(observedList, attachmentFrames);
             var targets = new List<(Guid Id, WorldObjectSnapshot Snapshot, Vector3 WorldPosition)>(ids.Length);
             var scales = new List<Vector3>(ids.Length);
             foreach (var id in ids)
@@ -421,7 +424,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid anchorId,
             IReadOnlyList<Guid> rootIds,
             Vector3 axis,
-            float deltaMeters)
+            float deltaMeters,
+            IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -442,7 +446,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var ids = rootIds.Where(id => id != Guid.Empty).Distinct().Prepend(anchorId).Distinct().ToArray();
             var observedList = client.Objects.GetObserved();
             var observed = observedList.ToDictionary(snapshot => snapshot.Id);
-            var resolver = new ObjectWorldPoseResolver(observedList);
+            var resolver = new ObjectWorldPoseResolver(observedList, attachmentFrames);
             var targets = new List<(Guid Id, WorldObjectSnapshot Snapshot, Vector3 WorldPosition, Quaternion WorldRotation)>(ids.Length);
             var baselines = new List<(Vector3 Scale, Quaternion Rotation)>(ids.Length);
             foreach (var id in ids)

@@ -17,6 +17,9 @@ namespace LibFopSLop.Tests
             var friendTransaction = Guid.NewGuid();
             var offerTransaction = Guid.NewGuid();
             var assetId = Guid.NewGuid();
+            var noticeSender = Guid.NewGuid();
+            var noticeTransaction = Guid.NewGuid();
+            var noticeGroup = Guid.NewGuid();
             var bucket = new byte[17];
             bucket[0] = 2;
             assetId.TryWriteBytes(bucket.AsSpan(1), bigEndian: true, out _);
@@ -25,6 +28,8 @@ namespace LibFopSLop.Tests
                 {OfflineRow(directSender, "Direct Sender", "Hello offline", 0, Guid.NewGuid(), 1_700_000_001, null)}
                 {OfflineRow(friendSender, "Friend Sender", "Be my friend", 38, friendTransaction, 1_700_000_002, null)}
                 {OfflineRow(offerSender, "Offer Sender", "Take this", 4, offerTransaction, 1_700_000_003, bucket)}
+                {OfflineRow(noticeSender, "Notice Sender", "Subject|Body", 32, noticeTransaction, 1_700_000_004,
+                    System.Text.Encoding.UTF8.GetBytes("7|7|Card"), noticeGroup)}
                 </array></llsd>
                 """;
             var simulator = new SimulatorFixture();
@@ -51,6 +56,8 @@ namespace LibFopSLop.Tests
             using var messages = client.Subscribe<InstantMessageReceivedEvent>();
             using var friendship = client.Subscribe<FriendshipOfferEvent>();
             using var offers = client.Subscribe<InventoryOfferEvent>();
+            using var notices = client.Subscribe<GroupNoticeEvent>();
+            await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var messageReader = messages.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var friendshipReader = friendship.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -67,7 +74,7 @@ namespace LibFopSLop.Tests
                 await connecting.WaitAsync(token);
 
                 var rows = await client.Chat.FetchOfflineMessagesAsync(token);
-                Assert.Equal(3, rows.Count);
+                Assert.Equal(4, rows.Count);
 
                 // Each row is converted to an ImprovedInstantMessage-shaped packet and handled by the same
                 // offer/text pipeline as live traffic (llimprocessing.cpp:1680-1708).
@@ -82,6 +89,12 @@ namespace LibFopSLop.Tests
                 var offer = await ExpectEventAsync<InventoryOfferEvent>(offerReader, item => item.SenderId == offerSender);
                 Assert.Equal((offerTransaction, InventoryOfferSource.Resident, 2, assetId, "Take this"),
                     (offer.TransactionId, offer.Source, offer.AssetType, offer.ItemId, offer.Text));
+
+                // An offline group notice row names its group in asset_id (processNewMessage's aux_id) with a text
+                // bucket "asset_type|wearable_type|item_name" (llimprocessing.cpp:685-705, 1697-1714).
+                var notice = await ExpectEventAsync<GroupNoticeEvent>(noticeReader, item => item.SenderName == "Notice Sender");
+                Assert.Equal((noticeGroup, "Subject", "Body", true, noticeTransaction, 7, "Card"),
+                    (notice.GroupId, notice.Subject, notice.Text, notice.HasAttachment, notice.AttachmentTransactionId, notice.AttachmentAssetType, notice.AttachmentName));
             }
             finally
             {
@@ -181,7 +194,7 @@ namespace LibFopSLop.Tests
         }
 
         private static string OfflineRow(Guid from, string fromName, string text, int dialog, Guid transaction, uint timestamp,
-            byte[]? bucket)
+            byte[]? bucket, Guid asset = default)
         {
             var bucketXml = bucket is null
                 ? ""
@@ -196,7 +209,7 @@ namespace LibFopSLop.Tests
                 <key>timestamp</key><integer>{timestamp}</integer>
                 <key>offline</key><integer>1</integer>
                 <key>transaction-id</key><uuid>{transaction:D}</uuid>
-                <key>asset_id</key><uuid>{Guid.Empty:D}</uuid>
+                <key>asset_id</key><uuid>{asset:D}</uuid>
                 <key>region_id</key><uuid>{Guid.Empty:D}</uuid>
                 <key>local_x</key><real>10</real><key>local_y</key><real>20</real><key>local_z</key><real>30</real>
                 <key>parent_estate_id</key><integer>1</integer>

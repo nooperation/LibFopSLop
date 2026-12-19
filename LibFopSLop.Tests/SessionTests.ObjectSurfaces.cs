@@ -325,7 +325,7 @@ namespace LibFopSLop.Tests
             {
                 _ = client.Objects.SetSurfaceTextureAsync(
                     s_objectId,
-                    invalid == "negative-face" ? -1 : 0,
+                    invalid == "negative-face" ? -2 : 0,
                     invalid == "empty-texture" ? Guid.Empty : Guid.NewGuid(),
                     TestContext.Current.CancellationToken);
             });

@@ -1,0 +1,134 @@
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Avalonia.Tests;
+
+public sealed class InventoryMultiSelectionTests
+{
+    private static (InventoryTreeNodeViewModel Root, InventoryTreeNodeViewModel Folder) CreateTree()
+    {
+        var root = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), Guid.Empty, "My Inventory", InventorySource.Personal, preferredType: 8);
+        var folder = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Notecards", InventorySource.Personal, preferredType: 7, root);
+        root.AddSubfolder(folder);
+        folder.AddItems(
+            [
+                new InventoryItem(Guid.NewGuid(), folder.Id, "One", string.Empty, 7, 7, 0),
+                new InventoryItem(Guid.NewGuid(), folder.Id, "Two", string.Empty, 7, 7, 0, Favorite: true),
+                new InventoryItem(Guid.NewGuid(), folder.Id, "Three", string.Empty, 7, 7, 0),
+            ],
+            [],
+            pageSize: 50,
+            reset: true);
+        return (root, folder);
+    }
+
+    [Fact]
+    public void ASingleRowIsTheTargetWithoutAMultiSelection()
+    {
+        var (_, folder) = CreateTree();
+
+        Assert.Same(folder.ItemNodes[0], Assert.Single(InventoryViewModel.ResolveTargets([], folder.ItemNodes[0])));
+        Assert.Same(folder.ItemNodes[0], Assert.Single(InventoryViewModel.ResolveTargets([folder.ItemNodes[0]], folder.ItemNodes[0])));
+    }
+
+    [Fact]
+    public void TheWholeSetIsTheTargetWhenTheFocusedRowBelongsToIt()
+    {
+        var (_, folder) = CreateTree();
+        var set = folder.ItemNodes.ToList();
+
+        Assert.Equal(3, InventoryViewModel.ResolveTargets(set, folder.ItemNodes[0]).Count);
+        Assert.Equal(3, InventoryViewModel.ResolveTargets(set, null).Count);
+    }
+
+    [Fact]
+    public void AFocusedRowOutsideTheSetActsAlone()
+    {
+        var (_, folder) = CreateTree();
+        var set = new List<InventoryTreeNodeViewModel> { folder.ItemNodes[0], folder.ItemNodes[1] };
+
+        Assert.Same(folder.ItemNodes[2], Assert.Single(InventoryViewModel.ResolveTargets(set, folder.ItemNodes[2])));
+    }
+
+    [Fact]
+    public void TrashTakesItemsAndThumbnailsTakeNonRootFoldersToo()
+    {
+        var (root, folder) = CreateTree();
+
+        Assert.All(folder.ItemNodes, node => Assert.True(InventoryViewModel.IsTrashTarget(node)));
+        // Notecards is a protected system folder: it never goes to Trash.
+        Assert.False(InventoryViewModel.IsTrashTarget(folder));
+        Assert.True(InventoryViewModel.IsThumbnailTarget(folder));
+        Assert.False(InventoryViewModel.IsThumbnailTarget(root));
+
+        var library = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), Guid.NewGuid(), "Library", InventorySource.Library, preferredType: -1);
+        Assert.False(InventoryViewModel.IsThumbnailTarget(library));
+    }
+
+    [Fact]
+    public void DropRulesFollowTheOfficialFolderGates()
+    {
+        var (root, notecards) = CreateTree();
+        var plain = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Stuff", InventorySource.Personal, preferredType: -1, root);
+        var cof = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Current Outfit", InventorySource.Personal, preferredType: 46, root);
+        root.AddSubfolder(plain);
+        root.AddSubfolder(cof);
+        var item = notecards.ItemNodes[0];
+
+        Assert.False(InventoryViewModel.DropEffect([item], plain));
+        Assert.Null(InventoryViewModel.DropEffect([item], notecards));
+        Assert.Null(InventoryViewModel.DropEffect([item], cof));
+        Assert.Same(notecards, InventoryViewModel.DropFolderFor(item));
+        Assert.Same(plain, InventoryViewModel.DropFolderFor(plain));
+
+        // A plain folder moves under another folder but never into itself; protected folders and the root never move.
+        Assert.False(InventoryViewModel.DropEffect([plain], notecards));
+        Assert.Null(InventoryViewModel.DropEffect([plain], plain));
+        Assert.Null(InventoryViewModel.DropEffect([notecards], plain));
+        Assert.Null(InventoryViewModel.DropEffect([root], plain));
+        Assert.True(InventoryViewModel.IsTrashTarget(plain));
+        Assert.True(InventoryViewModel.IsProtectedFolderType(7));
+        Assert.False(InventoryViewModel.IsProtectedFolderType(47));
+
+        // Library rows copy and Library folders are never a destination.
+        var library = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), Guid.Empty, "Library", InventorySource.Library, preferredType: 8);
+        var libraryFolder = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), library.Id, "Clothing", InventorySource.Library, preferredType: 5, library);
+        Assert.True(InventoryViewModel.DropEffect([libraryFolder], plain));
+        Assert.Null(InventoryViewModel.DropEffect([item], libraryFolder));
+    }
+
+    [Fact]
+    public void DropsOnTheCurrentOutfitFolderWearWhatCanMoveToAnOutfit()
+    {
+        var (root, notecards) = CreateTree();
+        var plain = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Stuff", InventorySource.Personal, preferredType: -1, root);
+        var cof = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Current Outfit", InventorySource.Personal, preferredType: 46, root);
+        root.AddSubfolder(plain);
+        root.AddSubfolder(cof);
+        plain.AddItems(
+            [
+                new InventoryItem(Guid.NewGuid(), plain.Id, "Shirt", string.Empty, 5, 18, 4),
+                new InventoryItem(Guid.NewGuid(), plain.Id, "Hat", string.Empty, 6, 6, 0),
+                new InventoryItem(Guid.NewGuid(), plain.Id, "Coalesced", string.Empty, 6, 6, 0x200000),
+            ],
+            [],
+            pageSize: 50,
+            reset: true);
+        cof.AddItems([new InventoryItem(Guid.NewGuid(), cof.Id, "Worn shirt", string.Empty, 5, 18, 4)], [], pageSize: 50, reset: true);
+        var shirt = plain.ItemNodes.Single(node => node.Name == "Shirt");
+        var hat = plain.ItemNodes.Single(node => node.Name == "Hat");
+        var coalesced = plain.ItemNodes.Single(node => node.Name == "Coalesced");
+
+        // Wearables and single objects wear (a copy-style drop: nothing moves); plain folders add their contents.
+        Assert.True(InventoryViewModel.DropEffect([shirt], cof));
+        Assert.True(InventoryViewModel.DropEffect([shirt, hat], cof));
+        Assert.True(InventoryViewModel.DropEffect([plain], cof));
+
+        // can_move_to_outfit refusals: notecards, coalesced objects, protected folders, and rows already in the COF.
+        Assert.Null(InventoryViewModel.DropEffect([notecards.ItemNodes[0]], cof));
+        Assert.Null(InventoryViewModel.DropEffect([coalesced], cof));
+        Assert.Null(InventoryViewModel.DropEffect([shirt, coalesced], cof));
+        Assert.Null(InventoryViewModel.DropEffect([notecards], cof));
+        Assert.Null(InventoryViewModel.DropEffect([cof.ItemNodes[0]], cof));
+    }
+}

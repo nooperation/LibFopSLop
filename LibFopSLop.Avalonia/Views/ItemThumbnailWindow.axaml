@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ItemThumbnailWindow"
+        x:DataType="vm:ItemThumbnailViewModel"
+        Title="Change Item Thumbnail"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Change item thumbnail">
+  <StackPanel Margin="12" Spacing="8" Width="300">
+    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding NamesTip}" />
+    <TextBlock Text="These items have different thumbnails; a new one replaces them all." IsVisible="{Binding MultipleThumbnails}"
+               Classes="muted" FontSize="12" TextWrapping="Wrap" />
+    <Border Width="256" Height="256" HorizontalAlignment="Center" BorderThickness="1"
+            BorderBrush="{DynamicResource ViewerPanelBorder}">
+      <Grid>
+        <Image Source="{Binding Preview}" Stretch="Uniform" AutomationProperties.Name="Current thumbnail" />
+        <TextBlock Text="No thumbnail" IsVisible="{Binding !HasThumbnail}" HorizontalAlignment="Center"
+                   VerticalAlignment="Center" Opacity="0.6" />
+      </Grid>
+    </Border>
+    <SelectableTextBlock Text="{Binding ThumbnailText}" FontSize="11" HorizontalAlignment="Center" />
+    <WrapPanel HorizontalAlignment="Center" IsEnabled="{Binding IsIdle}">
+      <Button Content="Upload image…" Click="OnUploadClick" Margin="2"
+              ToolTip.Tip="Upload a local image (at least 64 x 64; stretched to a square up to 256 x 256)" />
+      <Button Content="Snapshot…" Click="OnSnapshotClick" Margin="2"
+              ToolTip.Tip="Take a 256 x 256 snapshot of the current view and upload it" />
+      <Button Content="Use texture…" Click="OnUseTextureClick" Margin="2"
+              ToolTip.Tip="Use a square inventory texture; larger than 256 x 256 is scaled down and uploaded" />
+      <Button Content="Copy" Click="OnCopyClick" IsEnabled="{Binding CanCopy}" Margin="2"
+              ToolTip.Tip="Copy the thumbnail id to the clipboard" />
+      <Button Content="Paste" Click="OnPasteClick" Margin="2"
+              ToolTip.Tip="Use a texture or texture item id from the clipboard" />
+      <Button Content="Remove" Click="OnRemoveClick" IsEnabled="{Binding CanRemove}" Margin="2"
+              ToolTip.Tip="Remove the thumbnail" />
+    </WrapPanel>
+    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Opacity="0.8" />
+    <Button Content="Close" IsCancel="True" HorizontalAlignment="Right" Click="OnCloseClick" MinWidth="80" />
+  </StackPanel>
+</Window>

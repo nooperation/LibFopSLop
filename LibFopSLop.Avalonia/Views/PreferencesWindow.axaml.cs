@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -8,6 +9,7 @@ namespace LibFopSLop.Avalonia.Views
     {
         private PreferencesViewModel? _viewModel;
         private MainViewModel? _owner;
+        private DispatcherTimer? _dataOutputTimer;
 
         public PreferencesWindow()
         {
@@ -20,7 +22,65 @@ namespace LibFopSLop.Avalonia.Views
             _owner = owner;
             _viewModel = new PreferencesViewModel(owner);
             DataContext = _viewModel;
+            // Like the official updateDataOutput, the Data sent to scripts rows refresh only while they are on screen.
+            _dataOutputTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => RefreshDataOutput());
+            _dataOutputTimer.Start();
         }
+
+        private void RefreshDataOutput()
+        {
+            if (_viewModel is null || GameControlDataOutput.IsExpanded == false || GameControlDataOutput.IsEffectivelyVisible == false)
+            {
+                return;
+            }
+
+            LibFopSLop.Client.GameControlSnapshot? snapshot = null;
+            try
+            {
+                snapshot = _owner?.Client?.GameControl.Snapshot;
+            }
+            catch (InvalidOperationException)
+            {
+                // Not connected.
+            }
+
+            _viewModel.GameControl.RefreshDataOutput(snapshot);
+        }
+
+        /// <summary>Diagnostics: opens the Data sent to scripts section and refreshes it now.</summary>
+        internal void ShowDataOutput()
+        {
+            GameControlDataOutput.IsExpanded = true;
+            RefreshDataOutput();
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            _dataOutputTimer?.Stop();
+            _dataOutputTimer = null;
+            base.OnClosed(e);
+        }
+
+        /// <summary>Diagnostics: selects the tab whose header matches <paramref name="header"/> (case-insensitive).</summary>
+        internal bool SelectTab(string header)
+        {
+            foreach (var item in PreferenceTabs.Items)
+            {
+                if (item is TabItem tab && string.Equals(tab.Header as string, header, StringComparison.OrdinalIgnoreCase))
+                {
+                    PreferenceTabs.SelectedItem = tab;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Diagnostics: the page view model, for scripted edits before Save.</summary>
+        internal PreferencesViewModel? ViewModel => _viewModel;
+
+        /// <summary>Diagnostics: applies the edited page as the Save button does.</summary>
+        internal bool SaveForDiagnostics() => _viewModel?.Apply() == true;
 
         private void OnSaveClick(object? sender, RoutedEventArgs e)
         {

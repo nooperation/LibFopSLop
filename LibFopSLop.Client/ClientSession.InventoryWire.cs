@@ -66,11 +66,56 @@ namespace LibFopSLop.Client
 
         private static bool TaskInventoryCopyMetadataMatches(SimInventoryItem expected, SimInventoryItem actual)
         {
-            // New task copies can reset their creation time and record the personal owner as last owner.
-            var normalized = actual with { ItemId = expected.ItemId, AssetId = expected.AssetId, LastOwnerId = expected.LastOwnerId, CreationDate = expected.CreationDate };
+            // New task copies can reset their creation time, record the personal owner as last owner, get a
+            // uniquified name ("Object 1") and the simulator's "(No Description)" for an empty description, and
+            // drop the item's group (seen live: an item taken under an active group lands in contents groupless).
+            var normalized = actual with
+            {
+                GroupId = actual.GroupId == Guid.Empty ? expected.GroupId : actual.GroupId,
+                ItemId = expected.ItemId,
+                AssetId = expected.AssetId,
+                LastOwnerId = expected.LastOwnerId,
+                CreationDate = expected.CreationDate,
+                Name = TaskCopyNameMatches(expected.Name, actual.Name) ? expected.Name : actual.Name,
+                Description = TaskCopyDescriptionMatches(expected.Description, actual.Description) ? expected.Description : actual.Description,
+            };
             return (actual.AssetId == Guid.Empty || actual.AssetId == expected.AssetId)
                 && (actual.LastOwnerId == expected.LastOwnerId || actual.LastOwnerId == expected.OwnerId)
                 && normalized == expected;
+        }
+
+        /// <summary>
+        /// A task copy keeps the item's name unless the contents already hold that name; then the simulator appends
+        /// " N" (a space and a number) to make it unique.
+        /// </summary>
+        internal static bool TaskCopyNameMatches(string expected, string actual)
+        {
+            if (string.Equals(expected, actual, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            return actual.Length > expected.Length + 1
+                && actual.StartsWith(expected, StringComparison.Ordinal)
+                && actual[expected.Length] == ' '
+                && actual.AsSpan(expected.Length + 1).IndexOfAnyExceptInRange('0', '9') < 0;
+        }
+
+        /// <summary>Failure-path detail: the wire fields where a task copy differs from the item it was made from.</summary>
+        internal static string DescribeInventoryDifferences(SimInventoryItem expected, SimInventoryItem actual)
+        {
+            var differing = typeof(SimInventoryItem).GetProperties()
+                .Where(property => property.GetIndexParameters().Length == 0
+                    && Equals(property.GetValue(expected), property.GetValue(actual)) == false)
+                .Select(property => $"{property.Name}: {property.GetValue(expected)} -> {property.GetValue(actual)}");
+            return string.Join("; ", differing);
+        }
+
+        /// <summary>The simulator stores an empty description as "(No Description)".</summary>
+        internal static bool TaskCopyDescriptionMatches(string expected, string actual)
+        {
+            return string.Equals(expected, actual, StringComparison.Ordinal)
+                || (expected.Length == 0 && actual == "(No Description)");
         }
     }
 }

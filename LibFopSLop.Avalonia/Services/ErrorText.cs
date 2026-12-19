@@ -15,6 +15,7 @@ namespace LibFopSLop.Avalonia.Services
                     $"Could not enter the region during {Humanize(connection.Stage.ToString())} ({connection.Code}).",
                 RemoteTeleportException remote => DescribeRemoteTeleport(remote),
                 RegionException region => DescribeRegion(region),
+                ObjectException { Detail: { Length: > 0 } detail } objectError => $"{objectError.Code}: {detail}",
                 OperationCanceledException => "The operation was cancelled.",
                 TimeoutException => "The operation timed out.",
                 UnauthorizedAccessException => "The file or folder could not be accessed.",

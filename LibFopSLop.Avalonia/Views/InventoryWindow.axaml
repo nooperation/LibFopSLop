@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.InventoryWindow"
         x:DataType="vm:InventoryViewModel"
         Title="Inventory"
@@ -50,10 +51,19 @@
           </Grid>
 
           <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Button Classes="compact" Content="{Binding ViewModeButtonText}" Click="OnViewModeClick" Margin="0,0,6,6"
+                    x:Name="ViewModeButton"
+                    AutomationProperties.Name="{Binding ViewModeButtonText}"
+                    ToolTip.Tip="Switch between the folder tree and a single-folder view of the selected folder" />
             <Button Classes="compact" Content="Expand loaded" Command="{Binding ExpandLoadedCommand}" Margin="0,0,6,6"
+                    IsVisible="{Binding IsMultiFolderMode}"
                     AutomationProperties.Name="Expand all loaded folders" />
             <Button Classes="compact" Content="Collapse all" Command="{Binding CollapseAllCommand}" Margin="0,0,6,6"
+                    IsVisible="{Binding IsMultiFolderMode}"
                     AutomationProperties.Name="Collapse all folders" />
+            <Button Classes="compact" Content="Settings…" Click="OnInventorySettingsClick" Margin="0,0,6,6"
+                    AutomationProperties.Name="Inventory settings"
+                    ToolTip.Tip="Favourite stars and colour, and what double-click does to an attachment" />
             <TextBlock Text="{Binding FilterStatus}"
                        Classes="muted"
                        FontSize="12"
@@ -83,16 +93,25 @@
             </DockPanel>
           </Border>
 
-          <Border Classes="panel" Padding="4">
+          <Panel>
+          <Border Classes="panel" Padding="4" IsVisible="{Binding IsMultiFolderMode}">
             <TreeView x:Name="InventoryTree"
                       ItemsSource="{Binding Roots}"
                       SelectedItem="{Binding SelectedNode, Mode=TwoWay}"
+                      SelectedItems="{Binding SelectedNodes}"
+                      SelectionMode="Multiple"
                       DoubleTapped="OnTreeDoubleTapped"
                       KeyDown="OnTreeKeyDown"
                       ContextRequested="OnTreeContextRequested"
                       AutomationProperties.Name="Inventory folders and items"
                       AutomationProperties.HelpText="Use the arrow keys to move through folders. Right expands a folder and loads its items. Press Enter to open or toggle an item. Right-click a row for its actions.">
               <TreeView.Styles>
+                <Style Selector="TreeViewItem.dropTarget">
+                  <Setter Property="Background" Value="{DynamicResource ViewerSelectionBackground}" />
+                </Style>
+                <Style Selector="TextBlock.favoriteName">
+                  <Setter Property="Foreground" Value="{DynamicResource ViewerWarningForeground}" />
+                </Style>
                 <Style Selector="TreeViewItem">
                   <Setter Property="IsExpanded" Value="{ReflectionBinding IsExpanded, Mode=TwoWay}" />
                   <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
@@ -116,6 +135,7 @@
                     </Border>
                     <WrapPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
                       <TextBlock Text="{Binding Name}"
+                                 Classes.favoriteName="{Binding IsFavoriteHighlighted}"
                                  FontWeight="SemiBold"
                                  FontSize="13"
                                  TextTrimming="CharacterEllipsis"
@@ -144,8 +164,15 @@
                                  FontWeight="SemiBold"
                                  Margin="6,0,0,0" />
                     </WrapPanel>
-                    <Border Grid.Column="2"
-                            IsVisible="{Binding IsWorn}"
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding FavoriteMark}"
+                               IsVisible="{Binding HasFavoriteMark}"
+                               Foreground="{DynamicResource ViewerWarningForeground}"
+                               FontSize="14"
+                               VerticalAlignment="Center"
+                               Margin="8,0,0,0"
+                               ToolTip.Tip="Favorite" />
+                    <Border IsVisible="{Binding IsWorn}"
                             Background="{DynamicResource ViewerSuccessForeground}"
                             CornerRadius="4"
                             Padding="6,2"
@@ -153,11 +180,16 @@
                             Margin="8,0,0,0">
                       <TextBlock Text="Worn" Foreground="White" FontSize="11" FontWeight="SemiBold" />
                     </Border>
+                    </StackPanel>
                   </Grid>
                 </TreeDataTemplate>
               </TreeView.ItemTemplate>
             </TreeView>
           </Border>
+          <Border IsVisible="{Binding IsSingleFolderMode}">
+            <views:InventoryFolderPanel x:Name="MainFolderPanel" DataContext="{Binding FolderView}" />
+          </Border>
+          </Panel>
         </DockPanel>
       </TabItem>
 

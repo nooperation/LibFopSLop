@@ -11,7 +11,16 @@ namespace LibFopSLop.Avalonia.Input
     /// </summary>
     public readonly record struct WorldFlycamAxes(float Dolly, float Truck, float Boom, float Pan, float Tilt, float Zoom)
     {
-        public bool IsZero => Dolly == 0 && Truck == 0 && Boom == 0 && Pan == 0 && Tilt == 0 && Zoom == 0;
+        /// <summary>
+        /// LLGameControl::FLYCAM_MODIFIER_ORBIT (right shoulder by default, llgamecontrol.cpp:841): while held, Truck
+        /// sweeps around a fixed focal point and Dolly changes the radius (llagentcamera.cpp:3309-3367).
+        /// </summary>
+        public bool Orbit { get; init; }
+
+        /// <summary>FLYCAM_ROLL, positive clockwise; only reaches the camera while Allow Roll is on (LLFlycam::setRollRate).</summary>
+        public float Roll { get; init; }
+
+        public bool IsZero => Dolly == 0 && Truck == 0 && Boom == 0 && Pan == 0 && Tilt == 0 && Zoom == 0 && Roll == 0;
     }
 
     [Flags]

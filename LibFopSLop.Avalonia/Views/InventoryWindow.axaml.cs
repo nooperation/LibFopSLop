@@ -12,14 +12,81 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Views
 {
-    public partial class InventoryWindow : Window
+    public partial class InventoryWindow : Window, IInventoryFolderHost
     {
         private readonly InventoryViewModel? _viewModel;
         private readonly MainViewModel? _owner;
 
+        public InventoryViewModel? ViewModel => _viewModel;
+
+        /// <summary>The open Inventory Settings window, for diagnostics.</summary>
+        public InventorySettingsWindow? SettingsWindow { get; private set; }
+
+        private void OnInventorySettingsClick(object? sender, RoutedEventArgs e) => OpenSettingsWindow();
+
+        /// <summary>LLFloaterInventorySettings.</summary>
+        public void OpenSettingsWindow()
+        {
+            if (_owner is null || _viewModel is null)
+            {
+                return;
+            }
+
+            if (SettingsWindow is { } open)
+            {
+                open.Activate();
+                return;
+            }
+
+            var window = new InventorySettingsWindow(new InventorySettingsViewModel(_owner, _viewModel));
+            window.Closed += (_, _) => SettingsWindow = null;
+            SettingsWindow = window;
+            window.Show(this);
+        }
+
+        /// <summary>The open thumbnail editor, for diagnostics.</summary>
+        public ItemThumbnailWindow? ThumbnailEditor { get; private set; }
+
+        /// <summary>Opens LLFloaterChangeItemThumbnail for a personal item or folder.</summary>
+        public void OpenThumbnailEditor(InventoryTreeNodeViewModel node) => OpenThumbnailEditor([node]);
+
+        /// <summary>LLFloaterChangeItemThumbnail for one or several personal items and folders (at most 50).</summary>
+        public void OpenThumbnailEditor(IReadOnlyList<InventoryTreeNodeViewModel> nodes)
+        {
+            // ThumbnailSelectionTooLarge: the menu only offers this for 1-50 rows.
+            if (_owner is null || nodes.Count is 0 or > ItemThumbnailViewModel.MaximumTargets)
+            {
+                return;
+            }
+
+            ThumbnailEditor?.Close();
+            var folders = _owner.Client?.Inventory.GetSkeleton()?.Folders;
+            var targets = nodes.Select(node => new ThumbnailTarget(
+                node.Id,
+                node.IsFolder,
+                node.Name,
+                node.ThumbnailId ?? (node.IsFolder ? folders?.FirstOrDefault(folder => folder.Id == node.Id)?.ThumbnailId : null))).ToArray();
+            var window = new ItemThumbnailWindow(_owner, new ItemThumbnailViewModel(_owner, targets));
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(ThumbnailEditor, window))
+                {
+                    ThumbnailEditor = null;
+                }
+            };
+            ThumbnailEditor = window;
+            window.Show(this);
+        }
+
         public InventoryWindow()
         {
             InitializeComponent();
+            WireDragDrop();
+        }
+
+        private void OnInventoryThumbnailChanged(Guid objectId, bool isFolder, Guid? thumbnailId)
+        {
+            _viewModel?.ApplyThumbnail(objectId, isFolder, thumbnailId);
         }
 
         public InventoryWindow(MainViewModel owner)
@@ -39,8 +106,30 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.ItemPropertiesRequested += OnItemPropertiesRequested;
             _viewModel.ItemOpenRequested += OnItemOpenRequested;
             _viewModel.ReplaceLinksRequested += (_, node) => new LinkReplaceWindow(owner, _viewModel, node).Show(this);
+            _viewModel.FolderWindowRequested += OnFolderWindowRequested;
+            // A thumbnail set or removed anywhere shows in the gallery (and moves the row between combination panes) at once.
+            owner.InventoryThumbnailChanged += OnInventoryThumbnailChanged;
             DataContext = _viewModel;
-            Closed += (_, _) => _viewModel.Dispose();
+            MainFolderPanel.Host = this;
+            InventoryTree.AddHandler(DoubleTappedEvent, OnTreeDoubleTappedTunnel, RoutingStrategies.Tunnel);
+            Activated += (_, _) =>
+            {
+                if (_viewModel.IsSingleFolderMode)
+                {
+                    MainFolderPanel.PushSelection();
+                }
+            };
+            Closed += (_, _) =>
+            {
+                // The folder windows share this window's inventory model.
+                foreach (var folderWindow in _folderWindows.ToArray())
+                {
+                    folderWindow.Close();
+                }
+
+                owner.InventoryThumbnailChanged -= OnInventoryThumbnailChanged;
+                _viewModel.Dispose();
+            };
             Opened += (_, _) =>
             {
                 if (_viewModel.RefreshCommand.CanExecute(null))
@@ -306,10 +395,175 @@ namespace LibFopSLop.Avalonia.Views
                 }
             }
 
+            // A right-click inside a multi-selection keeps it and offers the set actions (LLFolderView::buildContextMenu
+            // with several selected items); elsewhere it selects the clicked row.
+            if (_viewModel.SelectedSet.Count > 1 && _viewModel.SelectedSet.Contains(node))
+            {
+                BuildMultipleSelectionMenu().Open(InventoryTree);
+                e.Handled = true;
+                return;
+            }
+
             _viewModel.SelectedNode = node;
             var menu = BuildInventoryMenu(node);
             menu.Open(InventoryTree);
             e.Handled = true;
+        }
+
+        /// <summary>The open single-folder windows, for diagnostics.</summary>
+        public IReadOnlyList<InventoryFolderWindow> FolderWindows => _folderWindows;
+
+        public InventoryFolderPanel MainFolderView => MainFolderPanel;
+
+        private readonly List<InventoryFolderWindow> _folderWindows = [];
+
+        private void OnViewModeClick(object? sender, RoutedEventArgs e) => ToggleViewMode();
+
+        /// <summary>The view-mode button (LLPanelMainInventory::onViewModeClick).</summary>
+        public void ToggleViewMode()
+        {
+            if (_viewModel?.ToggleViewMode() is { } select)
+            {
+                MainFolderPanel.SelectRow(select);
+            }
+        }
+
+        void IInventoryFolderHost.ActivateFolderRow(InventoryFolderViewModel view, InventoryTreeNodeViewModel row) => _ = ActivateFolderRowAsync(view, row);
+
+        /// <summary>A double-click or Enter on a single-folder row.</summary>
+        public async Task ActivateFolderRowAsync(InventoryFolderViewModel view, InventoryTreeNodeViewModel row)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            if (row.IsFolder && row.IsFolderLink == false)
+            {
+                _viewModel.HandleFolderDoubleClick(row, view);
+                return;
+            }
+
+            _viewModel.SelectedNode = row;
+            await _viewModel.ActivateNodeAsync(row);
+        }
+
+        void IInventoryFolderHost.OpenFolderRowMenu(InventoryTreeNodeViewModel row, Control target)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            if (row.IsPlaceholder)
+            {
+                if (row.ParentFolder is not { } parent)
+                {
+                    return;
+                }
+
+                row = parent;
+            }
+
+            var menu = _viewModel.SelectedSet.Count > 1 && _viewModel.SelectedSet.Contains(row)
+                ? BuildMultipleSelectionMenu()
+                : BuildInventoryMenu(row);
+            menu.Open(target);
+        }
+
+        /// <summary>
+        /// LLPanelMainInventory::newFolderWindow (llpanelmaininventory.cpp:499-545): an inventory window already in
+        /// single-folder view on the folder is focused (with the item selected); otherwise a new window opens.
+        /// </summary>
+        private async void OnFolderWindowRequested(object? sender, InventoryFolderWindowRequest request)
+        {
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            InventoryFolderPanel? panel = null;
+            if (_viewModel.IsSingleFolderMode && _viewModel.FolderView?.FolderId == request.Folder.Id)
+            {
+                Activate();
+                panel = MainFolderPanel;
+            }
+            else if (_folderWindows.FirstOrDefault(window => window.View?.FolderId == request.Folder.Id) is { } existing)
+            {
+                existing.Activate();
+                panel = existing.FolderPanel;
+            }
+            else
+            {
+                var window = new InventoryFolderWindow(this, new InventoryFolderViewModel(_viewModel, request.Folder));
+                window.Closed += (_, _) => _folderWindows.Remove(window);
+                _folderWindows.Add(window);
+                window.Show(this);
+                panel = window.FolderPanel;
+            }
+
+            try
+            {
+                if (await _viewModel.FindRowAsync(request.Folder, request.SelectId) is { } row)
+                {
+                    panel.SelectRow(row);
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                _viewModel.ReportFailure(exception);
+            }
+        }
+
+        /// <summary>MultiModeDoubleClickFolder 1/2 replace the tree's own expand toggle, so take the double-click first.</summary>
+        private void OnTreeDoubleTappedTunnel(object? sender, TappedEventArgs e)
+        {
+            if (_viewModel is null || _owner is null || _owner.Settings.InventoryMultiModeDoubleClickFolder == 0)
+            {
+                return;
+            }
+
+            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true)?.DataContext as InventoryTreeNodeViewModel;
+            if (node is { IsFolder: true, IsFolderLink: false })
+            {
+                _viewModel.SelectedNode = node;
+                e.Handled = _viewModel.HandleFolderDoubleClick(node, view: null);
+            }
+        }
+
+        private ContextMenu BuildMultipleSelectionMenu()
+        {
+            var menu = new ContextMenu();
+            if (_viewModel is null)
+            {
+                return menu;
+            }
+
+            menu.Items.Add(new MenuItem { Header = $"{_viewModel.SelectedSet.Count} items selected", IsEnabled = false });
+            var items = new List<MenuItem>();
+            var thumbnailTargets = _viewModel.ThumbnailTargets();
+            if (thumbnailTargets.Count is > 0 and <= ItemThumbnailViewModel.MaximumTargets)
+            {
+                items.Add(CreateActionItem("Change thumbnail…", () => OpenThumbnailEditor(thumbnailTargets)));
+            }
+
+            AddIfCanExecute(items, "Add to Favorites", _viewModel.AddFavoriteCommand);
+            AddIfCanExecute(items, "Remove from Favorites", _viewModel.RemoveFavoriteCommand);
+            AddIfCanExecute(items, "Copy", _viewModel.CopyClipboardCommand);
+            AddIfCanExecute(items, "Cut", _viewModel.CutClipboardCommand);
+            AddSection(menu, items);
+
+            var wearItems = new List<MenuItem>();
+            AddIfCanExecute(wearItems, "Wear", _viewModel.WearSelectedCommand);
+            AddIfCanExecute(wearItems, "Add", _viewModel.AddSelectedCommand);
+            AddIfCanExecute(wearItems, "Take off", _viewModel.TakeOffSelectedCommand);
+            AddSection(menu, wearItems);
+
+            var maintenance = new List<MenuItem>();
+            AddIfCanExecute(maintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
+            AddIfCanExecute(maintenance, "Purge", _viewModel.PurgeSelectedCommand);
+            AddSection(menu, maintenance);
+            return menu;
         }
 
         private ContextMenu BuildInventoryMenu(InventoryTreeNodeViewModel node)
@@ -350,6 +604,7 @@ namespace LibFopSLop.Avalonia.Views
                 var clipboardItems = new List<MenuItem>
                 {
                     CreateActionItem("Copy folder", () => _viewModel.CopyNodeToClipboard(node)),
+                    CommandItem("Cut", _viewModel.CutClipboardCommand),
                     CreateActionItem("Find all links", () => _ = _viewModel.FindAllLinksAsync(node)),
                 };
                 if (node.Source == InventorySource.Personal)
@@ -362,10 +617,19 @@ namespace LibFopSLop.Avalonia.Views
 
                 var folderMaintenance = new List<MenuItem>();
                 AddIfCanExecute(folderMaintenance, "Rename…", _viewModel.RenameSelectedCommand);
+                AddIfCanExecute(folderMaintenance, "Add to Favorites", _viewModel.AddFavoriteCommand);
+                AddIfCanExecute(folderMaintenance, "Remove from Favorites", _viewModel.RemoveFavoriteCommand);
+                if (node.Source == InventorySource.Personal && node.IsRoot == false)
+                {
+                    folderMaintenance.Add(CreateActionItem("Change thumbnail…", () => OpenThumbnailEditor(node)));
+                }
                 if (node.IsTrash)
                 {
                     AddIfCanExecute(folderMaintenance, "Empty Trash…", _viewModel.PurgeTrashCommand);
                 }
+
+                AddIfCanExecute(folderMaintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
+                AddIfCanExecute(folderMaintenance, "Purge", _viewModel.PurgeSelectedCommand);
 
                 AddSection(menu, folderMaintenance);
 
@@ -409,11 +673,19 @@ namespace LibFopSLop.Avalonia.Views
 
             AddIfCanExecute(primaryItems, "Rez in world", _viewModel.RezSelectedCommand);
             AddIfCanExecute(primaryItems, "Properties…", _viewModel.PropertiesSelectedCommand);
+            AddIfCanExecute(primaryItems, "Add to Favorites", _viewModel.AddFavoriteCommand);
+            AddIfCanExecute(primaryItems, "Remove from Favorites", _viewModel.RemoveFavoriteCommand);
+            if (node.Source == InventorySource.Personal && node.Item is not null)
+            {
+                primaryItems.Add(CreateActionItem("Change thumbnail…", () => OpenThumbnailEditor(node)));
+            }
+
             AddSection(menu, primaryItems);
 
             var linkItems = new List<MenuItem>
             {
                 CreateActionItem("Copy", () => _viewModel.CopyNodeToClipboard(node)),
+                CommandItem("Cut", _viewModel.CutClipboardCommand),
                 CreateActionItem("Find all links", () => _ = _viewModel.FindAllLinksAsync(node)),
             };
             if (node.Source == InventorySource.Personal && node.IsItem && node.IsFolderLink == false)
@@ -460,6 +732,7 @@ namespace LibFopSLop.Avalonia.Views
             AddIfCanExecute(maintenanceItems, "Copy to folder…", _viewModel.CopySelectedCommand);
             AddIfCanExecute(maintenanceItems, "Offer…", _viewModel.OfferSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move to Trash", _viewModel.TrashSelectedCommand);
+            AddIfCanExecute(maintenanceItems, "Purge", _viewModel.PurgeSelectedCommand);
             AddSection(menu, maintenanceItems);
             return menu;
         }
@@ -584,6 +857,13 @@ namespace LibFopSLop.Avalonia.Views
                 if (e.Key == Key.C && _viewModel.CopyClipboardCommand.CanExecute(null) == true)
                 {
                     _viewModel.CopyClipboardCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (e.Key == Key.X && _viewModel.CutClipboardCommand.CanExecute(null) == true)
+                {
+                    _viewModel.CutClipboardCommand.Execute(null);
                     e.Handled = true;
                     return;
                 }

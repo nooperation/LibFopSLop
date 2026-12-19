@@ -46,6 +46,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The loaded active gestures for chat autocomplete, or null before the first load.</summary>
+        public IReadOnlyList<ActiveGesture>? ActiveGesturesForCompletion =>
+            _session.Client?.Gestures is { IsLoaded: true } gestures ? gestures.Active : null;
+
         /// <summary>Reloads the active gesture set for the diagnostics endpoint and the chat commands.</summary>
         public async Task<int> RefreshGesturesAsync()
         {

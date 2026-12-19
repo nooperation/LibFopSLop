@@ -111,6 +111,7 @@ namespace LibFopSLop.Client
 
                 var next = new LoginData(previous.Agent, previous.Session, previous.CircuitCode, simulator.EndPoint, simulator.RegionHandle, seed)
                 {
+                    SecureSession = previous.SecureSession,
                     AppearanceService = previous.AppearanceService,
                     AppearanceServiceStatus = previous.AppearanceServiceStatus,
                     AppearanceServiceHost = previous.AppearanceServiceHost,

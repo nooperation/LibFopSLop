@@ -1,0 +1,157 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.AppearanceEditorWindow"
+        x:DataType="vm:AppearanceEditorViewModel"
+        Title="Edit Appearance"
+        Width="460"
+        Height="640"
+        MinWidth="360"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="True"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Edit appearance">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="6">
+      <Grid ColumnDefinitions="*,Auto">
+        <ComboBox x:Name="WearablePicker"
+                  ItemsSource="{Binding Wearables}"
+                  SelectedItem="{Binding SelectedWearable}"
+                  HorizontalAlignment="Stretch"
+                  AutomationProperties.Name="Worn wearable to edit">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:AppearanceWearableEntry">
+              <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" Margin="6,0,0,0"
+                ToolTip.Tip="Reload the list of worn wearables" />
+      </Grid>
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <TextBlock Text="New" VerticalAlignment="Center" Margin="0,0,8,0" Classes="muted" />
+        <ComboBox Grid.Column="1" ItemsSource="{Binding NewTypes}" SelectedItem="{Binding SelectedNewType}"
+                  HorizontalAlignment="Stretch" AutomationProperties.Name="Wearable type to create" />
+        <Button Grid.Column="2" Content="Create &amp; wear" Command="{Binding CreateCommand}" IsEnabled="{Binding CanCreate}"
+                Margin="6,0,0,0" ToolTip.Tip="Create a new wearable of this type in your inventory and wear it" />
+      </Grid>
+      <TextBox x:Name="NameBox" Text="{Binding Name}" Watermark="Name" AutomationProperties.Name="Wearable name" />
+      <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsShape}">
+        <RadioButton GroupName="AppearanceSex" Content="Female" IsChecked="{Binding IsFemale}" IsEnabled="{Binding CanChangeSex}" />
+        <RadioButton GroupName="AppearanceSex" Content="Male" IsChecked="{Binding IsMale}" IsEnabled="{Binding CanChangeSex}" />
+      </StackPanel>
+      <TextBlock Text="{Binding PermissionNote}" Classes="muted" TextWrapping="Wrap"
+                 IsVisible="{Binding PermissionNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,10,0,0">
+      <TextBlock x:Name="StatusText" Text="{Binding Status}" Classes="muted" TextWrapping="Wrap"
+                 AutomationProperties.LiveSetting="Polite" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Save" Command="{Binding SaveCommand}" IsEnabled="{Binding CanSave}" MinWidth="70" />
+        <Button Content="Save As" Command="{Binding SaveAsCommand}" IsEnabled="{Binding CanSaveAs}" MinWidth="70"
+                ToolTip.Tip="Save a copy with the name above and wear it" />
+        <Button Content="Take Off" Command="{Binding TakeOffCommand}" IsEnabled="{Binding CanTakeOff}" MinWidth="70"
+                ToolTip.Tip="Remove this clothing from your outfit (the item stays in inventory)" />
+        <Button Content="Revert" Command="{Binding RevertCommand}" IsEnabled="{Binding CanRevert}" MinWidth="70" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" />
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
+      <StackPanel>
+      <Expander Header="Textures" HorizontalAlignment="Stretch" Margin="0,0,0,4" IsExpanded="True"
+                IsVisible="{Binding HasTextures}">
+        <ItemsControl ItemsSource="{Binding Textures}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:AppearanceTextureRow">
+              <StackPanel Margin="0,2,0,8" Spacing="4">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                  <TextBlock Grid.Column="1" Text="{Binding Description}" Classes="muted" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*">
+                  <Border Width="48" Height="48" Margin="0,0,8,0" BorderThickness="1"
+                          BorderBrush="{DynamicResource ViewerControlBorder}" VerticalAlignment="Top">
+                    <Image Source="{Binding Thumbnail}" Stretch="Uniform"
+                           AutomationProperties.Name="{Binding Description}" ToolTip.Tip="{Binding Description}" />
+                  </Border>
+                  <TextBox Grid.Column="1" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,monospace"
+                           FontSize="11" AutomationProperties.Name="{Binding Label}" ToolTip.Tip="Texture UUID"
+                           VerticalAlignment="Center" />
+                </Grid>
+                <WrapPanel>
+                  <Button Content="Pick…" Click="OnPickTextureClick" Margin="0,0,6,4"
+                          ToolTip.Tip="Choose a texture from your inventory" />
+                  <Button Content="Local…" Click="OnLocalTextureClick" Margin="0,0,6,4"
+                          ToolTip.Tip="Use an image file from this computer (preview only, can't be saved)" />
+                  <Button Content="From world" Click="OnTexturePipetteClick" Margin="0,0,6,4"
+                          ToolTip.Tip="Click a surface in the world to use its texture" />
+                  <Button Content="Default" Command="{Binding DefaultCommand}" Margin="0,0,6,4" />
+                  <Button Content="None" Command="{Binding NoneCommand}" IsVisible="{Binding AllowNone}" Margin="0,0,6,4" />
+                  <CheckBox Content="Invisible" IsChecked="{Binding IsInvisible}" IsVisible="{Binding IsAlpha}"
+                            VerticalAlignment="Center" Margin="0,0,6,4"
+                            ToolTip.Tip="Hide this part of the body" />
+                </WrapPanel>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Expander>
+      <ItemsControl ItemsSource="{Binding Sections}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:AppearanceEditSection">
+            <Expander Header="{Binding Title}" HorizontalAlignment="Stretch" Margin="0,0,0,4" IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
+              <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="Auto,Auto,*" IsVisible="{Binding IsColor}">
+                <Border Width="44" Height="28" CornerRadius="4" BorderThickness="1"
+                        BorderBrush="{DynamicResource ViewerControlBorder}" ToolTip.Tip="Fabric color">
+                  <Border.Background>
+                    <SolidColorBrush Color="{Binding SwatchMediaColor}" />
+                  </Border.Background>
+                </Border>
+                <TextBox Grid.Column="1" Text="{Binding Hex, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" Margin="8,0,0,0"
+                         Width="110" HorizontalAlignment="Left" Watermark="#RRGGBB"
+                         AutomationProperties.Name="Fabric color hex value" />
+                <Button Grid.Column="2" Content="Pick…" Click="OnPickColorClick" Margin="8,0,0,0" HorizontalAlignment="Left"
+                        ToolTip.Tip="Open the color picker" />
+              </Grid>
+              <ItemsControl ItemsSource="{Binding Params}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:AppearanceParamRow">
+                    <StackPanel Margin="0,2,0,6">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1" Text="{Binding Percent, StringFormat={}{0:0}}" Classes="muted" />
+                      </Grid>
+                      <!-- Less / more hints (LLScrollingPanelParam): the avatar at each end; click steps, hold morphs. -->
+                      <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasHints}" Margin="0,4,0,2">
+                        <Button Classes="paramHint" Tag="min" Padding="0" Width="96" Height="96" Click="OnHintClick"
+                                ToolTip.Tip="{Binding LabelMin}" AutomationProperties.Name="{Binding LabelMin, StringFormat='Less: {0}'}">
+                          <Image Source="{Binding HintMin}" Stretch="UniformToFill" />
+                        </Button>
+                        <Button Grid.Column="2" Classes="paramHint" Tag="max" Padding="0" Width="96" Height="96" Click="OnHintClick"
+                                ToolTip.Tip="{Binding LabelMax}" AutomationProperties.Name="{Binding LabelMax, StringFormat='More: {0}'}">
+                          <Image Source="{Binding HintMax}" Stretch="UniformToFill" />
+                        </Button>
+                      </Grid>
+                      <Grid ColumnDefinitions="Auto,*,Auto">
+                        <TextBlock Text="{Binding LabelMin}" Classes="muted" FontSize="11" VerticalAlignment="Center" MinWidth="56" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}" Margin="6,0"
+                                SmallChange="1" LargeChange="10"
+                                AutomationProperties.Name="{Binding Label}" />
+                        <TextBlock Grid.Column="2" Text="{Binding LabelMax}" Classes="muted" FontSize="11" VerticalAlignment="Center"
+                                   MinWidth="56" TextAlignment="Right" />
+                      </Grid>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              </StackPanel>
+            </Expander>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

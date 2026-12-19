@@ -1,0 +1,47 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.DefaultPermissionsWindow"
+        x:DataType="vm:DefaultPermissionsViewModel"
+        Title="Default Permissions"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Default permissions">
+  <StackPanel Margin="12" Spacing="6">
+    <Grid ColumnDefinitions="110,70,70,70,130,150">
+      <TextBlock Grid.Column="1" Grid.ColumnSpan="3" Text="Next owner:" FontWeight="SemiBold" />
+    </Grid>
+    <Grid ColumnDefinitions="110,70,70,70,130,150">
+      <TextBlock Grid.Column="1" Text="Copy" />
+      <TextBlock Grid.Column="2" Text="Modify" />
+      <TextBlock Grid.Column="3" Text="Transfer" />
+      <TextBlock Grid.Column="4" Text="Share with group" />
+      <TextBlock Grid.Column="5" Text="Allow anyone to copy" />
+    </Grid>
+    <ItemsControl ItemsSource="{Binding Rows}">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:DefaultPermissionsRow">
+          <Grid ColumnDefinitions="110,70,70,70,130,150" Height="28">
+            <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+            <CheckBox Grid.Column="1" IsChecked="{Binding NextOwnerCopy}" IsEnabled="{Binding CanEditCopyAndSharing}"
+                      AutomationProperties.Name="{Binding Label, StringFormat='{}{0} next owner copy'}" />
+            <CheckBox Grid.Column="2" IsChecked="{Binding NextOwnerModify}"
+                      AutomationProperties.Name="{Binding Label, StringFormat='{}{0} next owner modify'}" />
+            <CheckBox Grid.Column="3" IsChecked="{Binding NextOwnerTransfer}"
+                      AutomationProperties.Name="{Binding Label, StringFormat='{}{0} next owner transfer'}" />
+            <CheckBox Grid.Column="4" IsChecked="{Binding ShareWithGroup}" IsEnabled="{Binding CanEditCopyAndSharing}"
+                      AutomationProperties.Name="{Binding Label, StringFormat='{}{0} share with group'}" />
+            <CheckBox Grid.Column="5" IsChecked="{Binding EveryoneCopy}" IsEnabled="{Binding CanEditCopyAndSharing}"
+                      AutomationProperties.Name="{Binding Label, StringFormat='{}{0} allow anyone to copy'}" />
+          </Grid>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+      <Button Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="80" />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="80" />
+    </StackPanel>
+  </StackPanel>
+</Window>

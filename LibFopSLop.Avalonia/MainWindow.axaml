@@ -60,6 +60,7 @@
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
         <MenuItem Header="Script _debug" Command="{Binding ShowScriptDebugCommand}" />
+        <MenuItem Header="{Binding Notifications.MenuTitle}" Click="OnNotificationsMenuClick" />
         <MenuItem Header="B_eacons…" Command="{Binding ShowBeaconsCommand}" InputGesture="Ctrl+Alt+Shift+N" />
         <Separator />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
@@ -69,6 +70,10 @@
       <MenuItem Header="_World">
         <MenuItem Header="Teleport _home" Command="{Binding HomeCommand}" InputGesture="Ctrl+Shift+H" />
         <MenuItem Header="_Set home to here" Command="{Binding SetHomeCommand}" />
+        <Separator />
+        <MenuItem Header="Set _default permissions…" Click="OnDefaultPermissionsMenuClick" />
+        <MenuItem Header="Use selection for _grid" Click="OnUseSelectionForGridClick" InputGesture="Shift+G" />
+        <MenuItem Header="Grid _options…" Click="OnGridOptionsMenuClick" InputGesture="Ctrl+Shift+B" />
       </MenuItem>
       <MenuItem Header="_Help">
         <MenuItem Header="Keyboard _shortcuts" Command="{Binding ShowShortcutsCommand}" InputGesture="F1" />
@@ -78,8 +83,9 @@
 
     <Border DockPanel.Dock="Top" Classes="toolbar" IsVisible="{Binding ShowMain}">
       <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6">
+        <!-- Wraps instead of running under the right-hand controls when the window is narrow. -->
+        <WrapPanel ItemSpacing="16" LineSpacing="4" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
             <TextBlock Text="Avatar:" Classes="muted" VerticalAlignment="Center" />
             <TextBlock Text="{Binding SelfSummary}" VerticalAlignment="Center" />
           </StackPanel>
@@ -101,7 +107,11 @@
                   AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
             <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" />
           </Button>
-        </StackPanel>
+          <Button Classes="compact" Click="OnNotificationsMenuClick"
+                  Content="{Binding Notifications.ChicletText}"
+                  ToolTip.Tip="Notifications"
+                  AutomationProperties.Name="{Binding Notifications.ChicletAccessibleName}" />
+        </WrapPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       AutomationProperties.Name="Parcel music controls">
@@ -224,6 +234,13 @@
     </Border>
 
     <Grid>
+      <!-- The startup toast (LLChannelManager::onLoginCompleted): top right, StartUpToastLifeTime, click opens the well. -->
+      <Border ZIndex="10" IsVisible="{Binding IsStartupToastVisible}" Classes="panel"
+              HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,300,0" Padding="14,10" MaxWidth="320"
+              Cursor="Hand" PointerPressed="OnStartupToastPressed"
+              AutomationProperties.Name="New notifications arrived while you were away. Activate to open Notifications.">
+        <TextBlock Text="New notifications arrived while you were away." TextWrapping="Wrap" />
+      </Border>
       <Panel IsVisible="{Binding ShowLogin}">
         <views:LoginView x:Name="LoginView" DataContext="{Binding Login}" />
       </Panel>
@@ -535,6 +552,11 @@
                                       ShowReflectionProbeVolumes="{Binding WorldShowReflectionProbeVolumes}"
                                       ShowSelectionOutlines="{Binding WorldShowSelectionOutlines}"
                                       ShowSelectionBeam="{Binding WorldShowSelectionBeam}"
+                                      GridResolution="{Binding GridResolution}"
+                                      GridDrawSize="{Binding GridDrawSize}"
+                                      GridOpacity="{Binding GridOpacity}"
+                                      GridSubUnit="{Binding GridSubUnit}"
+                                      GridMode="{Binding GridMode, Mode=TwoWay}"
                                       ChatBubbleDirectory="{Binding ChatBubbleDirectory}"
                                       ScriptErrorIcons="{Binding ScriptErrorIcons}"
                                       AvatarDrawInfo="{Binding AvatarDrawInfo}"
@@ -552,6 +574,16 @@
                          VerticalAlignment="Center"
                          IsHitTestVisible="False"
                          AutomationProperties.Name="Mouselook crosshair" />
+              <TextBlock x:Name="FlycamCrosshair"
+                         Text="+"
+                         IsVisible="False"
+                         Foreground="#E6FFFFFF"
+                         FontSize="22"
+                         FontWeight="Bold"
+                         HorizontalAlignment="Center"
+                         VerticalAlignment="Center"
+                         IsHitTestVisible="False"
+                         AutomationProperties.Name="Flycam crosshair" />
               <Border IsVisible="{Binding HasInitializationError, ElementName=WorldViewport}"
                       Background="#E61F2933"
                       CornerRadius="8"
@@ -715,7 +747,20 @@
                               Foreground="#DDE7F0"
                               IsChecked="{Binding ManipulatorSnapEnabled, ElementName=WorldViewport, Mode=TwoWay}"
                               AutomationProperties.Name="Manipulator snap"
-                              ToolTip.Tip="Snaps moves to a 0.5 m grid and rotations to 5.625-degree detents." />
+                              ToolTip.Tip="Snaps moves to the build grid when the cursor is moved onto the ruler (G), stretches to the grid unit and rotations to 5.625-degree detents." />
+                    <Grid ColumnDefinitions="*,Auto" Margin="24,0,0,2">
+                      <ComboBox SelectedIndex="{Binding GridModeIndex, Mode=TwoWay}"
+                                HorizontalAlignment="Stretch"
+                                AutomationProperties.Name="Grid ruler mode"
+                                ToolTip.Tip="Ruler mode: World uses the region grid; Local uses the selection's own box; Reference uses the objects chosen with Use selection for grid (Shift+G).">
+                        <ComboBoxItem Content="World" />
+                        <ComboBoxItem Content="Local" />
+                        <ComboBoxItem Content="Reference" />
+                      </ComboBox>
+                      <Button Grid.Column="1" Classes="compact" Content="Options…" Margin="4,0,0,0"
+                              Click="OnGridOptionsMenuClick" AutomationProperties.Name="Grid options"
+                              ToolTip.Tip="Grid units, extents, sub-unit snapping and opacity (Ctrl+Shift+B)" />
+                    </Grid>
                     <CheckBox Content="Edit linked parts"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding EditLinkedParts, ElementName=WorldViewport, Mode=TwoWay}"

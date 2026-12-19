@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.ThumbnailSnapshotWindow"
+        Title="Thumbnail snapshot"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Thumbnail snapshot">
+  <StackPanel Margin="14" Spacing="8">
+    <Border Width="256" Height="256" BorderBrush="{DynamicResource ViewerCardBorder}" BorderThickness="1"
+            Background="{DynamicResource ViewerCardBackground}" HorizontalAlignment="Center">
+      <Image x:Name="Preview" Stretch="Uniform" AutomationProperties.Name="Snapshot preview" />
+    </Border>
+    <TextBlock x:Name="Status" Classes="muted" TextWrapping="Wrap" MaxWidth="300" HorizontalAlignment="Center" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
+      <Button x:Name="RefreshButton" Content="New snapshot" AutomationProperties.Name="Take a new snapshot" />
+      <Button x:Name="SaveButton" Content="Save" AutomationProperties.Name="Use this snapshot as the thumbnail" />
+      <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" />
+    </StackPanel>
+  </StackPanel>
+</Window>

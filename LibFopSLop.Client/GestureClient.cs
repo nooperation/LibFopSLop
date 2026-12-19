@@ -27,6 +27,9 @@ namespace LibFopSLop.Client
     /// </summary>
     public sealed record GestureTriggerMatch(bool Found, string Text, ActiveGesture? Gesture);
 
+    /// <summary>One row of the nearby-chat gesture autocomplete list: the trigger to insert and the gesture's name.</summary>
+    public readonly record struct GestureAutocompleteRow(string Trigger, string Name);
+
     public sealed record GestureStartedEvent(Guid ItemId, string Name, bool FromKeyPress) : ClientEvent;
     public sealed record GestureFinishedEvent(Guid ItemId, string Name, string? ErrorCode) : ClientEvent;
 
@@ -202,6 +205,72 @@ namespace LibFopSLop.Client
         public GestureTriggerMatch MatchTrigger(string text)
         {
             return MatchTrigger(Active, text);
+        }
+
+        /// <summary>The official cap on autocomplete rows (MAX_GESTURE_AUTOCOMPLETE_ROWS, llfloaterimnearbychat.cpp:83).</summary>
+        public const int MaxAutocompleteRows = 50;
+
+        /// <summary>
+        /// buildGestureAutocompleteRows (llfloaterimnearbychat.cpp:87-140): for a chat line that starts with '/', has at
+        /// least one character after it and no space or tab, fills <paramref name="rows"/> with the active gestures whose
+        /// '/' trigger starts with the line (case-insensitive). Rows are unique by trigger (the first gesture wins) and sorted
+        /// by trigger; at most <see cref="MaxAutocompleteRows"/> are kept, and <paramref name="total"/> counts every match.
+        /// Returns false when the line does not qualify or nothing matches. Allocation-free apart from growing the list.
+        /// </summary>
+        public static bool BuildAutocompleteRows(
+            IReadOnlyList<ActiveGesture> active,
+            ReadOnlySpan<char> line,
+            List<GestureAutocompleteRow> rows,
+            out int total)
+        {
+            ArgumentNullException.ThrowIfNull(active);
+            ArgumentNullException.ThrowIfNull(rows);
+            rows.Clear();
+            total = 0;
+            if (line.Length < 2 || line[0] != '/' || line.IndexOfAny(' ', '\t') >= 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < active.Count; i++)
+            {
+                var gesture = active[i];
+                var trigger = gesture.Trigger;
+                if (trigger.Length == 0 || trigger[0] != '/' || trigger.AsSpan().StartsWith(line, StringComparison.OrdinalIgnoreCase) == false)
+                {
+                    continue;
+                }
+
+                var duplicate = false;
+                for (var j = 0; j < rows.Count; j++)
+                {
+                    if (string.Equals(rows[j].Trigger, trigger, StringComparison.Ordinal))
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+
+                if (duplicate == false)
+                {
+                    rows.Add(new GestureAutocompleteRow(trigger, gesture.Name));
+                }
+            }
+
+            total = rows.Count;
+            if (total == 0)
+            {
+                return false;
+            }
+
+            // std::map<std::string, ...> orders by byte comparison.
+            rows.Sort(static (left, right) => string.CompareOrdinal(left.Trigger, right.Trigger));
+            if (rows.Count > MaxAutocompleteRows)
+            {
+                rows.RemoveRange(MaxAutocompleteRows, rows.Count - MaxAutocompleteRows);
+            }
+
+            return true;
         }
 
         /// <summary>The pure trigger-token revision, exposed for tests and agents without a session.</summary>

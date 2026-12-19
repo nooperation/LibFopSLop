@@ -8,6 +8,7 @@ namespace LibFopSLop.Tests
     {
         public static readonly Guid Agent = new("00112233-4455-6677-8899-aabbccddeeff");
         public static readonly Guid Session = new("ffeeddcc-bbaa-9988-7766-554433221100");
+        public static readonly Guid SecureSession = new("5ec0e5e5-1234-4321-abcd-0123456789ab");
         public static readonly Uri Seed = new("https://example.invalid/seed");
         public static readonly IPEndPoint Simulator = new(IPAddress.Loopback, 9000);
         public const uint CircuitCode = 0x78563412;
@@ -17,7 +18,7 @@ namespace LibFopSLop.Tests
 
         public static LoginData Login()
         {
-            return new LoginData(Agent, Session, CircuitCode, Simulator, RegionHandle, Seed);
+            return new LoginData(Agent, Session, CircuitCode, Simulator, RegionHandle, Seed) { SecureSession = SecureSession };
         }
 
         public static string LoginResponse()
@@ -26,6 +27,7 @@ namespace LibFopSLop.Tests
                 ("login", "string", "true"),
                 ("agent_id", "string", Agent.ToString()),
                 ("session_id", "string", Session.ToString()),
+                ("secure_session_id", "string", SecureSession.ToString()),
                 ("circuit_code", "int", "2018915346"),
                 ("sim_ip", "string", "127.0.0.1"),
                 ("sim_port", "int", "9000"),

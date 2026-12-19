@@ -344,7 +344,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(image.Length, inlineLength);
                 Assert.Equal(image, request.Body.AsSpan(21, inlineLength).ToArray());
 
-                assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                assetId = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 110, AssetUploadCompleteBody(assetId, 0, true), PacketFlags.Reliable);
 
                 var create = await grid.Simulator.ExpectAsync(MessageId.CreateInventoryItem, token);
@@ -400,7 +400,7 @@ namespace LibFopSLop.Tests
                 var request = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
                 var transactionId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
                 Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(19)));
-                assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                assetId = LegacyAssetId(transactionId, GridFixture.SecureSession);
 
                 var xferId = 0x1234_5678_9ABC_DEF0UL;
                 grid.Simulator.Send(MessageId.RequestXfer, 120,
@@ -467,7 +467,7 @@ namespace LibFopSLop.Tests
                 var uploading = client.Uploads.UploadTextureAsync(Convert.FromBase64String(TextureFixture), "Rejected", string.Empty, folderId, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.AssetUploadRequest, token);
                 var transactionId = new Guid(request.Body.AsSpan(0, 16), bigEndian: true);
-                var assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                var assetId = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 130, AssetUploadCompleteBody(assetId, 0, false), PacketFlags.Reliable);
                 var error = await Assert.ThrowsAsync<AssetUploadException>(() => uploading);
                 Assert.Equal("LegacyAssetUploadRejected", error.Code);
@@ -523,6 +523,7 @@ namespace LibFopSLop.Tests
             var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
                 GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
+                SecureSession = GridFixture.SecureSession,
                 Inventory = new LoginInventory(s_managementRoot,
                     [new LoginInventoryFolder(snapshotFolder, s_managementRoot, "Snapshots", 15, 1)]),
                 Benefits = TestBenefits(),
@@ -579,6 +580,7 @@ namespace LibFopSLop.Tests
             var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
                 GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
+                SecureSession = GridFixture.SecureSession,
                 Inventory = new LoginInventory(s_managementRoot,
                     [new LoginInventoryFolder(snapshotFolder, s_managementRoot, "Snapshots", 15, 1)]),
                 Benefits = TestBenefits(),
@@ -634,6 +636,7 @@ namespace LibFopSLop.Tests
             var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
                 GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
             {
+                SecureSession = GridFixture.SecureSession,
                 Inventory = new LoginInventory(s_managementRoot,
                     [new LoginInventoryFolder(snapshotFolder, s_managementRoot, "Snapshots", 15, 1)]),
             };
@@ -648,7 +651,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, request.Body[16]);
                 var inlineLength = BinaryPrimitives.ReadUInt16LittleEndian(request.Body.AsSpan(19));
                 Assert.Equal(image.Length, inlineLength);
-                assetId = LegacyAssetId(transactionId, GridFixture.Session);
+                assetId = LegacyAssetId(transactionId, GridFixture.SecureSession);
                 grid.Simulator.Send(MessageId.AssetUploadComplete, 110,
                     AssetUploadCompleteBody(assetId, 0, true), PacketFlags.Reliable);
 

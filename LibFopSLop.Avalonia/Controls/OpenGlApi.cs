@@ -12,6 +12,13 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint CopyWriteBuffer = 0x8F37;
         // GLES 3.0 glMapBufferRange access bit (diagnostics readback of the static arena).
         public const uint MapReadBit = 0x0001;
+        // GLES 3.0 pixel-pack buffer target and its read usage (asynchronous glReadPixels).
+        public const uint PixelPackBuffer = 0x88EB;
+        public const uint StreamRead = 0x88E1;
+        // GLES 3.0 sync objects: poll a fence before mapping a read-back so the map never waits on the GPU.
+        public const uint SyncGpuCommandsComplete = 0x9117;
+        public const uint AlreadySignaled = 0x911A;
+        public const uint ConditionSatisfied = 0x911C;
         public const uint StaticDraw = 0x88E4;
         public const uint DynamicDraw = 0x88E8;
         public const uint Float = 0x1406;
@@ -81,6 +88,7 @@ namespace LibFopSLop.Avalonia.Controls
         public const uint DestinationColor = 0x0306;
         public const uint OneMinusDestinationColor = 0x0307;
         public const uint PackAlignment = 0x0D05;
+        public const uint UnpackAlignment = 0x0CF5;
         public const uint Extensions = 0x1F03;
         public const uint Renderer = 0x1F01;
         public const uint Version = 0x1F02;
@@ -119,6 +127,9 @@ namespace LibFopSLop.Avalonia.Controls
             CopyBufferSubData = RawCopyBufferSubData is null ? null : CopyBufferSubDataRouted;
             MapBufferRange = TryLoad<GlMapBufferRange>(gl, "glMapBufferRange");
             UnmapBuffer = TryLoad<GlUnmapBuffer>(gl, "glUnmapBuffer");
+            FenceSync = TryLoad<GlFenceSync>(gl, "glFenceSync");
+            ClientWaitSync = TryLoad<GlClientWaitSync>(gl, "glClientWaitSync");
+            DeleteSync = TryLoad<GlDeleteSync>(gl, "glDeleteSync");
             Finish = TryLoad<GlFinish>(gl, "glFinish");
             EnableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glEnableVertexAttribArray");
             DisableVertexAttribArray = Load<GlEnableVertexAttribArray>(gl, "glDisableVertexAttribArray");
@@ -462,6 +473,9 @@ namespace LibFopSLop.Avalonia.Controls
         public GlCopyBufferSubData? CopyBufferSubData { get; }
         public GlMapBufferRange? MapBufferRange { get; }
         public GlUnmapBuffer? UnmapBuffer { get; }
+        public GlFenceSync? FenceSync { get; }
+        public GlClientWaitSync? ClientWaitSync { get; }
+        public GlDeleteSync? DeleteSync { get; }
         /// <summary>glFinish: diagnostics only (texture-write benchmark), never on the frame path.</summary>
         public GlFinish? Finish { get; }
         public GlEnableVertexAttribArray EnableVertexAttribArray { get; }
@@ -607,6 +621,9 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteBuffers(int count, ref uint buffers);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCopyBufferSubData(uint readTarget, uint writeTarget, IntPtr readOffset, IntPtr writeOffset, IntPtr size);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate IntPtr GlMapBufferRange(uint target, IntPtr offset, IntPtr length, uint access);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate IntPtr GlFenceSync(uint condition, uint flags);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate uint GlClientWaitSync(IntPtr sync, uint flags, ulong timeout);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlDeleteSync(IntPtr sync);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate byte GlUnmapBuffer(uint target);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlFinish();
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlEnableVertexAttribArray(uint index);

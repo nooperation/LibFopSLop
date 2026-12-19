@@ -80,6 +80,80 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.InRange(center.Y, 0.45f, 0.55f);
         }
 
+        [Theory]
+        [InlineData(WorldHudLayout.TopLeft, 16f / 9f)]
+        [InlineData(WorldHudLayout.BottomRight, 16f / 9f)]
+        [InlineData(WorldHudLayout.Center, 1.25f)]
+        [InlineData(WorldHudLayout.Top, 2.4f)]
+        public void ManipulatorHudFramePlacesARootWhereTheHudPassDrawsIt(byte point, float aspect)
+        {
+            // The build manipulator edits HUD roots in its own HUD space (BG5): the frame plus the root's offset must
+            // land on the screen position the HUD pass draws the root at, or the gizmo would sit beside the HUD.
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var offset = new Vector3(-0.3f, 0.07f, -0.11f);
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(attachmentId, point) with { Position = offset });
+
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, aspect);
+
+            Assert.NotNull(mesh);
+            var drawn = mesh!.Vertices.Aggregate(Vector3.Zero, (sum, vertex) => sum + vertex.Position) / mesh.Vertices.Length;
+            var frame = WorldHudLayout.ManipulatorFrame(point, aspect);
+            var manipulator = SecondLifeCoordinates.ToRenderPosition(frame.Position + Vector3.Transform(offset, frame.Rotation));
+            Assert.Equal(drawn.X, manipulator.X, 4);
+            Assert.Equal(drawn.Y, manipulator.Y, 4);
+            // Farther into the screen (HUD +x) is farther from the viewer in both spaces.
+            Assert.Equal(-offset.X, manipulator.Z, 4);
+        }
+
+        [Fact]
+        public void HudSilhouetteOutlinesOnlyTheSelectedHudObject()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var selectedId = Guid.NewGuid();
+            var otherId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(selectedId, WorldHudLayout.Center) with { Scale = new Vector3(0.02f, 0.2f, 0.1f) });
+            scene.AddOrUpdate(CreateAttachment(otherId, WorldHudLayout.TopRight) with { LocalId = 44 });
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, 16f / 9f);
+            Assert.NotNull(mesh);
+
+            var output = new List<float>();
+            var edges = new Dictionary<(uint A, uint B), int>();
+            const float halfWidth = 0.002f;
+            var added = WorldHudSilhouette.Append(mesh!, new HashSet<Guid> { selectedId }, halfWidth, Vector4.One, output, edges);
+
+            Assert.True(added > 0);
+            Assert.Equal(added * WorldHudSilhouette.FloatsPerVertex, output.Count);
+            // Every ribbon hugs the selected 0.2 x 0.1 panel at the screen centre, never the top-right one.
+            for (var index = 0; index < output.Count; index += WorldHudSilhouette.FloatsPerVertex)
+            {
+                Assert.InRange(output[index], -0.1f - halfWidth - 1e-4f, 0.1f + halfWidth + 1e-4f);
+                Assert.InRange(output[index + 1], -0.05f - halfWidth - 1e-4f, 0.05f + halfWidth + 1e-4f);
+            }
+
+            output.Clear();
+            Assert.Equal(0, WorldHudSilhouette.Append(mesh!, new HashSet<Guid>(), halfWidth, Vector4.One, output, edges));
+        }
+
+        [Fact]
+        public void ManipulatorHudRotationMapsHudAxesToScreenAxes()
+        {
+            var rotation = WorldHudLayout.ManipulatorRotation;
+            // HUD +y is screen left, HUD +z screen up, HUD +x into the screen.
+            AssertClose(new Vector3(-1, 0, 0), SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitY, rotation)));
+            AssertClose(new Vector3(0, 1, 0), SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitZ, rotation)));
+            AssertClose(new Vector3(0, 0, -1), SecondLifeCoordinates.ToRenderDirection(Vector3.Transform(Vector3.UnitX, rotation)));
+        }
+
+        private static void AssertClose(Vector3 expected, Vector3 actual)
+        {
+            Assert.True(Vector3.Distance(expected, actual) < 1e-5f, $"expected {expected}, got {actual}");
+        }
+
         [Fact]
         public void HudBatchVisibilityCullsOnlyBatchesOutsideTheOrthographicViewport()
         {

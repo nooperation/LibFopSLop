@@ -166,19 +166,19 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Creates a personal notecard once. Inspect the destination before retrying an ambiguous failure.</summary>
-        public Task<InventoryItem> CreateNotecardAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateNotecardAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ValidateInventoryCreationMetadata(name, description);
-            return GetConnectedSession().CreatePersonalNotecardAsync(folderId, name, description, cancellationToken);
+            return GetConnectedSession().CreatePersonalNotecardAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
 
         /// <summary>Creates a personal LSL script once with full next-owner permissions, then confirms its metadata. It does not execute the script.</summary>
-        public Task<InventoryItem> CreateScriptAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateScriptAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ValidateInventoryCreationMetadata(name, description);
-            return GetConnectedSession().CreatePersonalScriptAsync(folderId, name, description, cancellationToken);
+            return GetConnectedSession().CreatePersonalScriptAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
 
         private static void ValidateInventoryCreationMetadata(string name, string description)
@@ -198,6 +198,70 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentException("Inventory names and descriptions must contain valid Unicode.");
             }
+        }
+
+        /// <summary>
+        /// Saves wearable asset text (the LLWearable text format) over an owned, modifiable clothing or body-part item and
+        /// returns the new asset id after readback. A non-empty <paramref name="newName"/> also renames the item.
+        /// </summary>
+        public Task<Guid> SaveWearableAsync(Guid itemId, ReadOnlyMemory<byte> asset, string? newName = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            if (asset.IsEmpty)
+            {
+                throw new ArgumentException("The wearable asset is empty.", nameof(asset));
+            }
+
+            return GetConnectedSession().SavePersonalWearableAsync(itemId, asset, newName, cancellationToken);
+        }
+
+        /// <summary>
+        /// Stores wearable asset text as a new item in <paramref name="folderId"/>, copying the source item's asset type and
+        /// next-owner mask. The source item must be copyable.
+        /// </summary>
+        public Task<InventoryItem> SaveWearableAsAsync(
+            Guid sourceItemId,
+            Guid folderId,
+            string name,
+            string description,
+            int wearableType,
+            ReadOnlyMemory<byte> asset,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sourceItemId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            ArgumentNullException.ThrowIfNull(description);
+            if (asset.IsEmpty)
+            {
+                throw new ArgumentException("The wearable asset is empty.", nameof(asset));
+            }
+
+            return GetConnectedSession().SavePersonalWearableAsAsync(sourceItemId, folderId, name, description, wearableType, asset, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates a new wearable item from asset text (LLAgentWearables::createWearable). An empty <paramref name="folderId"/>
+        /// uses the Body Parts or Clothing system folder; <paramref name="nextOwnerMask"/> defaults to the official
+        /// "Wearables" default permissions (move, copy, modify, transfer).
+        /// </summary>
+        public Task<InventoryItem> CreateWearableAsync(
+            Guid folderId,
+            string name,
+            string description,
+            int wearableType,
+            ReadOnlyMemory<byte> asset,
+            uint nextOwnerMask = ClientSession.DefaultWearableNextOwnerMask,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            ArgumentNullException.ThrowIfNull(description);
+            if (asset.IsEmpty)
+            {
+                throw new ArgumentException("The wearable asset is empty.", nameof(asset));
+            }
+
+            return GetConnectedSession().CreatePersonalWearableAsync(folderId, name, description, wearableType, asset, nextOwnerMask, cancellationToken);
         }
 
         /// <summary>Saves plain text without embedded inventory using the free personal notecard capability and asset-ID readback.</summary>
@@ -228,11 +292,11 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Creates an empty personal gesture item in a folder; save its entries with <see cref="SaveGestureAsync"/>.</summary>
-        public Task<InventoryItem> CreateGestureAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateGestureAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            return GetConnectedSession().CreatePersonalGestureAsync(folderId, name, description, cancellationToken);
+            return GetConnectedSession().CreatePersonalGestureAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
         /// <summary>Uploads raw gesture asset bytes to an owned personal gesture item (exact restore or external encoder).</summary>
         public Task<Guid> SaveGestureAssetAsync(Guid itemId, byte[] asset, CancellationToken cancellationToken = default)
@@ -402,6 +466,14 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(parentId, Guid.Empty);
             return GetConnectedSession().MoveInventoryFoldersAsync([(folderId, parentId)], stamp, cancellationToken);
         }
+
+        /// <summary>Purges a folder inside Trash, with its contents, and confirms the parent no longer lists it.</summary>
+        public Task DeleteTrashedFolderAsync(Guid folderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            return GetConnectedSession().DeleteTrashedInventoryFolderAsync(folderId, cancellationToken);
+        }
+
         public Task DeleteTrashedItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
@@ -503,8 +575,8 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Updates a personal item's name, description, and/or owner/next-owner masks in one AIS PATCH and
-        /// returns the properties read back from the service. Null leaves a field unchanged.
+        /// Updates a personal item's name, description, and/or owner, next-owner, group and everyone masks in one AIS
+        /// PATCH and returns the properties read back from the service. Null leaves a field unchanged.
         /// </summary>
         public Task<InventoryItemDetails> UpdateItemPropertiesAsync(
             Guid itemId,
@@ -512,12 +584,14 @@ namespace LibFopSLop.Client
             string? description = null,
             uint? ownerMask = null,
             uint? nextOwnerMask = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            uint? groupMask = null,
+            uint? everyoneMask = null)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
-            if (name is null && description is null && ownerMask is null && nextOwnerMask is null)
+            if (name is null && description is null && ownerMask is null && nextOwnerMask is null && groupMask is null && everyoneMask is null)
             {
-                throw new ArgumentException("Supply a name, description, owner mask, or next-owner mask.");
+                throw new ArgumentException("Supply a name, description or permission mask.");
             }
 
             if (name is not null)
@@ -530,7 +604,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
             }
 
-            return GetConnectedSession().UpdateInventoryItemPropertiesAsync(itemId, name, description, ownerMask, nextOwnerMask, cancellationToken);
+            return GetConnectedSession().UpdateInventoryItemPropertiesAsync(itemId, name, description, ownerMask, nextOwnerMask, cancellationToken, groupMask, everyoneMask);
         }
 
         /// <summary>
@@ -614,6 +688,17 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(linkId, Guid.Empty);
 
             return GetConnectedSession().RemoveInventoryFolderLinkAsync(folderId, linkId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Queues an offer of a personal folder with its giveable descendants (at most 42 entries); worn items in
+        /// <paramref name="wornItemIds"/> are left out. Returns the submitted transaction ID.
+        /// </summary>
+        public Task<Guid> OfferFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            return GetConnectedSession().OfferInventoryFolderAsync(recipient, folderId, wornItemIds, cancellationToken);
         }
 
         /// <summary>Queues an offer of a copyable, transferable personal item. Returns the submitted transaction ID.</summary>

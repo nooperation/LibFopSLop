@@ -1,0 +1,107 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.NotificationsWindow"
+        x:DataType="vm:NotificationHistoryViewModel"
+        x:Name="Root"
+        Title="Notifications"
+        Width="560" Height="620" MinWidth="380" MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Notifications">
+  <Window.Resources>
+    <DataTemplate x:Key="NotificationRow" x:DataType="vm:NotificationHistoryEntry">
+      <Border Background="{DynamicResource ViewerCardBackground}"
+              BorderBrush="{DynamicResource ViewerCardBorder}"
+              BorderThickness="1" CornerRadius="4" Padding="10,8" Margin="0,0,0,6">
+        <StackPanel Spacing="4">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+            <StackPanel Grid.Column="0" Spacing="1">
+              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                         Classes.caution="{Binding IsCaution}" />
+              <TextBlock Text="{Binding Sender}" IsVisible="{Binding HasSender}" Classes="muted" FontSize="12"
+                         TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <TextBlock Grid.Column="1" Text="{Binding TimeText}" Classes="muted" FontSize="12"
+                       VerticalAlignment="Top" Margin="8,2,8,0" />
+            <Button Grid.Column="2" Classes="compact" VerticalAlignment="Top"
+                    Content="{Binding IsExpanded, Converter={x:Static views:NotificationsWindow.ExpandLabel}}"
+                    Command="{Binding #Root.History.ToggleCommand}" CommandParameter="{Binding}"
+                    AutomationProperties.Name="Expand or collapse this notification" />
+            <Button Grid.Column="3" Classes="compact" Content="✕" VerticalAlignment="Top" Margin="4,0,0,0"
+                    Command="{Binding #Root.History.RemoveCommand}" CommandParameter="{Binding}"
+                    ToolTip.Tip="Delete" AutomationProperties.Name="Delete this notification" />
+          </Grid>
+          <TextBlock Text="{Binding Message}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                     IsVisible="{Binding !IsExpanded}" />
+          <SelectableTextBlock Text="{Binding Message}" TextWrapping="Wrap" IsVisible="{Binding IsExpanded}" />
+          <TextBlock Text="{Binding FeeText}" IsVisible="{Binding IsInvitation}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+          <WrapPanel IsVisible="{Binding IsOffer}">
+            <Button Classes="compact" Content="{Binding OfferAcceptLabel}" Margin="0,4,6,0" IsVisible="{Binding CanAcceptOffer}"
+                    Command="{Binding #Root.History.AcceptOfferCommand}" CommandParameter="{Binding}"
+                    AutomationProperties.Name="{Binding OfferAcceptLabel}" />
+            <Button Classes="compact" Content="{Binding OfferDeclineLabel}" Margin="0,4,6,0" IsVisible="{Binding CanDeclineOffer}"
+                    Command="{Binding #Root.History.DeclineOfferCommand}" CommandParameter="{Binding}"
+                    AutomationProperties.Name="{Binding OfferDeclineLabel}" />
+            <Button Classes="compact" Content="Block" Margin="0,4,6,0" IsVisible="{Binding CanBlockOffer}"
+                    Command="{Binding #Root.History.BlockOfferCommand}" CommandParameter="{Binding}"
+                    AutomationProperties.Name="Block this resident" />
+          </WrapPanel>
+          <WrapPanel IsVisible="{Binding IsExpanded}">
+            <Button Classes="compact" Content="Join" Margin="0,4,6,0" IsVisible="{Binding CanJoin}"
+                    Command="{Binding #Root.History.JoinCommand}" CommandParameter="{Binding}" />
+            <Button Classes="compact" Content="Decline" Margin="0,4,6,0" IsVisible="{Binding IsInvitation}"
+                    Command="{Binding #Root.History.DeclineCommand}" CommandParameter="{Binding}" />
+            <Button Classes="compact" Content="Group info" Margin="0,4,6,0" IsVisible="{Binding HasGroup}"
+                    Command="{Binding #Root.History.GroupInfoCommand}" CommandParameter="{Binding}" />
+            <Button Classes="compact" Margin="0,4,6,0" IsVisible="{Binding HasAttachment}" MaxWidth="420"
+                    ToolTip.Tip="{Binding AttachmentName}"
+                    Command="{Binding #Root.History.SaveAttachmentCommand}" CommandParameter="{Binding}">
+              <TextBlock Text="{Binding AttachmentName, StringFormat='Save attachment: {0}'}" TextTrimming="CharacterEllipsis" />
+            </Button>
+            <Button Classes="compact" Content="Profile" Margin="0,4,6,0" IsVisible="{Binding HasParty}"
+                    Command="{Binding #Root.History.PartyProfileCommand}" CommandParameter="{Binding}" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="TextBlock.caution">
+      <Setter Property="Foreground" Value="{DynamicResource ViewerErrorForeground}" />
+    </Style>
+  </Window.Styles>
+  <DockPanel Margin="12">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6" Margin="0,8,0,0">
+      <Button Content="Collapse all" Command="{Binding CollapseAllCommand}"
+              AutomationProperties.Name="Collapse every notification on this tab" />
+      <Button Content="Delete all" Command="{Binding DeleteAllCommand}"
+              AutomationProperties.Name="Delete every notification on this tab" />
+      <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" />
+    </StackPanel>
+    <TabControl Classes="viewerTabs" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"
+                AutomationProperties.Name="Notification lists">
+      <TabItem Header="{Binding SystemTitle}">
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding System}" ItemTemplate="{StaticResource NotificationRow}" />
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{Binding TransactionsTitle}">
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding Transactions}" ItemTemplate="{StaticResource NotificationRow}" />
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{Binding GroupInvitationsTitle}">
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding GroupInvitations}" ItemTemplate="{StaticResource NotificationRow}" />
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{Binding GroupNoticesTitle}">
+        <ScrollViewer>
+          <ItemsControl ItemsSource="{Binding GroupNotices}" ItemTemplate="{StaticResource NotificationRow}" />
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

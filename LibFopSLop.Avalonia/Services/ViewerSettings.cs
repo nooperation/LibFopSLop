@@ -72,6 +72,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool AnnounceInstantMessages { get; set; } = true;
         public bool AnnounceSystemMessages { get; set; } = true;
         public bool AnnounceNotifications { get; set; } = true;
+
+        /// <summary>NotifyMoneySpend (default on): a PaymentSent / PaymentFailure notification for L$ you pay.</summary>
+        public bool NotifyMoneySpend { get; set; } = true;
+
+        /// <summary>NotifyMoneyReceived (default on): a PaymentReceived notification for L$ paid to you.</summary>
+        public bool NotifyMoneyReceived { get; set; } = true;
         public bool AnnounceOnlyWhenUnfocused { get; set; }
         public bool AnnounceRegionPresence { get; set; }
         public bool AnnounceTypingIndicators { get; set; }
@@ -237,6 +243,45 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The official ShowSelectionBeam preference (default on): grab beam dots.</summary>
         public bool WorldShowSelectionBeam { get; set; } = true;
 
+        /// <summary>InventoryFavoritesUseStar (default on): star on favourite items and folders.</summary>
+        public bool InventoryFavoritesUseStar { get; set; } = true;
+
+        /// <summary>InventoryFavoritesUseHollowStar (default on): hollow star on closed folders holding a favourite.</summary>
+        public bool InventoryFavoritesUseHollowStar { get; set; } = true;
+
+        /// <summary>InventoryFavoritesColorText (default on): favourites in the favourite colour.</summary>
+        public bool InventoryFavoritesColorText { get; set; } = true;
+
+        /// <summary>InventoryAddAttachmentBehavior (default 0): 0 adds an attachment, 1 replaces the point's.</summary>
+        public int InventoryAddAttachmentBehavior { get; set; }
+
+        /// <summary>
+        /// MultiModeDoubleClickFolder (default 0): double-click on a folder in the multi-folder tree. 0 expands and
+        /// collapses it, 1 opens a new single-folder window, 2 switches this window to single-folder view.
+        /// </summary>
+        public int InventoryMultiModeDoubleClickFolder { get; set; }
+
+        /// <summary>SingleModeDoubleClickOpenWindow (default off): double-click on a folder in single-folder view opens a new window.</summary>
+        public bool InventorySingleModeDoubleClickOpenWindow { get; set; }
+
+        /// <summary>FindOriginalOpenWindow (default off): Find original opens a new single-folder window on the original.</summary>
+        public bool InventoryFindOriginalOpenWindow { get; set; }
+
+        /// <summary>GridResolution (default 0.5 m): the world build grid's unit.</summary>
+        public float GridResolution { get; set; } = 0.5f;
+
+        /// <summary>GridDrawSize (default 12 m): the planar snapping grid's radius.</summary>
+        public float GridDrawSize { get; set; } = 12f;
+
+        /// <summary>GridSubUnit (default off): snap to GridSubdivision sub-units.</summary>
+        public bool GridSubUnit { get; set; }
+
+        /// <summary>GridOpacity (default 0.7): alpha of the snap guides.</summary>
+        public float GridOpacity { get; set; } = 0.7f;
+
+        /// <summary>GridMode (default 0): 0 world, 1 local, 2 reference.</summary>
+        public int GridMode { get; set; }
+
         /// <summary>
         /// The official EnableSelectionHints preference (default true, llhudeffectpointat.cpp): selecting
         /// an object broadcasts LL_HUD_EFFECT_POINTAT so nearby viewers see the avatar point at it.
@@ -351,6 +396,28 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>MediaSoundsEarLocation: 0 camera (default), 1 avatar.</summary>
         public int MediaSoundsEarLocation { get; set; }
+
+        /// <summary>
+        /// The official GameControl settings (Preferences > Game control): per-mode action mappings, enable flags and speed
+        /// factors, Allow Roll, device dead zones/inversion and whether GameControlData goes to scripts. Preferences replaces
+        /// the object on save, which is how the gamepad poll notices a change.
+        /// </summary>
+        public GameControlSettings GameControl { get; set; } = new();
+
+        /// <summary>Official <c>ApplyColorImmediately</c> (default on): the colour picker previews every change.</summary>
+        public bool ApplyColorImmediately { get; set; } = true;
+
+        /// <summary>The colour picker's 32 user palette slots (ColorPaletteEntry33-64) as 0xRRGGBB; empty means grey.</summary>
+        public List<uint> ColorPaletteCustom { get; set; } = [];
+
+        /// <summary>
+        /// Default permissions for new content by <see cref="LibFopSLop.Client.PermissionDefaultsCategory"/> name
+        /// (LLFloaterPermsDefault); a missing category uses the official settings.xml default.
+        /// </summary>
+        public Dictionary<string, LibFopSLop.Client.PermissionDefaults> DefaultPermissions { get; set; } = new(StringComparer.Ordinal);
+
+        /// <summary>Official <c>ChatAutocompleteGestures</c> (settings.xml, default on): list matching gesture triggers while typing '/' in nearby chat.</summary>
+        public bool ChatAutocompleteGestures { get; set; } = true;
 
         /// <summary>Official <c>AutoReplace</c> (settings.xml, default off): replace keywords while typing chat.</summary>
         public bool AutoReplace { get; set; }
@@ -476,6 +543,7 @@ namespace LibFopSLop.Avalonia.Services
         private static ViewerSettings Sanitize(ViewerSettings settings)
         {
             MigrateRenderDefaults(settings);
+            settings.GameControl ??= new GameControlSettings();
             settings.UiScale = settings.EffectiveUiScale;
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);

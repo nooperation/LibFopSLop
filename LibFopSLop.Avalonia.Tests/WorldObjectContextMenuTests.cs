@@ -168,6 +168,9 @@ public sealed class WorldObjectContextMenuTests
         Assert.Equal(
             new[]
             {
+                WorldContextMenuAction.EditShape,
+                WorldContextMenuAction.EditOutfit,
+                WorldContextMenuAction.Separator,
                 WorldContextMenuAction.SitStand,
                 WorldContextMenuAction.FlyLand,
                 WorldContextMenuAction.StopAnimations,
@@ -183,9 +186,11 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.DumpAvatarXml,
             },
             items.Select(item => item.Action));
-        Assert.Equal("Sit", items[0].Label);
-        Assert.Equal("Fly", items[1].Label);
-        Assert.Equal("Stop animations", items[2].Label);
+        Assert.Equal("Shape…", items[0].Label);
+        Assert.Equal("Edit outfit parts…", items[1].Label);
+        Assert.Equal("Sit", items[3].Label);
+        Assert.Equal("Fly", items[4].Label);
+        Assert.Equal("Stop animations", items[5].Label);
         Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.ReloadAvatar);
     }
 
@@ -198,8 +203,8 @@ public sealed class WorldObjectContextMenuTests
             isSeated: true,
             isFlying: true));
 
-        Assert.Equal("Stand", items[0].Label);
-        Assert.Equal("Land", items[1].Label);
+        Assert.Equal("Stand", items.Single(item => item.Action == WorldContextMenuAction.SitStand).Label);
+        Assert.Equal("Land", items.Single(item => item.Action == WorldContextMenuAction.FlyLand).Label);
     }
 
     [Fact]

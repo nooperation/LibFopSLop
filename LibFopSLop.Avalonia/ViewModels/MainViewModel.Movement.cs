@@ -872,6 +872,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _isMouselook;
         private float _mouselookYaw;
         private float _mouselookPitch;
+
+        /// <summary>Diagnostics: the mouselook pitch in radians (positive looks up).</summary>
+        internal float MouselookPitch => _mouselookPitch;
         private long _mouselookLookTimestamp;
 
         // Left-drag body steering (LLToolPie::steerCameraWithMouse): the local heading turns immediately
@@ -951,9 +954,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _mouselookYaw = MathF.IEEERemainder(_mouselookYaw - deltaX * MouselookRadiansPerPixel, MathF.Tau);
-            // Inverted pitch: pointer-down (positive deltaY) raises the view, matching the user's
-            // requested mouse look direction.
-            _mouselookPitch = Math.Clamp(_mouselookPitch + deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
+            // Official direction (InvertMouse off, llviewerinput.cpp/LLAgent::pitch): pointer up looks up. The user asked
+            // for this again on 2026-12-18; third-person orbit and flycam keep their earlier user-requested inversion.
+            _mouselookPitch = Math.Clamp(_mouselookPitch - deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
             var client = _session.Client;
             if (client is null)
             {

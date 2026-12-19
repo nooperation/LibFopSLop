@@ -1,0 +1,165 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+             x:Class="LibFopSLop.Avalonia.Views.InventoryFolderPanel"
+             x:DataType="vm:InventoryFolderViewModel">
+  <DockPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,Auto,Auto,*,Auto" Margin="0,0,0,6">
+      <Button Classes="compact" Content="◀" Command="{Binding BackCommand}" Margin="0,0,4,0"
+              ToolTip.Tip="Back (Alt+Left)" AutomationProperties.Name="Back" />
+      <Button Grid.Column="1" Classes="compact" Content="▶" Command="{Binding ForwardCommand}" Margin="0,0,4,0"
+              ToolTip.Tip="Forward (Alt+Right)" AutomationProperties.Name="Forward" />
+      <Button Grid.Column="2" Classes="compact" Content="▲" Command="{Binding UpCommand}" Margin="0,0,8,0"
+              ToolTip.Tip="Up one level (Backspace)" AutomationProperties.Name="Up one level" />
+      <TextBlock Grid.Column="3" Text="{Binding PathText}" VerticalAlignment="Center"
+                 TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
+                 AutomationProperties.Name="Folder location" AutomationProperties.LiveSetting="Polite" />
+      <ComboBox Grid.Column="4" ItemsSource="{x:Static vm:InventoryFolderViewModel.ViewModeNames}"
+                SelectedIndex="{Binding ViewModeIndex, Mode=TwoWay}" Margin="8,0,0,0" MinWidth="170"
+                AutomationProperties.Name="Folder view mode"
+                AutomationProperties.HelpText="List shows every row. Gallery shows every row as a thumbnail tile. Combination lists the rows without a thumbnail above a gallery of the ones with a thumbnail."
+                ToolTip.Tip="List, gallery or combination view" />
+    </Grid>
+    <Grid x:Name="PaneGrid" RowDefinitions="*,Auto,*">
+    <Border Classes="panel" Padding="4" IsVisible="{Binding ShowsList}">
+      <ListBox x:Name="FolderRows"
+               ItemsSource="{Binding ListRows}"
+               SelectionMode="Multiple"
+               SelectionChanged="OnRowsSelectionChanged"
+               DoubleTapped="OnRowsDoubleTapped"
+               KeyDown="OnRowsKeyDown"
+               ContextRequested="OnRowsContextRequested"
+               AutomationProperties.Name="Folder contents"
+               AutomationProperties.HelpText="Double-click or press Enter to open a folder or item. Backspace goes up one level, Alt+Left and Alt+Right go back and forward. Right-click a row for its actions.">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+            <Setter Property="IsVisible" Value="{ReflectionBinding IsVisible}" />
+          </Style>
+          <Style Selector="TextBlock.favoriteName">
+            <Setter Property="Foreground" Value="{DynamicResource ViewerWarningForeground}" />
+          </Style>
+        </ListBox.Styles>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="vm:InventoryTreeNodeViewModel">
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,1,16,1">
+              <Border Width="22" Height="22" CornerRadius="5" Background="{Binding GlyphBrush}" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Glyph}" Foreground="White" FontWeight="Bold" FontSize="12"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+              <WrapPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Name}" Classes.favoriteName="{Binding IsFavoriteHighlighted}"
+                           FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="Link ↗" IsVisible="{Binding IsLink}" Classes="muted" FontSize="11" Margin="6,0,0,0" />
+                <TextBlock Text="{Binding SecondaryText}" Classes="muted" FontSize="11" Margin="8,0,0,0"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding PermissionTagsText}" IsVisible="{Binding HasPermissionTags}"
+                           Foreground="{DynamicResource ViewerWarningForeground}" FontSize="11" FontWeight="SemiBold"
+                           Margin="6,0,0,0" />
+              </WrapPanel>
+              <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="{Binding FavoriteMark}" IsVisible="{Binding HasFavoriteMark}"
+                           Foreground="{DynamicResource ViewerWarningForeground}" FontSize="14" Margin="8,0,0,0" />
+                <Border IsVisible="{Binding IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
+                        CornerRadius="4" Padding="6,2" Margin="8,0,0,0">
+                  <TextBlock Text="Worn" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                </Border>
+              </StackPanel>
+            </Grid>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Border>
+    <GridSplitter Grid.Row="1" Height="6" ResizeDirection="Rows" IsVisible="{Binding ShowsBoth}"
+                  Background="{DynamicResource ViewerPanelBorder}" Margin="0,3"
+                  AutomationProperties.Name="Resize the list and the gallery" />
+    <Border Grid.Row="2" Classes="panel" Padding="4" IsVisible="{Binding ShowsGallery}">
+      <ItemsControl x:Name="GalleryRowList"
+                    ItemsSource="{Binding GalleryRows}"
+                    Focusable="True"
+                    KeyDown="OnTilesKeyDown"
+                    ContainerPrepared="OnGalleryRowPrepared"
+                    ContainerClearing="OnGalleryRowClearing"
+                    SizeChanged="OnGallerySizeChanged"
+                    AutomationProperties.Name="Folder gallery"
+                    AutomationProperties.HelpText="Thumbnail tiles of the folder's contents. Arrow keys move between tiles (Shift extends the selection), Enter or double-click opens, Backspace goes up one level. Right-click a tile for its actions.">
+        <ItemsControl.Template>
+          <ControlTemplate>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+            </ScrollViewer>
+          </ControlTemplate>
+        </ItemsControl.Template>
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <VirtualizingStackPanel />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.Styles>
+          <Style Selector="Border.tile">
+            <Setter Property="Width" Value="138" />
+            <Setter Property="Padding" Value="4" />
+            <Setter Property="Margin" Value="2" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+          </Style>
+          <Style Selector="Border.tile:pointerover">
+            <Setter Property="Background" Value="{DynamicResource ViewerPanelBorder}" />
+          </Style>
+          <Style Selector="Border.tile.selected">
+            <Setter Property="Background" Value="{DynamicResource ViewerSelectionBackground}" />
+          </Style>
+          <Style Selector="TextBlock.favoriteName">
+            <Setter Property="Foreground" Value="{DynamicResource ViewerWarningForeground}" />
+          </Style>
+        </ItemsControl.Styles>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:InventoryGalleryRow">
+            <ItemsControl ItemsSource="{Binding Tiles}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:InventoryGalleryTileViewModel">
+                  <Border Classes="tile" Classes.selected="{Binding IsSelected}" IsVisible="{Binding Node.IsVisible}"
+                          PointerPressed="OnTilePointerPressed" DoubleTapped="OnTileDoubleTapped"
+                          ContextRequested="OnTileContextRequested"
+                          ToolTip.Tip="{Binding Node.AccessibleName}" AutomationProperties.Name="{Binding Node.AccessibleName}">
+                    <StackPanel Spacing="3">
+                      <Panel Width="128" Height="128" HorizontalAlignment="Center">
+                        <Border Background="{Binding Node.GlyphBrush}" CornerRadius="8" IsVisible="{Binding ShowsGlyph}">
+                          <TextBlock Text="{Binding Node.Glyph}" Foreground="White" FontWeight="Bold" FontSize="40"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <Image Source="{Binding Thumbnail}" Stretch="Uniform" IsVisible="{Binding !ShowsGlyph}"
+                               RenderOptions.BitmapInterpolationMode="HighQuality" />
+                        <Border IsVisible="{Binding Node.IsLink}" Background="{DynamicResource ViewerAccent}" CornerRadius="4"
+                                Padding="4,1" Margin="4" HorizontalAlignment="Left" VerticalAlignment="Top" ToolTip.Tip="Inventory link">
+                          <TextBlock Text="↗" Foreground="White" FontSize="11" FontWeight="Bold" />
+                        </Border>
+                        <TextBlock Text="{Binding Node.FavoriteMark}" IsVisible="{Binding Node.HasFavoriteMark}"
+                                   Foreground="{DynamicResource ViewerWarningForeground}" FontSize="16" Margin="4"
+                                   HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <Border IsVisible="{Binding Node.IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
+                                CornerRadius="4" Padding="5,1" Margin="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                          <TextBlock Text="Worn" Foreground="White" FontSize="10" FontWeight="SemiBold" />
+                        </Border>
+                      </Panel>
+                      <TextBlock Text="{Binding Node.Name}" Classes.favoriteName="{Binding Node.IsFavoriteHighlighted}"
+                                 FontSize="12" TextAlignment="Center" TextWrapping="Wrap" MaxLines="2"
+                                 TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Border>
+    </Grid>
+  </DockPanel>
+</UserControl>

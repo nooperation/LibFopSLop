@@ -37,6 +37,7 @@ namespace LibFopSLop.Avalonia.World
 
         private long _version = -1;
         private ulong _region;
+        private Vector3 _samplePosition;
         private Vector3 _position;
         private Vector3 _velocity;
         private Vector3 _acceleration;
@@ -70,10 +71,15 @@ namespace LibFopSLop.Avalonia.World
             frameSeconds = Math.Max(0, frameSeconds);
             var interpolationSeconds = frameSeconds;
             var regionChanged = sample.RegionHandle != _region;
-            if (sample.Version != _version || regionChanged == true)
+            // A sample whose base moved without a new update is a re-based frame: a region crossing shifts the whole
+            // scene by 256 m (WorldScene.TranslateAll) while a resting avatar's last update timestamp stays the same.
+            // Keying only on the version kept extrapolating from the old frame, so neighbours that had not moved since
+            // the crossing were drawn a region away (AV1).
+            if (sample.Version != _version || regionChanged == true || sample.Position != _samplePosition)
             {
                 _version = sample.Version;
                 _region = sample.RegionHandle;
+                _samplePosition = sample.Position;
                 _position = sample.Position;
                 _velocity = sample.Velocity;
                 _acceleration = sample.Acceleration;

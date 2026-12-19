@@ -1235,11 +1235,14 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.EndGrabAsync(session);
         }
 
-        /// <summary>Sets one face texture on an owned modifiable root while preserving the other faces' texture-entry fields.</summary>
+        /// <summary>
+        /// Sets one face texture (or every face with <paramref name="face"/> -1) on a modifiable object while preserving the
+        /// other texture-entry fields.
+        /// </summary>
         public Task<ObjectSurface> SetSurfaceTextureAsync(Guid objectId, int face, Guid textureId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentOutOfRangeException.ThrowIfNegative(face);
+            ArgumentOutOfRangeException.ThrowIfLessThan(face, -1);
             ArgumentOutOfRangeException.ThrowIfEqual(textureId, Guid.Empty);
             return _client.GetConnectedSession().Objects.SetSurfaceTextureAsync(objectId, face, textureId, cancellationToken);
         }
@@ -1839,9 +1842,11 @@ namespace LibFopSLop.Client
                 {
                     throw new ArgumentException("Duplicate object ids are not allowed in one batch.", nameof(transforms));
                 }
-                if (item.Transform.Position is { } position)
+                // The range check depends on the object: region coordinates for world roots, an attachment
+                // offset for worn attachment roots. The controller validates it once the object is resolved.
+                if (item.Transform.Position is { } position && IsFinite(position) == false)
                 {
-                    ValidatePosition(position);
+                    throw new ArgumentOutOfRangeException(nameof(transforms), "Use finite coordinates.");
                 }
                 if (item.Transform.Scale is { } scale)
                 {
@@ -2213,6 +2218,17 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(position), "Use finite coordinates within the current region.");
             }
 
+        }
+
+        /// <summary>MAX_ATTACHMENT_DIST (llpanelobject.cpp:96): attachment offsets stay within 3.5 m of the point.</summary>
+        public const float MaximumAttachmentOffset = 3.5f;
+
+        internal static void ValidateAttachmentPosition(Vector3 position)
+        {
+            if (IsFinite(position) == false || position.Length() > MaximumAttachmentOffset + 0.001f)
+            {
+                throw new ArgumentOutOfRangeException(nameof(position), "Use a finite attachment offset within 3.5 meters of the attachment point.");
+            }
         }
 
         internal static void ValidatePartPosition(Vector3 position)
