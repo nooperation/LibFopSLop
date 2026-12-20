@@ -2082,6 +2082,34 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void IsHudObjectFollowsTheLinksetToAHudAttachmentPoint()
+    {
+        // The HUD-only World view loads assets only for prims of linksets worn on HUD points 31-38.
+        var scene = new WorldScene();
+        var avatar = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 70, Shape = WorldPrimitiveShape.Avatar };
+        var hudRoot = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 71, ParentLocalId = 70, AttachmentPoint = 33 };
+        var hudChild = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 72, ParentLocalId = 71 };
+        var wornRoot = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 73, ParentLocalId = 70, AttachmentPoint = 2 };
+        var orphan = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 75, ParentLocalId = 74 };
+        var ground = CreateObject(Guid.NewGuid(), new Vector3(5, 5, 0)) with { LocalId = 80 };
+        foreach (var worldObject in new[] { avatar, hudRoot, hudChild, wornRoot, orphan, ground })
+        {
+            scene.AddOrUpdate(worldObject);
+        }
+
+        Assert.True(scene.IsHudObject(hudRoot.Id));
+        Assert.True(scene.IsHudObject(hudChild.Id));
+        Assert.False(scene.IsHudObject(wornRoot.Id));
+        Assert.False(scene.IsHudObject(avatar.Id));
+        Assert.False(scene.IsHudObject(ground.Id));
+        // A child that arrived before its root is not known to be a HUD yet (the deferred sweep catches it later).
+        Assert.False(scene.IsHudObject(orphan.Id));
+        Assert.False(scene.IsHudObject(Guid.NewGuid()));
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 74, ParentLocalId = 70, AttachmentPoint = 38 });
+        Assert.True(scene.IsHudObject(orphan.Id));
+    }
+
+    [Fact]
     public void UpdatingAPrimMarksOnlyItsStaticCell()
     {
         var scene = new WorldScene();

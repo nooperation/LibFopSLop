@@ -133,6 +133,16 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
   launches a live viewer on diagnostics port 18767 and prints its pid (`-ClientIndex 1` for the peer
   account, `-SettingsJson` to preload preferences, `-LogOutput` for stdout/stderr in `agent-temp/`).
 - Live testing happens in Ahern or Dore. Stop only processes you started, by PID.
+- HUD-only World view (`WorldHudOnly`; Preferences > World > World view, or View > HUD-only world view) is for
+  text-client use on weak machines and can be chosen before the World tab is ever opened. The tab (header "HUD")
+  draws only the worn HUDs, their llSetText and HUD selection handles on the tab colour, capped at 30 fps.
+  World, avatar and flexible mesh builds never start, there is no world camera (clicks pick HUDs only), and
+  `QueueRenderAssets` skips geometry, textures and bakes for every object outside a HUD linkset; the demand scan,
+  worn-geometry retry and avatar animation tick skip them too. Objects still stream into the scene. Turning it
+  off queues the skipped assets; turning it on with the tab open re-attaches the viewport so its GL context
+  (every world mesh and texture) is freed. Live in Dore (5.8k objects, 2026-12-19): from login 23 decoded
+  textures instead of ~1500, 14 GPU textures (0.5 MB) instead of ~1100 (150-250 MB), 0.3 ms render, ~15% of
+  one core and 0.7 GB working set against ~52% and 1.6 GB for the full world.
 
 ## Diagnostics server
 
@@ -280,7 +290,7 @@ their value. Main groups:
   opaque depth pre-pass), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
   opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
-  `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hud` (sets Show HUD attachments, the same check as
+  `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
   Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
   `sound-trigger` events (collision sounds and the agent's own SoundTriggers, played or with a `dropped` reason),
   `audio` (in-world audio engine state: output open/error, triggered/dropped counts, the output peak since the

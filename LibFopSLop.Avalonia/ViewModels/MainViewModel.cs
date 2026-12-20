@@ -232,6 +232,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         Interlocked.Exchange(ref _worldMissingTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                         stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                         RetryMissingWornGeometry(worldClient);
+                        QueueDeferredHudAssets(worldClient);
                         Interlocked.Exchange(ref _worldWornRetryMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                     }
                 }

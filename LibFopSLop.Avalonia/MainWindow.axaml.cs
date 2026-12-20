@@ -587,11 +587,42 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Switching an open World view to HUD-only: detach and re-attach the viewport so its OpenGL context is torn down
+    /// (OnOpenGlDeinit frees every world mesh, texture and render target) and recreated holding only the HUD.
+    /// </summary>
+    private void ReleaseWorldViewportResources()
+    {
+        if (WorldViewport.Parent is not Panel host || TopLevel.GetTopLevel(WorldViewport) is null)
+        {
+            return;
+        }
+
+        var index = host.Children.IndexOf(WorldViewport);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var focused = WorldViewport.IsFocused;
+        host.Children.RemoveAt(index);
+        host.Children.Insert(index, WorldViewport);
+        if (focused == true)
+        {
+            WorldViewport.Focus();
+        }
+    }
+
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MainViewModel.UiControlsVisible) && _viewModel is { } uiModel)
         {
             ApplyUiControlsVisibility(uiModel.UiControlsVisible);
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.WorldHudOnly) && _viewModel?.WorldHudOnly == true)
+        {
+            ReleaseWorldViewportResources();
         }
 
         if (e.PropertyName == nameof(MainViewModel.SelectedConversation)

@@ -728,6 +728,49 @@ namespace LibFopSLop.Avalonia.Controls
                 _scriptErrorIconRects.Clear();
             }
 
+            DrawNameTagItems(api, framebuffer, pixelWidth, pixelHeight, sceneDepthAvailable, items, now);
+        }
+
+        /// <summary>
+        /// HUD-only World view: just the llSetText of the agent's own HUD prims, drawn over the HUD like
+        /// renderAllHUD; world name tags, hover text and labels need the world camera and are skipped.
+        /// </summary>
+        private void DrawHudOnlyHoverText(OpenGlApi api, int framebuffer, int pixelWidth, int pixelHeight)
+        {
+            var scene = Scene;
+            if (scene is null || ShowHoverText == false || HudVisible == false || pixelWidth <= 0 || pixelHeight <= 0)
+            {
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            if (now < _nameTagRasterRetryAfter)
+            {
+                return;
+            }
+
+            RefreshHoverTextScan(scene, now);
+            var items = _nameTagDrawItems;
+            items.Clear();
+            if (_hoverTextHudIds.Count > 0)
+            {
+                var pixelScale = Bounds.Width > 0.5 ? pixelWidth / (float)Bounds.Width : 1f;
+                AddHudHoverTextItems(api, scene, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            DrawNameTagItems(api, framebuffer, pixelWidth, pixelHeight, sceneDepthAvailable: false, items, now);
+        }
+
+        /// <summary>Sorts and draws the collected tag, hover-text and label quads.</summary>
+        private void DrawNameTagItems(
+            OpenGlApi api,
+            int framebuffer,
+            int pixelWidth,
+            int pixelHeight,
+            bool sceneDepthAvailable,
+            List<NameTagDrawItem> items,
+            long now)
+        {
             if (items.Count == 0)
             {
                 return;
@@ -1081,45 +1124,7 @@ namespace LibFopSLop.Avalonia.Controls
             long now,
             List<NameTagDrawItem> items)
         {
-            var version = scene.CaptureVersion();
-            var generationChanged = version.Generation != _hoverTextGeneration;
-            var scanDue = _hoverTextScanTimestamp == 0
-                || generationChanged
-                || (version.Revision != _hoverTextRevision
-                    && Stopwatch.GetElapsedTime(_hoverTextScanTimestamp, now).TotalSeconds >= 1.0);
-            if (scanDue)
-            {
-                _hoverTextRevision = version.Revision;
-                _hoverTextGeneration = version.Generation;
-                _hoverTextScanTimestamp = now;
-                _hoverTextObjectIds.Clear();
-                _hoverTextWearerIds.Clear();
-                _hoverTextHudIds.Clear();
-                // Only hover-text objects and their parent chains: a full scene snapshot here cost ~11 ms a
-                // second in a 15k-object region.
-                var withText = _hoverTextCandidates;
-                var byLocalId = _hoverTextObjectsByLocalId;
-                scene.CollectHoverTextObjects(withText, byLocalId);
-                foreach (var worldObject in withText)
-                {
-                    if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, byLocalId))
-                    {
-                        if (WorldAttachmentHierarchy.TryFindAttachmentRoot(worldObject, byLocalId, out var hudRoot)
-                            && WorldHudLayout.IsHudPoint(hudRoot.AttachmentPoint))
-                        {
-                            _hoverTextHudIds.Add((worldObject.Id, hudRoot.AttachmentPoint));
-                        }
-
-                        continue;
-                    }
-
-                    _hoverTextObjectIds.Add(worldObject.Id);
-                    _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
-                }
-
-                withText.Clear();
-                byLocalId.Clear();
-            }
+            RefreshHoverTextScan(scene, now);
 
             var hiddenAvatars = HiddenAvatars;
             for (var index = 0; index < _hoverTextObjectIds.Count; index++)
@@ -1221,6 +1226,53 @@ namespace LibFopSLop.Avalonia.Controls
             if (_hoverTextHudIds.Count > 0 && HudVisible)
             {
                 AddHudHoverTextItems(api, scene, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+        }
+
+        /// <summary>
+        /// Rescans which objects carry hover text (at most once a second, or on a new scene generation), split
+        /// into world/worn objects and the agent's own HUD prims. The HUD-only view uses just the HUD list.
+        /// </summary>
+        private void RefreshHoverTextScan(WorldScene scene, long now)
+        {
+            var version = scene.CaptureVersion();
+            var generationChanged = version.Generation != _hoverTextGeneration;
+            var scanDue = _hoverTextScanTimestamp == 0
+                || generationChanged
+                || (version.Revision != _hoverTextRevision
+                    && Stopwatch.GetElapsedTime(_hoverTextScanTimestamp, now).TotalSeconds >= 1.0);
+            if (scanDue)
+            {
+                _hoverTextRevision = version.Revision;
+                _hoverTextGeneration = version.Generation;
+                _hoverTextScanTimestamp = now;
+                _hoverTextObjectIds.Clear();
+                _hoverTextWearerIds.Clear();
+                _hoverTextHudIds.Clear();
+                // Only hover-text objects and their parent chains: a full scene snapshot here cost ~11 ms a
+                // second in a 15k-object region.
+                var withText = _hoverTextCandidates;
+                var byLocalId = _hoverTextObjectsByLocalId;
+                scene.CollectHoverTextObjects(withText, byLocalId);
+                foreach (var worldObject in withText)
+                {
+                    if (WorldAttachmentHierarchy.IsHudAttachment(worldObject, byLocalId))
+                    {
+                        if (WorldAttachmentHierarchy.TryFindAttachmentRoot(worldObject, byLocalId, out var hudRoot)
+                            && WorldHudLayout.IsHudPoint(hudRoot.AttachmentPoint))
+                        {
+                            _hoverTextHudIds.Add((worldObject.Id, hudRoot.AttachmentPoint));
+                        }
+
+                        continue;
+                    }
+
+                    _hoverTextObjectIds.Add(worldObject.Id);
+                    _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
+                }
+
+                withText.Clear();
+                byLocalId.Clear();
             }
         }
 

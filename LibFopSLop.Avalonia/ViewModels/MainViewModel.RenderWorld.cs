@@ -2361,6 +2361,157 @@ namespace LibFopSLop.Avalonia.ViewModels
         private static readonly int[] s_worldDrawDistances = [0, 32, 64, 96, 128, 192, 256, 512, 1024];
         private static readonly int[] s_worldFrameRates = [0, 30, 60, 90, 120, 144];
 
+        /// <summary>
+        /// HUD-only World view (<see cref="ViewerSettings.WorldHudOnly"/>): the viewport draws only the worn HUD
+        /// attachments, and world geometry, textures, avatar bakes and the avatar animation tick are skipped for
+        /// everything else. Objects still stream into the scene so the HUD hierarchy and the text UI stay complete;
+        /// turning it off queues the skipped assets.
+        /// </summary>
+        public bool WorldHudOnly
+        {
+            get => _settings.WorldHudOnly;
+            set
+            {
+                if (_settings.WorldHudOnly == value)
+                {
+                    return;
+                }
+
+                _settings.WorldHudOnly = value;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldTabHeader));
+                // The demand scan rebuilds the texture demand for the new set (HUD textures only, or everything).
+                _renderObjectLodScanRequested = true;
+                if (value == false)
+                {
+                    LoadHudOnlyDeferredAssets();
+                }
+
+                DiagnosticsHub.Record("world-renderer", value ? "HUD-only World view on." : "Full World view on.", new { hudOnly = value });
+            }
+        }
+
+        /// <summary>Diagnostics (<c>hudOnly</c> action): the mode and the objects whose assets it skipped.</summary>
+        internal object HudOnlyDiagnostics
+        {
+            get
+            {
+                lock (_hudOnlyDeferredAssets)
+                {
+                    return new
+                    {
+                        hudOnly = WorldHudOnly,
+                        deferredObjects = _hudOnlyDeferredAssets.Count,
+                        deferredTotal = _hudOnlyDeferredTotal,
+                        sceneObjects = RenderScene.ObjectCount,
+                        textureDemand = _textureDemand.Count,
+                    };
+                }
+            }
+        }
+
+        /// <summary>The centre World tab's header: "HUD" while the HUD-only renderer is selected.</summary>
+        public string WorldTabHeader => WorldHudOnly ? "HUD" : "World";
+
+        // Objects whose geometry/textures were skipped in HUD-only mode; queued when the mode turns off, or when a
+        // child prim turns out to belong to a HUD after its root arrived. Touched on the UI thread and object-stream
+        // handlers, so guarded by its own lock.
+        private readonly HashSet<Guid> _hudOnlyDeferredAssets = [];
+        private long _hudOnlyDeferredTotal;
+
+        /// <summary>True when HUD-only mode skips loading this object's assets (it is not part of a worn HUD).</summary>
+        private bool DeferAssetsForHudOnly(WorldSceneObject worldObject)
+        {
+            if (_settings.WorldHudOnly == false || RenderScene.IsHudObject(worldObject.Id) == true)
+            {
+                return false;
+            }
+
+            lock (_hudOnlyDeferredAssets)
+            {
+                if (_hudOnlyDeferredAssets.Add(worldObject.Id) == true)
+                {
+                    _hudOnlyDeferredTotal++;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// HUD-only mode, once a second: a HUD child prim can arrive before its root and be deferred as a world
+        /// object; queue the deferred members of the self avatar's HUD subtrees.
+        /// </summary>
+        private void QueueDeferredHudAssets(SecondLifeClient client)
+        {
+            if (_settings.WorldHudOnly == false)
+            {
+                return;
+            }
+
+            lock (_hudOnlyDeferredAssets)
+            {
+                if (_hudOnlyDeferredAssets.Count == 0)
+                {
+                    return;
+                }
+            }
+
+            lock (_hudOnlyDeferredAssets)
+            {
+                // Objects that left the scene are never queued; drop them once the set outgrows the scene.
+                if (_hudOnlyDeferredAssets.Count > RenderScene.ObjectCount + 4096)
+                {
+                    _hudOnlyDeferredAssets.RemoveWhere(id => RenderScene.TryGetObject(id, out _) == false);
+                }
+            }
+
+            var hud = RenderScene.CaptureHud(_session.SelfId);
+            if (hud is null)
+            {
+                return;
+            }
+
+            foreach (var worldObject in hud.Objects)
+            {
+                bool removed;
+                lock (_hudOnlyDeferredAssets)
+                {
+                    removed = _hudOnlyDeferredAssets.Remove(worldObject.Id);
+                }
+
+                if (removed == true && worldObject.Shape != WorldPrimitiveShape.Avatar)
+                {
+                    QueueRenderAssets(client, worldObject);
+                }
+            }
+        }
+
+        /// <summary>Leaving HUD-only mode: queue every object whose assets were skipped.</summary>
+        private void LoadHudOnlyDeferredAssets()
+        {
+            Guid[] deferred;
+            lock (_hudOnlyDeferredAssets)
+            {
+                deferred = [.. _hudOnlyDeferredAssets];
+                _hudOnlyDeferredAssets.Clear();
+            }
+
+            if (_session.Client is not { } client)
+            {
+                return;
+            }
+
+            foreach (var id in deferred)
+            {
+                if (RenderScene.TryGetObject(id, out var worldObject) == true && worldObject is not null)
+                {
+                    QueueRenderAssets(client, worldObject);
+                }
+            }
+        }
+
         /// <summary>3D frame-rate cap in frames per second; 0 renders uncapped.</summary>
         public int WorldMaximumFrameRate
         {
@@ -5705,8 +5856,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             // Nothing renders the 3D view while another centre tab is selected, so posing every tick
             // would allocate and skin for frames nobody displays. The next visible tick re-poses from
-            // the live animation clock (poses are a pure function of time).
-            if (IsWorldViewVisible == false)
+            // the live animation clock (poses are a pure function of time). The HUD-only view draws
+            // no avatars either.
+            if (IsWorldViewVisible == false || _settings.WorldHudOnly == true)
             {
                 return;
             }
@@ -5786,7 +5938,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void RunAvatarAnimationTickInlineLocked()
         {
-            if (_disposed == true || PauseAvatarAnimation == true || IsWorldViewVisible == false)
+            if (_disposed == true || PauseAvatarAnimation == true || IsWorldViewVisible == false || _settings.WorldHudOnly == true)
             {
                 return;
             }
@@ -9040,6 +9192,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void QueueRenderAssets(SecondLifeClient client, WorldSceneObject worldObject)
         {
+            if (DeferAssetsForHudOnly(worldObject) == true)
+            {
+                return;
+            }
+
             QueueRenderGeometry(client, worldObject);
             if (worldObject.Shape == WorldPrimitiveShape.Avatar)
             {
@@ -9511,10 +9668,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             // old two-phase scan walked all 15k objects twice per pass. The resolved world position
             // is shared between the mesh-LOD distance test and the demand priority calculation.
             var totalSteps = objects.Count;
+            // HUD-only World view: only worn HUD prims are drawn, so world objects add no mesh LOD or texture demand.
+            var hudOnly = _settings.WorldHudOnly;
             while (_renderObjectLodScanCursor < totalSteps)
             {
                 var stepStarted = Stopwatch.GetTimestamp();
                 var worldObject = objects[_renderObjectLodScanCursor];
+                if (hudOnly == true && WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == false)
+                {
+                    _renderObjectLodScanCursor++;
+                    continue;
+                }
+
                 var (worldPosition, worldRadius, worldTextures, worldTextureFactors) = ResolveTextureDemandPosition(scene, worldObject, objectsByLocalId);
                 if ((worldObject.GeometryType & 0x3F) == 5
                     && SelectRenderMeshLod(worldObject, cameraPosition, scene, objectsByLocalId, worldPosition) != worldObject.GeometryLod)
@@ -11353,7 +11518,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (worldObject.AttachmentPoint == 0
                     || worldObject.GeometryAssetId == Guid.Empty
-                    || worldObject.Geometry is not null)
+                    || worldObject.Geometry is not null
+                    || (_settings.WorldHudOnly && worldObject.AttachmentPoint is < 31 or > 38))
                 {
                     continue;
                 }

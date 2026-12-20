@@ -73,6 +73,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _neighborRegionIndex;
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
+        private int _worldRendererIndex;
         private int _nameTagModeIndex;
         private bool _useChatBubbles;
         private int _doubleClickActionIndex;
@@ -150,6 +151,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
+            _worldRendererIndex = settings.WorldHudOnly ? 1 : 0;
             _nameTagModeIndex = settings.WorldShowNameTags ? (settings.WorldBriefNameTags ? 2 : 1) : 0;
             _useChatBubbles = settings.WorldUseChatBubbles;
             _doubleClickActionIndex = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
@@ -303,6 +305,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _qualityAuto;
             set => SetProperty(ref _qualityAuto, value);
         }
+
+        /// <summary>World view renderer: 0 full world, 1 HUD attachments only (<see cref="ViewerSettings.WorldHudOnly"/>).</summary>
+        public int WorldRendererIndex
+        {
+            get => _worldRendererIndex;
+            set => SetProperty(ref _worldRendererIndex, Math.Clamp(value, 0, 1));
+        }
+
+        public IReadOnlyList<string> WorldRendererOptions { get; } = ["Full world", "HUD attachments only"];
 
         /// <summary>AvatarNameTagMode: 0 Off, 1 On, 2 Show briefly (panel_preferences_general.xml:244-269).</summary>
         public int NameTagModeIndex
@@ -682,6 +693,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
+            var hudOnly = WorldRendererIndex == 1;
             settings.WorldShowNameTags = NameTagModeIndex != 0;
             settings.WorldBriefNameTags = NameTagModeIndex == 2;
             settings.WorldUseChatBubbles = UseChatBubbles;
@@ -756,6 +768,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? string.Empty
                 : ChatLogDirectory;
             _owner.ApplyPreferences();
+            // Saves the setting and starts or stops world asset loading.
+            _owner.WorldHudOnly = hudOnly;
             return true;
         }
 

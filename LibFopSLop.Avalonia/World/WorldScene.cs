@@ -1472,6 +1472,39 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// True when the object belongs to a linkset worn on a HUD point (31–38), walked up the parent index under the
+        /// lock (<see cref="WorldAttachmentHierarchy.IsHudAttachment"/> without a captured local-id map). False when
+        /// the object or an ancestor has not arrived yet.
+        /// </summary>
+        public bool IsHudObject(Guid objectId)
+        {
+            lock (_gate)
+            {
+                if (_objects.TryGetValue(objectId, out var current) == false)
+                {
+                    return false;
+                }
+
+                for (var depth = 0; depth < 64; depth++)
+                {
+                    if (current.AttachmentPoint != 0)
+                    {
+                        return current.AttachmentPoint is >= 31 and <= 38;
+                    }
+
+                    if (current.ParentLocalId == 0
+                        || _objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
+                        || _objects.TryGetValue(parentId, out current) == false)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// True when the object itself or one of its linkset ancestors is <paramref name="avatarId"/>.
         /// Asset priority checks run for every streamed object update, so this walks the parent chain
         /// under the scene lock instead of capturing the scene and building a local-id dictionary.

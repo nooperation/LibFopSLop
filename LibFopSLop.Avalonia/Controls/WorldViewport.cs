@@ -3517,6 +3517,7 @@ namespace LibFopSLop.Avalonia.Controls
             hudBatches = _activeHudMesh?.Batches.Count ?? 0,
             hudVertices = _activeHudMesh?.Vertices.Length ?? 0,
             hudVisible = HudVisible,
+            hudOnly = _hudOnly,
             debugView = DebugView,
             visibleBatches = _visibleBatchCount,
             drawStats = new
@@ -4040,7 +4041,7 @@ namespace LibFopSLop.Avalonia.Controls
             animationFrameCallbacks = Interlocked.Read(ref _animationFrameCallbacks),
             animationFramePending = _animationFramePending,
             animationFrameGeneration = _animationFrameGeneration,
-            frameRateCap = MaximumFrameRate,
+            frameRateCap = EffectiveMaximumFrameRate,
             timeFrozen = _timeFrozen,
             particlesEnabled = _particlesEnabled,
             shaderTimeSeconds = Math.Round(_shaderTimeSeconds, 3),
@@ -5205,6 +5206,23 @@ namespace LibFopSLop.Avalonia.Controls
                 _cloudsPaused = change.GetNewValue<bool>();
                 DiagnosticsHub.Record("renderer", "Cloud scroll pause changed.", new { paused = _cloudsPaused });
             }
+            if (change.Property == HudOnlyProperty)
+            {
+                _hudOnly = change.GetNewValue<bool>();
+                DiagnosticsHub.Record("renderer", "HUD-only rendering changed.", new { hudOnly = _hudOnly });
+                if (_hudOnly == false)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        QueueMeshBuild();
+                        QueueFlexibleMeshBuild();
+                        QueueAvatarMeshBuild();
+                        QueueRemoteAvatarMeshBuild();
+                    });
+                }
+
+                RequestNextFrameRendering();
+            }
             if (change.Property == HudVisibleProperty)
             {
                 _hudVisible = change.GetNewValue<bool>();
@@ -6038,9 +6056,16 @@ namespace LibFopSLop.Avalonia.Controls
             _lastFrameTimestamp = frameTimestamp;
             BeginSelectionTimingFrame(frameTimestamp);
             _lastFrameMilliseconds = frameDelta * 1000f;
-            if (_snapshotFrame == false)
+            // The HUD-only view is capped at 30 fps and draws no world, so it must not drive the world render scale.
+            if (_snapshotFrame == false && _hudOnly == false)
             {
                 AdaptDynamicRenderScale(frameDelta, frameTimestamp);
+            }
+
+            if (_hudOnly == true)
+            {
+                RenderHudOnlyFrame(api, framebuffer, frameDelta, frameTimestamp, renderAllocationStart);
+                return;
             }
 
             TrackFocusedObject();
@@ -7031,7 +7056,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void RecordFrameHitch(double frameMilliseconds, double renderMilliseconds, long frameTimestamp)
         {
-            if (frameMilliseconds < 25)
+            // A frame-rate cap paces frames on purpose, and a capped frame can slip one display refresh (50 ms at a
+            // 30 fps cap on 60 Hz): only an interval near two capped frames is a hitch.
+            var cap = EffectiveMaximumFrameRate;
+            var threshold = cap > 0 ? Math.Max(25.0, 1900.0 / cap) : 25.0;
+            if (frameMilliseconds < threshold)
             {
                 return;
             }
@@ -7894,7 +7923,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _animationFrameLatencySeconds = (_animationFrameLatencySeconds * 0.8) + (latency * 0.2);
                 }
 
-                var maximumFrameRate = MaximumFrameRate;
+                var maximumFrameRate = EffectiveMaximumFrameRate;
                 var frameInterval = maximumFrameRate > 0 ? 1.0 / maximumFrameRate : 0.0;
                 if (frameInterval > 0 && _lastProcessedAnimationTimestamp != 0)
                 {
@@ -7971,6 +8000,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void QueueMeshBuild()
         {
+            if (_hudOnly == true)
+            {
+                return;
+            }
+
             var scene = Scene;
             var camera = Camera;
             if (scene is null || camera is null || _meshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingMesh) is not null || Volatile.Read(ref _pendingStaticBuild) is not null || _staticUpload is not null)
@@ -8161,6 +8195,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void QueueAvatarMeshBuild()
         {
+            if (_hudOnly == true)
+            {
+                return;
+            }
+
             var scene = Scene;
             var camera = Camera;
             if (scene is null || camera is null || _avatarMeshBuild is { IsCompleted: false } || Volatile.Read(ref _pendingAvatarMesh) is not null)
@@ -8298,6 +8337,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void QueueRemoteAvatarMeshBuild()
         {
+            if (_hudOnly == true)
+            {
+                return;
+            }
+
             var scene = Scene;
             var camera = Camera;
             if (scene is null
@@ -8512,6 +8556,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void QueueFlexibleMeshBuild()
         {
+            if (_hudOnly == true)
+            {
+                return;
+            }
+
             var scene = Scene;
             var camera = Camera;
             if (scene is null
@@ -19271,6 +19320,127 @@ namespace LibFopSLop.Avalonia.Controls
 
         // Cached for the render and pick paths, which read it many times a frame.
         private bool _hudVisible = true;
+
+        /// <summary>
+        /// HUD-only rendering (Preferences > World > World view): each frame clears to the tab background and draws
+        /// only the worn HUD attachments, their hover text and HUD selection handles. World, avatar and flexible mesh
+        /// builds never start, no world camera is set (clicks pick HUDs only), and frames are capped at
+        /// <see cref="HudOnlyMaximumFrameRate"/>.
+        /// </summary>
+        public static readonly StyledProperty<bool> HudOnlyProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(HudOnly));
+
+        public bool HudOnly
+        {
+            get => _hudOnly;
+            set => SetValue(HudOnlyProperty, value);
+        }
+
+        private bool _hudOnly;
+        internal const int HudOnlyMaximumFrameRate = 30;
+
+        /// <summary>
+        /// The frame-rate cap actually applied: <see cref="MaximumFrameRate"/>, lowered to
+        /// <see cref="HudOnlyMaximumFrameRate"/> in HUD-only mode (HUD panels need no more, and it keeps a text-client
+        /// session nearly idle). 0 means uncapped.
+        /// </summary>
+        private int EffectiveMaximumFrameRate
+        {
+            get
+            {
+                var maximumFrameRate = MaximumFrameRate;
+                return _hudOnly == true && (maximumFrameRate == 0 || maximumFrameRate > HudOnlyMaximumFrameRate)
+                    ? HudOnlyMaximumFrameRate
+                    : maximumFrameRate;
+            }
+        }
+
+        private void RenderHudOnlyFrame(OpenGlApi api, int framebuffer, float frameDelta, long frameTimestamp, long renderAllocationStart)
+        {
+            var renderScaling = global::Avalonia.Controls.TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+            var outputWidth = _snapshotFrame ? _snapshotOutputWidth : Math.Max(1, checked((int)Math.Round(Bounds.Width * renderScaling)));
+            var outputHeight = _snapshotFrame ? _snapshotOutputHeight : Math.Max(1, checked((int)Math.Round(Bounds.Height * renderScaling)));
+            // No world view: world picks, name tags and world overlays read this and stay off.
+            _renderedViewProjection = null;
+            _visibleBatchCount = 0;
+            _stageTimings = default;
+            api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)framebuffer));
+            api.Viewport(0, 0, outputWidth, outputHeight);
+            api.ActiveTexture(OpenGlApi.Texture0);
+            api.BindTexture(OpenGlApi.Texture2D, 0);
+            // The World tab's background colour (#1F2933), so the HUD sits on the same plain panel as the UI.
+            api.ClearColor(0.122f, 0.161f, 0.2f, 1f);
+            api.DepthMask(true);
+            api.Clear(OpenGlApi.ColorBufferBit | OpenGlApi.DepthBufferBit);
+            var stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageMeshUpload);
+            UpdateHudMesh(api, outputWidth, outputHeight);
+            EndGpuStage(api, GpuStageMeshUpload);
+            _stageTimings = _stageTimings with { MeshUploadMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageTextureUpload);
+            UploadPendingTextures(api);
+            EndGpuStage(api, GpuStageTextureUpload);
+            _stageTimings = _stageTimings with { TextureUploadMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            Interlocked.Increment(ref _renderedFrames);
+            stageStart = Stopwatch.GetTimestamp();
+            BeginGpuStage(api, GpuStageHud);
+            // The world program's sampler units (probe cubes, shadow maps, texture arrays) are assigned by the
+            // scene-pass setup each frame; without it a fresh context leaves several sampler types on unit 0 and
+            // every HUD draw fails validation. No probes, lights or shadows are bound.
+            _modelTransforms.Clear();
+            api.UseProgram(_program);
+            api.Uniform1i(_debugViewLocation, _debugView);
+            api.Uniform2f(_waterScreenTexelSizeLocation, 1f / outputWidth, 1f / outputHeight);
+            api.Uniform2f(_waterClipLocation, 0f, 0f);
+            SetAtmosphereUniforms(api, GetDrawDistance());
+            SetLightUniforms(api, _framePointLights);
+            SetSpotLightUniforms(api, _frameSpotLights);
+            SetProbeUniforms(api, Array.Empty<WorldReflectionProbe>(), 1);
+            SetEnvironmentMaps(api);
+            SetShadowUniforms(api);
+            SetSpotShadowUniforms(api);
+            SetMirrorUniforms(api);
+            // Material sampler units, as DrawSceneBatches sets them before the scene draws.
+            InvalidateMaterialTextureBindings();
+            api.Uniform1i(_textureLocation, 0);
+            if (_baseArrayLocation >= 0)
+            {
+                api.Uniform1i(_baseArrayLocation, BaseArrayTextureUnit);
+            }
+
+            api.Uniform1i(_normalTextureLocation, 1);
+            api.Uniform1i(_specularTextureLocation, 2);
+            api.Uniform1i(_emissiveTextureLocation, 3);
+            api.Uniform1i(_occlusionTextureLocation, 4);
+            if (_snapshotFrame == false || _snapshotIncludeHud)
+            {
+                DrawHud(api, framebuffer, outputWidth, outputHeight);
+            }
+
+            if (_snapshotFrame == false || _snapshotIncludeInterface)
+            {
+                DrawHudManipulator(api, framebuffer, outputWidth, outputHeight);
+                DrawHudOnlyHoverText(api, framebuffer, outputWidth, outputHeight);
+            }
+
+            if (_snapshotFrame == false)
+            {
+                DrawRectangleSelectionOverlay(api, framebuffer, outputWidth, outputHeight);
+            }
+
+            WarmHudOverlayPrograms(api, framebuffer, outputWidth, outputHeight);
+            EndGpuStage(api, GpuStageHud);
+            _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
+            var renderAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - renderAllocationStart;
+            if (_snapshotFrame == false)
+            {
+                RecordFrameTiming(frameDelta, frameTimestamp, renderAllocatedBytes);
+            }
+
+            _renderAllocatedBytesPerFrame = (_renderAllocatedBytesPerFrame * 0.9) + (renderAllocatedBytes * 0.1);
+        }
 
         /// <summary>
         /// Draws the HUD mesh with the official orthographic HUD camera after world post-processing. HUDs ignore the

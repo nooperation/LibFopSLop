@@ -233,6 +233,15 @@
       <TabItem Header="World" AutomationProperties.Name="World preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="World view" FontWeight="SemiBold" />
+            <TextBlock Text="HUD attachments only is for using the viewer as a text client: the World tab shows just your worn HUDs, and the world's objects, avatars, textures and sky are never loaded or drawn. Choose it before opening the World tab on a slow computer."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding WorldRendererOptions}"
+                      SelectedIndex="{Binding WorldRendererIndex}"
+                      MinWidth="200"
+                      AutomationProperties.Name="World view renderer"
+                      AutomationProperties.HelpText="Full world draws everything. HUD attachments only draws just your worn HUDs and skips loading the world, for text-client use on slow computers." />
             <CheckBox Content="Choose 3D quality automatically from the graphics card"
                       IsChecked="{Binding QualityAuto}"
                       AutomationProperties.Name="Automatic 3D quality"

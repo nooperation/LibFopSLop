@@ -7726,6 +7726,19 @@ namespace LibFopSLop.Avalonia.Services
                         _viewModel.WorldShowHudAttachments = root.TryGetProperty("enabled", out var hudProperty) == true
                             && hudProperty.ValueKind == JsonValueKind.True;
                         break;
+                    case "hudOnly":
+                    {
+                        // The saved HUD-only World view (Preferences > World): enabled=true/false switches it through
+                        // the view model, the same path as the menu and Preferences. Records the mode and how many
+                        // objects had their assets skipped.
+                        if (root.TryGetProperty("enabled", out var hudOnlyProperty) == true)
+                        {
+                            _viewModel.WorldHudOnly = hudOnlyProperty.ValueKind == JsonValueKind.True;
+                        }
+
+                        DiagnosticsHub.Record("hud-only", "HUD-only World view state.", _viewModel.HudOnlyDiagnostics);
+                        break;
+                    }
                     case "hoverText":
                         // A/B the llSetText hover-text pass (enabled=false hides it for captures).
                         RequireViewport().ShowHoverText = root.TryGetProperty("enabled", out var hoverTextProperty) == true

@@ -114,6 +114,12 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Frame-rate cap for the 3D view in frames per second; 0 renders uncapped.</summary>
         public int WorldMaximumFrameRate { get; set; }
 
+        /// <summary>
+        /// HUD-only World view for text-client use: the World tab draws only the worn HUD attachments, and world
+        /// meshes, textures and avatar animation are not loaded. Set it before opening the tab on a weak machine.
+        /// </summary>
+        public bool WorldHudOnly { get; set; }
+
         /// <summary>3D render resolution scale (0.5–1.0), upscaled to the window by the post pass.</summary>
         public double WorldRenderScale { get; set; } = 1.0;
 
