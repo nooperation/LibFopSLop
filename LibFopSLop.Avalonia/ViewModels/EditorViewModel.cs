@@ -44,7 +44,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _canSave = source == InventorySource.Personal || live is not null;
             _isRunning = live?.Running ?? false;
             SaveCommand = new AsyncRelayCommand(SaveAsync, () => CanSave && !IsBusy, ReportError);
-            ReloadCommand = new AsyncRelayCommand(LoadAsync, () => !IsBusy, ReportError);
+            ReloadCommand = new AsyncRelayCommand(ReloadAsync, () => !IsBusy, ReportError);
             ResetCommand = new AsyncRelayCommand(ResetAsync, () => Live is not null && !IsBusy, ReportError);
             CompileTargets = BuildCompileTargets(live?.Runtime);
             _compileTarget = PickCompileTarget(CompileTargets, live?.Runtime);
@@ -243,15 +243,151 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string ItemName { get; }
         public EditorKind Kind { get; }
         public InventorySource Source { get; }
-        public string WindowTitle => Live is { } live
+        public string WindowTitle => (IsDirty ? "• " : string.Empty) + (Live is { } live
             ? $"Script — {ItemName} (in {live.ObjectName})"
-            : $"{(Kind == EditorKind.Notecard ? "Notecard" : "Script")} — {ItemName}";
+            : $"{(Kind == EditorKind.Notecard ? "Notecard" : "Script")} — {ItemName}");
         public bool IsScript => Kind == EditorKind.Script;
 
         public string Text
         {
             get => _text;
-            set => SetProperty(ref _text, value);
+            set
+            {
+                if (SetProperty(ref _text, value))
+                {
+                    RaiseDirtyChanged();
+                }
+            }
+        }
+
+        // ---- Unsaved changes (LLScriptEdCore::hasChanged / canClose, llpreviewscript.cpp:782, 961-1007) ---------
+
+        private string? _savedText;
+
+        /// <summary>The text differs from what was last loaded or saved (and the item can be saved).</summary>
+        public bool IsDirty => _savedText is not null && _canSave && string.Equals(_text, _savedText, StringComparison.Ordinal) == false;
+
+        /// <summary>Asks before Reload throws edits away (the window shows the dialog); null reloads without asking.</summary>
+        public Func<string, string, Task<bool>>? ConfirmDiscardAsync { get; set; }
+
+        /// <summary>A save of <paramref name="saved"/> finished; edits typed while it ran stay unsaved.</summary>
+        private void MarkSaved(string saved)
+        {
+            _savedText = saved;
+            RaiseDirtyChanged();
+            if (IsDirty == false)
+            {
+                DiscardDraft();
+            }
+        }
+
+        // ---- Drafts kept between sessions (ScriptDraftStore) -----------------------------------------------------------
+
+        private ScriptDraftStore? _drafts;
+        private string? _pendingDraft;
+        private string _pendingDraftNote = string.Empty;
+
+        private ScriptDraftStore? Drafts => _canSave ? _drafts ??= ScriptDraftStore.ForAccount(_owner.Settings.PathAccountName) : null;
+
+        private Guid DraftObjectId => Live?.ObjectId ?? Guid.Empty;
+
+        /// <summary>Unsaved text from an earlier session that differs from the stored copy, waiting for Restore / Discard.</summary>
+        public bool HasPendingDraft => _pendingDraft is not null;
+
+        public string PendingDraftNote => _pendingDraftNote;
+
+        /// <summary>Keeps the current text on disk while it differs from the stored copy (the window calls this after a pause).</summary>
+        public void SaveDraft()
+        {
+            if (Drafts is not { } drafts || _savedText is null || HasPendingDraft)
+            {
+                return;
+            }
+
+            if (IsDirty)
+            {
+                drafts.Write(ItemId, DraftObjectId, _text);
+            }
+            else
+            {
+                drafts.Delete(ItemId, DraftObjectId);
+            }
+        }
+
+        /// <summary>After a load: offers a kept draft that differs from what was loaded.</summary>
+        private void CheckForDraft()
+        {
+            if (Drafts?.Read(ItemId, DraftObjectId) is not var (draft, savedUtc))
+            {
+                return;
+            }
+
+            if (string.Equals(draft, _text, StringComparison.Ordinal))
+            {
+                DiscardDraft();
+                return;
+            }
+
+            _pendingDraft = draft;
+            var age = DateTime.UtcNow - savedUtc;
+            var when = age.TotalMinutes < 1 ? "moments ago" : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} min ago" : age.TotalDays < 1 ? $"{(int)age.TotalHours} h ago" : savedUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture);
+            _pendingDraftNote = $"Unsaved changes from an earlier session were found (kept {when}).";
+            OnPropertyChanged(nameof(PendingDraftNote));
+            OnPropertyChanged(nameof(HasPendingDraft));
+        }
+
+        /// <summary>Puts the kept draft into the editor (still unsaved; Save stores it).</summary>
+        public string? RestoreDraft()
+        {
+            if (_pendingDraft is not { } draft)
+            {
+                return null;
+            }
+
+            _pendingDraft = null;
+            OnPropertyChanged(nameof(HasPendingDraft));
+            Status = "Restored the unsaved changes. Save to keep them.";
+            return draft;
+        }
+
+        /// <summary>Throws the kept draft away.</summary>
+        public void DiscardDraft()
+        {
+            Drafts?.Delete(ItemId, DraftObjectId);
+            if (_pendingDraft is not null)
+            {
+                _pendingDraft = null;
+                OnPropertyChanged(nameof(HasPendingDraft));
+            }
+        }
+
+        /// <summary>The text now matches the item's stored copy.</summary>
+        private void MarkClean()
+        {
+            _savedText = _text;
+            RaiseDirtyChanged();
+        }
+
+        private void RaiseDirtyChanged()
+        {
+            OnPropertyChanged(nameof(IsDirty));
+            OnPropertyChanged(nameof(WindowTitle));
+        }
+
+        private async Task ReloadAsync()
+        {
+            if (IsDirty && ConfirmDiscardAsync is { } confirm
+                && await confirm("Revert all changes?", "Reloading replaces the text with the saved copy. Your unsaved changes will be lost.").ConfigureAwait(true) == false)
+            {
+                return;
+            }
+
+            if (IsDirty)
+            {
+                DiscardDraft();
+            }
+
+            await LoadAsync().ConfigureAwait(true);
         }
 
         public string Status
@@ -454,8 +590,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : string.Empty;
             }
 
+            // updateCursorPos (llpreviewscript.cpp:794-796): 0-based for LSL like its compiler messages, 1-based for Luau.
             var (line, column) = ScriptEditorText.LineColumnOf(Text, caretIndex);
-            CursorText = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Line {line}, Column {column}");
+            var first = IsLuauLanguage ? 1 : 0;
+            CursorText = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Line {line + first}, Column {column + first}");
         }
 
         /// <summary>Replaces the text from a file (loadScriptFromFile): only when the file has something in it.</summary>
@@ -507,6 +645,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // LLLiveLSLEditor::loadAsset: the source through the task inventory, then the running/Mono state.
                     var liveScript = await client.Objects.GetScriptSourceAsync(liveTarget.ObjectId, ItemId, _owner.SessionToken).ConfigureAwait(true);
                     Text = liveScript.Source;
+                    MarkClean();
+                    CheckForDraft();
                     Errors.Clear();
                     CompileStatus = string.Empty;
                     var state = await client.Objects.GetScriptStateAsync(liveTarget.ObjectId, ItemId, _owner.SessionToken).ConfigureAwait(true);
@@ -533,6 +673,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var notecard = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
                     SetEmbeddedItems(notecard.Items);
                     Text = NotecardEmbeddedText.ToDisplay(notecard.Text, _embeddedRows);
+                    MarkClean();
+                    CheckForDraft();
                     if (notecard.AssetId == Guid.Empty)
                     {
                         Status = "New notecard. Save to create its first asset.";
@@ -553,6 +695,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var script = await client.Inventory.GetScriptSourceAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
                     Text = script.Source;
+                    MarkClean();
+                    CheckForDraft();
                     Errors.Clear();
                     CompileStatus = string.Empty;
                     Status = "Script loaded.";
@@ -576,6 +720,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Saves and waits for the result (the close prompt's Save button).</summary>
+        public Task SaveNowAsync() => SaveAsync();
+
         private async Task SaveAsync()
         {
             var client = _owner.Client;
@@ -587,6 +734,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             IsBusy = true;
             ErrorMessage = string.Empty;
             Status = "Saving…";
+            var savingText = _text;
             try
             {
                 if (Kind == EditorKind.Notecard)
@@ -601,6 +749,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     Status = "Notecard saved.";
                     _owner.Announcer.Announce("Notecard saved.", AnnouncementPriority.Polite);
+                    MarkSaved(savingText);
                 }
                 else
                 {
@@ -608,6 +757,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         ? await UploadLiveAsync(client, liveTarget).ConfigureAwait(true)
                         : await UploadPersonalAsync(client).ConfigureAwait(true);
                     var result = (Compiled: compiled, Errors: errors);
+                    // The text is stored even when it does not compile (the upload comes first).
+                    MarkSaved(savingText);
                     ShowCompileResult(result.Compiled, result.Errors);
                     FirstErrorReady?.Invoke(this, EventArgs.Empty);
                     if (result.Compiled)
@@ -658,6 +809,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void ReportFileError(string message)
         {
             ErrorMessage = message;
+        }
+
+        /// <summary>A one-line note in the status line (template applied, document formatted).</summary>
+        public void ReportStatus(string message)
+        {
+            Status = message;
         }
 
         /// <summary>A save finished with compiler output: the window selects the first error (selectFirstError).</summary>

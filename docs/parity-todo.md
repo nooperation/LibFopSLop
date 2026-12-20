@@ -51,34 +51,9 @@ Official: `OFF/newview/llflexibleobject.cpp`. Ours: `AV/World/WorldFlexibleSimul
   transform or refresh every worn patch whose joint moved, and then let worn-only dynamic meshes take the 2 s
   safety cadence. Measure full builds/s and render time in London City back to back.
 
-## QS. Settings defaults and graphics tiers (2026-12-17; QS1, QS2 and QS4 done, see the archive)
+## QS. Settings defaults and graphics tiers (2026-12-17; QS1-QS4 done, see the archive)
 
-- [ ] **QS3. The rest of our quality levels do not follow `featuretable.txt`.** Impact **medium (parity of what
-  each tier shows; some are large performance trades)**. Official per tier (Low / Mid / High / Ultra) against ours
-  (Low / Balanced / High / Ultra):
-  - `RenderVolumeLODFactor` 1.125 / 1.25 / 1.5 / 2.0. Ours is one user slider, `WorldVolumeLodBias`, default 1.0 on
-    every tier, so the official viewer never runs our value. Most triangles and the static rebuild size depend on it.
-  - `RenderFarClip` 64 / 128 / 128 / 256. Ours is a user setting, default 96 on every tier.
-  - `RenderAvatarMaxNonImpostors` 3 / 7 / 11 / 16. Ours is 12 full + 12 cards on every tier.
-  - `RenderLocalLightCount` 8 / 512 / 2048 / 8192. Ours is 256 candidates.
-  - `RenderMaxPartCount` 0 / 4096 / 4096 / 8192. Ours is a fixed 4096.
-  - `RenderShadowDetail` 0 / 0 / 1 / 2: Mid has no sun shadows, High has sun only, Ultra adds projectors. Ours has
-    no shadows on Low; Balanced already draws sun shadows (2 cascades) and spot projector shadows; point-light cube
-    shadows start at High.
-  - `RenderDeferredSSAO` on from High. Ours is on from Balanced.
-  - `RenderFSAAType` none / FXAA / SMAA / SMAA. Ours defaults to FXAA everywhere.
-  - `RenderTransparentWater` on from High; `RenderReflectionProbeLevel` 0 / 1 / 2 / 3;
-    `RenderGlowResolutionPow` 8 on Low.
-  - Anisotropy already matches.
-  - Found in the round-7 scan: `RenderAvatarMaxComplexity` 35k / 200k / 300k / 350k (LowMid 100k, MidHigh 250k);
-    ours defaults to Unlimited (`WorldAvatarMaxComplexity`, from the settings.xml 0 that the tier table always
-    overrides). `RenderMaxTextureResolution` 512 on Low, 1024 LowMid, 2048 above. `RenderFlexTimeFactor` 0 on Low
-    (flexies do not animate). `RenderAvatarPhysicsLODFactor` 0 / 1.0 (0.75 LowMid). `RenderTerrainLODFactor`
-    1 / 2.0. `RenderCASSharpness` 0.4 from High (ours: CAS off). `RenderReflectionProbeCount` 1 / 64 / 128 / 256.
-
-  Decide per setting whether the tier should drive it, keeping user overrides. Draw distance, volume LOD and
-  impostor counts change frame cost a lot, so measure each in London City (back to back, throttling) and ask the
-  user before raising defaults that cost frame time.
+No open items: QS3 was closed by decision (2026-12-19, archive).
 
 ## DV. Develop-menu render views (round-7 scan, 2026-12-18)
 

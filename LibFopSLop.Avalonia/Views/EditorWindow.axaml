@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         xmlns:ctl="using:LibFopSLop.Avalonia.Controls"
+        xmlns:scr="using:LibFopSLop.Avalonia.Scripting"
         x:Class="LibFopSLop.Avalonia.Views.EditorWindow"
         x:DataType="vm:EditorViewModel"
         Title="{Binding WindowTitle}"
@@ -27,12 +28,17 @@
                     CornerRadius="{TemplateBinding CornerRadius}"
                     MinWidth="{TemplateBinding MinWidth}"
                     MinHeight="{TemplateBinding MinHeight}" />
-            <Border Margin="{TemplateBinding BorderThickness}">
-              <ScrollViewer Name="PART_ScrollViewer"
+            <Grid Margin="{TemplateBinding BorderThickness}" ColumnDefinitions="Auto,*">
+              <!-- Line numbers (scripts only; EditorWindow attaches it to the presenter and hides it for notecards). -->
+              <ctl:ScriptLineGutter Name="PART_Gutter" IsVisible="False" ClipToBounds="True" Cursor="Arrow" />
+              <ScrollViewer Name="PART_ScrollViewer" Grid.Column="1"
                             HorizontalScrollBarVisibility="{TemplateBinding (ScrollViewer.HorizontalScrollBarVisibility)}"
                             VerticalScrollBarVisibility="{TemplateBinding (ScrollViewer.VerticalScrollBarVisibility)}">
+                <!-- The decoration layer (current line, bracket pair, word highlights, error squiggles) shares the
+                     presenter's origin and draws behind its text. -->
+                <Panel Margin="{TemplateBinding Padding}">
+                <ctl:ScriptDecorationLayer Name="PART_Decorations" />
                 <ctl:SyntaxTextPresenter Name="PART_TextPresenter"
-                                         Margin="{TemplateBinding Padding}"
                                          Text="{TemplateBinding Text, Mode=TwoWay}"
                                          CaretIndex="{TemplateBinding CaretIndex}"
                                          SelectionStart="{TemplateBinding SelectionStart}"
@@ -49,8 +55,9 @@
                                          CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
                                          HorizontalAlignment="Stretch"
                                          VerticalAlignment="Stretch" />
+                </Panel>
               </ScrollViewer>
-            </Border>
+            </Grid>
           </Panel>
         </ControlTemplate>
       </Setter>
@@ -62,6 +69,19 @@
       <Setter Property="SelectionBrush" Value="{DynamicResource ViewerSelectionBackground}" />
       <Setter Property="SelectionForegroundBrush" Value="{DynamicResource ViewerForeground}" />
     </Style>
+    <!-- The completion list never takes focus: the text box keeps it and drives the list with the arrow keys. -->
+    <Style Selector="ListBox#CompletionList ListBoxItem">
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="Padding" Value="6,1" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
+    <Style Selector="Border.assistPopup">
+      <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ViewerPanelBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="4" />
+      <Setter Property="BoxShadow" Value="0 3 10 0 #50000000" />
+    </Style>
   </Window.Styles>
   <DockPanel>
     <!-- LLScriptEdCore's File and Edit menus (panel_script_ed.xml:43-133). -->
@@ -69,6 +89,9 @@
       <MenuItem Header="_File">
         <MenuItem Header="Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
         <MenuItem Header="Revert All Changes" Command="{Binding ReloadCommand}" />
+        <Separator />
+        <!-- Beyond upstream: starter scripts (filled per language by RebuildSnippetMenus). -->
+        <MenuItem x:Name="TemplateMenu" Header="New from template" />
         <Separator />
         <MenuItem Header="Load from file..." Click="OnLoadFromFileClick" />
         <MenuItem Header="Save to file..." Click="OnSaveToFileClick" />
@@ -85,7 +108,37 @@
         <MenuItem Header="Deselect" Click="OnDeselectClick" />
         <Separator />
         <MenuItem Header="Search / Replace..." InputGesture="Ctrl+F" Click="OnOpenSearchClick" />
-        <MenuItem Header="Go to line..." Click="OnOpenGotoClick" />
+        <MenuItem Header="Find next" InputGesture="F3" Click="OnFindNextClick" />
+        <MenuItem Header="Find previous" InputGesture="Shift+F3" Click="OnFindPreviousClick" />
+        <MenuItem Header="Go to line..." InputGesture="Ctrl+G" Click="OnOpenGotoClick" />
+      </MenuItem>
+      <!-- Code-editor conveniences beyond LLScriptEdCore; every entry also has the shortcut shown. -->
+      <MenuItem Header="_Code">
+        <MenuItem Header="Show completions" InputGesture="Ctrl+Space" Tag="complete" Click="OnCodeCommandClick" />
+        <MenuItem Header="Parameter info" InputGesture="Ctrl+Shift+Space" Tag="signature" Click="OnCodeCommandClick" />
+        <MenuItem Header="Go to definition (also Ctrl+click)" InputGesture="F12" Tag="definition" Click="OnCodeCommandClick" />
+        <MenuItem Header="Rename..." InputGesture="F2" Tag="rename" Click="OnCodeCommandClick" />
+        <MenuItem Header="Go to matching bracket" InputGesture="Ctrl+M" Tag="bracket" Click="OnCodeCommandClick" />
+        <MenuItem Header="Quick fix for the error    Ctrl+." Tag="quickFix" Click="OnCodeCommandClick" />
+        <MenuItem Header="Help for the word at the cursor (wiki)" InputGesture="F1" Tag="help" Click="OnCodeCommandClick" />
+        <Separator />
+        <MenuItem x:Name="SnippetMenu" Header="Insert snippet" />
+        <MenuItem Header="Format document" InputGesture="Ctrl+Shift+F" Tag="format" Click="OnCodeCommandClick" />
+        <Separator />
+        <MenuItem Header="Toggle comment    Ctrl+/" Tag="comment" Click="OnCodeCommandClick" />
+        <MenuItem Header="Indent lines    Ctrl+]" Tag="indent" Click="OnCodeCommandClick" />
+        <MenuItem Header="Outdent lines    Ctrl+[" Tag="outdent" Click="OnCodeCommandClick" />
+        <MenuItem Header="Duplicate line" InputGesture="Ctrl+D" Tag="duplicate" Click="OnCodeCommandClick" />
+        <MenuItem Header="Delete line" InputGesture="Ctrl+Shift+K" Tag="deleteLine" Click="OnCodeCommandClick" />
+        <MenuItem Header="Move line up" InputGesture="Alt+Up" Tag="moveUp" Click="OnCodeCommandClick" />
+        <MenuItem Header="Move line down" InputGesture="Alt+Down" Tag="moveDown" Click="OnCodeCommandClick" />
+        <MenuItem Header="Select line" InputGesture="Ctrl+L" Tag="selectLine" Click="OnCodeCommandClick" />
+        <MenuItem Header="Insert line below" InputGesture="Ctrl+Enter" Tag="lineBelow" Click="OnCodeCommandClick" />
+        <MenuItem Header="Insert line above" InputGesture="Ctrl+Shift+Enter" Tag="lineAbove" Click="OnCodeCommandClick" />
+        <Separator />
+        <MenuItem Header="Zoom in" InputGesture="Ctrl+OemPlus" Tag="zoomIn" Click="OnCodeCommandClick" />
+        <MenuItem Header="Zoom out" InputGesture="Ctrl+OemMinus" Tag="zoomOut" Click="OnCodeCommandClick" />
+        <MenuItem Header="Reset zoom" InputGesture="Ctrl+D0" Tag="zoomReset" Click="OnCodeCommandClick" />
       </MenuItem>
     </Menu>
 
@@ -107,6 +160,20 @@
                    TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Assertive"
                    AutomationProperties.Name="Editor error" />
+
+        <!-- Beyond upstream: unsaved text kept from an earlier session (ScriptDraftStore), offered back after a load. -->
+        <Border Classes="panel" Padding="8,6" IsVisible="{Binding HasPendingDraft}">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+              <Button Content="Restore them" Click="OnRestoreDraftClick"
+                      AutomationProperties.HelpText="Puts the kept changes into the editor. They stay unsaved until you save." />
+              <Button Content="Discard" Click="OnDiscardDraftClick"
+                      AutomationProperties.HelpText="Throws the kept changes away and keeps the saved copy." />
+            </StackPanel>
+            <TextBlock Text="{Binding PendingDraftNote}" VerticalAlignment="Center" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Kept changes" />
+          </DockPanel>
+        </Border>
 
         <!-- compile_target combo for every script; Running and Reset for a script inside an object (LLLiveLSLEditor). -->
         <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding IsScript}">
@@ -157,6 +224,10 @@
                     MaxDropDownHeight="360" IsVisible="{Binding HasKeywords}" SelectionChanged="OnInsertSelected"
                     AutomationProperties.Name="Insert function or keyword"
                     AutomationProperties.HelpText="Inserts the chosen function or keyword at the cursor." />
+          <ComboBox x:Name="OutlineCombo" PlaceholderText="Jump to…" MinWidth="180" MaxDropDownHeight="360"
+                    IsVisible="{Binding IsScript}" DropDownOpened="OnOutlineDropDownOpened" SelectionChanged="OnOutlineSelected"
+                    AutomationProperties.Name="Jump to a state, event or function"
+                    AutomationProperties.HelpText="Lists the script's states, event handlers and functions; choosing one moves the cursor there." />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
           <Button Content="Reload" Command="{Binding ReloadCommand}" />
@@ -213,23 +284,101 @@
                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                  AutomationProperties.Name="Notecard or script text"
                  AutomationProperties.HelpText="Edit the item text. Save writes it back to your inventory." />
+
+        <!-- Completion list: opens while typing a name (or on Ctrl+Space); Up/Down pick, Enter or Tab accept, Esc closes. -->
+        <Popup x:Name="CompletionPopup" PlacementTarget="{Binding #EditorText}" Placement="AnchorAndGravity"
+               PlacementAnchor="BottomLeft" PlacementGravity="BottomRight" ShouldUseOverlayLayer="True"
+               IsLightDismissEnabled="False">
+          <Border Classes="assistPopup">
+            <Grid ColumnDefinitions="Auto,Auto">
+              <ListBox x:Name="CompletionList" Width="300" MaxHeight="232" Focusable="False" Background="Transparent"
+                       SelectionMode="Single" SelectionChanged="OnCompletionSelectionChanged" Tapped="OnCompletionTapped"
+                       AutomationProperties.Name="Completions">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="scr:ScriptCompletionItem">
+                    <Grid ColumnDefinitions="22,*">
+                      <TextBlock Text="{Binding Glyph}" Classes="muted" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding Name}" FontFamily="Consolas, Cascadia Mono, monospace"
+                                 TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <Border Grid.Column="1" Width="340" Padding="10,8" BorderBrush="{DynamicResource ViewerPanelBorder}"
+                      BorderThickness="1,0,0,0">
+                <StackPanel Spacing="6">
+                  <TextBlock x:Name="CompletionKind" Classes="muted" FontSize="11" />
+                  <TextBlock x:Name="CompletionDetail" FontFamily="Consolas, Cascadia Mono, monospace" TextWrapping="Wrap" />
+                  <TextBlock x:Name="CompletionDescription" TextWrapping="Wrap" MaxHeight="160" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </Border>
+            </Grid>
+          </Border>
+        </Popup>
+
+        <!-- Parameter info: the called function's signature above the caret with the current argument in bold. -->
+        <Popup x:Name="SignaturePopup" PlacementTarget="{Binding #EditorText}" Placement="AnchorAndGravity"
+               PlacementAnchor="TopLeft" PlacementGravity="TopRight" ShouldUseOverlayLayer="True"
+               IsLightDismissEnabled="False" IsHitTestVisible="False">
+          <Border Classes="assistPopup" Padding="10,6" MaxWidth="640">
+            <TextBlock x:Name="SignatureText" TextWrapping="Wrap" />
+          </Border>
+        </Popup>
+
+        <!-- F2 rename: a box under the name; Enter renames every use in code as one Undo step. -->
+        <Popup x:Name="RenamePopup" PlacementTarget="{Binding #EditorText}" Placement="AnchorAndGravity"
+               PlacementAnchor="BottomLeft" PlacementGravity="BottomRight" ShouldUseOverlayLayer="True"
+               IsLightDismissEnabled="False">
+          <Border Classes="assistPopup" Padding="6">
+            <StackPanel Spacing="4">
+              <TextBox x:Name="RenameBox" MinWidth="220" FontFamily="Consolas, Cascadia Mono, monospace"
+                       KeyDown="OnRenameBoxKeyDown" LostFocus="OnRenameBoxLostFocus"
+                       AutomationProperties.Name="New name" />
+              <TextBlock x:Name="RenameHint" Classes="muted" FontSize="11" />
+            </StackPanel>
+          </Border>
+        </Popup>
+
+        <!-- Hover help for the name under the mouse pointer. -->
+        <Popup x:Name="HoverPopup" PlacementTarget="{Binding #EditorText}" Placement="AnchorAndGravity"
+               PlacementAnchor="BottomLeft" PlacementGravity="BottomRight" ShouldUseOverlayLayer="True"
+               IsLightDismissEnabled="False" IsHitTestVisible="False">
+          <Border Classes="assistPopup" Padding="10,6" MaxWidth="560">
+            <TextBlock x:Name="HoverText" TextWrapping="Wrap" />
+          </Border>
+        </Popup>
+
         <GridSplitter Grid.Row="1" Height="6" ResizeDirection="Rows" IsVisible="{Binding IsScript}"
                       Background="{DynamicResource ViewerPanelBorder}" Margin="0,4"
                       AutomationProperties.Name="Resize the text and the error list" />
-        <!-- mErrorList: compiler messages; a row with a position jumps there (onErrorList). -->
-        <Panel Grid.Row="2" Height="120" IsVisible="{Binding IsScript}">
-          <ListBox x:Name="ErrorList" ItemsSource="{Binding Errors}" SelectionChanged="OnErrorSelected"
-                   AutomationProperties.Name="Compiler messages"
-                   AutomationProperties.HelpText="Select a message to move the cursor to its line and column.">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:ScriptErrorRow">
-                <TextBlock Text="{Binding Text}" FontFamily="Consolas, Cascadia Mono, monospace" TextWrapping="Wrap" />
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-          <TextBlock Text="{Binding CompileStatus}" Classes="muted" Margin="10,8" IsHitTestVisible="False"
-                     AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Compile result" />
-        </Panel>
+        <!-- mErrorList: compiler messages; a row with a position jumps there (onErrorList). Beyond upstream, each
+             message carries a plain-language explanation, and a quick fix (Ctrl+.) when one is known. -->
+        <DockPanel Grid.Row="2" Height="140" IsVisible="{Binding IsScript}">
+          <Border x:Name="QuickFixBar" DockPanel.Dock="Bottom" Classes="panel" Padding="8,4" Margin="0,4,0,0" IsVisible="False">
+            <DockPanel>
+              <Button x:Name="QuickFixButton" DockPanel.Dock="Right" Content="Apply fix (Ctrl+.)" Click="OnQuickFixClick"
+                      AutomationProperties.Name="Apply the suggested fix" />
+              <TextBlock x:Name="QuickFixText" VerticalAlignment="Center" TextWrapping="Wrap"
+                         AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Suggested fix" />
+            </DockPanel>
+          </Border>
+          <Panel>
+            <ListBox x:Name="ErrorList" ItemsSource="{Binding Errors}" SelectionChanged="OnErrorSelected"
+                     AutomationProperties.Name="Compiler messages"
+                     AutomationProperties.HelpText="Select a message to move the cursor to its line and column.">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:ScriptErrorRow">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding Text}" FontFamily="Consolas, Cascadia Mono, monospace" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Help}" IsVisible="{Binding HasHelp}" Classes="muted" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="{Binding CompileStatus}" Classes="muted" Margin="10,8" IsHitTestVisible="False"
+                       AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Compile result" />
+          </Panel>
+        </DockPanel>
       </Grid>
     </DockPanel>
   </DockPanel>

@@ -17,6 +17,16 @@ public sealed class ScriptEditorTextTests
     }
 
     [Fact]
+    public void FindPreviousSearchesBackwardsAndWraps()
+    {
+        const string text = "ab ab ab";
+        Assert.Equal(3, ScriptEditorText.FindPrevious(text, "ab", 6, 6, 2, caseInsensitive: false));
+        Assert.Equal(0, ScriptEditorText.FindPrevious(text, "ab", 3, 3, 2, caseInsensitive: false));
+        Assert.Equal(6, ScriptEditorText.FindPrevious(text, "ab", 0, 0, 2, caseInsensitive: false));
+        Assert.Equal(3, ScriptEditorText.FindPrevious(text, "AB", 5, 5, 0, caseInsensitive: true));
+    }
+
+    [Fact]
     public void MessagesWithoutAPositionStayInTheListWithoutOne()
     {
         var row = ScriptEditorText.ToErrorRow("Compile failed\u0007\n");

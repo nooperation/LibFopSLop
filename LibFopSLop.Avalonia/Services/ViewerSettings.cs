@@ -315,6 +315,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>LSLFindCaseInsensitivity (default off): the script editor's Search / Replace ignores case.</summary>
         public bool LslFindCaseInsensitive { get; set; }
 
+        /// <summary>The script editor's zoomed font size (0 = the theme's default); every editor window opens at it.</summary>
+        public double ScriptEditorFontSize { get; set; }
+
         /// <summary>InventoryFavoritesUseStar (default on): star on favourite items and folders.</summary>
         public bool InventoryFavoritesUseStar { get; set; } = true;
 

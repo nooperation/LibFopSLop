@@ -27,6 +27,11 @@ namespace LibFopSLop.Avalonia.Views
                 if (e.Property == TextBox.CaretIndexProperty || e.Property == TextBox.TextProperty)
                 {
                     UpdateCursor();
+                    OnEditorStateChanged();
+                }
+                else if (e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty)
+                {
+                    OnEditorStateChanged();
                 }
             };
             EditorText.GotFocus += (_, _) => UpdateCursor();
@@ -35,8 +40,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 _presenter = e.NameScope.Find<SyntaxTextPresenter>("PART_TextPresenter");
                 ApplyKeywords();
+                AttachCodeAssistTemplate(e.NameScope);
             };
             AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+            InitializeCodeAssist();
         }
 
         private SyntaxTextPresenter? _presenter;
@@ -84,9 +91,8 @@ namespace LibFopSLop.Avalonia.Views
                 start = end = Math.Clamp(EditorText.CaretIndex, 0, current.Length);
             }
 
-            EditorText.Text = string.Concat(current.AsSpan(0, start), text, current.AsSpan(end));
-            EditorText.ClearSelection();
-            EditorText.CaretIndex = start + text.Length;
+            // Through the text box's input path so Undo takes the insert back.
+            ApplyEdit(new Scripting.ScriptTextEdit(start, end, text, start + text.Length));
         }
 
         public EditorWindow(
@@ -105,9 +111,44 @@ namespace LibFopSLop.Avalonia.Views
                 if (e.PropertyName == nameof(EditorViewModel.Keywords))
                 {
                     ApplyKeywords();
+                    UpdateLanguageChrome();
+                }
+                else if (e.PropertyName is nameof(EditorViewModel.CompileTarget) or nameof(EditorViewModel.IsLuauLanguage))
+                {
+                    UpdateLanguageChrome();
+                }
+                else if (e.PropertyName is nameof(EditorViewModel.SearchText) or nameof(EditorViewModel.IsSearchOpen) or nameof(EditorViewModel.CaseInsensitive))
+                {
+                    RequestRefresh();
                 }
             };
+            viewModel.Errors.CollectionChanged += (_, _) =>
+            {
+                _errorsDirty = true;
+                RequestRefresh();
+            };
             viewModel.FirstErrorReady += (_, _) => Dispatcher.UIThread.Post(SelectFirstError);
+            viewModel.ConfirmDiscardAsync = async (title, message) =>
+                await new ConfirmWindow(title, message, "Revert", "Cancel").ShowDialog<bool?>(this) == true;
+            Closing += OnEditorClosing;
+            _draftTimer.Tick += (_, _) => WriteDraftNow();
+            EditorText.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == TextBox.TextProperty)
+                {
+                    ScheduleDraft();
+                }
+            };
+            Closed += (_, _) =>
+            {
+                // Closing with unsaved text (viewer shutdown) keeps it for next time; a clean close removes any draft.
+                if (_draftDiscarded == false && (_draftTimer.IsEnabled || viewModel.IsDirty))
+                {
+                    WriteDraftNow();
+                }
+
+                _draftTimer.Stop();
+            };
             Opened += (_, _) =>
             {
                 if (viewModel.ReloadCommand.CanExecute(null))
@@ -119,20 +160,173 @@ namespace LibFopSLop.Avalonia.Views
 
         public EditorViewModel? ViewModel => DataContext as EditorViewModel;
 
+        private bool _forceClose;
+        private bool _closePromptShown;
+
+        /// <summary>Writes the unsaved text to the draft store two seconds after typing stops.</summary>
+        private readonly DispatcherTimer _draftTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
+        private string? _draftedText;
+        private bool _draftDiscarded;
+
+        private void ScheduleDraft()
+        {
+            if (ViewModel is { CanSave: true } && ReferenceEquals(_draftedText, EditorText.Text) == false)
+            {
+                _draftTimer.Stop();
+                _draftTimer.Start();
+            }
+        }
+
+        private void WriteDraftNow()
+        {
+            _draftTimer.Stop();
+            _draftedText = EditorText.Text;
+            ViewModel?.SaveDraft();
+        }
+
+        private void OnRestoreDraftClick(object? sender, RoutedEventArgs e)
+        {
+            if (ViewModel?.RestoreDraft() is { } draft)
+            {
+                // Through the text box's input path so Ctrl+Z goes back to the stored copy.
+                ApplyEdit(new Scripting.ScriptTextEdit(0, (EditorText.Text ?? string.Empty).Length, draft, 0));
+                WriteDraftNow();
+            }
+        }
+
+        private void OnDiscardDraftClick(object? sender, RoutedEventArgs e) => ViewModel?.DiscardDraft();
+
+        internal void RestoreDraftForDiagnostics() => OnRestoreDraftClick(this, new RoutedEventArgs());
+
+        internal void WriteDraftForDiagnostics() => WriteDraftNow();
+
+        /// <summary>Closes the way the title bar's X does, then answers a Save changes? prompt with Cancel (diagnostics).</summary>
+        internal async Task<object> TryCloseForDiagnosticsAsync()
+        {
+            Close();
+            await Task.Delay(700);
+            var prompt = OwnedWindows.OfType<ConfirmWindow>().FirstOrDefault();
+            var title = prompt?.Title;
+            prompt?.Close(-1);
+            await Task.Delay(300);
+            return new { prompted = prompt is not null, title, stillOpen = IsVisible };
+        }
+
+        /// <summary>Closes without the Save Changes prompt (diagnostics, viewer shutdown).</summary>
+        internal void CloseWithoutAsking(bool discardDraft = false)
+        {
+            _forceClose = true;
+            _draftDiscarded |= discardDraft;
+            if (discardDraft)
+            {
+                _draftTimer.Stop();
+                ViewModel?.DiscardDraft();
+            }
+
+            Close();
+        }
+
+        /// <summary>
+        /// LLScriptEdCore::canClose / handleSaveChangesDialog (llpreviewscript.cpp:961-1007, notification "SaveChanges"):
+        /// unsaved edits ask Save / Don't Save / Cancel; Save closes once the save finished (even with compile errors,
+        /// since the text is stored), and stays open if the upload itself failed.
+        /// </summary>
+        private async void OnEditorClosing(object? sender, WindowClosingEventArgs e)
+        {
+            if (_forceClose || ViewModel is not { IsDirty: true } view || e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OwnerWindowClosing)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            if (_closePromptShown)
+            {
+                return;
+            }
+
+            _closePromptShown = true;
+            try
+            {
+                var choice = await ConfirmWindow.Choice("Save changes?", $"\"{view.ItemName}\" has changes that are not saved.", "Save", "Don't Save")
+                    .ShowDialog<int?>(this);
+                if (choice == 0)
+                {
+                    if (view.SaveCommand.CanExecute(null))
+                    {
+                        await view.SaveNowAsync();
+                    }
+
+                    if (view.IsDirty)
+                    {
+                        return;
+                    }
+                }
+                else if (choice != 1)
+                {
+                    return;
+                }
+                else
+                {
+                    // Don't Save: the edits are deliberately thrown away, so no draft is offered next time.
+                    CloseWithoutAsking(discardDraft: true);
+                    return;
+                }
+
+                CloseWithoutAsking();
+            }
+            finally
+            {
+                _closePromptShown = false;
+            }
+        }
+
         /// <summary>The text box, for diagnostics (caret, selection).</summary>
         public TextBox TextEditor => EditorText;
 
         private void UpdateCursor() => ViewModel?.UpdateCursor(EditorText.CaretIndex, EditorText.IsFocused);
 
-        /// <summary>LLScriptEdCore::handleKeyHere (llpreviewscript.cpp:1340-1366): Ctrl+S saves, Ctrl+F opens Search / Replace.</summary>
+        /// <summary>
+        /// LLScriptEdCore::handleKeyHere (llpreviewscript.cpp:1340-1366): Ctrl+S saves, Ctrl+F opens Search / Replace.
+        /// Beyond upstream: Ctrl+H opens Search / Replace too, Ctrl+G opens Go to line, F3 finds the next match.
+        /// </summary>
         private void OnWindowKeyDown(object? sender, KeyEventArgs e)
         {
-            if (ViewModel is not { IsScript: true } view || e.KeyModifiers != KeyModifiers.Control)
+            if (ViewModel is not { IsScript: true } view)
             {
                 return;
             }
 
-            if (e.Key == Key.S)
+            if (e.Key == Key.F3 && e.KeyModifiers == KeyModifiers.None)
+            {
+                OnFindNextClick(this, e);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.F3 && e.KeyModifiers == KeyModifiers.Shift)
+            {
+                OnFindPreviousClick(this, e);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.KeyModifiers != KeyModifiers.Control)
+            {
+                return;
+            }
+
+            if (e.Key == Key.H)
+            {
+                OpenSearch();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.G)
+            {
+                OnOpenGotoClick(this, e);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.S)
             {
                 if (view.SaveCommand.CanExecute(null))
                 {
@@ -173,7 +367,16 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (ErrorList.SelectedItem is ScriptErrorRow { HasPosition: true } row)
             {
-                MoveCaretTo(row.Line, row.Column);
+                // onErrorList (llpreviewscript.cpp:1281): Luau messages count lines from 1. Beyond upstream, a message
+                // whose code moved since the compile jumps to where that code is now.
+                if (ErrorAnchorOf(row) is { } anchored)
+                {
+                    MoveToOffset(anchored);
+                }
+                else
+                {
+                    MoveCaretTo(ErrorLineIndex(row), row.Column);
+                }
             }
         }
 
@@ -240,6 +443,20 @@ namespace LibFopSLop.Avalonia.Views
             var text = EditorText.Text ?? string.Empty;
             var (start, length) = Selection();
             var found = ScriptEditorText.FindNext(text, view.SearchText, EditorText.CaretIndex, start, length, view.CaseInsensitive);
+            Select(found, view.SearchText.Length);
+            return found >= 0;
+        }
+
+        /// <summary>Shift+F3: select the previous match (wrapping to the last).</summary>
+        public bool SearchPrevious()
+        {
+            if (ViewModel is not { } view)
+            {
+                return false;
+            }
+
+            var (start, length) = Selection();
+            var found = ScriptEditorText.FindPrevious(EditorText.Text ?? string.Empty, view.SearchText, EditorText.CaretIndex, start, length, view.CaseInsensitive);
             Select(found, view.SearchText.Length);
             return found >= 0;
         }

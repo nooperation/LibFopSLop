@@ -1603,6 +1603,37 @@ Ultra = Ultra.
   `WorldFoliageMeshBuilder.RenderTreeLodFactor` follow the viewport's quality level (a tree factor change
   invalidates the static cells). Live Ahern at High: system bodies 66,556 triangles (LOD on) vs 82,618 (off), buckets
   `[3,1,1,2,9,0]`. Tested by `GraphicsTiersSetTheFeatureTableFactors`.
+- [x] **QS3. The rest of our quality levels do not follow `featuretable.txt`.** Impact **medium (parity of what
+  each tier shows; some are large performance trades)**. Official per tier (Low / Mid / High / Ultra) against ours
+  (Low / Balanced / High / Ultra):
+  - `RenderVolumeLODFactor` 1.125 / 1.25 / 1.5 / 2.0. Ours is one user slider, `WorldVolumeLodBias`, default 1.0 on
+    every tier, so the official viewer never runs our value. Most triangles and the static rebuild size depend on it.
+  - `RenderFarClip` 64 / 128 / 128 / 256. Ours is a user setting, default 96 on every tier.
+  - `RenderAvatarMaxNonImpostors` 3 / 7 / 11 / 16. Ours is 12 full + 12 cards on every tier.
+  - `RenderLocalLightCount` 8 / 512 / 2048 / 8192. Ours is 256 candidates.
+  - `RenderMaxPartCount` 0 / 4096 / 4096 / 8192. Ours is a fixed 4096.
+  - `RenderShadowDetail` 0 / 0 / 1 / 2: Mid has no sun shadows, High has sun only, Ultra adds projectors. Ours has
+    no shadows on Low; Balanced already draws sun shadows (2 cascades) and spot projector shadows; point-light cube
+    shadows start at High.
+  - `RenderDeferredSSAO` on from High. Ours is on from Balanced.
+  - `RenderFSAAType` none / FXAA / SMAA / SMAA. Ours defaults to FXAA everywhere.
+  - `RenderTransparentWater` on from High; `RenderReflectionProbeLevel` 0 / 1 / 2 / 3;
+    `RenderGlowResolutionPow` 8 on Low.
+  - Anisotropy already matches.
+  - Found in the round-7 scan: `RenderAvatarMaxComplexity` 35k / 200k / 300k / 350k (LowMid 100k, MidHigh 250k);
+    ours defaults to Unlimited (`WorldAvatarMaxComplexity`, from the settings.xml 0 that the tier table always
+    overrides). `RenderMaxTextureResolution` 512 on Low, 1024 LowMid, 2048 above. `RenderFlexTimeFactor` 0 on Low
+    (flexies do not animate). `RenderAvatarPhysicsLODFactor` 0 / 1.0 (0.75 LowMid). `RenderTerrainLODFactor`
+    1 / 2.0. `RenderCASSharpness` 0.4 from High (ours: CAS off). `RenderReflectionProbeCount` 1 / 64 / 128 / 256.
+
+  Decide per setting whether the tier should drive it, keeping user overrides. Draw distance, volume LOD and
+  impostor counts change frame cost a lot, so measure each in London City (back to back, throttling) and ask the
+  user before raising defaults that cost frame time.
+  *Closed by decision (2026-12-19):* the user does not want 1:1 tier values; tiers use whatever works well on
+  low-end machines like the development laptop (Intel iGPU through ANGLE). The current tiers stay: Low drops effects,
+  shadows and decode to 512; Balanced is the tuned default (96 m, volume LOD 1.0, 12 + 12 avatars, 256 light
+  candidates, 2 shadow cascades); High adds 160 m, 4 cascades, point shadows, mirror probes and transparent water;
+  Ultra 256 m, doubled shadow/probe maps and 2048 decode. The official values above stay as a reference only.
 - [x] **QS4. Probe irradiance captures darken local lights for high-ambiance probes (done 2026-12-17).**
   `LLReflectionMapManager::updateProbeFace` (`llreflectionmapmanager.cpp:790-795`) sets `mLightScale =
   RenderReflectionProbeMaxLocalLightAmbiance / ambiance` for irradiance (non-radiance) passes of probes above the

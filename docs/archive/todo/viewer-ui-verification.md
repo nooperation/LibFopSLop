@@ -38,6 +38,11 @@ Scope: the in-world right-click menus (`skins/default/xui/en/menu_object.xml`, `
   opened folder types 46 and 48. With NopBot present, the other-avatar menu listed 11 invite-capable groups and
   Freeze/Eject disabled. Inviting NopBot to Bad Coders sent the request, but NopBot logged nothing: it is already a
   member, so a peer-observed invite needs a non-member target.
+- **WM1 invite, peer-observed (Dore, 2026-12-19).** NopBot left Bad Coders (`groups` with `leave`; the grid answered
+  "You have left the group 'Bad Coders'."). badcoder's Invite to Group > Bad Coders sent once; NopBot received the
+  free invitation from badcoder (an invitation row plus the Join group toast). Accepting the toast put Bad Coders back in
+  NopBot's group list. The earlier invite to the member NopBot had been kept as an unanswered row in NopBot's saved
+  open notifications (restored at the next login), which is why it showed nothing live then.
 - **WM5, Take off > HUD / Detach (done the same day).** The self and attachment-self Take off menus list the screen
   points and the body-part groups (the Attach tree) as Attachment.DetachFromPoint leaves enabled by
   Attachment.PointFilled (`llvoavatarself.cpp:498-532, 590-645`, `llviewermenu.cpp:7731-7753`); a leaf removes the

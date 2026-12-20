@@ -11757,6 +11757,39 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "groups":
+                    {
+                        // Group membership (live invite checks): lists the agent's groups; leave:"<group id>" leaves that
+                        // group through the same path as Groups > Leave, with its confirmation answered yes.
+                        var leaveText = ReadString(root, "leave", string.Empty);
+                        object? left = null;
+                        if (leaveText.Length > 0)
+                        {
+                            var leaveId = Guid.Parse(leaveText);
+                            var leaveName = _viewModel.Groups.FirstOrDefault(group => group.GroupId == leaveId)?.Name
+                                ?? throw new InvalidOperationException("The agent is not a member of that group.");
+                            var savedLeaveConfirm = _viewModel.ConfirmAsync;
+                            _viewModel.ConfirmAsync = (_, _) => Task.FromResult(true);
+                            try
+                            {
+                                await _viewModel.LeaveGroupByIdAsync(leaveId, leaveName).ConfigureAwait(true);
+                            }
+                            finally
+                            {
+                                _viewModel.ConfirmAsync = savedLeaveConfirm;
+                            }
+
+                            left = new { id = leaveId, name = leaveName };
+                        }
+
+                        DiagnosticsHub.Record("groups", "Group membership.", new
+                        {
+                            left,
+                            groups = _viewModel.Groups.Select(group => new { id = group.GroupId, group.Name }).ToArray(),
+                        });
+                        break;
+                    }
+
                     case "notifications":
                     {
                         // Notification well (NH1): open/close the window; tab 0-3 selects System, Transactions,
@@ -12294,13 +12327,27 @@ namespace LibFopSLop.Avalonia.Services
                         // Script editor (SE1). See docs/viewer.md for the fields.
                         var scriptClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
                         var scriptMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        if (ReadFlag(root, "purgeStaleProbes"))
+                        {
+                            // Probe scripts a failed run left in the inventory root (named "LibFopSLop script probe HHmmss").
+                            var staleRoot = scriptClient.Inventory.GetSkeleton()?.RootId ?? throw new InvalidOperationException("No inventory skeleton.");
+                            var staleContents = await scriptClient.Inventory.FetchFolderAsync(staleRoot).ConfigureAwait(true);
+                            var stale = staleContents.Items.Where(entry => entry.Name.StartsWith("LibFopSLop script probe ", StringComparison.Ordinal) && entry.Id != _scriptProbeId).ToArray();
+                            foreach (var staleItem in stale)
+                            {
+                                await TrashInventoryItemAsync(scriptClient, staleItem.Id, purge: true).ConfigureAwait(true);
+                            }
+
+                            DiagnosticsHub.Record("script-editor-probes", "Stale script probes purged.", new { purged = stale.Select(entry => new { entry.Id, entry.Name }).ToArray() });
+                        }
+
                         if (ReadFlag(root, "createProbe"))
                         {
                             var skeleton = scriptClient.Inventory.GetSkeleton() ?? throw new InvalidOperationException("No inventory skeleton.");
                             var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
                             var scriptProbe = await scriptClient.Inventory.CreateScriptAsync(skeleton.RootId, $"LibFopSLop script probe {stamp}").ConfigureAwait(true);
                             _scriptProbeId = scriptProbe.Id;
-                            _scriptEditorWindow?.Close();
+                            _scriptEditorWindow?.CloseWithoutAsking(discardDraft: true);
                             _scriptEditorWindow = new LibFopSLop.Avalonia.Views.EditorWindow(_viewModel, scriptProbe.Id, scriptProbe.Name, EditorKind.Script, InventorySource.Personal);
                             _scriptEditorWindow.Show(scriptMain);
                             await Task.Delay(2500).ConfigureAwait(true);
@@ -12308,7 +12355,7 @@ namespace LibFopSLop.Avalonia.Services
 
                         if (root.TryGetProperty("item", out _))
                         {
-                            _scriptEditorWindow?.Close();
+                            _scriptEditorWindow?.CloseWithoutAsking(discardDraft: true);
                             var scriptItem = Guid.Parse(ReadString(root, "item"));
                             _scriptEditorWindow = new LibFopSLop.Avalonia.Views.EditorWindow(_viewModel, scriptItem, ReadString(root, "name", scriptItem.ToString()), EditorKind.Script, InventorySource.Personal);
                             _scriptEditorWindow.Show(scriptMain);
@@ -12334,7 +12381,7 @@ namespace LibFopSLop.Avalonia.Services
                             var row = contentsModel.Items.FirstOrDefault(entry => entry.IsScript && (wantItem == Guid.Empty || entry.ItemId == wantItem))
                                 ?? throw new InvalidOperationException("The object has no script row.");
                             contentsModel.SelectedItem = row;
-                            _scriptEditorWindow?.Close();
+                            _scriptEditorWindow?.CloseWithoutAsking(discardDraft: true);
                             _scriptEditorWindow = contents.OpenScript(row);
                             contents.Close();
                             await Task.Delay(3000).ConfigureAwait(true);
@@ -12423,6 +12470,77 @@ namespace LibFopSLop.Avalonia.Services
                             editorWindow.InsertAtCursor(insertValue.GetString() ?? string.Empty);
                         }
 
+                        // keys: input steps played on the text box like a keyboard ("type:abc", "Enter", "Ctrl+D", "Shift+Tab").
+                        if (root.TryGetProperty("keys", out var keysValue) && keysValue.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var step in keysValue.EnumerateArray())
+                            {
+                                editorWindow.SimulateInput(step.GetString() ?? string.Empty);
+                                await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
+                            }
+                        }
+
+                        if (root.TryGetProperty("command", out var commandValue) && commandValue.ValueKind == JsonValueKind.String)
+                        {
+                            editorWindow.RunCodeCommand(commandValue.GetString() ?? string.Empty);
+                        }
+
+                        if (root.TryGetProperty("paste", out var pasteValue) && pasteValue.ValueKind == JsonValueKind.String)
+                        {
+                            editorWindow.TextEditor.Focus();
+                            editorWindow.PasteText(pasteValue.GetString() ?? string.Empty);
+                        }
+
+                        bool? renamed = null;
+                        if (root.TryGetProperty("renameTo", out var renameValue) && renameValue.ValueKind == JsonValueKind.String)
+                        {
+                            var renameOffset = TryReadNumber(root, "renameAt", out var renameAtValue) ? (int)renameAtValue : editorWindow.TextEditor.CaretIndex;
+                            renamed = editorWindow.RenameAt(renameOffset, renameValue.GetString() ?? string.Empty);
+                        }
+
+                        var previousCount = root.TryGetProperty("findPrevious", out var previousValue) && previousValue.ValueKind == JsonValueKind.Number ? previousValue.GetInt32() : 0;
+                        for (var previousIndex = 0; previousIndex < previousCount; previousIndex++)
+                        {
+                            searchFound = editorWindow.SearchPrevious();
+                        }
+
+                        // template (title): File > New from template; restoreDraft / discardDraft: the kept-changes bar;
+                        // writeDraft: writes the draft now instead of after the two-second pause.
+                        bool? templateApplied = null;
+                        if (root.TryGetProperty("template", out var templateValue) && templateValue.ValueKind == JsonValueKind.String)
+                        {
+                            var templateName = templateValue.GetString();
+                            templateApplied = LibFopSLop.Avalonia.Scripting.ScriptSnippets.Templates
+                                .FirstOrDefault(entry => entry.Title == templateName && entry.Luau == editorView.IsLuauLanguage) is { } template
+                                && editorWindow.ApplyTemplate(template);
+                        }
+
+                        if (ReadFlag(root, "restoreDraft"))
+                        {
+                            editorWindow.RestoreDraftForDiagnostics();
+                        }
+
+                        if (ReadFlag(root, "discardDraft"))
+                        {
+                            editorView.DiscardDraft();
+                        }
+
+                        if (ReadFlag(root, "writeDraft"))
+                        {
+                            editorWindow.WriteDraftForDiagnostics();
+                        }
+
+                        bool? hoverShown = null;
+                        if (root.TryGetProperty("problemHoverAt", out var problemHoverValue) && problemHoverValue.ValueKind == JsonValueKind.Number)
+                        {
+                            hoverShown = editorWindow.ShowProblemHover(problemHoverValue.GetInt32());
+                        }
+
+                        if (root.TryGetProperty("hoverAt", out var editorHoverValue) && editorHoverValue.ValueKind == JsonValueKind.Number)
+                        {
+                            hoverShown = editorWindow.HoverAt(editorHoverValue.GetInt32());
+                        }
+
                         if (ReadFlag(root, "save") && editorView.SaveCommand.CanExecute(null))
                         {
                             editorView.SaveCommand.Execute(null);
@@ -12436,7 +12554,15 @@ namespace LibFopSLop.Avalonia.Services
                             await Task.Delay(300).ConfigureAwait(true);
                         }
 
+                        // tryClose: the window's own close (Save changes? prompt when unsaved), answered with Cancel.
+                        object? closeAttempt = null;
+                        if (ReadFlag(root, "tryClose"))
+                        {
+                            closeAttempt = await editorWindow.TryCloseForDiagnosticsAsync().ConfigureAwait(true);
+                        }
+
                         await Task.Delay(150).ConfigureAwait(true);
+                        editorWindow.FlushLiveChecks();
                         var editorBox = editorWindow.TextEditor;
                         var caretLine = ScriptEditorText.LineColumnOf(editorBox.Text ?? string.Empty, editorBox.CaretIndex);
                         var probeToDelete = ReadFlag(root, "purge") ? _scriptProbeId : null;
@@ -12452,7 +12578,13 @@ namespace LibFopSLop.Avalonia.Services
                             status = editorView.Status,
                             error = editorView.ErrorMessage,
                             compileStatus = editorView.CompileStatus,
-                            errors = editorView.Errors.Select(row => new { row.Text, row.Line, row.Column }).ToArray(),
+                            errors = editorView.Errors.Select(row => new { row.Text, row.Line, row.Column, row.Help }).ToArray(),
+                            dirty = editorView.IsDirty,
+                            pendingDraft = editorView.HasPendingDraft,
+                            pendingDraftNote = editorView.PendingDraftNote,
+                            helpUrl = editorWindow.HelpUrlForCaret(),
+                            templateApplied,
+                            closeAttempt,
                             selectedError = editorWindow.SelectedErrorIndex,
                             cursorText = editorView.CursorText,
                             caret = editorBox.CaretIndex,
@@ -12473,15 +12605,25 @@ namespace LibFopSLop.Avalonia.Services
                                 : null,
                             keywordHelp = editorView.KeywordHelp,
                             highlightSpans = editorWindow.SyntaxPresenter?.Spans
+                                .Where(span => span.Start + span.Length <= editorView.Text.Length)
                                 .Take(40)
                                 .Select(span => new { span.Start, span.Length, color = span.Color.ToString(), text = editorView.Text.Substring(span.Start, Math.Min(span.Length, 40)) })
                                 .ToArray(),
                             highlightSpanCount = editorWindow.SyntaxPresenter?.Spans.Count,
+                            hoverShown,
+                            renamed,
+                            assist = editorWindow.CodeAssistState(),
                             purged = probeToDelete,
                         });
-                        if (ReadFlag(root, "close") || probeToDelete is not null)
+                        if (ReadFlag(root, "closeKeepDraft"))
                         {
-                            editorWindow.Close();
+                            // As if the viewer shut down with the text unsaved: the draft stays for the next open.
+                            editorWindow.CloseWithoutAsking();
+                            _scriptEditorWindow = null;
+                        }
+                        else if (ReadFlag(root, "close") || probeToDelete is not null)
+                        {
+                            editorWindow.CloseWithoutAsking(discardDraft: true);
                             _scriptEditorWindow = null;
                         }
 

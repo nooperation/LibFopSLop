@@ -72,6 +72,27 @@ namespace LibFopSLop.Avalonia.Scripting
             }
         }
 
+        /// <summary>
+        /// Only the strings and comments of <paramref name="text"/> (the same delimiter rules as <see cref="Tokenize"/>),
+        /// for editing logic that must skip brackets and quotes inside them. Sorted, non-overlapping.
+        /// </summary>
+        public static void FindLiterals(string text, bool luau, List<SyntaxSpan> spans)
+        {
+            spans.Clear();
+            var cur = 0;
+            while (cur < text.Length)
+            {
+                if (TryDelimiter(text, cur, luau, out var end, out var color))
+                {
+                    spans.Add(new SyntaxSpan(cur, end - cur, color));
+                    cur = end;
+                    continue;
+                }
+
+                cur++;
+            }
+        }
+
         /// <summary>The keyword at or just before <paramref name="caret"/> (the segment LLScriptEdCore::updateDynamicHelp uses).</summary>
         public static ScriptKeyword? KeywordAt(string text, int caret, ScriptKeywords keywords)
         {

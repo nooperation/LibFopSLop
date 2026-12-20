@@ -52,13 +52,8 @@ fragmented), machine at 13.2 of 16 GB, memory budget level Elevated with 11 trim
 (7.0 s in ~160 s), one blocking gen2 of 763 ms and one pressure compaction of 789 ms. Allocation rate
 390 MB/s while streaming, 104 MB/s settled.
 
-- [ ] **D6. Native heap growth while the world loads.** Impact **low–medium** (investigate; needs heap tracing).
-  The process's main Win32 heap is ~270 MB at the login screen (driver, ANGLE and Skia start-up) and 540–570 MB
-  after three minutes in London City. GL buffers total only 75 MB (`/nativememory` `glBuffers`), so ANGLE copies
-  of our vertex/index buffers are not the cause. Candidates: ANGLE per-program state for the shader variants,
-  driver command/staging memory for texture uploads, Skia glyph caches. Attribution needs the WPR heap provider
-  (built into Windows; enabling heap tracing for a process needs an elevated prompt). **User approved WPR heap
-  tracing with an elevated prompt (2026-12-19).**
+No open items: D6 (native heap growth) was traced and closed 2026-12-19, see the archive. If start-up native heap
+looks large on a dev machine, delete the viewer's file in `%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache` first.
 
 ### E. UI-thread and render-thread CPU
 

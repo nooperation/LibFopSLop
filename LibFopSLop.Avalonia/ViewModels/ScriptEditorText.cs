@@ -7,6 +7,11 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed record ScriptErrorRow(string Text, int Line, int Column)
     {
         public bool HasPosition => Line >= 0;
+
+        /// <summary>What the message means in plain words (<see cref="Scripting.ScriptErrorHelp.Explain"/>); empty when unknown.</summary>
+        public string Help { get; init; } = string.Empty;
+
+        public bool HasHelp => Help.Length > 0;
     }
 
     /// <summary>
@@ -51,7 +56,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var text = StripNonPrintable(message);
             var position = ParseErrorPosition(text);
-            return new ScriptErrorRow(text, position?.Line ?? -1, position?.Column ?? 0);
+            return new ScriptErrorRow(text, position?.Line ?? -1, position?.Column ?? 0)
+            {
+                Help = Scripting.ScriptErrorHelp.Explain(text) ?? string.Empty,
+            };
         }
 
         /// <summary>
@@ -128,6 +136,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return found;
+        }
+
+        /// <summary>
+        /// Shift+F3 (beyond upstream): the match ending before the selection start (or caret), wrapping to the last one.
+        /// </summary>
+        public static int FindPrevious(string text, string search, int caret, int selectionStart, int selectionLength, bool caseInsensitive)
+        {
+            if (search.Length == 0 || text.Length < search.Length)
+            {
+                return -1;
+            }
+
+            var comparison = caseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var before = Math.Clamp(selectionLength > 0 ? selectionStart : caret, 0, text.Length);
+            // LastIndexOf(value, startIndex) looks at matches that start at or before startIndex - value.Length + 1.
+            var found = before >= search.Length ? text.LastIndexOf(search, before - 1, before, comparison) : -1;
+            if (found >= 0 && found + search.Length > before)
+            {
+                found = found > 0 ? text.LastIndexOf(search, found - 1, found, comparison) : -1;
+            }
+
+            return found >= 0 ? found : text.LastIndexOf(search, comparison);
         }
 
         /// <summary>

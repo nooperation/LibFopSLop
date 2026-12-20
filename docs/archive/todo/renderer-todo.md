@@ -5635,3 +5635,44 @@ inverse binds. Compared with the official viewer's capture (`agent-temp/meshpet/
 - Gotcha: a viewer that has not had `selectWorld` runs no animation tick (`timers.worldViewVisible` false,
   `animationTicks` 0), so an animesh looks stuck with `paletteUpdates` 0.
 
+
+### Native heap growth while the world loads (D6, traced 2026-12-19)
+
+- [x] **D6. Native heap growth while the world loads.** Impact **low–medium** (investigate; needs heap tracing).
+  The process's main Win32 heap is ~270 MB at the login screen (driver, ANGLE and Skia start-up) and 540–570 MB
+  after three minutes in London City. GL buffers total only 75 MB (`/nativememory` `glBuffers`), so ANGLE copies
+  of our vertex/index buffers are not the cause. Candidates: ANGLE per-program state for the shader variants,
+  driver command/staging memory for texture uploads, Skia glyph caches. Attribution needs the WPR heap provider
+  (built into Windows; enabling heap tracing for a process needs an elevated prompt). **User approved WPR heap
+  tracing with an elevated prompt (2026-12-19).**
+  Traced 2026-12-19 (`wpr -heaptracingconfig` + `-start Heap`, 7 min London City, 11 GB ETL under
+  `D:\temp\libfopslop`; scripts in `agent-temp/d6`; `xperf -a heap -symbols -images/-frames/-stacks` with
+  ntdll/CRT/driver frames culled). WPR heap *snapshots* deadlocked the viewer during login; use tracing.
+  - **Start-up heap was the Intel driver's shader cache.** 556 of 949 MB outstanding came from the driver
+    (`igd10um64xe.dll`) inside Avalonia's one-time `D3D11CreateDevice` (`AngleWin32EglDisplay.CreateD3D11Display`).
+    The per-application cache `%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache\1ad62570…` had grown to 190 MB
+    because every shader edit adds variants and the driver never evicts. Start-up heap: 621 MB with that file,
+    67 MB with it moved aside, 86 MB after one London City session rebuilt it (8–10 MB file). Development churn
+    only; a player's cache holds one version's shaders. Fix on a dev machine: delete that file (the old one is in
+    `D:\temp\libfopslop\shadercache-backup`).
+  - **Load-time growth remains: 115 MB at connect → 686 MB after 4 min in London City** (warm 10 MB cache, 26 FPS;
+    1st run on an empty cache reached 786 MB). Outstanding by module in the trace: Intel driver ~116 MB outside
+    device creation, ANGLE 113 MB, coreclr native 78 MB (scales with the 2.8 GB managed heap), `igdgmm64` 31 MB,
+    `igc` shader compiler 26 MB, Skia 17 MB (glyph caches ruled out), `d3d11` 8 MB.
+  - Our callers into ANGLE/driver: `UploadCompressedTextureLayer` 50 MB in 308k live allocations and
+    `UploadCompressedTexture` 43 MB in 146k (~160–300 B each: ANGLE's D3D11 backend keeps an image object per
+    level × layer written, plus driver per-subresource info in `igdgmm64`), `GlProgramBinaryCache.TryLoad` 8.6 MB,
+    shadow-arena/shadow draws 5.8 MB, `DrawElementsRouted` 6.4 MB. Two unknown-module allocations of 40 MB and 11 MB
+    (`0x7ff8f0253826`, likely ANGLE's own allocator) need symbols.
+  - Follow-up (same day, no new trace needed): the 308k array records are ANGLE images created per layer × level
+    when `TexStorage3D` allocates a page (page creation runs inside `UploadCompressedTextureLayer`). London City
+    after 4 min: 101 pages, 10,320 layers of capacity, 6,010 written; 85,630 layer-levels allocated against 50,207
+    written, so ~3.6 small allocations per layer-level and ~20 MB of the 50 MB sit in never-written capacity. Not
+    worth a page-sizing change on its own.
+  - The 40 MB (one live of three growing allocations, 116 MB total) and 11 MB blocks are single retained ANGLE
+    buffers allocated from a window-message dispatch; coreclr's two 51 MB blocks are GC bookkeeping that scales with
+    the managed heap. Free space inside the heap: 437 MB committed vs 377 MB allocated in a later run.
+  - Conclusion: after the shader-cache start-up bloat, the load-time native heap is spread over per-resource driver
+    and ANGLE state (textures, buffers, programs) plus GC bookkeeping; no leak or single fixable owner. Runs vary:
+    437–686 MB committed after 4–5 min in London City. Levers if memory gets tight: fewer live GPU textures (texture
+    budget) and a smaller managed heap (fewer large-object-heap buffers).

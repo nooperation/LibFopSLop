@@ -33,7 +33,38 @@ namespace LibFopSLop.Avalonia.Scripting
     }
 
     /// <summary>One keyword: its group, colour and the tooltip LLKeywords::processTokensGroup builds (llkeywords.cpp:276-390).</summary>
-    public sealed record ScriptKeyword(string Name, ScriptKeywordKind Kind, SyntaxColor Color, string Tooltip);
+    public sealed record ScriptKeyword(string Name, ScriptKeywordKind Kind, SyntaxColor Color, string Tooltip)
+    {
+        /// <summary>Function and event arguments in order (the keyword file's "arguments" array).</summary>
+        public IReadOnlyList<ScriptParameter> Parameters { get; init; } = [];
+
+        /// <summary>A function's return type ("void" / "()" when it returns nothing); empty for other kinds.</summary>
+        public string ReturnType { get; init; } = string.Empty;
+
+        /// <summary>The keyword file's own "tooltip" text: what the function, event or constant does.</summary>
+        public string Description { get; init; } = string.Empty;
+
+        /// <summary>A constant's type and value (empty for other kinds).</summary>
+        public string ConstantType { get; init; } = string.Empty;
+
+        public string ConstantValue { get; init; } = string.Empty;
+
+        /// <summary>The call or handler shape: "void llSay(integer channel, string msg)", "touch_start(integer num_detected)".</summary>
+        public string Signature => Kind switch
+        {
+            ScriptKeywordKind.Function => $"{ReturnType} {Name}({string.Join(", ", Parameters.Select(parameter => parameter.Label))})".TrimStart(),
+            ScriptKeywordKind.Event => $"{Name}({string.Join(", ", Parameters.Select(parameter => parameter.Label))})",
+            ScriptKeywordKind.Constant => $"{ConstantType} {Name} = {ConstantValue}".TrimStart(),
+            _ => Name,
+        };
+    }
+
+    /// <summary>One function or event argument: its name, type and the keyword file's description.</summary>
+    public sealed record ScriptParameter(string Name, string Type, string Description)
+    {
+        /// <summary>"type name" (LSL) or "name: type" when the type reads as a Luau annotation.</summary>
+        public string Label => Type.Length == 0 ? Name : $"{Type} {Name}";
+    }
 
     /// <summary>
     /// A parsed keyword file (lsl_keywords.xml / lua_keywords.xml, the LLSD the region's ScriptDefinitions or LSLSyntax
@@ -60,7 +91,11 @@ namespace LibFopSLop.Avalonia.Scripting
                 .ThenBy(keyword => keyword.Name, StringComparer.Ordinal)
                 .Select(keyword => keyword.Name)
                 .ToArray();
+            All = words.Values.OrderBy(keyword => keyword.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         }
+
+        /// <summary>Every keyword, sorted case-insensitively by name (the completion list's source).</summary>
+        public IReadOnlyList<ScriptKeyword> All { get; }
 
         /// <summary>True for the SLua (Luau) keyword set, which changes the comment, string and namespace rules.</summary>
         public bool IsLuau { get; }
@@ -167,7 +202,42 @@ namespace LibFopSLop.Avalonia.Scripting
                 color = SyntaxColor.GodMode;
             }
 
-            return new ScriptKeyword(name, kind, color, tooltip);
+            return new ScriptKeyword(name, kind, color, tooltip)
+            {
+                Parameters = kind is ScriptKeywordKind.Function or ScriptKeywordKind.Event ? ParameterList(attributes) : [],
+                ReturnType = kind == ScriptKeywordKind.Function ? Attribute(attributes, "return") : string.Empty,
+                Description = Attribute(attributes, "tooltip").Replace("\\n", "\n", StringComparison.Ordinal).Replace('\t', ' '),
+                ConstantType = kind == ScriptKeywordKind.Constant ? Attribute(attributes, "type") : string.Empty,
+                ConstantValue = kind == ScriptKeywordKind.Constant ? Attribute(attributes, "value") : string.Empty,
+            };
+        }
+
+        private static ScriptParameter[] ParameterList(LlsdXml.Map attributes)
+        {
+            if (attributes.Entries.GetValueOrDefault("arguments") is not LlsdXml.Array arguments)
+            {
+                return [];
+            }
+
+            var list = new List<ScriptParameter>(arguments.Items.Count);
+            foreach (var argument in arguments.Items)
+            {
+                if (argument is not LlsdXml.Map map)
+                {
+                    continue;
+                }
+
+                foreach (var (argumentName, details) in map.Entries)
+                {
+                    var detailMap = details as LlsdXml.Map;
+                    list.Add(new ScriptParameter(
+                        argumentName,
+                        detailMap is null ? string.Empty : Attribute(detailMap, "type"),
+                        detailMap is null ? string.Empty : Attribute(detailMap, "tooltip").Replace("\\n", "\n", StringComparison.Ordinal)));
+                }
+            }
+
+            return [.. list];
         }
 
         private static string FunctionTooltip(string name, LlsdXml.Map attributes)
