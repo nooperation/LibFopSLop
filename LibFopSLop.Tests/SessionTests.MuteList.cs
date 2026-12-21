@@ -21,7 +21,8 @@ namespace LibFopSLop.Tests
                 await grid.ConnectAsync(client, token);
                 using var chats = client.Subscribe<NearbyChatEvent>();
                 await using var reader = chats.ReadAllAsync(token).GetAsyncEnumerator(token);
-                var applying = client.Chat.AddServerMuteAsync(mutedAgent, "Muted Resident", ObjectMuteType.Agent, ObjectMuteFlags.MuteObjectSounds, token);
+                // Text chat is the muted channel: the local chat filter follows isMuted(id, flagTextChat).
+                var applying = client.Chat.AddServerMuteAsync(mutedAgent, "Muted Resident", ObjectMuteType.Agent, ObjectMuteFlags.DontMuteTextChat, token);
                 var request = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
                 Assert.Equal(mutedAgent, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
                 var name = "Muted Resident";
@@ -31,8 +32,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(0, request.Body[49 + name.Length]);
                 var typeOffset = 49 + name.Length + 1;
                 Assert.Equal((int)ObjectMuteType.Agent, BinaryPrimitives.ReadInt32LittleEndian(request.Body.AsSpan(typeOffset)));
-                // Flag bits mean "allowed"; adding a new mute clears the requested channel bits: 0xF & ~0x8 = 0x7.
-                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.MuteObjectSounds, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
+                // Flag bits mean "allowed"; adding a new mute clears the requested channel bits: 0xF & ~0x1 = 0xE.
+                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.DontMuteTextChat, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(typeOffset + 4)));
                 var entry = await applying;
                 Assert.Equal(ObjectMuteType.Agent, entry.Type);
                 Assert.True(client.Chat.IsMuted(mutedAgent));
@@ -50,6 +51,40 @@ namespace LibFopSLop.Tests
                 Assert.Empty(client.Chat.AppliedServerMutes);
                 grid.Simulator.Send(MessageId.ChatFromSimulator, 107, NearbyObjectChat(mutedAgent, Guid.NewGuid(), text), PacketFlags.None);
                 Assert.Equal(text, (await ExpectEventAsync<NearbyChatEvent>(reader, item => item.Text == text)).Text);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task VoiceMuteToggleMutesOnlyVoiceThenRemovesTheEntry()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var target = Guid.Parse("dddd4444-5555-6666-7777-888888888888");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // LLAvatarActions::toggleMuteVoice: add(mute, flagVoiceChat) stores every channel allowed except voice.
+                var muting = client.Chat.ToggleVoiceMuteAsync(target, "Target Resident", token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                var flagsOffset = 49 + "Target Resident".Length + 1 + 4;
+                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.DontMuteVoiceChat, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(flagsOffset)));
+                Assert.True(await muting);
+                Assert.True(client.Chat.IsVoiceMuted(target));
+                // A voice-only mute leaves text chat alone (isMuted(id, flagTextChat) is false).
+                Assert.False(client.Chat.IsMuted(target));
+
+                // Toggling again gives voice back; with nothing left muted the entry is removed (LLMuteList::remove).
+                var unmuting = client.Chat.ToggleVoiceMuteAsync(target, "Target Resident", token);
+                await grid.Simulator.ExpectAsync(MessageId.RemoveMuteListEntry, token);
+                Assert.False(await unmuting);
+                Assert.False(client.Chat.IsVoiceMuted(target));
+                Assert.Empty(client.Chat.AppliedServerMutes);
             }
             finally
             {

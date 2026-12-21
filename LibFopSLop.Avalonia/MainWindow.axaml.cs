@@ -159,6 +159,9 @@ public partial class MainWindow : Window
         _hoverTipRefreshTimer.Tick += (_, _) => RefreshHoverTip();
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, OnWindowKeyUp, RoutingStrategies.Tunnel);
+        SpeakButton.AddHandler(PointerPressedEvent, OnSpeakPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+        SpeakButton.AddHandler(PointerReleasedEvent, OnSpeakPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
+        SpeakButton.PointerCaptureLost += (_, _) => OnSpeakPointerReleased(SpeakButton, null);
         // After the movement handlers, including handled keys: held movement keys feed GameControlData (JS4).
         AddHandler(KeyDownEvent, (_, _) => SubmitGameControl(), RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(KeyUpEvent, (_, _) => SubmitGameControl(), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -254,6 +257,7 @@ public partial class MainWindow : Window
         WorldViewport.ObjectSpinDeltaRequested += (_, delta) => _viewModel?.SpinObjectGrab(delta.DeltaX, delta.DeltaY, delta.PitchAxis);
         WorldViewport.ObjectGrabEnded += (_, _) => RunInBackground(() => _viewModel?.EndObjectGrabAsync() ?? Task.CompletedTask);
         WorldViewport.CameraDragForwardRequested += OnCameraDragForwardRequested;
+        WorldViewport.VoiceKeyRequested += OnVoiceKeyRequested;
         WorldViewport.GrabEdgeTurnRequested += (_, request) => _viewModel?.YawBy(request.DeltaYaw);
         WorldViewport.ManipulatorMoveRequested += OnWorldManipulatorMoveRequested;
         WorldViewport.ManipulatorCopyRequested += OnWorldManipulatorCopyRequested;
@@ -465,6 +469,17 @@ public partial class MainWindow : Window
         viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
         viewModel.Conversations.CollectionChanged += OnConversationsChanged;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        WorldViewport.VoiceIndicators = viewModel.VoiceIndicators;
+        WorldViewport.ShowVoiceDots = viewModel.VoiceVisualizerEnabled;
+        viewModel.VoiceActivity += (_, _) =>
+        {
+            // Speaking counts as activity: restart a running away countdown.
+            if (_awayTimer.IsEnabled)
+            {
+                _awayTimer.Stop();
+                _awayTimer.Start();
+            }
+        };
         LocalMapView.DetailZoomRequested += OnLocalMapDetailZoomRequested;
         ViewerThemeManager.ThemeChanged += OnThemeChanged;
 
@@ -615,6 +630,11 @@ public partial class MainWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.VoiceVisualizerEnabled) && _viewModel is { } voiceModel)
+        {
+            WorldViewport.ShowVoiceDots = voiceModel.VoiceVisualizerEnabled;
+        }
+
         if (e.PropertyName == nameof(MainViewModel.UiControlsVisible) && _viewModel is { } uiModel)
         {
             ApplyUiControlsVisibility(uiModel.UiControlsVisible);
@@ -1221,10 +1241,97 @@ public partial class MainWindow : Window
         menu.Items.Add(CreateMenuItem(
             "Follow",
             () => RunInBackground(() => _viewModel!.FollowAgentAsync(person.AgentId, person.FormattedName))));
+        if (_viewModel?.VoiceConnected == true && _viewModel.InVoiceCall == false)
+        {
+            // menu_people_nearby "Call" (LLAvatarActions::startCall, enabled by canCall: voice on and working).
+            menu.Items.Add(CreateMenuItem("Voice call", () => RunInBackground(() => _viewModel!.StartVoiceCallAsync(person.AgentId, person.FormattedName))));
+        }
+
+        if (person.InVoice)
+        {
+            // menu_people_nearby / inspect_avatar: the voice volume floater and Mute voice (LLAvatarActions::toggleMuteVoice).
+            menu.Items.Add(CreateMenuItem("Voice volume…", () => ShowVoiceVolume(person.AgentId, person.FormattedName)));
+            menu.Items.Add(CreateMenuItem(
+                person.IsVoiceMuted ? "Unmute voice" : "Mute voice",
+                () => RunInBackground(() => _viewModel!.ToggleVoiceSpeakerMuteAsync(person.AgentId, person.Name))));
+        }
+
         menu.Items.Add(new Separator());
         AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
         menu.Open(NearbyList);
         e.Handled = true;
+    }
+
+    private void OnHangUpClick(object? sender, RoutedEventArgs e) => _viewModel?.HangUpVoiceCall();
+
+    private void OnAnswerCallClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { } viewModel)
+        {
+            RunInBackground(() => viewModel.AcceptVoiceCallAsync());
+        }
+    }
+
+    private void OnDeclineCallClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { } viewModel)
+        {
+            RunInBackground(() => viewModel.DeclineVoiceCallAsync());
+        }
+    }
+
+    private bool _speakPointerDown;
+    private bool _speakPointerUsed;
+
+    /// <summary>
+    /// The Speak button: commands.xml "speak" calls Agent.PressMicrophone on mouse down and ReleaseMicrophone on mouse up
+    /// (LLAgent::pressMicrophone -> inputUserControlState), so it toggles or holds per PushToTalkToggle. A keyboard
+    /// activation has no hold, so it toggles.
+    /// </summary>
+    private void OnSpeakPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_viewModel is null || e.GetCurrentPoint(SpeakButton).Properties.IsLeftButtonPressed == false || SpeakButton.IsEnabled == false)
+        {
+            return;
+        }
+
+        _speakPointerDown = true;
+        _speakPointerUsed = true;
+        _viewModel.VoiceInputUserControlState(true);
+    }
+
+    private void OnSpeakPointerReleased(object? sender, PointerEventArgs? e)
+    {
+        if (_speakPointerDown == false)
+        {
+            return;
+        }
+
+        _speakPointerDown = false;
+        _viewModel?.VoiceInputUserControlState(false);
+    }
+
+    private void OnSpeakClick(object? sender, RoutedEventArgs e)
+    {
+        if (_speakPointerUsed)
+        {
+            _speakPointerUsed = false;
+        }
+        else
+        {
+            _viewModel?.ToggleVoicePtt();
+        }
+
+    }
+
+    private void ShowVoiceVolume(Guid agentId, string name)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        new VoiceVolumeWindow(_viewModel, agentId, name).Show(this);
     }
 
     private void AddChatSenderActions(ContextMenu menu, ChatMessage message)
@@ -1993,6 +2100,27 @@ public partial class MainWindow : Window
         }
 
         _ = DuplicateWorldSelectionAsync(client, request.RootIds, selectCopies: false, announce: false);
+    }
+
+    /// <summary>toggle_voice / voice_follow_key from the middle mouse button (llviewerinput.cpp:907-930).</summary>
+    private void OnVoiceKeyRequested(object? sender, WorldViewport.WorldVoiceKeyRequest request)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (request.Hold)
+        {
+            if (request.Down || _viewModel.VoicePttState)
+            {
+                _viewModel.SetVoicePttState(request.Down);
+            }
+        }
+        else
+        {
+            _viewModel.ToggleVoicePtt();
+        }
     }
 
     private void OnCameraDragForwardRequested(object? sender, WorldViewport.WorldCameraDragForwardRequest request)

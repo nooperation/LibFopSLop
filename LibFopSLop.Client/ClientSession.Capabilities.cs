@@ -623,6 +623,11 @@ namespace LibFopSLop.Client
                 if (ClientTraceSwitches.EventQueue)
                 {
                     Console.Error.WriteLine($"[eq] {message.Name}");
+                    if (message.Name == "ChatterBoxInvitation" && message.Body is { } traced)
+                    {
+                        // Invitation bodies are small and their shape varies by kind (text, voice, immediate).
+                        Console.Error.WriteLine("[eq-body] " + LlsdXml.Write(traced));
+                    }
                 }
 
                 ObserveInventoryCopyEvent(message);

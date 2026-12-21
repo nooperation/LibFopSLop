@@ -1686,6 +1686,19 @@ namespace LibFopSLop.Avalonia.Controls
         public sealed record WorldCameraDragForwardRequest(bool Active);
 
         public event EventHandler<WorldCameraDragForwardRequest>? CameraDragForwardRequested;
+
+        /// <summary>
+        /// The middle mouse button as the voice control (key_bindings.xml MMB): a click toggles speaking in third person and
+        /// sitting (toggle_voice); in mouselook it talks while held (voice_follow_key). Deliberate divergence: the official
+        /// toggle fires on press, ours on a release without drag, so middle-drag panning keeps working.
+        /// </summary>
+        public sealed record WorldVoiceKeyRequest(bool Down, bool Hold);
+
+        public event EventHandler<WorldVoiceKeyRequest>? VoiceKeyRequested;
+
+        private bool _voiceMiddleDown;
+        private bool _voiceMiddleHold;
+        private Point _voiceMiddlePress;
         private Point _lastPointerPosition;
         // AI-first input observability: hover moves are throttled to one diagnostics record per second;
         // presses, releases and wheel notches are always recorded.
@@ -5445,6 +5458,19 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (string.Equals(button, "middle", StringComparison.Ordinal))
+            {
+                _voiceMiddleDown = true;
+                _voiceMiddlePress = point.Position;
+                _voiceMiddleHold = _mouselookMode;
+                if (_voiceMiddleHold)
+                {
+                    VoiceKeyRequested?.Invoke(this, new WorldVoiceKeyRequest(true, true));
+                    e.Handled = true;
+                    return;
+                }
+            }
+
             if (string.Equals(button, "left", StringComparison.Ordinal)
                 && e.ClickCount == 1
                 && TryHandleScriptErrorIconClick(point.Position))
@@ -5722,6 +5748,19 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerReleased(e);
             DiagnosticPointer("Pointer release.", e.GetPosition(this), e);
+            if (e.InitialPressMouseButton == MouseButton.Middle && _voiceMiddleDown)
+            {
+                _voiceMiddleDown = false;
+                var releasePoint = e.GetPosition(this);
+                if (_voiceMiddleHold)
+                {
+                    VoiceKeyRequested?.Invoke(this, new WorldVoiceKeyRequest(false, true));
+                }
+                else if (Math.Abs(releasePoint.X - _voiceMiddlePress.X) + Math.Abs(releasePoint.Y - _voiceMiddlePress.Y) < 4)
+                {
+                    VoiceKeyRequested?.Invoke(this, new WorldVoiceKeyRequest(true, false));
+                }
+            }
             // Build-mode clicks and rectangle drags commit their selection on release.
             var timingOpened = BeginSelectionTimingInput();
             try

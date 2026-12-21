@@ -1,0 +1,560 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using LibFopSLop.Client.Voice;
+
+namespace LibFopSLop.Avalonia.Audio.Voice
+{
+    /// <summary>
+    /// Windows voice endpoint over WASAPI shared mode (COM interop, no packages). Each stream runs on its own MTA thread
+    /// registered with MMCSS ("Pro Audio"). Streams are event driven, ask Windows to convert from 48 kHz float
+    /// (AUTOCONVERTPCM), and use ~20 ms buffers. Voice uses the communications role by default, as VoIP clients do.
+    /// An invalidated device (unplugged, default changed away) is reopened on the default endpoint after 500 ms.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public sealed class WasapiVoiceDevice : IVoiceAudioDevice
+    {
+        private const int SampleRate = 48000;
+        private const long BufferDuration100Ns = 200_000; // 20 ms
+        private const int AudclntShareModeShared = 0;
+        private const int AudclntStreamFlagsEventCallback = 0x00040000;
+        private const int AudclntStreamFlagsAutoConvertPcm = unchecked((int)0x80000000);
+        private const int AudclntStreamFlagsSrcDefaultQuality = 0x08000000;
+        private const int AudclntBufferFlagsSilent = 0x2;
+        private const int DeviceStateActive = 0x1;
+        private const int ClsCtxAll = 0x17;
+        private const int StgmRead = 0;
+        private const int EDataFlowRender = 0;
+        private const int EDataFlowCapture = 1;
+        private const int ERoleCommunications = 2;
+
+        private static readonly Guid IidAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+        private static readonly Guid IidAudioRenderClient = new("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
+        private static readonly Guid IidAudioCaptureClient = new("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+        private static readonly Guid SubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
+
+        private readonly object _gate = new();
+        private StreamWorker? _render;
+        private StreamWorker? _capture;
+
+        public string OutputName => _render?.EndpointName ?? string.Empty;
+        public string InputName => _capture?.EndpointName ?? string.Empty;
+        public bool IsPlaying => _render?.Running == true;
+        public bool IsCapturing => _capture?.Running == true;
+        public string? LastError => _render?.LastError ?? _capture?.LastError;
+
+        public void StartPlayback(IVoiceAudioSource source, string? outputId = null)
+        {
+            lock (_gate)
+            {
+                _render?.Stop();
+                _render = new StreamWorker(EDataFlowRender, outputId, 2, source, null);
+                _render.Start();
+            }
+        }
+
+        public void StopPlayback()
+        {
+            lock (_gate)
+            {
+                _render?.Stop();
+                _render = null;
+            }
+        }
+
+        public void StartCapture(Action<ReadOnlySpan<float>> onSamples, string? inputId = null)
+        {
+            lock (_gate)
+            {
+                _capture?.Stop();
+                _capture = new StreamWorker(EDataFlowCapture, inputId, 1, null, onSamples);
+                _capture.Start();
+            }
+        }
+
+        public void StopCapture()
+        {
+            lock (_gate)
+            {
+                _capture?.Stop();
+                _capture = null;
+            }
+        }
+
+        public IReadOnlyList<VoiceAudioEndpoint> ListOutputs() => ListEndpoints(EDataFlowRender);
+
+        public IReadOnlyList<VoiceAudioEndpoint> ListInputs() => ListEndpoints(EDataFlowCapture);
+
+        public void Dispose()
+        {
+            StopPlayback();
+            StopCapture();
+        }
+
+        private static IReadOnlyList<VoiceAudioEndpoint> ListEndpoints(int flow)
+        {
+            var result = new List<VoiceAudioEndpoint>();
+            try
+            {
+                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                string? defaultId = null;
+                if (enumerator.GetDefaultAudioEndpoint(flow, ERoleCommunications, out var defaultDevice) == 0)
+                {
+                    defaultDevice.GetId(out defaultId);
+                }
+
+                Check(enumerator.EnumAudioEndpoints(flow, DeviceStateActive, out var collection));
+                Check(collection.GetCount(out var count));
+                for (var i = 0; i < count; i++)
+                {
+                    if (collection.Item(i, out var device) == 0 && device.GetId(out var id) == 0)
+                    {
+                        result.Add(new VoiceAudioEndpoint(id, FriendlyName(device), id == defaultId));
+                    }
+                }
+            }
+            catch (COMException)
+            {
+                // No audio service or endpoints: an empty list.
+            }
+
+            return result;
+        }
+
+        private static string FriendlyName(IMMDevice device)
+        {
+            if (device.OpenPropertyStore(StgmRead, out var store) != 0)
+            {
+                return string.Empty;
+            }
+
+            var key = new PropertyKey(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14); // PKEY_Device_FriendlyName
+            if (store.GetValue(ref key, out var value) != 0)
+            {
+                return string.Empty;
+            }
+
+            try
+            {
+                return value.Vt == 31 && value.Pointer != IntPtr.Zero ? Marshal.PtrToStringUni(value.Pointer) ?? string.Empty : string.Empty;
+            }
+            finally
+            {
+                PropVariantClear(ref value);
+            }
+        }
+
+        private static void Check(int hr)
+        {
+            if (hr < 0)
+            {
+                Marshal.ThrowExceptionForHR(hr);
+            }
+        }
+
+        private static WaveFormatExtensible FloatFormat(int channels) => new()
+        {
+            FormatTag = 0xFFFE,
+            Channels = (ushort)channels,
+            SamplesPerSec = SampleRate,
+            AvgBytesPerSec = SampleRate * channels * 4,
+            BlockAlign = (ushort)(channels * 4),
+            BitsPerSample = 32,
+            Size = 22,
+            ValidBitsPerSample = 32,
+            ChannelMask = channels == 2 ? 0x3 : 0x4, // front left|right, or front center
+            SubFormat = SubtypeIeeeFloat,
+        };
+
+        /// <summary>One render or capture stream and its thread.</summary>
+        private sealed class StreamWorker
+        {
+            private readonly int _flow;
+            private readonly string? _deviceId;
+            private readonly int _channels;
+            private readonly IVoiceAudioSource? _source;
+            private readonly Action<ReadOnlySpan<float>>? _sink;
+            private readonly Thread _thread;
+            private volatile bool _stop;
+
+            public StreamWorker(int flow, string? deviceId, int channels, IVoiceAudioSource? source, Action<ReadOnlySpan<float>>? sink)
+            {
+                _flow = flow;
+                _deviceId = deviceId;
+                _channels = channels;
+                _source = source;
+                _sink = sink;
+                _thread = new Thread(Run)
+                {
+                    IsBackground = true,
+                    Name = flow == EDataFlowRender ? "Voice render (WASAPI)" : "Voice capture (WASAPI)",
+                    Priority = ThreadPriority.Highest,
+                };
+                _thread.SetApartmentState(ApartmentState.MTA);
+            }
+
+            public string EndpointName { get; private set; } = string.Empty;
+            public bool Running { get; private set; }
+            public string? LastError { get; private set; }
+
+            public void Start() => _thread.Start();
+
+            public void Stop()
+            {
+                _stop = true;
+                if (Thread.CurrentThread != _thread)
+                {
+                    _thread.Join(1000);
+                }
+            }
+
+            private void Run()
+            {
+                var taskIndex = 0;
+                var mmcss = AvSetMmThreadCharacteristicsW("Pro Audio", ref taskIndex);
+                try
+                {
+                    var useRequested = true;
+                    while (!_stop)
+                    {
+                        try
+                        {
+                            RunStream(useRequested ? _deviceId : null);
+                        }
+                        catch (Exception exception) when (exception is COMException or InvalidCastException or ArgumentException)
+                        {
+                            LastError = exception.Message;
+                        }
+
+                        Running = false;
+                        useRequested = false;
+                        for (var waited = 0; waited < 500 && !_stop; waited += 50)
+                        {
+                            Thread.Sleep(50);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (mmcss != IntPtr.Zero)
+                    {
+                        AvRevertMmThreadCharacteristics(mmcss);
+                    }
+                }
+            }
+
+            private void RunStream(string? deviceId)
+            {
+                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                IMMDevice device;
+                if (deviceId != null)
+                {
+                    Check(enumerator.GetDevice(deviceId, out device));
+                }
+                else
+                {
+                    Check(enumerator.GetDefaultAudioEndpoint(_flow, ERoleCommunications, out device));
+                }
+
+                EndpointName = FriendlyName(device);
+                var iid = IidAudioClient;
+                Check(device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out var clientObject));
+                var client = (IAudioClient)clientObject;
+                var format = FloatFormat(_channels);
+                Check(client.Initialize(AudclntShareModeShared,
+                    AudclntStreamFlagsEventCallback | AudclntStreamFlagsAutoConvertPcm | AudclntStreamFlagsSrcDefaultQuality,
+                    BufferDuration100Ns, 0, ref format, IntPtr.Zero));
+                Check(client.GetBufferSize(out var bufferFrames));
+                using var wake = new AutoResetEvent(false);
+                Check(client.SetEventHandle(wake.SafeWaitHandle.DangerousGetHandle()));
+                var scratch = new float[Math.Max(bufferFrames, 4800) * _channels];
+                if (_flow == EDataFlowRender)
+                {
+                    var serviceIid = IidAudioRenderClient;
+                    Check(client.GetService(ref serviceIid, out var renderObject));
+                    var render = (IAudioRenderClient)renderObject;
+                    Render(render, bufferFrames, scratch);
+                    Check(client.Start());
+                    Running = true;
+                    LastError = null;
+                    try
+                    {
+                        while (!_stop)
+                        {
+                            wake.WaitOne(100);
+                            Check(client.GetCurrentPadding(out var padding));
+                            Render(render, bufferFrames - padding, scratch);
+                        }
+                    }
+                    finally
+                    {
+                        client.Stop();
+                    }
+                }
+                else
+                {
+                    var serviceIid = IidAudioCaptureClient;
+                    Check(client.GetService(ref serviceIid, out var captureObject));
+                    var capture = (IAudioCaptureClient)captureObject;
+                    Check(client.Start());
+                    Running = true;
+                    LastError = null;
+                    try
+                    {
+                        while (!_stop)
+                        {
+                            wake.WaitOne(100);
+                            Capture(capture, ref scratch);
+                        }
+                    }
+                    finally
+                    {
+                        client.Stop();
+                    }
+                }
+            }
+
+            private void Render(IAudioRenderClient render, int frames, float[] scratch)
+            {
+                if (frames <= 0)
+                {
+                    return;
+                }
+
+                Check(render.GetBuffer(frames, out var data));
+                var span = scratch.AsSpan(0, frames * _channels);
+                _source!.Read(span);
+                Marshal.Copy(scratch, 0, data, span.Length);
+                Check(render.ReleaseBuffer(frames, 0));
+            }
+
+            private void Capture(IAudioCaptureClient capture, ref float[] scratch)
+            {
+                while (true)
+                {
+                    Check(capture.GetNextPacketSize(out var packetFrames));
+                    if (packetFrames == 0)
+                    {
+                        return;
+                    }
+
+                    Check(capture.GetBuffer(out var data, out var frames, out var flags, out _, out _));
+                    var count = frames * _channels;
+                    if (scratch.Length < count)
+                    {
+                        scratch = new float[count];
+                    }
+
+                    if ((flags & AudclntBufferFlagsSilent) != 0)
+                    {
+                        Array.Clear(scratch, 0, count);
+                    }
+                    else
+                    {
+                        Marshal.Copy(data, scratch, 0, count);
+                    }
+
+                    Check(capture.ReleaseBuffer(frames));
+                    _sink!(scratch.AsSpan(0, count));
+                }
+            }
+        }
+
+        // ---- Interop ----
+
+        [DllImport("avrt.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr AvSetMmThreadCharacteristicsW(string taskName, ref int taskIndex);
+
+        [DllImport("avrt.dll")]
+        private static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PropVariant value);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct WaveFormatExtensible
+        {
+            public ushort FormatTag;
+            public ushort Channels;
+            public int SamplesPerSec;
+            public int AvgBytesPerSec;
+            public ushort BlockAlign;
+            public ushort BitsPerSample;
+            public ushort Size;
+            public ushort ValidBitsPerSample;
+            public int ChannelMask;
+            public Guid SubFormat;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropertyKey(Guid formatId, int propertyId)
+        {
+            public Guid FormatId = formatId;
+            public int PropertyId = propertyId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropVariant
+        {
+            public ushort Vt;
+            public ushort Reserved1;
+            public ushort Reserved2;
+            public ushort Reserved3;
+            public IntPtr Pointer;
+            public IntPtr Pointer2;
+        }
+
+        [ComImport]
+        [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumeratorComObject
+        {
+        }
+
+        [ComImport]
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            [PreserveSig]
+            int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
+
+            [PreserveSig]
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+
+            [PreserveSig]
+            int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+
+            [PreserveSig]
+            int RegisterEndpointNotificationCallback(IntPtr client);
+
+            [PreserveSig]
+            int UnregisterEndpointNotificationCallback(IntPtr client);
+        }
+
+        [ComImport]
+        [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceCollection
+        {
+            [PreserveSig]
+            int GetCount(out int count);
+
+            [PreserveSig]
+            int Item(int index, out IMMDevice device);
+        }
+
+        [ComImport]
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            [PreserveSig]
+            int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+
+            [PreserveSig]
+            int OpenPropertyStore(int access, out IPropertyStore properties);
+
+            [PreserveSig]
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+
+            [PreserveSig]
+            int GetState(out int state);
+        }
+
+        [ComImport]
+        [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            [PreserveSig]
+            int GetCount(out int count);
+
+            [PreserveSig]
+            int GetAt(int index, out PropertyKey key);
+
+            [PreserveSig]
+            int GetValue(ref PropertyKey key, out PropVariant value);
+
+            [PreserveSig]
+            int SetValue(ref PropertyKey key, ref PropVariant value);
+
+            [PreserveSig]
+            int Commit();
+        }
+
+        [ComImport]
+        [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            [PreserveSig]
+            int Initialize(int shareMode, int streamFlags, long bufferDuration, long periodicity, ref WaveFormatExtensible format, IntPtr audioSessionGuid);
+
+            [PreserveSig]
+            int GetBufferSize(out int bufferFrames);
+
+            [PreserveSig]
+            int GetStreamLatency(out long latency);
+
+            [PreserveSig]
+            int GetCurrentPadding(out int paddingFrames);
+
+            [PreserveSig]
+            int IsFormatSupported(int shareMode, IntPtr format, out IntPtr closestMatch);
+
+            [PreserveSig]
+            int GetMixFormat(out IntPtr format);
+
+            [PreserveSig]
+            int GetDevicePeriod(out long defaultPeriod, out long minimumPeriod);
+
+            [PreserveSig]
+            int Start();
+
+            [PreserveSig]
+            int Stop();
+
+            [PreserveSig]
+            int Reset();
+
+            [PreserveSig]
+            int SetEventHandle(IntPtr eventHandle);
+
+            [PreserveSig]
+            int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+        }
+
+        [ComImport]
+        [Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioRenderClient
+        {
+            [PreserveSig]
+            int GetBuffer(int framesRequested, out IntPtr data);
+
+            [PreserveSig]
+            int ReleaseBuffer(int framesWritten, int flags);
+        }
+
+        [ComImport]
+        [Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioCaptureClient
+        {
+            [PreserveSig]
+            int GetBuffer(out IntPtr data, out int framesToRead, out int flags, out long devicePosition, out long qpcPosition);
+
+            [PreserveSig]
+            int ReleaseBuffer(int framesRead);
+
+            [PreserveSig]
+            int GetNextPacketSize(out int framesInNextPacket);
+        }
+    }
+
+    /// <summary>Creates the platform voice device: WASAPI on Windows, a silent pull-clock elsewhere until other backends land.</summary>
+    public static class VoiceAudioDevices
+    {
+        public static IVoiceAudioDevice CreateDefault() =>
+            OperatingSystem.IsWindows() ? new WasapiVoiceDevice() : new NullVoiceAudioDevice();
+    }
+}

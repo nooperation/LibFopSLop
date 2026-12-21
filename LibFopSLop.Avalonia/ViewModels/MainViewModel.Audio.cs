@@ -187,6 +187,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             UpdateParcelMusicGain(new AudioMuteState(_settings.MuteAudio || (_settings.MuteWhenMinimized && IsWindowActive == false)));
             UpdateWindNoise(levels);
             _audio.Update(new AudioListener(position, at, up, velocity, underWater), levels, AudioNow);
+            UpdateVoice(pose.Eye, at, up);
         }
     }
 }

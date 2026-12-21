@@ -227,6 +227,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case ConferenceInvitationEvent invitation:
                     HandleConferenceInvitation(invitation);
                     break;
+                case VoiceCallInvitationEvent voiceInvitation:
+                    HandleVoiceCallInvitation(voiceInvitation);
+                    break;
                 case ConferenceHistoryReceivedEvent history:
                     HandleChatHistory(history);
                     break;

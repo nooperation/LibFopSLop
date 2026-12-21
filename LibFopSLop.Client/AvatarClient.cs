@@ -47,8 +47,11 @@ namespace LibFopSLop.Client
 
         public Guid Id => GetConnectedSession().AgentId;
 
-        /// <summary>Last observed region-local position, or null before the simulator sends this avatar.</summary>
-        public AvatarLocation? Location => GetConnectedSession().CurrentLocation;
+        /// <summary>
+        /// Last observed region-local position, or null before the simulator sends this avatar or while no session is
+        /// connected (a teleport failure or logout can land between a caller's own connected check and this read).
+        /// </summary>
+        public AvatarLocation? Location => _client.GetConnectedSessionOrNull()?.CurrentLocation;
 
         /// <summary>The latest simulator position, velocity and acceleration for dead reckoning, or null while seated or unknown.</summary>
         public AvatarMotion? Motion => GetConnectedSession().CurrentMotion;

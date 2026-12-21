@@ -1,4 +1,4 @@
-using NAudio.Wave;
+using LibFopSLop.Client.Voice;
 
 namespace LibFopSLop.Avalonia.Audio
 {
@@ -44,19 +44,18 @@ namespace LibFopSLop.Avalonia.Audio
     }
 
     /// <summary>
-    /// Mixes the audible voices into 44.1 kHz stereo float on the output device's thread. Allocation-free: a fixed
+    /// Mixes the audible voices into 48 kHz stereo float on the output device's thread (the shared voice device layer,
+    /// <see cref="IVoiceAudioDevice"/>, so world sounds and voice use one cross-platform backend). Allocation-free: a fixed
     /// voice array, linear resampling for pitch and rate, and a per-buffer gain ramp. Voices that are not audible
     /// (beyond the channel limit, muted or cut off) still advance so loops stay in phase, as a virtual voice.
     /// </summary>
-    public sealed class AudioMixer : ISampleProvider
+    public sealed class AudioMixer : IVoiceAudioSource
     {
-        public const int OutputSampleRate = 44100;
+        public const int OutputSampleRate = 48000;
         private readonly object _gate = new();
         private readonly List<AudioVoice> _voices = [];
         private float _peak;
         private long _framesMixed;
-
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(OutputSampleRate, 2);
 
         public object Gate => _gate;
 
@@ -95,23 +94,32 @@ namespace LibFopSLop.Avalonia.Audio
 
         public int Read(float[] buffer, int offset, int count)
         {
-            var frames = count / 2;
-            // Not Array.Clear: NAudio's SampleToWaveProvider hands over the device's byte[] reinterpreted as float[]
-            // (WaveBuffer), and Array.Clear takes the element size from the real object type, clearing only a
-            // quarter of the buffer and replaying stale samples. A span clear uses float's size.
-            buffer.AsSpan(offset, count).Clear();
+            Read(buffer.AsSpan(offset, count & ~1));
+            return count & ~1;
+        }
+
+        /// <summary>Fills interleaved stereo frames; called on the device thread.</summary>
+        public void Read(Span<float> buffer)
+        {
+            var frames = buffer.Length / 2;
+            buffer.Clear();
+            if (frames == 0)
+            {
+                return;
+            }
+
             lock (_gate)
             {
                 var master = MasterGain;
                 for (var index = 0; index < _voices.Count; index++)
                 {
-                    MixVoice(_voices[index], buffer, offset, frames, master);
+                    MixVoice(_voices[index], buffer, frames, master);
                 }
 
-                Wind.MixInto(buffer, offset, frames, master);
+                Wind.MixInto(buffer, frames, master);
 
                 var peak = _peak;
-                for (var sample = offset; sample < offset + frames * 2; sample++)
+                for (var sample = 0; sample < frames * 2; sample++)
                 {
                     var value = Math.Clamp(buffer[sample], -1f, 1f);
                     buffer[sample] = value;
@@ -122,10 +130,9 @@ namespace LibFopSLop.Avalonia.Audio
             }
 
             Interlocked.Add(ref _framesMixed, frames);
-            return frames * 2;
         }
 
-        private static void MixVoice(AudioVoice voice, float[] buffer, int offset, int frames, float master)
+        private static void MixVoice(AudioVoice voice, Span<float> buffer, int frames, float master)
         {
             if (voice.Done || voice.Waiting || voice.Clip is not { Frames: > 0 } clip)
             {
@@ -191,7 +198,7 @@ namespace LibFopSLop.Avalonia.Audio
                 var whole = (int)cursor;
                 var fraction = (float)(cursor - whole);
                 var next = whole + 1 < length ? whole + 1 : voice.Loop ? 0 : whole;
-                var target = offset + frame * 2;
+                var target = frame * 2;
                 if (stereo)
                 {
                     var l = (samples[whole * 2] + (samples[next * 2] - samples[whole * 2]) * fraction) * scale;

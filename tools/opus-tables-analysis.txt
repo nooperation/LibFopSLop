@@ -1,0 +1,12 @@
+# AnalysisTables.Data.cs: python -I tools/opus-tables.py D:/libs/opus AnalysisTables < tools/opus-tables-analysis.txt
+src/analysis.c dct_table float DctTable
+src/analysis.c analysis_window float AnalysisWindow
+src/analysis.c tbands int TBands
+src/analysis.c std_feature_bias float StdFeatureBias
+src/mlp_data.c layer0_weights sbyte Layer0Weights
+src/mlp_data.c layer0_bias sbyte Layer0Bias
+src/mlp_data.c layer1_weights sbyte Layer1Weights
+src/mlp_data.c layer1_recur_weights sbyte Layer1RecurWeights
+src/mlp_data.c layer1_bias sbyte Layer1Bias
+src/mlp_data.c layer2_weights sbyte Layer2Weights
+src/mlp_data.c layer2_bias sbyte Layer2Bias

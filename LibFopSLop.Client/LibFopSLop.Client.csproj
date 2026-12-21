@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Protocol\LibFopSLop.Protocol.csproj" />
+    <ProjectReference Include="..\LibFopSLop.WebRtc\LibFopSLop.WebRtc.csproj" />
+    <ProjectReference Include="..\LibFopSLop.Opus\LibFopSLop.Opus.csproj" />
     <InternalsVisibleTo Include="LibFopSLop.Tests" />
   </ItemGroup>
 

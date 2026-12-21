@@ -187,13 +187,16 @@ namespace LibFopSLop.Client
             }
         }
 
-        /// <summary>Starts a WebRTC-style p2p voice session; HTTP 400 means the target session does not exist.</summary>
+        /// <summary>
+        /// Starts a WebRTC-style p2p voice session on the p2p IM session id (agent XOR other, LLIMMgr::computeSessionID;
+        /// posted when the IM session opens, llimview.cpp:777 and 2313-2320); HTTP 400 means the session does not exist.
+        /// </summary>
         public async Task<Guid> StartP2PVoiceAsync(Guid otherParticipant, string voiceServerType, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(otherParticipant, Guid.Empty);
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
-            var sessionId = Guid.NewGuid();
+            var sessionId = SimMessages.DirectConversation(AgentId, otherParticipant);
             var fields = new Dictionary<string, LlsdXml.Value>
             {
                 ["params"] = new LlsdXml.Scalar<Guid>(otherParticipant),
@@ -209,6 +212,50 @@ namespace LibFopSLop.Client
             }
 
             return sessionId;
+        }
+
+        /// <summary>
+        /// ChatSessionRequest "call" (LLVoiceChannelGroup::voiceCallCapCoro, llvoicechannel.cpp:615-680): the voice
+        /// credentials of a group, ad-hoc or p2p session. 403 means voice is not allowed there (VoiceNotAllowed).
+        /// </summary>
+        public async Task<VoiceCallChannel> RequestVoiceCallAsync(Guid sessionId, CancellationToken token)
+        {
+            var fields = new Dictionary<string, LlsdXml.Value>
+            {
+                ["alt_params"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+                {
+                    ["preferred_voice_server_type"] = new LlsdXml.Scalar<string>(ConferenceVoiceServerType()),
+                }),
+            };
+            CapabilityResponse response;
+            try
+            {
+                response = await PostConferenceAsync("call", sessionId, fields, token).ConfigureAwait(false);
+            }
+            catch (GridException error) when (error.HttpStatus == 403)
+            {
+                throw new ConferenceException("VoiceNotAllowed");
+            }
+
+            var body = response.Body.Length > 0 ? response.ReadLlsdXml() as LlsdXml.Map : null;
+            return VoiceCallChannel.From(body?.Entries.GetValueOrDefault("voice_credentials"))
+                ?? throw new ConferenceException("VoiceChannelJoinFailed");
+        }
+
+        /// <summary>
+        /// "accept invitation" for a group or ad-hoc voice invitation (chatterBoxInvitationCoro with
+        /// INVITATION_TYPE_VOICE); p2p invitations are answered by joining the channel without a post.
+        /// </summary>
+        public async Task AcceptVoiceInvitationAsync(Guid sessionId, CancellationToken token)
+        {
+            try
+            {
+                await PostConferenceAsync("accept invitation", sessionId, new Dictionary<string, LlsdXml.Value>(), token).ConfigureAwait(false);
+            }
+            catch (GridException error) when (error.HttpStatus == 404)
+            {
+                throw new ConferenceException("SessionDoesNotExist");
+            }
         }
 
         public Task InviteToConferenceAsync(Guid sessionId, IReadOnlyList<Guid> invitees, CancellationToken token)
@@ -933,6 +980,11 @@ namespace LibFopSLop.Client
                     sessionName = BinaryBucketText(bucket.Data.Span);
                 }
             }
+            else if (body.Entries.GetValueOrDefault("voice") is LlsdXml.Map voice)
+            {
+                PublishVoiceInvitation(body, voice);
+                return;
+            }
             else if (!body.Entries.ContainsKey("immediate"))
             {
                 return;
@@ -979,6 +1031,45 @@ namespace LibFopSLop.Client
             {
                 AutoAcceptConferenceInvitation(id);
             }
+        }
+
+        private void PublishVoiceInvitation(LlsdXml.Map body, LlsdXml.Map voice)
+        {
+            var id = ConversationId(body, "session_id");
+            var caller = ConversationId(body, "from_id");
+            if (id == Guid.Empty || caller == Guid.Empty || caller == AgentId)
+            {
+                return;
+            }
+
+            var callerName = ConversationText(body, "from_name") ?? string.Empty;
+            var p2p = voice.Entries.GetValueOrDefault("invitation_type") switch
+            {
+                LlsdXml.Scalar<int> number => number.Data == 2,
+                LlsdXml.Scalar<long> number => number.Data == 2,
+                _ => false,
+            };
+
+            // A p2p call from a resident whose voice is muted is declined unseen (LLIMMgr::inviteToSession,
+            // llimview.cpp:3705-3713: isMuted(caller, flagVoiceChat) answers with processCallResponse(1)).
+            if (p2p && IsMuted(caller, callerName, ObjectMuteFlags.DontMuteVoiceChat, includeTextFilter: false) && _regionContext is { } context)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await DeclineConferenceAsync(id, p2pVoice: true, context.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is GridException or OperationCanceledException or InvalidOperationException)
+                    {
+                    }
+                });
+                _events.TryWrite(new VoiceCallInvitationEvent(id, ConversationText(body, "session_name") ?? string.Empty, caller, callerName, p2p,
+                    VoiceCallChannel.From(voice)) { AutoDeclined = true });
+                return;
+            }
+            _events.TryWrite(new VoiceCallInvitationEvent(id, ConversationText(body, "session_name") ?? string.Empty, caller, callerName, p2p,
+                VoiceCallChannel.From(voice)));
         }
 
         private void AutoAcceptConferenceInvitation(Guid id)

@@ -1,0 +1,2 @@
+# CeltTables.Pvq.cs: python -I tools/opus-tables.py D:/libs/opus CeltTables < tools/opus-tables-celt-pvq.txt
+celt/cwrs.c CELT_PVQ_U_DATA uint PvqUData 1272

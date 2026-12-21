@@ -421,6 +421,8 @@ namespace LibFopSLop.Avalonia.Services
                     nameTagMode = viewport is null ? (int?)null : viewport.ShowNameTags == false ? 0 : viewport.BriefNameTags ? 2 : 1,
                     briefNameTagTimers = viewport?.BriefNameTagTimers,
                     nameTagsDrawn = viewport?.NameTagsDrawn,
+                    voiceDotsDrawn = viewport?.VoiceDotsDrawn,
+                    voiceWavesDrawn = viewport?.VoiceWavesDrawn,
                     wireframeBuffers = viewport?.WireframeBufferCount,
                     wireframeLineBytes = viewport?.WireframeLineBytes,
                     physicsShapes = _viewModel.WorldShowPhysicsShapes,
@@ -568,6 +570,7 @@ namespace LibFopSLop.Avalonia.Services
                         .ToArray() ?? Array.Empty<object>(),
                 },
                 camera = CaptureCameraStatus(_viewModel.RenderCamera),
+                voice = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.VoiceStatusDiagnostics()),
                 timers = _viewModel.TimerDiagnostics,
                 workBudget = WorldWorkBudget.Snapshot(),
                 loadTimeline = _viewModel.RenderLoadDiagnostics,
@@ -4635,6 +4638,43 @@ namespace LibFopSLop.Avalonia.Services
             {
                 return await HandleTeleportAsync(root, token).ConfigureAwait(false);
             }
+            if (string.Equals(action, "voiceCall", StringComparison.Ordinal) == true)
+            {
+                // V12 calls: op start {id, name} places a p2p call, accept/decline answer the pending invitation,
+                // hangup ends the call. Records "Voice call." with the call block of /status.voice.
+                var op = ReadString(root, "op");
+                var callResult = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    switch (op)
+                    {
+                        case "start":
+                            return await _viewModel.StartVoiceCallAsync(Guid.Parse(ReadString(root, "id")),
+                                root.TryGetProperty("name", out var callName) && callName.ValueKind == JsonValueKind.String ? callName.GetString()! : "resident");
+                        case "startGroup":
+                            return await _viewModel.StartGroupVoiceCallAsync(Guid.Parse(ReadString(root, "id")),
+                                root.TryGetProperty("name", out var groupName) && groupName.ValueKind == JsonValueKind.String ? groupName.GetString()! : "group");
+                        case "accept":
+                            return await _viewModel.AcceptVoiceCallAsync();
+                        case "decline":
+                            await _viewModel.DeclineVoiceCallAsync();
+                            return "Declined.";
+                        case "hangup":
+                            _viewModel.HangUpVoiceCall();
+                            return "Hung up.";
+                        default:
+                            throw new HttpRequestException(400, "op must be start, startGroup, accept, decline or hangup.");
+                    }
+                });
+                var call = await Dispatcher.UIThread.InvokeAsync(_viewModel.VoiceCallDiagnostics);
+                DiagnosticsHub.Record("voice", "Voice call.", new { op, result = callResult, call });
+                return JsonResponse(200, new { ok = true, action = "voiceCall", op, result = callResult, call });
+            }
+            if (string.Equals(action, "logout", StringComparison.Ordinal) == true)
+            {
+                // The Sign out command: leaves voice (break per voice server), then logs out. The "Voice left." event has the breaks.
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SignOutAsync());
+                return JsonResponse(200, new { ok = true, action = "logout", state = _viewModel.State.ToString() });
+            }
             if (string.Equals(action, "teleportRegion", StringComparison.Ordinal) == true)
             {
                 return await HandleTeleportRegionAsync(root, token).ConfigureAwait(false);
@@ -7744,6 +7784,219 @@ namespace LibFopSLop.Avalonia.Services
                         RequireViewport().ShowHoverText = root.TryGetProperty("enabled", out var hoverTextProperty) == true
                             && hoverTextProperty.ValueKind == JsonValueKind.True;
                         break;
+                    case "voice":
+                    {
+                        // V7: spatial voice. `enabled` sets EnableVoiceChat (saved), `volume` 0-100 sets AudioLevelVoice,
+                        // `mute` sets MuteVoice, `earLocation` 0-2 sets VoiceEarLocation, `muteUser`/`unmuteUser` (agent id)
+                        // or `userVolume` {id, volume 0-100, 50 = normal} send per-speaker maps. Records session, device and playback state.
+                        // V9 talking: `ptt` sets the speak state, `pushToTalk` PTTCurrentlyEnabled, `pttToggle` PushToTalkToggle,
+                        // `micMuted` the mic mute override, `micGain` 0-200 AudioLevelMic, `noiseSuppression` 0-4, `agc`; `talk`
+                        // {seconds, frequency, amplitude, wav} talks a test tone or WAV file through the talk path instead of the
+                        // capture device (machines without a microphone).
+                        var voiceSettings = _viewModel.Settings;
+                        var voiceSettingsChanged = false;
+                        if (root.TryGetProperty("pushToTalk", out var pushToTalk) && pushToTalk.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.PttCurrentlyEnabled = pushToTalk.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("pttToggle", out var pttToggle) && pttToggle.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.PushToTalkToggle = pttToggle.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (TryReadNumber(root, "micGain", out var micGain))
+                        {
+                            voiceSettings.AudioLevelMic = Math.Clamp(micGain / 100d, 0d, 2d);
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (TryReadNumber(root, "noiseSuppression", out var noiseSuppression))
+                        {
+                            voiceSettings.VoiceNoiseSuppressionLevel = Math.Clamp((int)noiseSuppression, 0, 4);
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("agc", out var agc) && agc.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.VoiceAutomaticGainControl = agc.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("micMuted", out var micMuted) && micMuted.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.VoiceMicMuted = micMuted.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("ptt", out var ptt) && ptt.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.SetVoicePttState(ptt.ValueKind == JsonValueKind.True);
+                        }
+
+                        if (root.TryGetProperty("speakButton", out var speakButton) && speakButton.ValueKind == JsonValueKind.String)
+                        {
+                            // The Speak button's press/release (Agent.PressMicrophone / ReleaseMicrophone).
+                            switch (speakButton.GetString())
+                            {
+                                case "press": _viewModel.VoiceInputUserControlState(true); break;
+                                case "release": _viewModel.VoiceInputUserControlState(false); break;
+                                case "click": _viewModel.VoiceInputUserControlState(true); _viewModel.VoiceInputUserControlState(false); break;
+                            }
+                        }
+
+                        if (root.TryGetProperty("visualizer", out var visualizer) && visualizer.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.VoiceVisualizerEnabled = visualizer.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("lipSync", out var lipSync) && lipSync.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.LipSyncEnabled = lipSync.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("talk", out var talk) && talk.ValueKind == JsonValueKind.Object)
+                        {
+                            _viewModel.StartVoiceTestTalk(
+                                TryReadNumber(talk, "seconds", out var talkSeconds) ? talkSeconds : 5,
+                                TryReadNumber(talk, "frequency", out var talkFrequency) ? talkFrequency : 440,
+                                TryReadNumber(talk, "amplitude", out var talkAmplitude) ? talkAmplitude : 0.3,
+                                talk.TryGetProperty("wav", out var talkWav) && talkWav.ValueKind == JsonValueKind.String ? talkWav.GetString() : null);
+                        }
+                        if (root.TryGetProperty("enabled", out var voiceEnabled) && voiceEnabled.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.EnableVoiceChat = voiceEnabled.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (TryReadNumber(root, "volume", out var voiceVolume))
+                        {
+                            voiceSettings.AudioLevelVoice = Math.Clamp(voiceVolume / 100d, 0d, 1d);
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (root.TryGetProperty("mute", out var voiceMute) && voiceMute.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.MuteVoice = voiceMute.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (TryReadNumber(root, "earLocation", out var earLocation))
+                        {
+                            voiceSettings.VoiceEarLocation = Math.Clamp((int)earLocation, 0, 2);
+                            voiceSettingsChanged = true;
+                        }
+
+                        if (voiceSettingsChanged)
+                        {
+                            _viewModel.ApplyPreferences();
+                        }
+
+                        var voiceSession = _viewModel.Voice;
+                        if (voiceSession is not null)
+                        {
+                            if (root.TryGetProperty("muteUser", out _))
+                            {
+                                voiceSession.SetUserMute(Guid.Parse(ReadString(root, "muteUser")), true);
+                            }
+
+                            if (root.TryGetProperty("unmuteUser", out _))
+                            {
+                                voiceSession.SetUserMute(Guid.Parse(ReadString(root, "unmuteUser")), false);
+                            }
+
+                            if (root.TryGetProperty("toggleVoiceMute", out var toggleVoiceMute) && toggleVoiceMute.ValueKind == JsonValueKind.Object)
+                            {
+                                // The Nearby menu / voice volume window's Mute voice: the mute list's voice flag.
+                                await _viewModel.ToggleVoiceSpeakerMuteAsync(
+                                    Guid.Parse(ReadString(toggleVoiceMute, "id")),
+                                    toggleVoiceMute.TryGetProperty("name", out var muteName) && muteName.ValueKind == JsonValueKind.String ? muteName.GetString() ?? string.Empty : string.Empty).ConfigureAwait(true);
+                            }
+
+                            if (ReadFlag(root, "renegotiate"))
+                            {
+                                // Exercises the ICE-failure recovery: every live connection is dropped and provisioned again.
+                                voiceSession?.Renegotiate("diagnostics");
+                            }
+
+                            if (root.TryGetProperty("userVolume", out var userVolume) && userVolume.ValueKind == JsonValueKind.Object)
+                            {
+                                _viewModel.SetVoiceSpeakerVolume(Guid.Parse(ReadString(userVolume, "id")), TryReadNumber(userVolume, "volume", out var percent) ? percent / 100d : 0.5d);
+                            }
+                        }
+
+                        var voicePlayback = voiceSession?.Playback.Stats;
+                        var voiceDevice = _viewModel.VoiceDevice;
+                        DiagnosticsHub.Record("voice", "Voice state.", new
+                        {
+                            enabled = voiceSettings.EnableVoiceChat,
+                            volume = voiceSettings.AudioLevelVoice,
+                            muted = voiceSettings.MuteVoice,
+                            earLocation = voiceSettings.VoiceEarLocation,
+                            state = voiceSession?.State.ToString() ?? "Off",
+                            channel = voiceSession?.ChannelKind,
+                            serverVersion = voiceSession?.ServerVersion,
+                            connects = voiceSession?.Connects,
+                            failures = voiceSession?.Failures,
+                            lastError = voiceSession?.LastError,
+                            positionUpdates = voiceSession?.PositionUpdatesSent,
+                            primaryFlips = voiceSession?.PrimaryFlips,
+                            connections = voiceSession?.Connections.Select(connection => new
+                            {
+                                region = $"{connection.RegionHandle >> 32}/{connection.RegionHandle & 0xFFFFFFFF}",
+                                connection.ParcelLocalId,
+                                connection.Primary,
+                                connection.Up,
+                                connection.RtpReceived,
+                                connection.DataMessages,
+                                connection.LastError,
+                            }).ToArray(),
+                            listener = voiceSession?.Listener is { } ear ? new[] { Math.Round(ear.X, 2), Math.Round(ear.Y, 2), Math.Round(ear.Z, 2) } : null,
+                            device = voiceDevice is null ? null : new
+                            {
+                                output = voiceDevice.OutputName,
+                                playing = voiceDevice.IsPlaying,
+                                input = voiceDevice.InputName,
+                                capturing = voiceDevice.IsCapturing,
+                                error = voiceDevice.LastError,
+                            },
+                            microphone = voiceSession?.Microphone is not { } microphone ? null : new
+                            {
+                                ptt = _viewModel.VoicePttState,
+                                pushToTalk = voiceSettings.PttCurrentlyEnabled,
+                                pttToggle = voiceSettings.PushToTalkToggle,
+                                micMuted = _viewModel.VoiceMicMuted,
+                                open = !microphone.Muted,
+                                gain = voiceSettings.AudioLevelMic,
+                                noiseSuppression = voiceSettings.VoiceNoiseSuppressionLevel,
+                                agc = voiceSettings.VoiceAutomaticGainControl,
+                                level = Math.Round(microphone.Level, 3),
+                                energy = Math.Round(microphone.Processor.MicrophoneEnergy, 1),
+                                adaptiveGainDb = Math.Round(microphone.Processor.AdaptiveGainDb, 1),
+                                samplesCaptured = microphone.SamplesCaptured,
+                                framesEncoded = microphone.FramesEncoded,
+                                bytesEncoded = microphone.BytesEncoded,
+                                encodeMs = Math.Round(microphone.EncodeMsAverage, 3),
+                                packetsSent = voiceSession.MicrophonePacketsSent,
+                            },
+                            playback = voicePlayback,
+                            participants = voiceSession?.Participants.Select(participant => new
+                            {
+                                participant.AgentId,
+                                participant.IsSelf,
+                                participant.IsSpeaking,
+                                level = Math.Round(participant.Level, 3),
+                                participant.IsModeratorMuted,
+                                mutedByUs = participant.IsSelf ? (bool?)null : voiceSession.IsUserMuted(participant.AgentId),
+                                volume = participant.IsSelf ? (double?)null : Math.Round(voiceSession.GetUserVolume(participant.AgentId), 3),
+                            }),
+                            ui = _viewModel.VoiceStatusDiagnostics(),
+                        });
+                        break;
+                    }
                     case "audio":
                     {
                         // AU1: in-world audio state. `play` {soundId, optional position [x,y,z] (scene) or ui} triggers a
@@ -7835,6 +8088,7 @@ namespace LibFopSLop.Avalonia.Services
                                 pan = engine.Mixer.Wind.TargetPanRight,
                             },
                             outputOpen = engine.OutputOpen,
+                            outputName = engine.OutputName,
                             outputError = engine.OutputError,
                             triggered = engine.TriggeredCount,
                             dropped = engine.DroppedCount,
@@ -8555,6 +8809,35 @@ namespace LibFopSLop.Avalonia.Services
                         });
                         break;
                     }
+                    case "soundPreview":
+                    {
+                        // V13: plays sound asset `id` through SoundPreviewService (the Sound window's local preview, on
+                        // the shared voice device layer) and waits for it to end; records `sound-preview`.
+                        var previewClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                        var previewId = Guid.Parse(ReadString(root, "id"));
+                        var previewBytes = await previewClient.Inventory.GetSoundAsync(previewId, CancellationToken.None)
+                            ?? throw new InvalidOperationException("Sound not found.");
+                        var info = SoundPreviewService.ReadInfo(previewBytes);
+                        using var preview = new SoundPreviewService();
+                        var ended = new TaskCompletionSource();
+                        preview.PlaybackStopped += (_, _) => ended.TrySetResult();
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        preview.Play(previewBytes);
+                        var playingAfterStart = preview.IsPlaying;
+                        var finished = await Task.WhenAny(ended.Task, Task.Delay(info.Duration + TimeSpan.FromSeconds(3))) == ended.Task;
+                        DiagnosticsHub.Record("sound-preview", "Sound preview.", new
+                        {
+                            id = previewId,
+                            durationSeconds = Math.Round(info.Duration.TotalSeconds, 3),
+                            info.SampleRate,
+                            info.Channels,
+                            playingAfterStart,
+                            finished,
+                            elapsedSeconds = Math.Round(clock.Elapsed.TotalSeconds, 3),
+                            playingAfterEnd = preview.IsPlaying,
+                        });
+                        break;
+                    }
                     case "blockByName":
                     {
                         // BN1: `name` adds a by-name object mute through the Mutes view model's rules (`remove:true`
@@ -8611,6 +8894,12 @@ namespace LibFopSLop.Avalonia.Services
                             serverRefreshed,
                             listed,
                             total = blockClient?.Chat.ServerMutes.Count,
+                            all = ReadFlag(root, "all")
+                                ? blockClient?.Chat.ServerMutes.Select(mute => new { mute.Id, mute.Name, type = mute.Type.ToString(), mute.Flags }).ToArray()
+                                : null,
+                            applied = ReadFlag(root, "all")
+                                ? blockClient?.Chat.AppliedServerMutes.Select(mute => new { mute.Id, mute.Name, type = mute.Type.ToString(), mute.Flags }).ToArray()
+                                : null,
                         });
                         break;
                     }
@@ -11231,12 +11520,44 @@ namespace LibFopSLop.Avalonia.Services
                             }
                         }
 
+                        // V10: {voice:{visualizer, noiseSuppression, micVolume, voiceVolume, pttToggle, pttEnabled, agc, earLocation, input, output}}
+                        // edits the Voice page before a later save:true.
+                        if (privacyModel is not null && root.TryGetProperty("voice", out var voicePrefs) && voicePrefs.ValueKind == JsonValueKind.Object)
+                        {
+                            if (voicePrefs.TryGetProperty("visualizer", out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.VoiceVisualizerEnabled = v.GetBoolean();
+                            if (voicePrefs.TryGetProperty("pttToggle", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.PushToTalkToggle = v.GetBoolean();
+                            if (voicePrefs.TryGetProperty("pttEnabled", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.PttEnabled = v.GetBoolean();
+                            if (voicePrefs.TryGetProperty("agc", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.VoiceAutomaticGainControl = v.GetBoolean();
+                            if (TryReadNumber(voicePrefs, "noiseSuppression", out var ns)) privacyModel.NoiseSuppressionIndex = (int)ns;
+                            if (TryReadNumber(voicePrefs, "micVolume", out var mv)) privacyModel.MicVolume = mv;
+                            if (TryReadNumber(voicePrefs, "voiceVolume", out var vv)) privacyModel.VoiceVolume = vv;
+                            if (TryReadNumber(voicePrefs, "earLocation", out var el)) privacyModel.VoiceEarLocationIndex = (int)el;
+                            if (TryReadNumber(voicePrefs, "output", out var outIndex)) privacyModel.VoiceOutputIndex = (int)outIndex;
+                            if (TryReadNumber(voicePrefs, "input", out var inIndex)) privacyModel.VoiceInputIndex = (int)inIndex;
+                        }
+
                         existing.Activate();
                         DiagnosticsHub.Record("preferences", "Preferences open.", new
                         {
                             open = true,
                             tab = tabName,
                             tabSelected,
+                            voice = privacyModel is null ? null : new
+                            {
+                                enabled = privacyModel.EnableVoiceChat,
+                                volume = privacyModel.VoiceVolume,
+                                micVolume = privacyModel.MicVolume,
+                                noiseSuppression = privacyModel.NoiseSuppressionIndex,
+                                pttEnabled = privacyModel.PttEnabled,
+                                pttToggle = privacyModel.PushToTalkToggle,
+                                agc = privacyModel.VoiceAutomaticGainControl,
+                                visualizer = privacyModel.VoiceVisualizerEnabled,
+                                earLocation = privacyModel.VoiceEarLocationIndex,
+                                inputDevices = privacyModel.VoiceInputDevices,
+                                outputDevices = privacyModel.VoiceOutputDevices,
+                                input = privacyModel.VoiceInputIndex,
+                                output = privacyModel.VoiceOutputIndex,
+                            },
                             privacy = privacyModel is null ? null : new
                             {
                                 hideOnline = privacyModel.HideOnlineStatus,

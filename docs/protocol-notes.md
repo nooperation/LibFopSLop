@@ -431,7 +431,7 @@ General rules the library follows:
   `ChatterBoxSessionAgentListUpdates` (ENTER/LEAVE, `is_moderator`, `mutes.text`; queue rows until the start/accept
   reply seeds `agent_info`), `ChatterBoxInvitation` (immediate form uses `session_name`; the IM form carries offline
   flag, timestamp and a NUL-terminated session name in the bucket; suppressed under DND; not for group sessions).
-  Only process events for known sessions. Voice-only invitations are out of scope.
+  Only process events for known sessions. Voice-only invitations are not handled yet (`docs/voice-todo.md`).
 - **Do Not Disturb** (`LLAgent::setDoNotDisturb`, `llagent.cpp:1623-1634`): the state on the wire is only the
   `ANIM_AGENT_DO_NOT_DISTURB` (`efcf670c-2d18-8128-973a-034ebc806b67`) AgentAnimation start/stop. The simulator echoes
   it into our own AvatarAnimation set (live, Dore), and other viewers derive the Busy tag line from it. The viewer
@@ -675,6 +675,10 @@ settings.
   (`llmutelist.h:40-64`). `MuteName` is sent with `addString` (`llmutelist.cpp:480`, `:585`), so the Variable 1 field
   counts and carries the NUL. The simulator drops the field's last byte. A bare name is stored one character short
   (live: "LibFopSLop BN1 probe" came back from the server file as "LibFopSLop BN1 prob").
+- `LLMuteList::add(mute, flags)` takes the channels *to mute*: it keeps an existing entry's bits and clears those, and
+  flags 0 mutes everything (`llmutelist.cpp:394-421`). Voice mute is `add(agent, flagVoiceChat)`, stored as `0xD`
+  (`llavataractions.cpp:1188-1211`). `isMuted(id, flag)` is false only when that bit is set, so `isMuted(id)` (flags 0)
+  is true for any entry: a voice-only mute also hides the avatar (`isInMuteList`, `llvoavatar.cpp:4113-4130`).
 - By-name (legacy) mutes are type 0 with a null id; the cache/server line is `0 <null> Name|` with no flags field.
   Upstream refuses an empty name, a duplicate name (`MuteByNameFailed`, "You already have blocked this name.") and
   any add once the list holds `MuteListLimit` (1000) entries (`llmutelist.cpp:340-397`).
@@ -833,9 +837,87 @@ settings.
   (`RegionObjects` GET / `ObjectNavMeshProperties` PUT, terrain linkset, `NavMeshGenerationStatus` +
   `NavMeshStatusUpdate`, `AgentState`, `CharacterProperties`), `SendUserReport[WithScreenshot]` (never file a report
   from a smoke run), `SendPostcard` (manual check only), `DirectDelivery` (marketplace), `InventoryThumbnailUpload`.
-- **Out of scope:** god tools (`ModifyRegion`, `MapLayerGod`), voice (`ProvisionVoiceAccountRequest`,
-  `VoiceSignalingRequest`, `ParcelVoiceInfoRequest`, `SpatialVoiceModerationRequest`), `RetrieveNavMeshSrc`,
-  experience authoring.
+- **Out of scope:** god tools (`ModifyRegion`, `MapLayerGod`), `SpatialVoiceModerationRequest`, `RetrieveNavMeshSrc`,
+  experience authoring. Voice signaling has its own topic below; open voice work is in `docs/voice-todo.md`.
+
+## WebRTC voice
+
+- **Provision** (`llvoicewebrtc.cpp:3017-3110` spatial, `3820-3890` ad-hoc): POST `ProvisionVoiceAccountRequest`
+  `{jsep:{type:"offer", sdp}, channel_type:"local", parcel_local_id?, voice_server_type:"webrtc"}`; group/P2P use
+  `channel_type:"multiagent"` plus `channel` and `credentials` from the chat session. Reply `{jsep:{type:"answer",
+  sdp}, viewer_session}`; 409 = channel full, 401 = channel locked. Logout break: same cap `{logout:true,
+  viewer_session, voice_server_type}` (`:2944-2985`).
+- **Trickle** (`:2716-2790`): POST `VoiceSignalingRequest` `{candidates:[{sdpMid, sdpMLineIndex, candidate}]}` or
+  `{candidate:{completed:true}}`, plus `viewer_session` and `voice_server_type`; a failed post restarts the session.
+- **Offer munging** (`llwebrtc.cpp:2044-2068`): Opus rtpmap forced to `opus/48000/2` with fmtp
+  `minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxplaybackrate=48000;sprop-maxplaybackrate=48000;
+  sprop-maxcapturerate=48000`. STUN servers `stun{1..3}.agni.secondlife.io:3478` (`llvoicewebrtc.cpp:3115-3133`).
+- **Observed answer** (Dore, 2026-12-20, `voice-provision` live check): a Janus gateway (`a=msid:janus janus0`,
+  `cname:janus`); session-level `a=ice-lite`, so the client is the controlling ICE agent and the only one sending
+  checks; `a=setup:active` on both sections, so **the server is the DTLS client and we are the DTLS server**; one
+  UDP host candidate (public IP, port ~10000-13000) plus TCP active/passive candidates and `a=end-of-candidates`
+  already in the answer; Opus payload 111 with `stereo=1; sprop-stereo=1; useinbandfec=1`; one server audio SSRC;
+  data channel `sctp-port:5000`, no `max-message-size` (default 65536). Signaling completed and break both return 200.
+- **Data channel "SLData"** (`llvoicewebrtc.cpp:1318-1355`, `3420-3660`): the server initiates SCTP (INIT right
+  after DTLS); the viewer opens an ordered channel labelled `SLData`. We send `{"j":{"p":true}}` (join, primary
+  region) and position `{"sp":{x,y,z},"sh":{x,y,z,w},"lp":…,"lh":…}` in global centimetres / quaternion x100 (head =
+  avatar + 1 m). The server sends maps keyed by agent id: `V` version (self only, after join), `j` join (`p` primary),
+  `l` leave, `p` power (level x128), `v` speaking, `m` moderator mute. We may send `m` (mute map) and `ug` (gain map,
+  volume x200, 100 = the official default 0.5). Observed version `1.3.2-e060ca3`.
+- **Muting a speaker** (live, Dore 2026-12-21): after `{"m":{id:true}}` the server stops forwarding that speaker,
+  so our RTP drops to zero while only they talk (308 -> 0 packets per 7 s); `false` restores it. It still sends their
+  `v`/`p` updates. The official sends the map on join for mute-list entries without the voice bit
+  (`llvoicewebrtc.cpp:3480`) and on every list change (`onChangeDetailed`, `:2022-2029`).
+- **Media:** the server mixes spatial audio and sends one Opus stream (one SSRC) to each listener; Opus silence/DTX
+  frames from a speaker produce no RTP and no power updates.
+- **Estate voice across regions** (`llvoicewebrtc.cpp:801-829`, `2408-2465`, `3259-3274`, `3776-3796`): the estate
+  session holds one connection per region: the agent's plus every neighbour holding a point 100 m away in the eight
+  compass directions, provisioned through that region's own capabilities (no `parcel_local_id`) and only when its
+  SimulatorFeatures `VoiceServerType` is `webrtc`. Only the agent's region joins with `p:true` and carries the
+  microphone; the others join with `{"j":{}}` and stay muted so peers do not hear us twice. A crossing re-sends the
+  join on both connections instead of reconnecting. Mute/gain/position data goes to every connection; a joiner's
+  mute/gain reply goes back on the connection that reported it; a leave only removes a participant whose primary
+  server sent it. A parcel channel is a separate single-connection session. Live (Dore 2026-12-21): at Dore x=250
+  the Ahern connection (east, 255232/256512) comes up and gets data-channel traffic but no RTP while the only
+  speaker (NopBot, Dore) is carried on the Dore connection; it closes back at x=128 and reopens at x=250. Ahern's
+  parcels disallow voice, so an estate-to-estate primary flip could not be observed in the allowed regions.
+- **Calls (group, ad-hoc, p2p)** (`llimview.cpp:94-101`, `479-510`, `825-842`, `3091-3240`, `4441-4458`;
+  `llvoicechannel.cpp:615-680`; `llvoicewebrtc.cpp:1580-1592`, `3801-3860`): WebRTC p2p calls ride the multiagent
+  mechanism. The caller posts ChatSessionRequest `{method:"start p2p voice", session-id: agent XOR other,
+  params: other, alt_params:{voice_server_type:"webrtc"}}`, then `{method:"call", session-id,
+  alt_params:{preferred_voice_server_type}}`, which returns `voice_credentials {channel_uri, channel_credentials,
+  voice_server_type}` (403 = voice not allowed). The channel is provisioned as `channel_type:"multiagent"` with
+  `channel` and `credentials` and joined with `p:true`. Only one voice session runs at a time, so spatial voice is left
+  during a call. The callee gets a ChatterBoxInvitation whose body has `voice {channel_uri, channel_credentials,
+  invitation_type, voice_server_type}` beside `session_id` (a string), `from_id`, `from_name`, `session_name`;
+  `invitation_type` 2 = p2p, 0 = group. A p2p callee joins with the invitation's channel and posts nothing; a group
+  callee posts "accept invitation" first. Decline: "decline p2p voice" / "decline invitation"; the caller only sees a
+  ChatterBoxSessionAgentListUpdates and keeps ringing until it hangs up. A p2p call from a voice-muted resident is
+  declined unseen (`llimview.cpp:3705-3713`). Groups: "call" on the group chat session id; members get the
+  invitation with the channel. Live (Dore 2026-12-21, badcoder/NopBot): both p2p directions connect within ~1 s of
+  answering with tones heard both ways (330/660 Hz); a hang-up ends the other side's p2p call (`PeerLeft`); a Bad
+  Coders group call carried 550 Hz to NopBot and stays up after the last other member leaves.
+- **Renegotiation:** there is no ICE restart. libwebrtc reports kDisconnected after a few seconds without consent
+  replies and the official waits 10 s more, or kFailed at once, then provisions the connection again
+  (`llwebrtc.cpp:1925-1945`, `llvoicewebrtc.cpp:2859-2866`). Parcel channels come only from provisioning with
+  `parcel_local_id`; WebRTC voice never uses `ParcelVoiceInfoRequest`. The logout break goes to each connection's
+  own region (both return 200 live).
+- **Mixed stream timing** (live `voice-listen`, Dore 2026-12-20): CELT-only fullband 20 ms stereo (TOC `0xFC`, ~240
+  bytes), RTP timestamp step 960 per packet. The mixer ticks every 20 ms. A tick with no speaker frame sends nothing
+  but still consumes a sequence number, so listeners see seq +2 with timestamp +1920: indistinguishable from loss,
+  so it is concealed. A speaker paced at ~31 ms (`Task.Delay(20)` on Windows) caused 190 such gaps in 300 frames;
+  paced from a stopwatch, 297 of 300 arrived back to back.
+- **Accepted uplink** (live, Dore 2026-12-20): the server mixes mono 48 kHz Opus from our encoder whatever the mode;
+  a stream that switches from hybrid FB (TOC `0x78`) to CELT FB (`0xF8`) mid-talk is forwarded as the usual
+  `0xFC` stereo mix with the pitch intact. RTP timestamps step by 960 per 20 ms packet, marker on the first.
+- **RTCP** (live, Dore 2026-12-20): the server sends SRTCP about once a second to each participant (SR for its mixed
+  stream, RR for ours once we send audio). Its RR on our stream echoes our SR's LSR with DLSR, so the round trip can
+  be measured (83 ms from this connection); the cumulative loss counts real losses only. It accepts our compound
+  SR/RR + SDES CNAME; RTCP from us is optional (it kept streaming before V4b).
+- **Participant timing** (live, Dore): a new joiner's `j` reaches existing members about 1 s after its data channel
+  opens. `v` speaking flips about 0.3-0.6 s after the first audio; the server's VAD splits a steady 6 s noise burst
+  into roughly two 3 s speaking spans. `l` arrives about 2.8 s after the leaver's logout break. Our own `V` comes
+  back right after our join.
 
 ## Gestures, settings and material assets
 

@@ -497,6 +497,51 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>MediaSoundsEarLocation: 0 camera (default), 1 avatar.</summary>
         public int MediaSoundsEarLocation { get; set; }
 
+        // Voice (settings.xml EnableVoiceChat 1, AudioLevelVoice 0.5, MuteVoice 0, VoiceEarLocation 0)
+        public bool EnableVoiceChat { get; set; } = true;
+        public double AudioLevelVoice { get; set; } = 0.5;
+        public bool MuteVoice { get; set; }
+
+        /// <summary>VoiceEarLocation: 0 camera (default), 1 avatar, 2 avatar position with camera rotation.</summary>
+        public int VoiceEarLocation { get; set; }
+
+        // Talking (settings.xml PTTCurrentlyEnabled 1, PushToTalkToggle 1, AudioLevelMic 1.0, VoiceNoiseSuppressionLevel 4,
+        // VoiceAutomaticGainControl 1, VoiceInputAudioDevice "Default", StopMicCaptureWhenMuted 1).
+        /// <summary>PTTCurrentlyEnabled: the mic opens only while the speak control is on (otherwise it is always open).</summary>
+        public bool PttCurrentlyEnabled { get; set; } = true;
+
+        /// <summary>PushToTalkToggle: the speak control toggles on press instead of talking while held.</summary>
+        public bool PushToTalkToggle { get; set; } = true;
+
+        /// <summary>AudioLevelMic: microphone gain after processing (1 = unity, the Preferences slider spans 0-2).</summary>
+        public double AudioLevelMic { get; set; } = 1.0;
+
+        /// <summary>VoiceNoiseSuppressionLevel: 0 off, 1 low, 2 moderate, 3 high, 4 very high.</summary>
+        public int VoiceNoiseSuppressionLevel { get; set; } = 4;
+
+        public bool VoiceAutomaticGainControl { get; set; } = true;
+
+        /// <summary>VoiceInputAudioDevice: capture endpoint id, or "Default" for the system default.</summary>
+        public string VoiceInputAudioDevice { get; set; } = "Default";
+
+        /// <summary>StopMicCaptureWhenMuted: stop the capture device 500 ms after muting (no recording indicator, no BT headset mode).</summary>
+        public bool StopMicCaptureWhenMuted { get; set; } = true;
+
+        /// <summary>VoiceVisualizerEnabled: the voice dot above avatars in voice (green waves while they speak).</summary>
+        public bool VoiceVisualizerEnabled { get; set; } = true;
+
+        /// <summary>LipSyncEnabled: classic avatar heads move their lips (Lipsync_Ooh/Aah morphs) while speaking in voice.</summary>
+        public bool LipSyncEnabled { get; set; } = true;
+
+        /// <summary>VoiceOutputAudioDevice: the render endpoint id for voice, or "Default".</summary>
+        public string VoiceOutputAudioDevice { get; set; } = "Default";
+
+        /// <summary>
+        /// Per-resident voice volume (official 0..1 scale, 0.5 = normal, only non-default values kept), like the official
+        /// volume_settings.xml (LLSpeakerVolumeStorage).
+        /// </summary>
+        public Dictionary<Guid, double> VoiceSpeakerVolumes { get; set; } = [];
+
         /// <summary>
         /// The official GameControl settings (Preferences > Game control): per-mode action mappings, enable flags and speed
         /// factors, Allow Roll, device dead zones/inversion and whether GameControlData goes to scripts. Preferences replaces

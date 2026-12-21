@@ -203,6 +203,39 @@
                     AutomationProperties.HelpText="The official AudioLevelMusic: parcel music plays at master volume times this level." />
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      IsVisible="{Binding VoiceEnabledSetting}"
+                      AutomationProperties.Name="Voice controls">
+            <Button x:Name="SpeakButton" Classes="compact" MinWidth="76"
+                    Classes.accent="{Binding VoicePttState}"
+                    Content="{Binding VoiceSpeakLabel}"
+                    IsEnabled="{Binding VoiceConnected}"
+                    Click="OnSpeakClick"
+                    ToolTip.Tip="{Binding VoiceSpeakHelp}"
+                    AutomationProperties.Name="Speak"
+                    AutomationProperties.HelpText="{Binding VoiceSpeakHelp}" />
+            <ProgressBar Width="40" MinWidth="40" Height="8" MinHeight="8" Minimum="0" Maximum="1" VerticalAlignment="Center"
+                         Value="{Binding VoiceMicLevel}"
+                         ToolTip.Tip="Your microphone level"
+                         AutomationProperties.Name="Microphone level" />
+            <TextBlock Text="{Binding VoiceStateText}" Classes="muted" VerticalAlignment="Center" MaxWidth="170"
+                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding VoiceStateText}" />
+            <Button Classes="compact" Content="Hang up" IsVisible="{Binding InVoiceCall}" Click="OnHangUpClick"
+                    ToolTip.Tip="End the call and go back to nearby voice"
+                    AutomationProperties.Name="Hang up"
+                    AutomationProperties.HelpText="End the voice call and go back to nearby voice." />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                      IsVisible="{Binding HasIncomingVoiceCall}"
+                      AutomationProperties.Name="Incoming voice call">
+            <TextBlock Text="{Binding IncomingVoiceCallText}" VerticalAlignment="Center" MaxWidth="220"
+                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding IncomingVoiceCallText}" />
+            <Button Classes="compact accent" Content="Answer" Click="OnAnswerCallClick"
+                    AutomationProperties.Name="Answer the call"
+                    AutomationProperties.HelpText="Join the voice call. Nearby voice pauses until the call ends." />
+            <Button Classes="compact" Content="Decline" Click="OnDeclineCallClick"
+                    AutomationProperties.Name="Decline the call" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                       AutomationProperties.Name="Master volume controls">
             <TextBlock Text="Sound" Classes="muted" VerticalAlignment="Center" />
             <Slider Width="80"
@@ -1373,7 +1406,7 @@
                      AutomationProperties.HelpText="People currently tracked in this region and connected nearby regions, nearest first. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:RadarAvatarViewModel">
-                  <Grid ColumnDefinitions="Auto,*" AutomationProperties.Name="{Binding AccessibleName}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="{Binding AccessibleName}">
                     <Border Width="38"
                             Height="38"
                             CornerRadius="19"
@@ -1401,6 +1434,13 @@
                       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="12" />
                     </StackPanel>
+                    <!-- The speaker indicator (LLOutputMonitorCtrl): grey in voice, green while speaking, red when muted by you. -->
+                    <Ellipse Grid.Column="2" Width="12" Height="12" Margin="6,0,2,0" VerticalAlignment="Center"
+                             IsVisible="{Binding InVoice}"
+                             Fill="{Binding VoiceIndicatorBrush}"
+                             Opacity="{Binding VoiceIndicatorOpacity}"
+                             ToolTip.Tip="{Binding VoiceIndicatorTip}"
+                             AutomationProperties.AccessibilityView="Raw" />
                   </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>

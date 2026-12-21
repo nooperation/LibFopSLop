@@ -460,7 +460,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var iconsLive = HasLiveScriptErrorIcons(Stopwatch.GetTimestamp());
             var drawInfoLive = HasAvatarDrawInfo;
-            if (((ShowNameTags == false && ShowHoverText == false) && _debugBeacons.Count == 0 && _snapGuideLabels.Count == 0 && iconsLive == false && drawInfoLive == false && TrackerBeacon is null)
+            var voiceDotsLive = HasVoiceDots;
+            if (((ShowNameTags == false && ShowHoverText == false) && voiceDotsLive == false && _debugBeacons.Count == 0 && _snapGuideLabels.Count == 0 && iconsLive == false && drawInfoLive == false && TrackerBeacon is null)
                 || pixelWidth <= 0
                 || pixelHeight <= 0)
             {
@@ -695,6 +696,16 @@ namespace LibFopSLop.Avalonia.Controls
             if (ShowHoverText)
             {
                 CollectHoverTextItems(api, scene, cameraRender, viewProjection, pixelWidth, pixelHeight, pixelScale, now, items);
+            }
+
+            if (voiceDotsLive)
+            {
+                CollectVoiceDotItems(api, avatars, hiddenAvatars, selfId, cameraPose, cameraRender, viewProjection, pixelWidth, pixelHeight, now, items);
+            }
+            else if (VoiceDotsDrawn != 0)
+            {
+                VoiceDotsDrawn = 0;
+                VoiceWavesDrawn = 0;
             }
 
             if (drawInfoLive)
@@ -1578,6 +1589,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             _hoverTextTextures.Clear();
             DeleteScriptErrorIconResources(api);
+            DeleteVoiceDotResources(api);
             if (_nameTagVertexBuffer != 0)
             {
                 api.DeleteBuffers(1, ref _nameTagVertexBuffer);
@@ -1631,6 +1643,7 @@ namespace LibFopSLop.Avalonia.Controls
             _hoverTextGeneration = -1;
             _hoverTextScanTimestamp = 0;
             ResetScriptErrorIconHandles();
+            ResetVoiceDotHandles();
         }
     }
 }

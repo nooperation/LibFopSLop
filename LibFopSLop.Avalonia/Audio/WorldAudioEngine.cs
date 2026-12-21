@@ -1,5 +1,6 @@
 using System.Numerics;
-using NAudio.Wave;
+using LibFopSLop.Avalonia.Audio.Voice;
+using LibFopSLop.Client.Voice;
 
 namespace LibFopSLop.Avalonia.Audio
 {
@@ -138,11 +139,11 @@ namespace LibFopSLop.Avalonia.Audio
         private readonly Dictionary<Guid, LinkedListNode<Guid>> _clipNodes = [];
         private readonly HashSet<Guid> _loading = [];
         private readonly Dictionary<Guid, DateTime> _failed = [];
-        private readonly Func<IWavePlayer>? _outputFactory;
+        private readonly Func<IVoiceAudioDevice>? _outputFactory;
         private readonly object _clipGate = new();
         private Func<Guid, CancellationToken, Task<byte[]?>>? _fetch;
         private CancellationTokenSource _fetchLifetime = new();
-        private IWavePlayer? _output;
+        private IVoiceAudioDevice? _output;
         private long _clipBytes;
         private bool _disposed;
         private long _triggered;
@@ -150,16 +151,16 @@ namespace LibFopSLop.Avalonia.Audio
 
         /// <param name="outputFactory">Creates the output device; null keeps the engine silent (tests drive
         /// <see cref="Mixer"/> directly).</param>
-        public WorldAudioEngine(Func<IWavePlayer>? outputFactory)
+        public WorldAudioEngine(Func<IVoiceAudioDevice>? outputFactory)
         {
             _outputFactory = outputFactory;
         }
 
-        /// <summary>The default device: WaveOutEvent with ~100 ms latency (3 buffers).</summary>
-        public static IWavePlayer CreateDefaultOutput()
-        {
-            return new WaveOutEvent { DesiredLatency = 100, NumberOfBuffers = 3 };
-        }
+        /// <summary>The platform device shared with voice (WASAPI shared-mode render on Windows, a pull clock elsewhere).</summary>
+        public static IVoiceAudioDevice CreateDefaultOutput() => VoiceAudioDevices.CreateDefault();
+
+        /// <summary>The render endpoint in use (empty while closed or before the device reports it).</summary>
+        public string OutputName => _output?.OutputName ?? string.Empty;
 
         public AudioMixer Mixer => _mixer;
 
@@ -729,8 +730,14 @@ namespace LibFopSLop.Avalonia.Audio
             try
             {
                 var output = _outputFactory();
-                output.Init(_mixer);
-                output.Play();
+                output.StartPlayback(_mixer);
+                if (output.IsPlaying == false && output.LastError is { } failure)
+                {
+                    output.Dispose();
+                    OutputError = failure;
+                    return;
+                }
+
                 _output = output;
             }
             catch (Exception error) when (error is not OutOfMemoryException)
@@ -749,7 +756,7 @@ namespace LibFopSLop.Avalonia.Audio
 
             _disposed = true;
             _fetchLifetime.Cancel();
-            _output?.Stop();
+            _output?.StopPlayback();
             _output?.Dispose();
             _output = null;
             Clear();

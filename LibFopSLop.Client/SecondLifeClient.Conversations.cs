@@ -27,6 +27,44 @@ namespace LibFopSLop.Client
         public string SessionName { get; init; } = string.Empty;
     }
 
+    /// <summary>
+    /// The voice channel of a group, ad-hoc or p2p call: <c>voice_credentials</c> from ChatSessionRequest "call", or the
+    /// <c>voice</c> block of an invitation (channel_uri, channel_credentials, voice_server_type). Feed it to
+    /// ProvisionVoiceAccountRequest as channel_type "multiagent".
+    /// </summary>
+    public sealed record VoiceCallChannel(string ChannelUri, string Credentials, string VoiceServerType)
+    {
+        internal static VoiceCallChannel? From(LlsdXml.Value? value)
+        {
+            if (value is not LlsdXml.Map map)
+            {
+                return null;
+            }
+
+            static string Text(LlsdXml.Map map, string key) => map.Entries.GetValueOrDefault(key) switch
+            {
+                LlsdXml.Scalar<string> text => text.Data,
+                LlsdXml.Scalar<Guid> id => id.Data.ToString(),
+                _ => string.Empty,
+            };
+
+            var uri = Text(map, "channel_uri");
+            var type = Text(map, "voice_server_type");
+            return uri.Length == 0 ? null : new VoiceCallChannel(uri, Text(map, "channel_credentials"), type.Length == 0 ? "webrtc" : type);
+        }
+    }
+
+    /// <summary>
+    /// A voice call invitation (ChatterBoxInvitation with a <c>voice</c> block, llimview.cpp:4441-4458): p2p when
+    /// <c>invitation_type</c> is 2 (P2P_CHAT_SESSION). <see cref="Channel"/> is the invitation's channel info, null when
+    /// it carries none (then ask with ChatSessionRequest "call").
+    /// </summary>
+    public sealed record VoiceCallInvitationEvent(Guid SessionId, string SessionName, Guid CallerId, string CallerName, bool P2P, VoiceCallChannel? Channel) : ClientEvent
+    {
+        /// <summary>True when the library already declined it because the caller's voice is muted (shown for logs only).</summary>
+        public bool AutoDeclined { get; init; }
+    }
+
     public sealed record ConferenceMessageReceivedEvent(Guid ConferenceId, Guid SenderId, string SenderName, string Text) : ClientEvent;
 
     public sealed record InstantMessageTypingEvent(Guid SenderId, string SenderName, bool IsTyping) : ClientEvent;

@@ -135,9 +135,13 @@ namespace LibFopSLop.Client
         /// <summary><c>LLMuteList::isMuted(id, LLMute::flagObjectSounds)</c>: sounds from this avatar or object are muted.</summary>
         internal bool IsSoundMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.MuteObjectSounds);
 
-        private bool IsMuted(Guid id, string? name = null, uint flags = 0)
+        /// <summary><c>LLMuteList::isMuted(id, LLMute::flagVoiceChat)</c>: this resident's voice is muted.</summary>
+        /// <remarks>Reads only the mute list, not the local text filter, as the official check does.</remarks>
+        internal bool IsVoiceMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.DontMuteVoiceChat, includeTextFilter: false);
+
+        private bool IsMuted(Guid id, string? name = null, uint flags = 0, bool includeTextFilter = true)
         {
-            if (_isChatMuted(id) == true)
+            if (includeTextFilter && _isChatMuted(id) == true)
             {
                 return true;
             }

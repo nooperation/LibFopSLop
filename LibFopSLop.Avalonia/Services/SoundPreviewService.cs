@@ -1,20 +1,27 @@
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Audio;
+using LibFopSLop.Avalonia.Audio.Voice;
+using LibFopSLop.Client.Voice;
 using NAudio.Vorbis;
 using NAudio.Wave;
 
 namespace LibFopSLop.Avalonia.Services
 {
-    /// <summary>Reads Ogg Vorbis metadata and previews sounds through the local audio device.</summary>
+    /// <summary>
+    /// Reads Ogg Vorbis metadata and previews sounds through the shared voice device layer. Parcel music streams
+    /// still use Media Foundation (MP3/AAC decoding has no in-tree port yet).
+    /// </summary>
     public sealed class SoundPreviewService : IDisposable
     {
+        private IVoiceAudioDevice? _device;
+        private ClipPlaybackSource? _clip;
         private WaveOutEvent? _output;
-        private VorbisWaveReader? _reader;
         private MediaFoundationReader? _streamReader;
         private float _volume = 0.7f;
 
         public event EventHandler? PlaybackStopped;
 
-        public bool IsPlaying => _output?.PlaybackState == PlaybackState.Playing;
+        public bool IsPlaying => _clip is { IsFinished: false } || _output?.PlaybackState == PlaybackState.Playing;
 
         public float Volume
         {
@@ -25,6 +32,11 @@ namespace LibFopSLop.Avalonia.Services
                 if (_output is not null)
                 {
                     _output.Volume = _volume;
+                }
+
+                if (_clip is not null)
+                {
+                    _clip.Volume = _volume;
                 }
             }
         }
@@ -41,33 +53,32 @@ namespace LibFopSLop.Avalonia.Services
         {
             ArgumentNullException.ThrowIfNull(bytes);
             Stop();
-            var stream = new MemoryStream(bytes, writable: false);
+            var source = new ClipPlaybackSource(AudioClip.Decode(Guid.Empty, bytes)) { Volume = _volume };
+            source.Finished += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_clip, source))
+                {
+                    Stop();
+                    PlaybackStopped?.Invoke(this, EventArgs.Empty);
+                }
+            });
+            var device = VoiceAudioDevices.CreateDefault();
             try
             {
-                var reader = new VorbisWaveReader(stream);
-                var output = new WaveOutEvent();
-                output.Init(reader);
-                output.PlaybackStopped += (_, _) =>
+                device.StartPlayback(source);
+                if (device.IsPlaying == false && device.LastError is { } failure)
                 {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (ReferenceEquals(_output, output))
-                        {
-                            Stop();
-                            PlaybackStopped?.Invoke(this, EventArgs.Empty);
-                        }
-                    });
-                };
-                _reader = reader;
-                _output = output;
-                output.Play();
+                    throw new InvalidOperationException(failure);
+                }
             }
             catch
             {
-                stream.Dispose();
-                Stop();
+                device.Dispose();
                 throw;
             }
+
+            _device = device;
+            _clip = source;
         }
 
         /// <summary>
@@ -109,11 +120,18 @@ namespace LibFopSLop.Avalonia.Services
 
         public void Stop()
         {
+            var device = _device;
+            _device = null;
+            _clip = null;
+            if (device is not null)
+            {
+                try { device.StopPlayback(); } catch (Exception) { }
+                device.Dispose();
+            }
+
             var output = _output;
-            var reader = _reader;
             var streamReader = _streamReader;
             _output = null;
-            _reader = null;
             _streamReader = null;
             if (output is not null)
             {
@@ -121,7 +139,6 @@ namespace LibFopSLop.Avalonia.Services
                 output.Dispose();
             }
 
-            reader?.Dispose();
             streamReader?.Dispose();
         }
 

@@ -43,7 +43,8 @@ formats.
 Other viewer data files copied unmodified under the same terms: the terrain alpha ramp
 `LibFopSLop.Avalonia/Shaders/alpha_gradient_2d.bin` and the default particle texture (`pixiesmall.j2c`)
 embedded as base64 in `LibFopSLop.Avalonia/World/WorldDefaultParticleTexture.cs`, and the script error icon
-`LibFopSLop.Avalonia/World/Assets/script_error.j2c` (from `newview/skins/default/textures`, an embedded resource).
+`LibFopSLop.Avalonia/World/Assets/script_error.j2c` and the voice dot textures `voice_meter_dot.j2c` and
+`voice_meter_rings.j2c` in the same folder (from `newview/skins/default/textures`, embedded resources).
 The `ATTACH_*` attachment location display strings in `LibFopSLop.Avalonia/Services/AttachmentLocationNames.cs`
 are copied from `newview/skins/default/xui/en/strings.xml` under the same terms. The default chat auto-replace
 lists `LibFopSLop.Avalonia/Services/Assets/autoreplace.xml` are `newview/app_settings/autoreplace.xml`, copied
@@ -125,6 +126,62 @@ distributed under the 2-clause BSD license:
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+```
+
+## Opus
+
+`LibFopSLop.Opus` is a C# port of the decoder and encoder of libopus 1.6.1, "Opus Interactive Audio Codec", from the
+Xiph.Org Foundation (https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz, SHA-256
+`6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1`; file map in `docs/opus-upstream.md`). Its
+constant tables and analysis network weights (`CeltTables.*.cs`, `SilkTables.Data.cs`, `AnalysisTables.Data.cs`) are generated from the upstream sources by
+`tools/opus-tables.py`. libopus is distributed under the 3-clause BSD license (copy in
+`LibFopSLop.Opus/LICENSE-Opus.txt`):
+
+```
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+- Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+- Neither the name of Internet Society, IETF or IETF Trust, nor the
+names of specific contributors, may be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER
+OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Opus is subject to the royalty-free patent licenses which are
+specified at:
+
+Xiph.Org Foundation:
+https://datatracker.ietf.org/ipr/1524/
+
+Microsoft Corporation:
+https://datatracker.ietf.org/ipr/1914/
+
+Broadcom Corporation:
+https://datatracker.ietf.org/ipr/1526/
 ```
 
 ## Emoji shortcodes

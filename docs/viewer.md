@@ -26,7 +26,18 @@ Keep these unless the user changes them.
     swallows the click.
   - Pointer pitch is inverted in mouselook, flycam and drag-orbit (by request); yaw and dolly are not.
   - The World tab's nearby-chat bar is hidden until Enter; a send or Escape folds it away.
-  - Middle-drag pan is a non-official convenience.
+  - Middle-drag pan is a non-official convenience. The middle button is also the official voice control
+    (toggle_voice; held in mouselook as voice_follow_key), but the toggle fires on a release without drag instead
+    of on press, so panning does not toggle the mic.
+  - Voice talks a mono 32 kbit/s Opus stream (the official upmixes the mono mic to stereo at libwebrtc's 64 kbit/s
+    default). Microphone processing is an in-tree equivalent of the WebRTC APM (high-pass, STFT noise suppression
+    with WebRTC's level table, AGC2-style gain, limiter) without echo cancellation or transient suppression.
+  - Voice UI is the viewer's own layout: a status-bar Speak button with a mic meter and connection text (the official
+    has a toolbar Speak button), a speaker dot on Nearby rows, a small per-speaker volume window from the Nearby
+    menu (floater_voice_volume's slider and Mute voice), and a Voice tab in Preferences that holds the official voice
+    panel and device settings together (no separate tuning-mode mic test; the meter moves while the mic is open).
+    Voice muting is the official mute-list flag, so (as in the official, `isInMuteList` with flags 0) a voice-muted
+    resident is also hidden like a blocked one.
   - Appearance editor: user colour-palette slots store on right-click (the official drags the swatch onto the
     palette); slider-hint composites are 256² at most.
   - Single-folder inventory: the list/gallery/combination mode is a combo box in the navigation bar (the official
@@ -106,7 +117,9 @@ Keep these unless the user changes them.
     (upstream swaps resident LODs with none; ours refetches and re-uploads), and a worn unrigged prim that
     scripts change four times within 10 s (colour, glow, cut, particles, light) draws from the dynamic prim mesh
     for the rest of its life (`VolatileAttachment`) instead of the owner's baked overlay.
-- **Known limits:** no voice; no MFA/terms-acceptance flow (reported with an explanation); single uploads take
+- **Known limits:** voice has no echo cancellation yet (`voice-todo.md` V13); lip sync moves only the classic head
+  (as in the official, mesh heads animate through their own scripts);
+  no MFA/terms-acceptance flow (reported with an explanation); single uploads take
   caller-encoded assets only (JPEG2000, Ogg Vorbis, `.anim`). Profile pictures are resized to ≤256 px
   power-of-two and encoded losslessly in-tree. File > Upload multiple files / folder also encodes PNG, JPEG, BMP
   and TGA images, losslessly, at the official bulk sizes. It sends sounds as Ogg (there is no WAV encoder) and
@@ -292,8 +305,39 @@ their value. Main groups:
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
   `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
   Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
+  `voice` (spatial voice: optional `enabled` (EnableVoiceChat, saved), `volume` 0-100 (AudioLevelVoice), `mute`
+  (MuteVoice), `earLocation` 0-2, `muteUser`/`unmuteUser` agent id (session-only), `toggleVoiceMute` {id, name} (the
+  mute list's voice flag, as the Nearby menu does), `userVolume` {id, volume 0-100, 50 = normal, saved per resident},
+  `visualizer` (VoiceVisualizerEnabled), `lipSync` (LipSyncEnabled), `renegotiate` (drops every connection as an ICE
+  failure would; each sends its break and is provisioned again); talking: `speakButton` press/release/click (the Speak button), `ptt`
+  (speak state), `pushToTalk` (PTTCurrentlyEnabled), `pttToggle` (PushToTalkToggle), `micMuted`, `micGain` 0-200
+  (AudioLevelMic), `noiseSuppression` 0-4, `agc`, and `talk` {seconds, frequency, amplitude, wav} which talks a test
+  tone (4 Hz swell) or a 16-bit WAV through the real talk path instead of the capture device, with the speak state on
+  for its duration; records state, channel, server version, connects/failures/last error, position updates,
+  `primaryFlips`, `connections` (one per voice server: region, parcel id, primary, up, RTP and data-channel counts,
+  last error),
+  listener, device (output/input, playing/capturing), `microphone` (open, level, energy, adaptive gain, captured
+  samples, frames/bytes encoded, encode ms, packets sent), playback stats, participants (with `mutedByUs` and
+  `volume`) and `ui` (the `/status.voice` block); state changes, joins,
+  speaking/quiet flips, leaves, speak-state changes and microphone open/close are also recorded as `voice` events.
+  `/status.voice` reports what the UI shows: state/channel, status text, Speak label, ptt, mic open/level, visualizer,
+  participant, connection, primary-flip and dot-indicator counts, `call` (state, peer, session, channel, end reason,
+  status text, pending invitation), devices, saved speaker volumes, lip sync (`lipSyncBuilds` head rebuilds with
+  lip weights, `lipSyncPeak`), the self `gesticulationLevel` (-1..2) and the Nearby rows in voice (speaking, muted);
+  `/status.renderer` has `voiceDotsDrawn`/`voiceWavesDrawn`. `preferences` accepts `voice` {visualizer,
+  noiseSuppression, micVolume, voiceVolume, pttToggle, pttEnabled, agc, earLocation, input, output} before `save:true`
+  and records the Voice page (device lists included). Live UI check: viewer in Dore, NopBot talking with
+  `LIBFOPSLOP_PEER_TALK_BURSTS=30 LibFopSLop.LiveTests --feature gui-peer-voice --location Dore/128/128/30`.
+  Live talk check: viewer in Dore, `LibFopSLop.LiveTests --feature gui-peer-voice-hear --location Dore/128/128/30`
+  (NopBot listens 40 s and reports the dominant pitch per audible second), then `voice talk={"seconds":5,"frequency":330}`),
+  `voiceCall` (V12 calls: `op` `start` {id, name} places a p2p call, `startGroup` {id, name} joins a group's call,
+  `accept`/`decline` answer the pending invitation, `hangup`; records `Voice call.` with the call block),
+  `logout` (the Sign out command, awaited: voice is left first and records `Voice left.` with `breaksSent` and
+  `lastBreakStatus`, then the logout runs),
   `sound-trigger` events (collision sounds and the agent's own SoundTriggers, played or with a `dropped` reason),
-  `audio` (in-world audio engine state: output open/error, triggered/dropped counts, the output peak since the
+  `soundPreview` (`id` sound asset: plays it through the Sound window's local preview on the shared device layer and
+  waits; records `sound-preview` with duration, playing/finished flags and elapsed time),
+  `audio` (in-world audio engine state: output open/name/error, triggered/dropped counts, the output peak since the
   previous call, mixer voices, clip cache, `updateMicroseconds` (last and max audio update on the 50 ms audio timer)
   and each source's sound/category/gain/distance/priority/channel and `clip` (seconds, channels, sample rate,
   frames, peak);

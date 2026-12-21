@@ -425,6 +425,69 @@
           </StackPanel>
         </ScrollViewer>
       </TabItem>
+      <TabItem Header="Voice" AutomationProperties.Name="Voice preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8" Spacing="10">
+            <TextBlock Text="Spatial voice chat: hear and talk to residents near you."
+                       Classes="muted" TextWrapping="Wrap" />
+            <CheckBox Content="Enable voice" IsChecked="{Binding EnableVoiceChat}"
+                      AutomationProperties.Name="Enable voice chat"
+                      AutomationProperties.HelpText="Connects to the voice channel of the parcel you are on." />
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto" RowSpacing="6">
+              <TextBlock Grid.Row="0" Grid.Column="0" Text="Voice volume" VerticalAlignment="Center" />
+              <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding VoiceVolume}" Margin="8,0"
+                      AutomationProperties.Name="Voice volume"
+                      AutomationProperties.HelpText="How loud other residents' voices play, multiplied by the master volume." />
+              <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding VoiceVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <CheckBox Grid.Row="0" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteVoice}" Margin="8,0,0,0"
+                        AutomationProperties.Name="Mute voice" />
+              <TextBlock Grid.Row="1" Grid.Column="0" Text="Microphone volume" VerticalAlignment="Center" />
+              <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding MicVolume}" Margin="8,0"
+                      AutomationProperties.Name="Microphone volume"
+                      AutomationProperties.HelpText="100 sends your microphone unchanged. Automatic gain control adjusts on top of this." />
+              <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding MicVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
+              <ProgressBar Grid.Row="1" Grid.Column="3" Width="60" MinWidth="60" Height="8" MinHeight="8" Minimum="0" Maximum="1" Margin="8,0,0,0"
+                           VerticalAlignment="Center" Value="{Binding Owner.VoiceMicLevel}"
+                           ToolTip.Tip="Your microphone level while it is on"
+                           AutomationProperties.Name="Microphone level" />
+            </Grid>
+            <TextBlock Text="Talking" FontWeight="SemiBold" />
+            <CheckBox Content="Use push to talk" IsChecked="{Binding PttEnabled}"
+                      AutomationProperties.Name="Use push to talk"
+                      AutomationProperties.HelpText="On: your microphone is only on while you use Speak. Off: it is on whenever voice is connected." />
+            <CheckBox Content="Toggle speak on/off with the Speak button" IsChecked="{Binding PushToTalkToggle}"
+                      IsEnabled="{Binding PttEnabled}"
+                      ToolTip.Tip="When in toggle mode, press and release the trigger key ONCE to switch your microphone on or off. When not in toggle mode, the microphone broadcasts your voice only while the trigger is being held down."
+                      AutomationProperties.Name="Toggle speak"
+                      AutomationProperties.HelpText="When in toggle mode, press and release Speak or the middle mouse button once to switch your microphone on or off. Otherwise your voice is sent only while it is held down." />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+              <TextBlock Grid.Row="0" Text="Noise suppression" VerticalAlignment="Center" />
+              <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding NoiseSuppressionOptions}" SelectedIndex="{Binding NoiseSuppressionIndex}"
+                        MinWidth="160" AutomationProperties.Name="Noise suppression"
+                        AutomationProperties.HelpText="Removes steady background noise such as fans from your microphone." />
+              <TextBlock Grid.Row="1" Text="Hear voice from" VerticalAlignment="Center" />
+              <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding VoiceEarLocationOptions}" SelectedIndex="{Binding VoiceEarLocationIndex}"
+                        MinWidth="160" AutomationProperties.Name="Hear voice from"
+                        AutomationProperties.HelpText="Where your ears are for voice: at the camera or at your avatar." />
+              <TextBlock Grid.Row="2" Text="Microphone" VerticalAlignment="Center" />
+              <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding VoiceInputDevices}" SelectedIndex="{Binding VoiceInputIndex}"
+                        MinWidth="240" AutomationProperties.Name="Voice input device" />
+              <TextBlock Grid.Row="3" Text="Speakers" VerticalAlignment="Center" />
+              <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding VoiceOutputDevices}" SelectedIndex="{Binding VoiceOutputIndex}"
+                        MinWidth="240" AutomationProperties.Name="Voice output device" />
+            </Grid>
+            <CheckBox Content="Automatic gain control" IsChecked="{Binding VoiceAutomaticGainControl}"
+                      AutomationProperties.Name="Automatic gain control"
+                      AutomationProperties.HelpText="Evens out your microphone level so you are neither too quiet nor too loud." />
+            <CheckBox Content="Move avatar lips when speaking" IsChecked="{Binding LipSyncEnabled}"
+                      AutomationProperties.Name="Move avatar lips when speaking"
+                      AutomationProperties.HelpText="Classic avatar heads move their mouths while their owner talks in voice. Mesh heads use their own scripts." />
+            <CheckBox Content="Show voice dot above avatars" IsChecked="{Binding VoiceVisualizerEnabled}"
+                      AutomationProperties.Name="Show voice dot above avatars"
+                      AutomationProperties.HelpText="Shows a dot over residents in voice, with waves while they speak." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
       <TabItem Header="Chat" AutomationProperties.Name="Chat preferences">
         <ScrollViewer>
           <StackPanel Margin="8" Spacing="10">

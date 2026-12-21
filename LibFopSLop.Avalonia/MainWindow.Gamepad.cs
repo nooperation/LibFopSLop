@@ -312,6 +312,11 @@ public partial class MainWindow
             ToggleMouselook();
         }
 
+        if ((actions.Commands & GamepadCommands.ToggleSpeak) != 0)
+        {
+            _viewModel!.ToggleVoicePtt();
+        }
+
         if ((actions.Commands & GamepadCommands.ToggleSit) != 0 && _viewModel!.SitStandCommand.CanExecute(null))
         {
             _viewModel.SitStandCommand.Execute(null);

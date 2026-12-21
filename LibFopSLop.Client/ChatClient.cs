@@ -65,12 +65,50 @@ namespace LibFopSLop.Client
 
             ArgumentNullException.ThrowIfNull(name);
             var entry = await GetConnectedSession().ApplyMuteAsync(new ObjectMuteEntry(id, name, type, flags), cancellationToken).ConfigureAwait(false);
-            if (entry.Type != ObjectMuteType.ByName)
+            if (entry.Type != ObjectMuteType.ByName && (entry.Flags & ObjectMuteFlags.DontMuteTextChat) == 0)
             {
+                // The local text filter; a mute that exempts text chat (a voice-only mute, say) must not hide chat.
                 _muted.TryAdd(id, 0);
             }
 
             return entry;
+        }
+
+        /// <summary>
+        /// LLAvatarActions::toggleMuteVoice (llavataractions.cpp:1188-1211, llmutelist.cpp LLMuteList::add/remove with
+        /// flagVoiceChat): mutes only this resident's voice, keeping any other muted channels, or gives voice back and
+        /// drops the entry once nothing is muted. Returns whether the voice is muted afterwards.
+        /// </summary>
+        public async Task<bool> ToggleVoiceMuteAsync(Guid id, string name, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(id, Guid.Empty);
+            var session = GetConnectedSession();
+            var existing = session.AppliedMutes.FirstOrDefault(mute => mute.Id == id && mute.Type != ObjectMuteType.ByName)
+                ?? session.ServerMutes.FirstOrDefault(mute => mute.Id == id && mute.Type != ObjectMuteType.ByName);
+            if (session.IsVoiceMuted(id))
+            {
+                if (existing is not null)
+                {
+                    await session.RemoveMuteFlagsAsync(existing, ObjectMuteFlags.DontMuteVoiceChat, cancellationToken).ConfigureAwait(false);
+                    if (session.AppliedMutes.All(mute => mute.Id != id) && session.ServerMutes.All(mute => mute.Id != id))
+                    {
+                        _muted.TryRemove(id, out _);
+                    }
+                }
+
+                return session.IsVoiceMuted(id);
+            }
+
+            // AddServerMuteAsync takes the channels to mute (LLMuteList::add's flags); the session keeps the other bits.
+            await AddServerMuteAsync(id, existing?.Name ?? name, ObjectMuteType.Agent, ObjectMuteFlags.DontMuteVoiceChat, cancellationToken).ConfigureAwait(false);
+            return session.IsVoiceMuted(id);
+        }
+
+        /// <summary><c>LLMuteList::isMuted(id, LLMute::flagVoiceChat)</c>: this resident's voice is muted (false when offline).</summary>
+        public bool IsVoiceMuted(Guid id)
+        {
+            _client.ThrowIfDisposed();
+            return _client.GetConnectedSessionOrNull()?.IsVoiceMuted(id) == true;
         }
 
         /// <summary>
@@ -243,6 +281,20 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(otherParticipant, Guid.Empty);
             return GetConnectedSession().StartP2PVoiceAsync(otherParticipant, voiceServerType, cancellationToken);
+        }
+
+        /// <summary>ChatSessionRequest "call": the voice channel of a group, ad-hoc or p2p session (403 reports VoiceNotAllowed).</summary>
+        public Task<VoiceCallChannel> RequestVoiceCallAsync(Guid sessionId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sessionId, Guid.Empty);
+            return GetConnectedSession().RequestVoiceCallAsync(sessionId, cancellationToken);
+        }
+
+        /// <summary>"accept invitation" for a group or ad-hoc voice call (p2p calls need no post).</summary>
+        public Task AcceptVoiceInvitationAsync(Guid sessionId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sessionId, Guid.Empty);
+            return GetConnectedSession().AcceptVoiceInvitationAsync(sessionId, cancellationToken);
         }
 
         /// <summary>Invites more residents into an existing conference session.</summary>

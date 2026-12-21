@@ -118,6 +118,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public MainViewModel(ViewerSettings settings, AnnouncementService announcer)
         {
             _settings = settings;
+            _lipSyncEnabled = settings.LipSyncEnabled;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
             RenderCamera.Preset = (WorldCameraPreset)Math.Clamp(settings.CameraPreset, 0, 2);
             Announcer = announcer;
@@ -1088,6 +1089,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _connectCancellation?.Cancel();
         }
 
+        /// <summary>The Sign out command's work, awaitable for diagnostics.</summary>
+        internal Task SignOutAsync() => DisconnectAsync();
+
         private async Task DisconnectAsync()
         {
             if (State != SessionState.Connected)
@@ -1101,6 +1105,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce("Signing out of Second Life.", AnnouncementPriority.Polite);
             try
             {
+                // Leave voice first (at most 3 s): the break to each voice server needs the region capabilities.
+                await DisposeVoiceAsync();
                 var outcome = await _session.DisconnectAsync(_sessionLifetime.Token);
                 StatusDetail = outcome switch
                 {
@@ -1728,6 +1734,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _settings.Save();
             Announcer.ApplySettings(_settings);
             NotifySoundPreferences();
+            NotifyVoicePreferences();
             OnPropertyChanged(nameof(UiFontSize));
             OnPropertyChanged(nameof(WorldQualityAuto));
             OnPropertyChanged(nameof(WorldVolumeLodBias));
@@ -1830,6 +1837,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _connectCancellation?.Dispose();
             _sessionLifetime.Cancel();
             _sessionLifetime.Dispose();
+            // Voice first: its logout break needs the session's capabilities.
+            await DisposeVoiceAsync().ConfigureAwait(false);
             await _session.TeardownAsync().ConfigureAwait(false);
             Announcer.Dispose();
         }

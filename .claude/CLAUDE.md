@@ -10,7 +10,7 @@ Everything below is a standing decision by the user unless marked otherwise.
   performance-measurement pitfalls, renderer architecture.
 - `docs/protocol-notes.md`: wire layouts, official-source pointers and live-grid behaviour by topic.
 - Open work: `docs/renderer-todo.md`, `docs/parity-todo.md`, `docs/viewer-todos.md`,
-  `docs/jpeg2000-port-todo.md`, generated `docs/coverage-todos.md`.
+  `docs/jpeg2000-port-todo.md`, `docs/voice-todo.md`, generated `docs/coverage-todos.md`.
 - History: `docs/archive/` (completed todo logs with measurements and rejected approaches). Grep it before
   retrying an idea or reporting a gap as new.
 

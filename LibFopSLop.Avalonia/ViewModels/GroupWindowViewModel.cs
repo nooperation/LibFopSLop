@@ -319,6 +319,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             LoadRolesCommand = new AsyncRelayCommand(LoadRolesAsync, () => !IsBusy, ReportError);
             RequestNoticesCommand = new AsyncRelayCommand(RequestNoticesAsync, () => _owner.Client is not null, ReportError);
             OpenChatCommand = new AsyncRelayCommand(() => _owner.OpenGroupChatByIdAsync(GroupId, GroupName));
+            VoiceCallCommand = new AsyncRelayCommand(() => _owner.StartGroupVoiceCallAsync(GroupId, GroupName));
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupByIdAsync(GroupId, GroupName), () => IsMember);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupByIdAsync(GroupId, GroupName), () => IsMember);
             JoinCommand = new AsyncRelayCommand(JoinAsync, () => IsMember == false && _openEnrollment, ReportError);
@@ -787,6 +788,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand LoadRolesCommand { get; }
         public AsyncRelayCommand RequestNoticesCommand { get; }
         public AsyncRelayCommand OpenChatCommand { get; }
+
+        /// <summary>The group profile's Call button (LLGroupActions::startCall).</summary>
+        public AsyncRelayCommand VoiceCallCommand { get; }
         public AsyncRelayCommand ActivateCommand { get; }
         public AsyncRelayCommand LeaveCommand { get; }
         public AsyncRelayCommand JoinCommand { get; }

@@ -466,6 +466,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<DoNotDisturbMessageEvent>(client, token);
             Subscribe<ObjectInstantMessageEvent>(client, token);
             Subscribe<ConferenceInvitationEvent>(client, token);
+            Subscribe<VoiceCallInvitationEvent>(client, token);
             Subscribe<ConferenceMessageReceivedEvent>(client, token, capacity: 2048);
             Subscribe<ConferenceInvitationAcceptedEvent>(client, token);
             Subscribe<ConferenceHistoryReceivedEvent>(client, token);

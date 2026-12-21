@@ -56,6 +56,11 @@ namespace LibFopSLop.Avalonia.Audio
         /// </summary>
         public void MixInto(float[] buffer, int offset, int frames, float listenerGain)
         {
+            MixInto(buffer.AsSpan(offset, frames * 2), frames, listenerGain);
+        }
+
+        public void MixInto(Span<float> buffer, int frames, float listenerGain)
+        {
             var targetGain = Volatile.Read(ref _targetGain);
             if (targetGain <= 0f && _currentGain < Silence)
             {
@@ -80,7 +85,7 @@ namespace LibFopSLop.Avalonia.Audio
                 interpolateFrequency = true;
             }
 
-            var index = offset;
+            var index = 0;
             var remaining = frames;
             while (remaining > 0)
             {

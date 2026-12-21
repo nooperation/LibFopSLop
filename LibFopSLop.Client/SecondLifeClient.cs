@@ -33,6 +33,7 @@ namespace LibFopSLop.Client
         public InventoryClient Inventory { get; }
         public MovementClient Movement { get; }
         public GameControlClient GameControl { get; }
+        public VoiceClient Voice { get; }
         public NamesClient Names { get; }
         public ObjectsClient Objects { get; }
         public ScriptsClient Scripts { get; }
@@ -242,6 +243,7 @@ namespace LibFopSLop.Client
             Inventory = new InventoryClient(this);
             Movement = new MovementClient(this);
             GameControl = new GameControlClient(this);
+            Voice = new VoiceClient(this);
             Names = new NamesClient(this);
             Objects = new ObjectsClient(this);
             Scripts = new ScriptsClient(this);

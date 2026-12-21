@@ -106,6 +106,9 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "gui-peer-sit-targets"] => (1, "gui-peer-sit-targets"),
                 ["--feature", "gui-peer-sit-targets-cleanup"] => (1, "gui-peer-sit-targets-cleanup"),
                 ["--feature", "gui-peer-sound"] => (1, "gui-peer-sound"),
+                ["--feature", "gui-peer-voice"] => (1, "gui-peer-voice"),
+                ["--feature", "gui-peer-voice-hear"] => (1, "gui-peer-voice-hear"),
+                ["--feature", "gui-peer-voice-call"] => (1, "gui-peer-voice-call"),
                 ["--feature", "inventory-skeleton"] => (1, "inventory-skeleton"),
                 ["--feature", "library-skirt"] => (1, "library-skirt"),
                 ["--feature", "gui-peer-watch"] => (1, "gui-peer-watch"),
@@ -183,6 +186,10 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "parcel-read"] or ["--bots", "2", "--feature", "parcel-read"] => (2, "parcel-read"),
                 ["--feature", "land-query"] or ["--bots", "2", "--feature", "land-query"] => (2, "land-query"),
                 ["--feature", "parcel-info"] or ["--bots", "2", "--feature", "parcel-info"] => (2, "parcel-info"),
+                ["--feature", "voice-provision"] => (1, "voice-provision"),
+                ["--feature", "voice-ice"] => (1, "voice-ice"),
+                ["--feature", "voice-listen"] => (2, "voice-listen"),
+                ["--feature", "voice-session"] => (2, "voice-session"),
                 ["--feature", "offline-messages"] or ["--bots", "2", "--feature", "offline-messages"] => (2, "offline-messages"),
                 ["--feature", "asset-upload"] or ["--bots", "2", "--feature", "asset-upload"] => (2, "asset-upload"),
                 ["--feature", "asset-upload-sound"] or ["--bots", "2", "--feature", "asset-upload-sound"] => (2, "asset-upload-sound"),
@@ -280,7 +287,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -309,7 +316,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -472,6 +479,22 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "offline-messages")
                 {
                     await OfflineMessageChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "voice-session")
+                {
+                    await VoiceChecks.RunSessionAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "voice-listen")
+                {
+                    await VoiceChecks.RunListenAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "voice-ice")
+                {
+                    await VoiceChecks.RunIceAsync(clients[0], token);
+                }
+                else if (feature == "voice-provision")
+                {
+                    await VoiceChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "parcel-info")
                 {
@@ -802,6 +825,22 @@ namespace LibFopSLop.LiveTests
                             peer = FormattableString.Invariant($"{peer.Avatar.Location?.Position.X:0.0},{peer.Avatar.Location?.Position.Y:0.0}"),
                         }));
                     }
+                }
+                else if (feature == "gui-peer-voice")
+                {
+                    // V7: the peer joins spatial voice and talks (noise) for 6 s, twice, 3 s apart, so the GUI session's
+                    // VoiceSession hears it and reports it speaking.
+                    await VoiceChecks.RunPeerTalkAsync(clients[0], token).ConfigureAwait(false);
+                }
+                else if (feature == "gui-peer-voice-call")
+                {
+                    // V12: a p2p call with the GUI session (LIBFOPSLOP_PEER_CALL=answer|call, --target for call).
+                    await VoiceChecks.RunPeerCallAsync(clients[0], targetId, token).ConfigureAwait(false);
+                }
+                else if (feature == "gui-peer-voice-hear")
+                {
+                    // V9: the peer listens in spatial voice for 40 s and reports the pitch of what the GUI session talks.
+                    await VoiceChecks.RunPeerHearAsync(clients[0], token).ConfigureAwait(false);
                 }
                 else if (feature == "gui-peer-sound")
                 {

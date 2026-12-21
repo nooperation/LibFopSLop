@@ -69,12 +69,35 @@ namespace LibFopSLop.Avalonia.Tests
             Deliver(engine, once, clip);
             Deliver(engine, loop, clip);
             engine.Update(s_listener, AudioLevels.Defaults, now: 0);
-            engine.Mixer.Read(new float[1024], 0, 1024);
+            // 1024 output frames at 48 kHz cover ~940 source frames: the one-shot ends, the loop wraps 9 times.
+            engine.Mixer.Read(new float[2048], 0, 2048);
             Assert.True(once.Done);
             Assert.True(loop.Voice.Wraps >= 5);
             engine.Update(s_listener, AudioLevels.Defaults, now: 1);
             Assert.Null(engine.GetSource(once.Key));
             Assert.NotNull(engine.GetSource(loop.Key));
+        }
+
+        [Fact]
+        public void ClipPlaybackResamplesToTheDeviceRateAndFinishesOnce()
+        {
+            // 24 kHz mono at half scale: every device frame advances half a source frame, so 100 source frames last
+            // 200 device frames, then silence and one Finished.
+            var clip = new AudioClip(Guid.NewGuid(), Enumerable.Repeat((short)16384, 100).ToArray(), 1, 24000);
+            var source = new ClipPlaybackSource(clip) { Volume = 0.5f };
+            var finished = 0;
+            source.Finished += () => finished++;
+            var buffer = new float[2 * 150];
+            source.Read(buffer);
+            Assert.All(buffer, sample => Assert.Equal(0.25f, sample, 4));
+            Assert.False(source.IsFinished);
+            source.Read(buffer);
+            Assert.Equal(0.25f, buffer[2 * 49], 4);
+            Assert.Equal(0f, buffer[2 * 51]);
+            Assert.True(source.IsFinished);
+            source.Read(buffer);
+            Assert.All(buffer, sample => Assert.Equal(0f, sample));
+            Assert.Equal(1, finished);
         }
 
         [Fact]

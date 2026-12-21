@@ -559,6 +559,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private readonly Dictionary<Guid, AvatarBlinkState> _avatarBlinks = new();
+
+        /// <summary>An avatar's lip sync: when its current speech began and the Ooh/Aah weights last baked.</summary>
+        private sealed class AvatarLipSyncState
+        {
+            public bool Speaking;
+            public long StartTimestamp;
+            public float AppliedOoh;
+            public float AppliedAah;
+        }
+
+        private readonly Dictionary<Guid, AvatarLipSyncState> _avatarLipSync = new();
+
+        /// <summary>LipSyncEnabled, read by the animation tick (which may run off the UI thread).</summary>
+        private volatile bool _lipSyncEnabled = true;
+
+        // Diagnostics: head rebuilds that carried lip weights, and the largest Ooh/Aah baked (x1000).
+        private long _lipSyncBuilds;
+        private int _lipSyncPeakMilli;
         private readonly Dictionary<Guid, long> _avatarGeometryRequestTimestamps = [];
         private readonly Dictionary<Guid, (Vector3 Position, long Timestamp)> _avatarMotionSamples = new();
         private readonly Dictionary<Guid, AvatarAttachmentFrame> _avatarAttachmentFrames = [];
@@ -4852,6 +4870,53 @@ namespace LibFopSLop.Avalonia.ViewModels
             return (long)(seconds * Stopwatch.Frequency);
         }
 
+        /// <summary>The lip sync morph amounts for an avatar now (0 when it is quiet, lip sync is off or voice is down).</summary>
+        private (float Ooh, float Aah) UpdateAvatarLipSync(Guid avatarId, long now)
+        {
+            WorldVoiceIndicator indicator = default;
+            var speaking = _lipSyncEnabled
+                && VoiceIndicators.TryGet(avatarId, out indicator)
+                && indicator.Speaking;
+            if (_avatarLipSync.TryGetValue(avatarId, out var state) == false)
+            {
+                if (speaking == false)
+                {
+                    return (0f, 0f);
+                }
+
+                state = new AvatarLipSyncState();
+                _avatarLipSync[avatarId] = state;
+            }
+
+            if (speaking == false)
+            {
+                state.Speaking = false;
+                if (state.AppliedOoh == 0f && state.AppliedAah == 0f)
+                {
+                    _avatarLipSync.Remove(avatarId);
+                }
+
+                return (0f, 0f);
+            }
+
+            if (state.Speaking == false)
+            {
+                // setStartSpeaking: the Ooh/Aah strings restart from their first frame.
+                state.Speaking = true;
+                state.StartTimestamp = now;
+            }
+
+            return WorldLipSync.Weights(Stopwatch.GetElapsedTime(state.StartTimestamp, now).TotalSeconds, indicator.Amplitude);
+        }
+
+        /// <summary>Writes the lip morphs (explicit zeros at rest, so a previous mouth shape cannot linger).</summary>
+        private static Dictionary<int, float> MergeLipSyncWeights(Dictionary<int, float> weights, float ooh, float aah)
+        {
+            weights[WorldLipSync.OohParameter] = Math.Clamp(ooh, 0f, 1f);
+            weights[WorldLipSync.AahParameter] = Math.Clamp(aah, 0f, 1f);
+            return weights;
+        }
+
         private static Dictionary<int, float> MergeBlinkWeights(
             Dictionary<int, float> weights,
             float left,
@@ -5537,6 +5602,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarHandPoseBlends.Remove(avatarId);
             _avatarSkeletonPoses.Remove(avatarId);
             _avatarBlinks.Remove(avatarId);
+            _avatarLipSync.Remove(avatarId);
             foreach (var key in _avatarConstraintStates.Keys.ToArray())
             {
                 if (key.AvatarId == avatarId)
@@ -6578,16 +6644,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                     || Math.Abs(blinkRight - blinkState.AppliedRight) >= 0.2f
                     || ((blinkLeft == 0f && blinkRight == 0f)
                         && (blinkState.AppliedLeft != 0f || blinkState.AppliedRight != 0f));
+                // idleUpdateLipSync (llvoavatar.cpp:3401-3433): Lipsync_Ooh/Aah follow the speaking power while the
+                // avatar talks in voice, rebaked with the blink morphs (24 lip frames a second, so ~40 ms steps).
+                var (lipOoh, lipAah) = UpdateAvatarLipSync(avatar.Id, now);
+                var lipState = _avatarLipSync.GetValueOrDefault(avatar.Id);
+                var lipChanged = lipState is not null
+                    && (Math.Abs(lipOoh - lipState.AppliedOoh) >= 0.1f
+                        || Math.Abs(lipAah - lipState.AppliedAah) >= 0.1f
+                        || (lipOoh == 0f && lipAah == 0f && (lipState.AppliedOoh != 0f || lipState.AppliedAah != 0f)));
+                var lipActive = lipOoh > 0f || lipAah > 0f || (lipState is not null && (lipState.AppliedOoh > 0f || lipState.AppliedAah > 0f));
                 if (updatesMorphGeometry
-                    && blinkChanged
-                    && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f)
+                    && ((blinkChanged
+                            && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f))
+                        || (lipChanged && lipActive))
                     && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var blinkParameters)
                     && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var blinkOptions))
                 {
                     var sinceBlinkBuild = blinkState.LastBuildTimestamp == 0
                         ? float.PositiveInfinity
                         : (float)Stopwatch.GetElapsedTime(blinkState.LastBuildTimestamp, now).TotalSeconds;
-                    if (sinceBlinkBuild >= 0.02f)
+                    var blinkRunning = blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f;
+                    if (sinceBlinkBuild >= (blinkRunning ? 0.02f : 0.04f))
                     {
                         var blinkHandWeights = _avatarHandPoseBlends.TryGetValue(avatar.Id, out var blinkBlend)
                             ? BlendHandPoseWeights(
@@ -6603,7 +6680,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                             blinkParameters,
                             blinkOptions,
                             GetAvatarWearableWeights(avatar.Id),
-                            MergeBlinkWeights(blinkHandWeights, blinkLeft, blinkRight));
+                            MergeLipSyncWeights(MergeBlinkWeights(blinkHandWeights, blinkLeft, blinkRight), lipOoh, lipAah));
                         if (blinkGeometry is not null)
                         {
                             _avatarAppearanceGeometry[avatar.Id] = blinkGeometry;
@@ -6613,6 +6690,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                         blinkState.AppliedLeft = blinkLeft;
                         blinkState.AppliedRight = blinkRight;
                         blinkState.LastBuildTimestamp = now;
+                        if (lipState is not null)
+                        {
+                            lipState.AppliedOoh = lipOoh;
+                            lipState.AppliedAah = lipAah;
+                            if (blinkGeometry is not null && (lipOoh > 0f || lipAah > 0f))
+                            {
+                                Interlocked.Increment(ref _lipSyncBuilds);
+                                var milli = (int)(Math.Max(lipOoh, lipAah) * 1000f);
+                                if (milli > Volatile.Read(ref _lipSyncPeakMilli))
+                                {
+                                    Volatile.Write(ref _lipSyncPeakMilli, milli);
+                                }
+                            }
+                        }
                     }
                 }
 

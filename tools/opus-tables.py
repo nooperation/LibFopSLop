@@ -1,0 +1,137 @@
+"""Converts constant tables from the libopus 1.6.1 sources into C# (LibFopSLop.Opus).
+
+Usage: python -I tools/opus-tables.py D:\\libs\\opus > LibFopSLop.Opus/<File>.cs
+Each spec is (source file, C array name, C# type, C# name[, expected element count to pick among #if variants]). Complex {r, i} pairs are flattened.
+Only the float (non-FIXED_POINT, non-QEXT) definition of each array is used: the first match.
+"""
+import re
+import sys
+
+
+# Preprocessor branches are resolved for the float decoder/encoder build (no FIXED_POINT, QEXT, CUSTOM_MODES, DNN,
+# SIMD), so tables whose #if variants share one brace body extract correctly. Unknown macros count as undefined.
+DEFINED = {"OPUS_BUILD", "VAR_ARRAYS", "FLOAT_APPROX"}
+
+
+def evaluate(expr, defined):
+    expr = expr.split("//")[0]
+    expr = re.sub(r"defined\s*\(\s*(\w+)\s*\)", lambda m: "1" if m.group(1) in defined else "0", expr)
+    expr = re.sub(r"defined\s+(\w+)", lambda m: "1" if m.group(1) in defined else "0", expr)
+    expr = re.sub(r"\b[A-Za-z_]\w*\b", lambda m: "1" if m.group(0) in defined else "0", expr)
+    expr = expr.replace("&&", " and ").replace("||", " or ").replace("!", " not ").replace(" not =", "!=")
+    try:
+        return bool(eval(expr, {"__builtins__": {}}))
+    except Exception:
+        return False
+
+
+def preprocess(text):
+    out, stack, defined = [], [], set(DEFINED)
+    for line in text.splitlines():
+        m = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif|define|undef)\b(.*)", line)
+        active = all(a for a, _ in stack)
+        if m:
+            kw, rest = m.group(1), m.group(2).strip()
+            if kw in ("if", "ifdef", "ifndef"):
+                if kw == "ifdef":
+                    v = rest.split()[0] in defined
+                elif kw == "ifndef":
+                    v = rest.split()[0] not in defined
+                else:
+                    v = evaluate(rest, defined)
+                stack.append((v, v))
+                continue
+            if kw == "elif":
+                a, taken = stack[-1]
+                v = (not taken) and evaluate(rest, defined)
+                stack[-1] = (v, taken or v)
+                continue
+            if kw == "else":
+                a, taken = stack[-1]
+                stack[-1] = (not taken, True)
+                continue
+            if kw == "endif":
+                stack.pop()
+                continue
+            if kw == "define" and active and rest:
+                defined.add(re.split(r"[(\s]", rest)[0])
+            if kw == "undef" and active and rest:
+                defined.discard(rest.split()[0])
+            continue
+        if active:
+            out.append(line)
+    return "\n".join(out)
+
+
+def extract(source, name, expected=None):
+    text = open(source, encoding="utf-8", errors="replace").read()
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = preprocess(re.sub(r"//[^\n]*", "", text))
+    for match in re.finditer(r"\b" + re.escape(name) + r"\s*(\[[^\]]*\]\s*)+=\s*\{", text):
+        values = parse_body(text, match.end())
+        if expected is None or len(values) == expected:
+            return values
+    raise SystemExit("array not found: " + name + " in " + source)
+
+
+def parse_body(text, start):
+    depth, index = 1, start
+    while depth:
+        char = text[index]
+        depth += char == "{"
+        depth -= char == "}"
+        index += 1
+    body = text[start:index - 1]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    body = re.sub(r"//[^\n]*", "", body)
+    values = [token.strip() for token in re.split(r"[{},\s]+", body) if token.strip()]
+    values = [re.sub(r"(?<=[0-9.])f$", "", value) for value in values]
+    return [re.sub(r"(?<=[0-9])[uUlL]+$", "", value) for value in values]
+
+
+def numeric_defines(root):
+    """Plain numeric #define constants from the celt/ and silk/ headers, used to resolve macro names inside tables."""
+    import glob
+    found = {}
+    for header in glob.glob(root + "/celt/*.h") + glob.glob(root + "/silk/*.h"):
+        for match in re.finditer(r"^\s*#\s*define\s+(\w+)\s+(-?\d+)\b", open(header, encoding="utf-8", errors="replace").read(), re.M):
+            found.setdefault(match.group(1), match.group(2))
+    return found
+
+
+def emit(type_name, cs_name, values, per_line=12):
+    suffix = "f" if type_name == "float" else ""
+    lines = []
+    for start in range(0, len(values), per_line):
+        chunk = values[start:start + per_line]
+        lines.append("        " + ", ".join(value + (suffix if suffix and not value.endswith("f") else "") for value in chunk) + ",")
+    return "    internal static readonly {0}[] {1} =\n    [\n{2}\n    ];\n".format(type_name, cs_name, "\n".join(lines))
+
+
+def main():
+    root = sys.argv[1].rstrip("\\/")
+    namespace_class = sys.argv[2] if len(sys.argv) > 2 else "CeltTables"
+    specs = [line.split() for line in sys.stdin.read().splitlines() if line.strip() and not line.startswith("#")]
+    print("// Generated by tools/opus-tables.py from libopus 1.6.1 (see docs/opus-upstream.md). Do not edit.")
+    print("// Copyright (c) 2001-2023 Xiph.Org Foundation and contributors.")
+    print("// SPDX-License-Identifier: BSD-3-Clause (see LICENSE-Opus.txt)")
+    print()
+    print("namespace LibFopSLop.Opus;")
+    print()
+    print("internal static partial class " + namespace_class)
+    print("{")
+    parts = []
+    defines = numeric_defines(root)
+    for spec in specs:
+        source, name, type_name, cs_name = spec[:4]
+        expected = int(spec[4]) if len(spec) > 4 else None
+        values = [defines.get(value, value) for value in extract(root + "/" + source, name, expected)]
+        unresolved = [value for value in values if not re.fullmatch(r"-?[0-9.]+(e-?[0-9]+)?f?", value)]
+        if unresolved:
+            raise SystemExit("unresolved value in " + name + ": " + unresolved[0])
+        parts.append(emit(type_name, cs_name, values))
+    print("\n".join(parts).rstrip("\n"))
+    print("}")
+
+
+main()

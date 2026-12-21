@@ -700,9 +700,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var friend = IsFriend ? ", friend" : string.Empty;
                 var distance = Distance is { } d ? $", {d:0} meters away" : string.Empty;
                 var region = RegionName.Length == 0 ? string.Empty : $", in {RegionName}";
-                return $"{name}{friend}{distance}{region}";
+                return $"{name}{friend}{distance}{region}{VoiceAccessibleText}";
             }
         }
+
+        private static readonly IBrush VoiceIdleBrush = new ImmutableSolidColorBrush(Color.Parse("#7F8C99"));
+        private static readonly IBrush VoiceSpeakingBrush = new ImmutableSolidColorBrush(Color.Parse("#2FBF5B"));
+        private static readonly IBrush VoiceMutedBrush = new ImmutableSolidColorBrush(Color.Parse("#C0392B"));
+        private bool _inVoice;
+        private bool _isSpeaking;
+        private bool _isVoiceMuted;
+        private double _voiceLevel;
+
+        /// <summary>
+        /// Voice state for the Nearby list's speaker indicator (LLOutputMonitorCtrl): in the channel, speaking with its
+        /// level, or muted by us. Set by the voice session poll; only changes raise notifications.
+        /// </summary>
+        public void SetVoiceState(bool inVoice, bool speaking, double level, bool muted)
+        {
+            level = inVoice && speaking ? Math.Round(Math.Clamp(level, 0, 1), 1) : 0;
+            var changed = _inVoice != inVoice || _isSpeaking != speaking || _isVoiceMuted != muted;
+            _inVoice = inVoice;
+            _isSpeaking = speaking && inVoice;
+            _isVoiceMuted = muted;
+            if (_voiceLevel != level)
+            {
+                _voiceLevel = level;
+                OnPropertyChanged(nameof(VoiceIndicatorOpacity));
+            }
+
+            if (changed)
+            {
+                OnPropertyChanged(nameof(InVoice));
+                OnPropertyChanged(nameof(IsSpeaking));
+                OnPropertyChanged(nameof(IsVoiceMuted));
+                OnPropertyChanged(nameof(VoiceIndicatorBrush));
+                OnPropertyChanged(nameof(VoiceIndicatorOpacity));
+                OnPropertyChanged(nameof(VoiceIndicatorTip));
+                OnPropertyChanged(nameof(AccessibleName));
+            }
+        }
+
+        public bool InVoice => _inVoice;
+        public bool IsSpeaking => _isSpeaking;
+        public bool IsVoiceMuted => _isVoiceMuted;
+        public IBrush VoiceIndicatorBrush => _isVoiceMuted ? VoiceMutedBrush : _isSpeaking ? VoiceSpeakingBrush : VoiceIdleBrush;
+        public double VoiceIndicatorOpacity => _isSpeaking ? 0.55 + (0.45 * Math.Min(1, _voiceLevel * 2)) : 0.8;
+        public string VoiceIndicatorTip => _isVoiceMuted ? "In voice, muted by you" : _isSpeaking ? "Speaking" : "In voice";
+        private string VoiceAccessibleText => !_inVoice ? string.Empty : _isVoiceMuted ? ", in voice, muted" : _isSpeaking ? ", speaking" : ", in voice";
 
         public RelayCommand InstantMessageCommand { get; }
         public RelayCommand ProfileCommand { get; }

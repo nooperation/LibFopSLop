@@ -1,0 +1,14 @@
+# CeltTables.Mode.cs: python -I tools/opus-tables.py D:/libs/opus CeltTables < tools/opus-tables-celt-mode.txt
+celt/static_modes_float.h window120 float Window120
+celt/static_modes_float.h logN400 short LogN400
+celt/static_modes_float.h cache_index50 short CacheIndex50
+celt/static_modes_float.h cache_bits50 byte CacheBits50
+celt/static_modes_float.h cache_caps50 byte CacheCaps50
+celt/static_modes_float.h fft_twiddles48000_960 float FftTwiddles48000_960
+celt/static_modes_float.h fft_bitrev480 short FftBitrev480
+celt/static_modes_float.h fft_bitrev240 short FftBitrev240
+celt/static_modes_float.h fft_bitrev120 short FftBitrev120
+celt/static_modes_float.h fft_bitrev60 short FftBitrev60
+celt/static_modes_float.h mdct_twiddles960 float MdctTwiddles960
+celt/modes.c eband5ms short EBand5ms
+celt/modes.c band_allocation byte BandAllocation

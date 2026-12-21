@@ -1,0 +1,264 @@
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
+using LibFopSLop.Client.Voice;
+
+namespace LibFopSLop.Avalonia.ViewModels
+{
+    /// <summary>
+    /// Voice calls (V12): p2p calls placed from the Nearby menu or answered from the incoming-call bar, and group/ad-hoc
+    /// call invitations. WebRTC p2p calls use the multiagent mechanism (llimview.cpp:825-842): "start p2p voice" on the
+    /// p2p IM session id, then ChatSessionRequest "call" for the channel, joined as an ad-hoc session that rings until the
+    /// other resident joins and hangs up when they leave. Only one voice session runs at a time, so spatial voice pauses
+    /// during a call. Incoming calls follow LLIncomingCallDialog::processCallResponse (llimview.cpp:3091-3240).
+    /// </summary>
+    public sealed partial class MainViewModel
+    {
+        private VoiceCallInvitationEvent? _incomingCall;
+        private string _voiceCallPeer = string.Empty;
+        private Guid _voiceCallSession;
+        private VoiceCallState _voiceCallSeenState;
+        private string _voiceCallText = string.Empty;
+
+        /// <summary>Whom the current call is with (resident or session name), empty when not in a call.</summary>
+        public string VoiceCallPeer => _voiceCallPeer;
+
+        /// <summary>True while a call is connecting, ringing or connected (shows Hang up).</summary>
+        public bool InVoiceCall => _voice?.CallState is VoiceCallState.Connecting or VoiceCallState.Ringing or VoiceCallState.Connected;
+
+        /// <summary>The call line in the status bar ("Calling …", "In a call with …"), empty when not in a call.</summary>
+        public string VoiceCallText
+        {
+            get => _voiceCallText;
+            private set => SetProperty(ref _voiceCallText, value);
+        }
+
+        public bool HasIncomingVoiceCall => _incomingCall is not null;
+
+        /// <summary>The incoming-call bar text (LLIncomingCallDialog's VoiceInviteP2P / VoiceInviteGroup lines).</summary>
+        public string IncomingVoiceCallText => _incomingCall switch
+        {
+            null => string.Empty,
+            { P2P: true } call => $"{call.CallerName} is calling you.",
+            { } call => $"{call.CallerName} has joined a voice call in {(call.SessionName.Length > 0 ? call.SessionName : "a conference")}.",
+        };
+
+        /// <summary>Places a p2p call (the avatar menu's Call). Leaves spatial voice until the call ends.</summary>
+        public async Task<string> StartVoiceCallAsync(Guid agentId, string name)
+        {
+            if (_session.Client is not { } client || _voice is not { } voice)
+            {
+                return "Voice is off.";
+            }
+
+            try
+            {
+                var sessionId = await client.Chat.StartP2PVoiceAsync(agentId).ConfigureAwait(true);
+                var channel = await client.Chat.RequestVoiceCallAsync(sessionId).ConfigureAwait(true);
+                BeginCall(voice, sessionId, name, channel, outgoingP2P: true, p2p: true);
+                DiagnosticsHub.Record("voice", "Voice call started.", new { agentId, sessionId, channel.ChannelUri });
+                return "Calling.";
+            }
+            catch (Exception error) when (error is ConferenceException or LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
+            {
+                var code = error is ConferenceException conference ? conference.Code : error.Message;
+                DiagnosticsHub.Record("voice", "Voice call failed to start.", new { agentId, error = code });
+                AddSystemMessage($"Could not call {name}: {code}.", ChatMessageKind.System);
+                return code;
+            }
+        }
+
+        /// <summary>
+        /// Joins a group's voice call (LLGroupActions::startCall): the group chat session starts, then ChatSessionRequest
+        /// "call" on its session returns the channel; members get a voice invitation (invitation_type 0).
+        /// </summary>
+        public async Task<string> StartGroupVoiceCallAsync(Guid groupId, string groupName)
+        {
+            if (_session.Client is not { } client || _voice is not { } voice)
+            {
+                return "Voice is off.";
+            }
+
+            try
+            {
+                await OpenGroupChatByIdAsync(groupId, groupName).ConfigureAwait(true);
+                var sessionId = client.Groups.GetChatSessionId(groupId) ?? groupId;
+                var channel = await client.Chat.RequestVoiceCallAsync(sessionId).ConfigureAwait(true);
+                BeginCall(voice, sessionId, groupName, channel, outgoingP2P: false, p2p: false);
+                DiagnosticsHub.Record("voice", "Group voice call started.", new { groupId, sessionId, channel.ChannelUri });
+                return "Joined.";
+            }
+            catch (Exception error) when (error is ConferenceException or LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
+            {
+                var code = error is ConferenceException conference ? conference.Code : error.Message;
+                DiagnosticsHub.Record("voice", "Group voice call failed.", new { groupId, error = code });
+                AddSystemMessage($"Could not join voice in {groupName}: {code}.", ChatMessageKind.System);
+                return code;
+            }
+        }
+
+        /// <summary>Answers the pending invitation (Accept on the incoming-call bar).</summary>
+        public async Task<string> AcceptVoiceCallAsync()
+        {
+            if (_incomingCall is not { } call || _session.Client is not { } client || _voice is not { } voice)
+            {
+                return "No call to answer.";
+            }
+
+            SetIncomingCall(null);
+            try
+            {
+                if (!call.P2P)
+                {
+                    await client.Chat.AcceptVoiceInvitationAsync(call.SessionId).ConfigureAwait(true);
+                }
+
+                var channel = call.Channel ?? await client.Chat.RequestVoiceCallAsync(call.SessionId).ConfigureAwait(true);
+                BeginCall(voice, call.SessionId, call.P2P ? call.CallerName : (call.SessionName.Length > 0 ? call.SessionName : call.CallerName),
+                    channel, outgoingP2P: false, p2p: call.P2P);
+                DiagnosticsHub.Record("voice", "Voice call answered.", new { call.SessionId, call.CallerId, call.P2P, channelInInvite = call.Channel is not null });
+                return "Answered.";
+            }
+            catch (Exception error) when (error is ConferenceException or LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
+            {
+                var code = error is ConferenceException conference ? conference.Code : error.Message;
+                DiagnosticsHub.Record("voice", "Voice call answer failed.", new { call.SessionId, error = code });
+                AddSystemMessage($"Could not join the call: {code}.", ChatMessageKind.System);
+                return code;
+            }
+        }
+
+        /// <summary>Declines the pending invitation ("decline p2p voice" / "decline invitation").</summary>
+        public async Task DeclineVoiceCallAsync()
+        {
+            if (_incomingCall is not { } call || _session.Client is not { } client)
+            {
+                return;
+            }
+
+            SetIncomingCall(null);
+            try
+            {
+                await client.Chat.DeclineConferenceAsync(call.SessionId, call.P2P).ConfigureAwait(true);
+            }
+            catch (Exception error) when (error is LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
+            {
+            }
+
+            DiagnosticsHub.Record("voice", "Voice call declined.", new { call.SessionId, call.CallerId, call.P2P });
+        }
+
+        /// <summary>Hang up (LLVoiceChannel::deactivate): back to spatial voice.</summary>
+        public void HangUpVoiceCall()
+        {
+            if (_voice is { } voice && voice.Call is not null)
+            {
+                voice.LeaveCall();
+                DiagnosticsHub.Record("voice", "Voice call hung up.", new { sessionId = _voiceCallSession });
+                Announcer.Announce("Call ended.", AnnouncementPriority.Polite);
+            }
+
+            _voiceCallPeer = string.Empty;
+            _voiceCallSession = Guid.Empty;
+            NotifyVoiceCall();
+        }
+
+        private void HandleVoiceCallInvitation(VoiceCallInvitationEvent invitation)
+        {
+            if (invitation.AutoDeclined)
+            {
+                DiagnosticsHub.Record("voice", "Voice call from a muted resident declined.", new { invitation.SessionId, invitation.CallerId, invitation.CallerName });
+                return;
+            }
+
+            // Voice invites are not shown unless voice is on (llimview.cpp:4443-4447).
+            if (_voice is null)
+            {
+                DiagnosticsHub.Record("voice", "Voice call invitation ignored (voice off).", new { invitation.SessionId, invitation.CallerId });
+                return;
+            }
+
+            SetIncomingCall(invitation);
+            DiagnosticsHub.Record("voice", "Voice call invitation.", new
+            {
+                invitation.SessionId,
+                invitation.CallerId,
+                invitation.CallerName,
+                invitation.P2P,
+                channelInInvite = invitation.Channel is not null,
+            });
+            Announcer.Announce(IncomingVoiceCallText, AnnouncementPriority.Assertive);
+        }
+
+        private void BeginCall(VoiceSession voice, Guid sessionId, string peer, VoiceCallChannel channel, bool outgoingP2P, bool p2p)
+        {
+            _voiceCallSession = sessionId;
+            _voiceCallPeer = peer;
+            voice.JoinCall(channel, waitForPeer: outgoingP2P, hangUpWhenAlone: p2p);
+            // The mic starts on for p2p calls when the speak control toggles (LLVoiceChannelP2P::activate).
+            if (p2p && _settings.PushToTalkToggle && !_voicePttState)
+            {
+                SetVoicePttState(true);
+            }
+
+            NotifyVoiceCall();
+        }
+
+        private void SetIncomingCall(VoiceCallInvitationEvent? call)
+        {
+            _incomingCall = call;
+            OnPropertyChanged(nameof(HasIncomingVoiceCall));
+            OnPropertyChanged(nameof(IncomingVoiceCallText));
+        }
+
+        /// <summary>Per voice tick: follows the call state, announces the end and returns to spatial voice.</summary>
+        private void UpdateVoiceCall(VoiceSession voice)
+        {
+            var state = voice.CallState;
+            if (state != _voiceCallSeenState)
+            {
+                _voiceCallSeenState = state;
+                DiagnosticsHub.Record("voice", "Voice call state.", new { state = state.ToString(), peer = _voiceCallPeer, reason = voice.CallEndReason });
+                if (state == VoiceCallState.Connected)
+                {
+                    Announcer.Announce($"Connected to {_voiceCallPeer}.", AnnouncementPriority.Polite);
+                }
+                else if (state == VoiceCallState.Ended)
+                {
+                    AddSystemMessage(voice.CallEndReason == "PeerLeft" ? $"{_voiceCallPeer} left the call." : $"The call ended ({voice.CallEndReason}).", ChatMessageKind.System);
+                    voice.LeaveCall();
+                    _voiceCallPeer = string.Empty;
+                    _voiceCallSession = Guid.Empty;
+                }
+
+                NotifyVoiceCall();
+            }
+
+            VoiceCallText = voice.CallState switch
+            {
+                VoiceCallState.Connecting => $"Connecting to {_voiceCallPeer}…",
+                VoiceCallState.Ringing => $"Calling {_voiceCallPeer}…",
+                VoiceCallState.Connected => $"In a call with {_voiceCallPeer}",
+                _ => string.Empty,
+            };
+        }
+
+        private void NotifyVoiceCall()
+        {
+            OnPropertyChanged(nameof(InVoiceCall));
+            OnPropertyChanged(nameof(VoiceCallPeer));
+        }
+
+        /// <summary>The call block of <c>/status.voice</c>.</summary>
+        internal object VoiceCallDiagnostics() => new
+        {
+            state = _voice?.CallState.ToString() ?? "None",
+            peer = _voiceCallPeer,
+            sessionId = _voiceCallSession,
+            channel = _voice?.Call?.ChannelUri,
+            endReason = _voice?.CallEndReason,
+            text = VoiceCallText,
+            incoming = _incomingCall is { } call ? new { call.SessionId, call.CallerId, call.CallerName, call.P2P, channelInInvite = call.Channel is not null } : null,
+        };
+    }
+}

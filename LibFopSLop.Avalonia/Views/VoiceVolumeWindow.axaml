@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.VoiceVolumeWindow"
+        Width="360"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        Title="Voice volume"
+        AutomationProperties.Name="Voice volume">
+  <StackPanel Margin="20" Spacing="12">
+    <TextBlock x:Name="NameText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
+               AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="StateText" TextWrapping="Wrap" Opacity="0.8" />
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+      <TextBlock Text="Volume" VerticalAlignment="Center" />
+      <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" SmallChange="5" LargeChange="10"
+              ValueChanged="OnVolumeChanged" AutomationProperties.Name="Voice volume for this person, 50 is normal" />
+      <TextBlock x:Name="VolumeText" Grid.Column="2" VerticalAlignment="Center" MinWidth="36" />
+    </Grid>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+      <Button Content="Reset" Click="OnResetClick" ToolTip.Tip="Back to normal volume"
+              AutomationProperties.Name="Reset volume to normal" />
+      <ToggleButton x:Name="MuteButton" Content="Mute voice" Click="OnMuteClick"
+                    ToolTip.Tip="Mutes only this person's voice (kept on your block list with voice muted)" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" />
+    </StackPanel>
+  </StackPanel>
+</Window>

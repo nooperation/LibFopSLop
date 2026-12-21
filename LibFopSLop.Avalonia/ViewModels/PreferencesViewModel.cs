@@ -66,6 +66,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _enableGestureSounds;
         private bool _enableCollisionSounds;
         private bool _playSoundNewConversation;
+        private bool _enableVoiceChat;
+        private double _voiceVolume;
+        private bool _muteVoice;
+        private int _voiceEarLocationIndex;
+        private int _noiseSuppressionIndex;
+        private bool _pushToTalkToggle;
+        private bool _pttEnabled;
+        private bool _voiceAgc;
+        private bool _voiceVisualizer;
+        private bool _lipSync;
+        private double _micVolume;
+        private int _voiceInputIndex;
+        private int _voiceOutputIndex;
+        private readonly string[] _voiceInputIds;
+        private readonly string[] _voiceOutputIds;
         private int _earLocationIndex;
         private string _chatLogDirectory;
         private string _doNotDisturbResponse;
@@ -146,6 +161,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             _enableCollisionSounds = settings.EnableCollisionSounds;
             _playSoundNewConversation = settings.PlaySoundNewConversation;
             _earLocationIndex = Math.Clamp(settings.MediaSoundsEarLocation, 0, 1);
+            _enableVoiceChat = settings.EnableVoiceChat;
+            _voiceVolume = Percent(settings.AudioLevelVoice);
+            _muteVoice = settings.MuteVoice;
+            _voiceEarLocationIndex = Math.Clamp(settings.VoiceEarLocation, 0, 2);
+            _noiseSuppressionIndex = Math.Clamp(settings.VoiceNoiseSuppressionLevel, 0, 4);
+            _pushToTalkToggle = settings.PushToTalkToggle;
+            _pttEnabled = settings.PttCurrentlyEnabled;
+            _voiceAgc = settings.VoiceAutomaticGainControl;
+            _voiceVisualizer = settings.VoiceVisualizerEnabled;
+            _lipSync = settings.LipSyncEnabled;
+            _micVolume = Math.Round(Math.Clamp(settings.AudioLevelMic, 0, 2) * 100);
+            (VoiceInputDevices, _voiceInputIds, _voiceInputIndex) = VoiceDeviceChoices(owner, input: true, settings.VoiceInputAudioDevice);
+            (VoiceOutputDevices, _voiceOutputIds, _voiceOutputIndex) = VoiceDeviceChoices(owner, input: false, settings.VoiceOutputAudioDevice);
             _chatLogDirectory = settings.ResolvedChatLogDirectory;
             _speakSentMessages = settings.SpeakSentMessages;
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
@@ -553,6 +581,63 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool EnableCollisionSounds { get => _enableCollisionSounds; set => SetProperty(ref _enableCollisionSounds, value); }
         public bool PlaySoundNewConversation { get => _playSoundNewConversation; set => SetProperty(ref _playSoundNewConversation, value); }
 
+        // Voice (panel_preferences_voice.xml and panel_sound_devices.xml).
+        public bool EnableVoiceChat { get => _enableVoiceChat; set => SetProperty(ref _enableVoiceChat, value); }
+        public double VoiceVolume { get => _voiceVolume; set => SetProperty(ref _voiceVolume, value); }
+        public bool MuteVoice { get => _muteVoice; set => SetProperty(ref _muteVoice, value); }
+
+        /// <summary>VoiceEarLocation: camera (0), avatar (1), or avatar position with camera rotation (2, settings only).</summary>
+        public int VoiceEarLocationIndex { get => _voiceEarLocationIndex; set => SetProperty(ref _voiceEarLocationIndex, value); }
+        public IReadOnlyList<string> VoiceEarLocationOptions { get; } = ["Camera position", "Avatar position", "Avatar position, camera direction"];
+
+        /// <summary>VoiceNoiseSuppressionLevel 0-4.</summary>
+        public int NoiseSuppressionIndex { get => _noiseSuppressionIndex; set => SetProperty(ref _noiseSuppressionIndex, value); }
+        public IReadOnlyList<string> NoiseSuppressionOptions { get; } = ["Off", "Low", "Moderate", "High", "Max"];
+        public bool PushToTalkToggle { get => _pushToTalkToggle; set => SetProperty(ref _pushToTalkToggle, value); }
+        public bool PttEnabled { get => _pttEnabled; set => SetProperty(ref _pttEnabled, value); }
+        public bool VoiceAutomaticGainControl { get => _voiceAgc; set => SetProperty(ref _voiceAgc, value); }
+        public bool VoiceVisualizerEnabled { get => _voiceVisualizer; set => SetProperty(ref _voiceVisualizer, value); }
+        public bool LipSyncEnabled { get => _lipSync; set => SetProperty(ref _lipSync, value); }
+
+        /// <summary>AudioLevelMic as a percent, 0-200 (100 = unchanged).</summary>
+        public double MicVolume { get => _micVolume; set => SetProperty(ref _micVolume, value); }
+        public IReadOnlyList<string> VoiceInputDevices { get; }
+        public IReadOnlyList<string> VoiceOutputDevices { get; }
+        public int VoiceInputIndex { get => _voiceInputIndex; set => SetProperty(ref _voiceInputIndex, value); }
+        public int VoiceOutputIndex { get => _voiceOutputIndex; set => SetProperty(ref _voiceOutputIndex, value); }
+
+        /// <summary>The live view model, for the mic level meter next to the gain slider.</summary>
+        public MainViewModel Owner => _owner;
+
+        private static (IReadOnlyList<string> Names, string[] Ids, int Index) VoiceDeviceChoices(MainViewModel owner, bool input, string current)
+        {
+            var names = new List<string> { "Default system device" };
+            var ids = new List<string> { "Default" };
+            try
+            {
+                var endpoints = owner.ListVoiceEndpoints(input);
+                foreach (var endpoint in endpoints)
+                {
+                    names.Add(endpoint.Name);
+                    ids.Add(endpoint.Id);
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException or PlatformNotSupportedException)
+            {
+            }
+
+            var index = ids.IndexOf(string.IsNullOrEmpty(current) ? "Default" : current);
+            if (index < 0)
+            {
+                // A remembered device that is unplugged stays selected (the official list keeps it until changed).
+                names.Add($"{current} (not connected)");
+                ids.Add(current);
+                index = ids.Count - 1;
+            }
+
+            return (names, ids.ToArray(), index);
+        }
+
         /// <summary>MediaSoundsEarLocation: hear sounds from the camera (0) or the avatar (1).</summary>
         public int EarLocationIndex { get => _earLocationIndex; set => SetProperty(ref _earLocationIndex, value); }
 
@@ -761,6 +846,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.EnableCollisionSounds = EnableCollisionSounds;
             settings.PlaySoundNewConversation = PlaySoundNewConversation;
             settings.MediaSoundsEarLocation = Math.Clamp(EarLocationIndex, 0, 1);
+            settings.EnableVoiceChat = EnableVoiceChat;
+            settings.AudioLevelVoice = Level(VoiceVolume);
+            settings.MuteVoice = MuteVoice;
+            settings.VoiceEarLocation = Math.Clamp(VoiceEarLocationIndex, 0, 2);
+            settings.VoiceNoiseSuppressionLevel = Math.Clamp(NoiseSuppressionIndex, 0, 4);
+            settings.PushToTalkToggle = PushToTalkToggle;
+            settings.PttCurrentlyEnabled = PttEnabled;
+            settings.VoiceAutomaticGainControl = VoiceAutomaticGainControl;
+            settings.VoiceVisualizerEnabled = VoiceVisualizerEnabled;
+            settings.LipSyncEnabled = LipSyncEnabled;
+            settings.AudioLevelMic = Math.Clamp(MicVolume, 0, 200) / 100d;
+            settings.VoiceInputAudioDevice = _voiceInputIds[Math.Clamp(VoiceInputIndex, 0, _voiceInputIds.Length - 1)];
+            settings.VoiceOutputAudioDevice = _voiceOutputIds[Math.Clamp(VoiceOutputIndex, 0, _voiceOutputIds.Length - 1)];
             // A new object, so the gamepad poll recompiles its bindings on the next sample.
             settings.GameControl = GameControl.ToSettings();
             var accountDefault = ViewerPaths.LogsDirectory(settings.PathAccountName);

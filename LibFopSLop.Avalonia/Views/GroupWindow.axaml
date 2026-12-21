@@ -72,6 +72,9 @@
                    HorizontalAlignment="Right" VerticalAlignment="Center"
                    IsVisible="{Binding IsGeneralTabSelected}">
           <Button Classes="compact" Content="Group chat" Command="{Binding OpenChatCommand}" Margin="0,0,6,4" />
+          <Button Classes="compact" Content="Voice call" Command="{Binding VoiceCallCommand}" Margin="0,0,6,4"
+                  AutomationProperties.Name="Group voice call"
+                  AutomationProperties.HelpText="Join this group's voice call. Members are invited; nearby voice pauses until you hang up." />
           <Button Classes="compact" Content="Make active group" Command="{Binding ActivateCommand}" Margin="0,0,6,4" />
           <Button Classes="compact" Content="Join group" Command="{Binding JoinCommand}" Margin="0,0,6,4" />
           <Button Classes="compact" Content="Leave group" Command="{Binding LeaveCommand}" Margin="0,0,6,4" />
