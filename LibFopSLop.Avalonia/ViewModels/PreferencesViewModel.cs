@@ -74,6 +74,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _pushToTalkToggle;
         private bool _pttEnabled;
         private bool _voiceAgc;
+        private bool _voiceEcho;
         private bool _voiceVisualizer;
         private bool _lipSync;
         private double _micVolume;
@@ -169,6 +170,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _pushToTalkToggle = settings.PushToTalkToggle;
             _pttEnabled = settings.PttCurrentlyEnabled;
             _voiceAgc = settings.VoiceAutomaticGainControl;
+            _voiceEcho = settings.VoiceEchoCancellation;
             _voiceVisualizer = settings.VoiceVisualizerEnabled;
             _lipSync = settings.LipSyncEnabled;
             _micVolume = Math.Round(Math.Clamp(settings.AudioLevelMic, 0, 2) * 100);
@@ -596,6 +598,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool PushToTalkToggle { get => _pushToTalkToggle; set => SetProperty(ref _pushToTalkToggle, value); }
         public bool PttEnabled { get => _pttEnabled; set => SetProperty(ref _pttEnabled, value); }
         public bool VoiceAutomaticGainControl { get => _voiceAgc; set => SetProperty(ref _voiceAgc, value); }
+
+        public bool VoiceEchoCancellation { get => _voiceEcho; set => SetProperty(ref _voiceEcho, value); }
         public bool VoiceVisualizerEnabled { get => _voiceVisualizer; set => SetProperty(ref _voiceVisualizer, value); }
         public bool LipSyncEnabled { get => _lipSync; set => SetProperty(ref _lipSync, value); }
 
@@ -854,6 +858,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.PushToTalkToggle = PushToTalkToggle;
             settings.PttCurrentlyEnabled = PttEnabled;
             settings.VoiceAutomaticGainControl = VoiceAutomaticGainControl;
+            settings.VoiceEchoCancellation = VoiceEchoCancellation;
             settings.VoiceVisualizerEnabled = VoiceVisualizerEnabled;
             settings.LipSyncEnabled = LipSyncEnabled;
             settings.AudioLevelMic = Math.Clamp(MicVolume, 0, 200) / 100d;

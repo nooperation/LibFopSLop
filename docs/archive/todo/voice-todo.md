@@ -311,3 +311,55 @@
   `soundPreview` of a 0.05 s UI sound: playing after start, finished after 0.078 s, not playing after.
 - Tests: `ClipPlaybackResamplesToTheDeviceRateAndFinishesOnce`; `FinishedOneShotsAreRemovedAndLoopsWrap` now reads
   1024 frames (512 frames at 48 kHz cover only 4.7 loops of its 100-frame clip).
+
+## V11b Crossing flip observed (2026-12-21)
+
+- Miramare (254720/256512, west of Dore) allows estate voice; the user allowed two adjacent regions for this check.
+- First crossing showed `connects` 4 -> 6: the new `VoiceSession.ConnectionLog` (also in the `voice` record as
+  `connectionLog`) showed the region just left being removed because it was briefly absent from the neighbour set
+  (`remove 254976/256512 (active 254720/256512, wanted 254720/256512)`) and re-added 0.6 s later. Fix: a live
+  connection outside the wanted set is closed only after 5 s (`UnwantedGraceMs`); calls are exempt.
+- After the fix, walking Miramare -> Dore -> Miramare -> Dore: `primaryFlips` 2 -> 4 -> 6 -> 8 (both connections flip
+  each time), `connects` stayed 4, state Up throughout. Walking ~130 m into Miramare closed Dore after the grace.
+- Hearing across the border: NopBot (`gui-peer-voice`) talking at Dore/10 reached the viewer at Miramare/242 on the
+  non-primary Dore connection (598 RTP of 600 sent; 2 participants while talking, 1 after its leave). The reverse
+  (`gui-peer-voice-hear`, a single Dore connection) heard nothing from the viewer talking in Miramare (300 mic
+  packets sent to the Miramare primary): the server mixes a speaker only on its own region's server, so a listener
+  needs its neighbour connection, as the official viewer keeps.
+
+## V13b Echo cancellation and transient suppression (2026-12-21)
+
+- `VoiceEchoCanceller` (in-tree, not an AEC3 port): partitioned-block frequency-domain NLMS (overlap-save, 1024-point
+  FFT, 32 × 480-sample partitions = 320 ms of device latency plus room tail), MDF-style step control from a leakage
+  regression (per 16 frequency bands), one partition's gradient constraint per block, a fixed 0.5 step until first
+  convergence, and a divergence guard (pass the microphone when the output has 2× its energy and the estimate is
+  significant; reset after 50 such blocks above -60 dBFS). The reference is what `VoiceMix` plays after gain
+  (`EchoReference`), downmixed into a lock-free ring; the capture side takes 480 samples per block on a steady
+  timeline, advances it by the wall-clock pause after a push-to-talk restart (`NoteCaptureRestart`), and corrects
+  render/capture clock drift one sample at a time when the ~2 s backlog average moves 0.5 ms. Idle (reference silent
+  longer than the filter) skips the transforms. The residual echo (band leakage × echo-estimate power) feeds the noise
+  suppressor's Wiener gain (2× over-subtraction, -26 dB floor); the suppressor keeps its STFT path while noise
+  suppression is off so echo can switch in without a timing jump. Order: high-pass, echo canceller, suppressor, AGC
+  (the APM order, llwebrtc.cpp:361-374). Setting VoiceEchoCancellation (default on, llvoicewebrtc.cpp:542-545),
+  Preferences > Voice "Echo cancellation".
+- Transient suppression: the ADM's key_pressed flag (llwebrtc.cpp:72-98) becomes `NoteKeyPress` from a tunnel
+  KeyDown class handler on every viewer window. Within 150 ms of a key press, a block where ≥60% of the 2-16 kHz bins
+  jump 10 dB over their slow background is a click: it and the next block are clamped to 2× background from ~94 Hz up.
+- Offline (`VoiceEchoCancellerTests`, synthetic speech-like far end through a 40 ms + 150 ms decaying room):
+  ERLE after 6 s 33 dB; with the residual suppressor 47 dB; double talk keeps the near end 18.6 dB over the
+  distortion and ERLE is 32.7 dB after it; 200 ppm render drift 21 dB linear (27 dB with the suppressor); Release
+  cost 0.20 ms per 10 ms block with far-end audio, 0.10 ms idle. Tuning notes: a global leakage was dominated by low
+  bands (50 ppm drift fell to 9 dB total; per band 23 dB); "bypass when error > microphone" let the whole echo through
+  in ~half the double-talk blocks (cross term), fixed by the 2× rule (double talk 12 -> 19 dB); a step leakage floor of
+  0.05 instead of the raw 0.005 raised ERLE after 6 s from 21.6 to 31 dB; an instantaneous-error step cost 3 dB ERLE
+  for 0.5 dB of double talk and was dropped.
+- Key clicks (`VoiceCaptureTests`): a 4 ms broadband click after a key press is reduced >15 dB; without a key press
+  and for a voiced onset while typing nothing changes.
+- Live (Dore): with the canceller on, NopBot heard the viewer's 550 Hz test tone for 6.06 s (far end silent, 0.65 ms/
+  block before the idle path); with NopBot talking at the same time (`LIBFOPSLOP_PEER_HEAR_TALK=1`, 1500 packets) the
+  viewer's canceller saw 1955 far-active blocks and NopBot still heard the 660 Hz tone for 12.14 s; no divergences,
+  0.42 ms/block live. No acoustic echo path exists on this machine (no microphone), so cancellation itself is
+  measured offline only (V13c).
+- Calls from conversations: the chat header has a Voice call button for IMs (p2p), group chats and ad-hoc
+  conferences (ChatSessionRequest "call" on the session id, the IM floater's call button). Live: from the Bad Coders
+  group conversation the call went Connecting -> Connected.

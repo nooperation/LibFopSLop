@@ -65,6 +65,13 @@ namespace LibFopSLop.Client.Voice
         /// <summary>No ICE consent answer for this long renegotiates (libwebrtc's ~5 s disconnect plus the official 10 s wait).</summary>
         private const long ConsentLostRenegotiateMs = 15000;
 
+        /// <summary>
+        /// How long a live connection may be out of the wanted set before it is closed. On a crossing the region just left
+        /// is briefly neither the agent's region nor a known neighbour (its child seed is re-established), while the
+        /// official viewer still has it in LLWorld; without the grace it would be closed and provisioned again.
+        /// </summary>
+        private const long UnwantedGraceMs = 5000;
+
         private readonly SecondLifeClient _client;
         private readonly object _gate = new();
         private readonly Dictionary<Guid, Participant> _participants = [];
@@ -94,6 +101,7 @@ namespace LibFopSLop.Client.Voice
             Playback = playback ?? new VoiceMix();
             Microphone = microphone ?? new VoiceMicrophone();
             Microphone.PacketReady = SendMicrophonePacket;
+            Playback.EchoReference = Microphone.Processor.EchoCanceller;
         }
 
         /// <summary>The mixed output of every connection's jitter buffer and decoder; an audio device pulls it.</summary>
@@ -157,6 +165,36 @@ namespace LibFopSLop.Client.Voice
 
         /// <summary>Region crossings handled by flipping the primary connection instead of reconnecting.</summary>
         public int PrimaryFlips { get; private set; }
+
+        private readonly Queue<string> _connectionLog = new();
+
+        /// <summary>The last connection open/close decisions with their reason (diagnostics; at most 16).</summary>
+        public string[] ConnectionLog
+        {
+            get
+            {
+                lock (_connectionLog)
+                {
+                    return [.. _connectionLog];
+                }
+            }
+        }
+
+        private void LogConnection(string entry)
+        {
+            lock (_connectionLog)
+            {
+                if (_connectionLog.Count == 16)
+                {
+                    _connectionLog.Dequeue();
+                }
+
+                _connectionLog.Enqueue(DateTime.UtcNow.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + " " + entry);
+            }
+        }
+
+        private static string RegionText(ulong handle) =>
+            (handle >> 32).ToString(CultureInfo.InvariantCulture) + "/" + (handle & 0xFFFFFFFF).ToString(CultureInfo.InvariantCulture);
 
         /// <summary>
         /// The talk path: feed it captured samples (an audio device's capture callback); its packets go to the primary
@@ -437,6 +475,7 @@ namespace LibFopSLop.Client.Voice
                     connection.Connecting = null;
                     if (!attempt.IsCompletedSuccessfully || !attempt.Result)
                     {
+                        LogConnection("connect failed " + RegionText(connection.RegionHandle) + " " + (connection.LastError ?? "?"));
                         connection.RetryAt = now + (long)(connection.RetryWaitSeconds * 1000);
                         connection.GrowRetry();
                     }
@@ -458,6 +497,7 @@ namespace LibFopSLop.Client.Voice
                     {
                         connection.Failure = null;
                         connection.LastError = "transport:" + failure;
+                        LogConnection("drop " + RegionText(connection.RegionHandle) + " " + connection.LastError);
                         LastError = connection.LastError;
                         Failures++;
                         await DisconnectAsync(connection, sendBreak: true).ConfigureAwait(false);
@@ -481,6 +521,7 @@ namespace LibFopSLop.Client.Voice
             if (key != _sessionKey)
             {
                 // A different session (parcel <-> estate, another parcel): leave everything and start over.
+                LogConnection("session " + (_sessionKey ?? "none") + " -> " + (key ?? "none") + " (" + channel.Kind + ")");
                 await CloseAllAsync(sendBreak: true).ConfigureAwait(false);
                 _sessionKey = key;
                 _callPeerSeen = false;
@@ -517,8 +558,29 @@ namespace LibFopSLop.Client.Voice
             // Shut down connections to regions that are no longer near enough; open the new ones.
             foreach (var connection in _connections.ToArray())
             {
-                if (!_wantedRegions.Contains(connection.RegionHandle) && connection.Connecting is null)
+                if (_wantedRegions.Contains(connection.RegionHandle))
                 {
+                    connection.UnwantedSince = 0;
+                    continue;
+                }
+
+                if (connection.Transport is not null && call is null)
+                {
+                    if (connection.UnwantedSince == 0)
+                    {
+                        connection.UnwantedSince = now;
+                    }
+
+                    if (now - connection.UnwantedSince < UnwantedGraceMs)
+                    {
+                        continue;
+                    }
+                }
+
+                if (connection.Connecting is null)
+                {
+                    LogConnection("remove " + RegionText(connection.RegionHandle) + " (active " + RegionText(active) + ", wanted "
+                        + string.Join(",", _wantedRegions.Select(RegionText)) + ")");
                     await RemoveAsync(connection).ConfigureAwait(false);
                 }
             }
@@ -528,6 +590,7 @@ namespace LibFopSLop.Client.Voice
                 if (Find(region) is null)
                 {
                     var connection = new Connection(region, call is null && region == active ? channel.ParcelLocalId : null, call?.Channel);
+                    LogConnection("add " + RegionText(region) + (region == active ? " (active)" : string.Empty));
                     Playback.Add(connection.Playback);
                     lock (_gate)
                     {
@@ -1240,6 +1303,7 @@ namespace LibFopSLop.Client.Voice
             public volatile bool Primary;
             public Task<bool>? Connecting;
             public long RetryAt;
+            public long UnwantedSince;
             public double RetryWaitSeconds = 0.5 + Random.Shared.NextDouble();
             public volatile string? Failure;
             public string? LastError;

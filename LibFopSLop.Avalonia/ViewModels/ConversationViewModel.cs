@@ -149,7 +149,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasParticipants => Participants.Count > 0;
 
-        public bool HasChatHeader => Kind is ConversationKind.Group or ConversationKind.Conference;
+        public bool HasChatHeader => Kind is ConversationKind.Group or ConversationKind.Conference or ConversationKind.Direct;
+
+        /// <summary>The IM floater's Call button: p2p for an IM, the session's voice channel for a group or conference.</summary>
+        public bool CanVoiceCall => Kind is ConversationKind.Direct or ConversationKind.Group or ConversationKind.Conference;
 
         public bool IsGroupChat => Kind == ConversationKind.Group;
 

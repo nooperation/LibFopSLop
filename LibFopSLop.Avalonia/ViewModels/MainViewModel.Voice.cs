@@ -65,7 +65,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool VoiceConnected
         {
             get => _voiceConnected;
-            private set => SetProperty(ref _voiceConnected, value);
+            private set
+            {
+                if (SetProperty(ref _voiceConnected, value))
+                {
+                    OnPropertyChanged(nameof(CanStartVoiceCall));
+                }
+            }
         }
 
         /// <summary>Own mic level for the meter next to Speak (0 while the mic is closed).</summary>
@@ -157,6 +163,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>toggle_voice / the Speak button / the gamepad's Toggle speak.</summary>
         public void ToggleVoicePtt() => SetVoicePttState(!_voicePttState);
+
+        /// <summary>A key went down in a viewer window: typing clicks within the next 150 ms count as transients.</summary>
+        public void NoteVoiceKeyPress() => _voice?.Microphone.Processor.NoteKeyPress();
 
         /// <summary>setUserPTTState (voice_follow_key holds it while the button is down).</summary>
         public void SetVoicePttState(bool on)
@@ -354,6 +363,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             microphone.Gain = (float)Math.Clamp(settings.AudioLevelMic, 0d, 2d);
             microphone.Processor.NoiseSuppressionLevel = settings.VoiceNoiseSuppressionLevel;
             microphone.Processor.AutomaticGainControl = settings.VoiceAutomaticGainControl;
+            microphone.Processor.EchoCanceller.Enabled = settings.VoiceEchoCancellation;
             if (_voiceTestFeed is { Completed: true })
             {
                 _voiceTestFeed = null;

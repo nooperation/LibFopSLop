@@ -311,13 +311,15 @@ their value. Main groups:
   `visualizer` (VoiceVisualizerEnabled), `lipSync` (LipSyncEnabled), `renegotiate` (drops every connection as an ICE
   failure would; each sends its break and is provisioned again); talking: `speakButton` press/release/click (the Speak button), `ptt`
   (speak state), `pushToTalk` (PTTCurrentlyEnabled), `pttToggle` (PushToTalkToggle), `micMuted`, `micGain` 0-200
-  (AudioLevelMic), `noiseSuppression` 0-4, `agc`, and `talk` {seconds, frequency, amplitude, wav} which talks a test
+  (AudioLevelMic), `noiseSuppression` 0-4, `agc`, `echoCancellation` (VoiceEchoCancellation), and `talk` {seconds, frequency, amplitude, wav} which talks a test
   tone (4 Hz swell) or a 16-bit WAV through the real talk path instead of the capture device, with the speak state on
   for its duration; records state, channel, server version, connects/failures/last error, position updates,
   `primaryFlips`, `connections` (one per voice server: region, parcel id, primary, up, RTP and data-channel counts,
-  last error),
+  last error), `connectionLog` (the last 16 add/remove/drop/connect-failed/session decisions with their reason),
   listener, device (output/input, playing/capturing), `microphone` (open, level, energy, adaptive gain, captured
-  samples, frames/bytes encoded, encode ms, packets sent), playback stats, participants (with `mutedByUs` and
+  samples, frames/bytes encoded, encode ms, `processMsAverage` per 10 ms block, packets sent, `echoCancellation`
+  {enabled, farEndActive, adapted, erleDb, leakage, blocks, farActiveBlocks, resyncs, divergences, bypassed},
+  `transientsSuppressed`), playback stats, participants (with `mutedByUs` and
   `volume`) and `ui` (the `/status.voice` block); state changes, joins,
   speaking/quiet flips, leaves, speak-state changes and microphone open/close are also recorded as `voice` events.
   `/status.voice` reports what the UI shows: state/channel, status text, Speak label, ptt, mic open/level, visualizer,
@@ -330,7 +332,9 @@ their value. Main groups:
   `LIBFOPSLOP_PEER_TALK_BURSTS=30 LibFopSLop.LiveTests --feature gui-peer-voice --location Dore/128/128/30`.
   Live talk check: viewer in Dore, `LibFopSLop.LiveTests --feature gui-peer-voice-hear --location Dore/128/128/30`
   (NopBot listens 40 s and reports the dominant pitch per audible second), then `voice talk={"seconds":5,"frequency":330}`),
-  `voiceCall` (V12 calls: `op` `start` {id, name} places a p2p call, `startGroup` {id, name} joins a group's call,
+  `voiceCall` (V12 calls: `op` `start` {id, name} places a p2p call, `startGroup` {id, name} joins a group's call, `conversation`
+  (optional `id` = a conversation's target id, default the selected one) is the chat header's Voice call button (p2p,
+  group or conference),
   `accept`/`decline` answer the pending invitation, `hangup`; records `Voice call.` with the call block),
   `logout` (the Sign out command, awaited: voice is left first and records `Voice left.` with `breaksSent` and
   `lastBreakStatus`, then the logout runs),

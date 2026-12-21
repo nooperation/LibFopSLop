@@ -17,6 +17,8 @@ namespace LibFopSLop.Client.Voice
     {
         public const int FrameSamples = 960;
 
+        private long _processTicks;
+        private long _processBlocks;
         private readonly float[] _block = new float[VoiceCaptureProcessor.BlockSize];
         private readonly float[] _frame = new float[FrameSamples];
         private readonly byte[] _packet = new byte[1275];
@@ -149,6 +151,9 @@ namespace LibFopSLop.Client.Voice
         /// <summary>Mean encode time per frame in milliseconds.</summary>
         public double EncodeMsAverage => FramesEncoded == 0 ? 0 : _encodeTicks * 1000.0 / Stopwatch.Frequency / FramesEncoded;
 
+        /// <summary>Average processing time per 10 ms block (high-pass, echo canceller, suppressors, gain control), ms.</summary>
+        public double ProcessMsAverage => _processBlocks == 0 ? 0 : _processTicks * 1000.0 / Stopwatch.Frequency / _processBlocks;
+
         /// <summary>The self level for the UI: 0 while muted (predSetMuteMic zeroes it), else the processor's meter.</summary>
         public float Level => _muted ? 0 : Processor.Level;
 
@@ -171,6 +176,11 @@ namespace LibFopSLop.Client.Voice
                 _blockFill = 0;
                 _frameFill = 0;
                 _marker = true;
+                if (reset == 1)
+                {
+                    Processor.EchoCanceller.NoteCaptureRestart();
+                }
+
                 if (reset == 2)
                 {
                     Processor.Reset();
@@ -194,7 +204,10 @@ namespace LibFopSLop.Client.Voice
                 }
 
                 _blockFill = 0;
+                var processStart = Stopwatch.GetTimestamp();
                 Processor.Process(_block);
+                _processTicks += Stopwatch.GetTimestamp() - processStart;
+                _processBlocks++;
                 _block.CopyTo(_frame.AsSpan(_frameFill));
                 _frameFill += _block.Length;
                 if (_frameFill == FrameSamples)

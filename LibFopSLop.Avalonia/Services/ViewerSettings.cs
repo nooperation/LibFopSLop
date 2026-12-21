@@ -521,6 +521,9 @@ namespace LibFopSLop.Avalonia.Services
 
         public bool VoiceAutomaticGainControl { get; set; } = true;
 
+        /// <summary>VoiceEchoCancellation (settings.xml default 1; llvoicewebrtc.cpp:542-545).</summary>
+        public bool VoiceEchoCancellation { get; set; } = true;
+
         /// <summary>VoiceInputAudioDevice: capture endpoint id, or "Default" for the system default.</summary>
         public string VoiceInputAudioDevice { get; set; } = "Default";
 

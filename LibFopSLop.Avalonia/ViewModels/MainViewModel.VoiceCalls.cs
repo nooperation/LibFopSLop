@@ -26,6 +26,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>True while a call is connecting, ringing or connected (shows Hang up).</summary>
         public bool InVoiceCall => _voice?.CallState is VoiceCallState.Connecting or VoiceCallState.Ringing or VoiceCallState.Connected;
 
+        /// <summary>Voice is on and no call is running (the conversation Call buttons).</summary>
+        public bool CanStartVoiceCall => _voice is not null && !InVoiceCall;
+
         /// <summary>The call line in the status bar ("Calling …", "In a call with …"), empty when not in a call.</summary>
         public string VoiceCallText
         {
@@ -82,17 +85,47 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await OpenGroupChatByIdAsync(groupId, groupName).ConfigureAwait(true);
-                var sessionId = client.Groups.GetChatSessionId(groupId) ?? groupId;
+            }
+            catch (Exception error) when (error is ConferenceException or LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
+            {
+                AddSystemMessage($"Could not join voice in {groupName}: {error.Message}.", ChatMessageKind.System);
+                return error.Message;
+            }
+
+            return await StartSessionVoiceCallAsync(client, voice, client.Groups.GetChatSessionId(groupId) ?? groupId, groupName).ConfigureAwait(true);
+        }
+
+        /// <summary>Joins an ad-hoc conference's voice call (ChatSessionRequest "call" on the conference session).</summary>
+        public Task<string> StartConferenceVoiceCallAsync(Guid sessionId, string title)
+        {
+            return _session.Client is { } client && _voice is { } voice
+                ? StartSessionVoiceCallAsync(client, voice, sessionId, title)
+                : Task.FromResult("Voice is off.");
+        }
+
+        /// <summary>The Call button of a conversation: p2p for an IM, the session's voice channel otherwise.</summary>
+        public Task<string> StartConversationVoiceCallAsync(ConversationViewModel conversation) => conversation.Kind switch
+        {
+            ConversationKind.Direct => StartVoiceCallAsync(conversation.TargetId, conversation.Title),
+            ConversationKind.Group => StartGroupVoiceCallAsync(conversation.TargetId, conversation.Title),
+            ConversationKind.Conference => StartConferenceVoiceCallAsync(conversation.TargetId, conversation.Title),
+            _ => Task.FromResult("Nearby chat has no call."),
+        };
+
+        private async Task<string> StartSessionVoiceCallAsync(SecondLifeClient client, VoiceSession voice, Guid sessionId, string name)
+        {
+            try
+            {
                 var channel = await client.Chat.RequestVoiceCallAsync(sessionId).ConfigureAwait(true);
-                BeginCall(voice, sessionId, groupName, channel, outgoingP2P: false, p2p: false);
-                DiagnosticsHub.Record("voice", "Group voice call started.", new { groupId, sessionId, channel.ChannelUri });
+                BeginCall(voice, sessionId, name, channel, outgoingP2P: false, p2p: false);
+                DiagnosticsHub.Record("voice", "Session voice call started.", new { sessionId, name, channel.ChannelUri });
                 return "Joined.";
             }
             catch (Exception error) when (error is ConferenceException or LibFopSLop.Protocol.Http.GridException or InvalidOperationException)
             {
                 var code = error is ConferenceException conference ? conference.Code : error.Message;
-                DiagnosticsHub.Record("voice", "Group voice call failed.", new { groupId, error = code });
-                AddSystemMessage($"Could not join voice in {groupName}: {code}.", ChatMessageKind.System);
+                DiagnosticsHub.Record("voice", "Session voice call failed.", new { sessionId, error = code });
+                AddSystemMessage($"Could not join voice in {name}: {code}.", ChatMessageKind.System);
                 return code;
             }
         }
@@ -246,6 +279,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void NotifyVoiceCall()
         {
             OnPropertyChanged(nameof(InVoiceCall));
+            OnPropertyChanged(nameof(CanStartVoiceCall));
             OnPropertyChanged(nameof(VoiceCallPeer));
         }
 

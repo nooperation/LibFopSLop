@@ -86,6 +86,9 @@ public partial class App : Application
             }
 
             Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) => ApplyWindowTheme(openedWindow));
+            // The ADM's key_pressed flag (llwebrtc.cpp:72-98): any key in any viewer window arms voice transient suppression.
+            global::Avalonia.Input.InputElement.KeyDownEvent.AddClassHandler<Window>((_, _) => viewModel.NoteVoiceKeyPress(),
+                global::Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
             ApplyTheme(settings, window);
             viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings, window);
             ActualThemeVariantChanged += (_, _) =>

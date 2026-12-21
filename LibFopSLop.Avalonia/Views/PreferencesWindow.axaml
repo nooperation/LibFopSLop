@@ -479,6 +479,9 @@
             <CheckBox Content="Automatic gain control" IsChecked="{Binding VoiceAutomaticGainControl}"
                       AutomationProperties.Name="Automatic gain control"
                       AutomationProperties.HelpText="Evens out your microphone level so you are neither too quiet nor too loud." />
+            <CheckBox Content="Echo cancellation" IsChecked="{Binding VoiceEchoCancellation}"
+                      AutomationProperties.Name="Echo cancellation"
+                      AutomationProperties.HelpText="Removes other speakers' voices that your microphone picks up from your speakers, so people do not hear themselves." />
             <CheckBox Content="Move avatar lips when speaking" IsChecked="{Binding LipSyncEnabled}"
                       AutomationProperties.Name="Move avatar lips when speaking"
                       AutomationProperties.HelpText="Classic avatar heads move their mouths while their owner talks in voice. Mesh heads use their own scripts." />

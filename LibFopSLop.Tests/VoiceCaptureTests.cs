@@ -276,5 +276,88 @@ namespace LibFopSLop.Tests
             var perFrame = (GC.GetAllocatedBytesForCurrentThread() - before) / 150;
             Assert.True(perFrame < 64, $"{perFrame} bytes per frame");
         }
+
+        /// <summary>Runs 3 s of quiet room noise with a 4 ms broadband click at 2 s; returns click-window energy in and out.</summary>
+        private static (double Input, double Output, long Suppressed) RunClick(bool keyPress, bool click, float[]? extra = null)
+        {
+            var processor = new VoiceCaptureProcessor { AutomaticGainControl = false, NoiseSuppressionLevel = 0 };
+            processor.EchoCanceller.Enabled = false;
+            var signal = Noise(48000 * 3, 0.002, 41);
+            var clickAt = 48000 * 2;
+            if (click)
+            {
+                var burst = Noise(192, 0.4, 42);
+                for (var i = 0; i < burst.Length; i++)
+                {
+                    signal[clickAt + i] += burst[i] * (float)Math.Exp(-i / 48.0);
+                }
+            }
+
+            if (extra is not null)
+            {
+                for (var i = 0; i < signal.Length; i++)
+                {
+                    signal[i] += extra[i];
+                }
+            }
+
+            var output = new float[signal.Length];
+            var block = new float[Block];
+            for (var start = 0; start + Block <= signal.Length; start += Block)
+            {
+                if (keyPress && start == clickAt - Block)
+                {
+                    processor.NoteKeyPress();
+                }
+
+                signal.AsSpan(start, Block).CopyTo(block);
+                processor.Process(block);
+                block.CopyTo(output, start);
+            }
+
+            // The suppressor delays by one block; compare the 30 ms around the click.
+            double input = 0, result = 0;
+            for (var i = clickAt - Block; i < clickAt + (2 * Block); i++)
+            {
+                input += signal[i] * signal[i];
+                result += output[i + Block] * output[i + Block];
+            }
+
+            return (input, result, processor.TransientsSuppressed);
+        }
+
+        [Fact]
+        public void KeyClicksAreSuppressedOnlyWhenAKeyWasPressed()
+        {
+            var withKey = RunClick(keyPress: true, click: true);
+            var withoutKey = RunClick(keyPress: false, click: true);
+            var withKeyDb = 10 * Math.Log10(withKey.Input / withKey.Output);
+            var withoutKeyDb = 10 * Math.Log10(withoutKey.Input / withoutKey.Output);
+            Assert.True(withKeyDb > 15, $"click with key press reduced {withKeyDb:0.0} dB");
+            Assert.True(Math.Abs(withoutKeyDb) < 1, $"click without key press changed {withoutKeyDb:0.0} dB");
+            Assert.InRange(withKey.Suppressed, 1, 3);
+            Assert.Equal(0, withoutKey.Suppressed);
+        }
+
+        [Fact]
+        public void SpeechOnsetWhileTypingIsNotATransient()
+        {
+            // A voiced onset (harmonics of 150 Hz up to 3 kHz) starting with the key press: narrowband, not a click.
+            var voiced = new float[48000 * 3];
+            for (var i = 48000 * 2; i < voiced.Length; i++)
+            {
+                double sample = 0;
+                for (var harmonic = 1; harmonic <= 20; harmonic++)
+                {
+                    sample += Math.Sin(2 * Math.PI * 150 * harmonic * i / 48000) / harmonic;
+                }
+
+                voiced[i] = (float)(0.1 * sample);
+            }
+
+            var result = RunClick(keyPress: true, click: false, voiced);
+            Assert.Equal(0, result.Suppressed);
+            Assert.True(Math.Abs(10 * Math.Log10(result.Input / result.Output)) < 1);
+        }
     }
 }

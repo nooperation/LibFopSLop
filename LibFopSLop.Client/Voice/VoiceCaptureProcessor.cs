@@ -13,8 +13,12 @@ namespace LibFopSLop.Client.Voice
     /// noise kept under -50 dBFS) and a -1 dBFS limiter.</item>
     /// <item>A port of LLCustomProcessor: gain changes wait 30 ms then ramp over 20 ms; energy is the RMS (int16 scale)
     /// over the last 30 blocks.</item>
+    /// <item><see cref="VoiceEchoCanceller"/> after the high-pass (the APM order): a frequency-domain adaptive filter on
+    /// what the voice output plays, whose residual echo estimate the noise suppressor removes.</item>
+    /// <item>Transient suppression: key clicks (a broadband jump within 150 ms of <see cref="NoteKeyPress"/>, the
+    /// ADM's key_pressed flag, llwebrtc.cpp:72-98) are pulled down to the background level.</item>
     /// </list>
-    /// Echo cancellation and transient suppression are not ported (voice-todo V13). Allocation free after construction;
+    /// Algorithms are in-tree equivalents, not ports of WebRTC's AEC3 or transient suppressor. Allocation free after construction;
     /// not thread safe (call from the capture thread; <see cref="Gain"/> and the switches may be set from any thread).
     /// </summary>
     public sealed class VoiceCaptureProcessor
@@ -28,6 +32,7 @@ namespace LibFopSLop.Client.Voice
         private const int EnergyBlocks = 30; // NUM_PACKETS_TO_FILTER
 
         private readonly VoiceNoiseSuppressor _suppressor = new();
+        private long _lastKeyPress = long.MinValue / 2;
         private readonly VoiceGainControl _gainControl = new();
         private readonly float[] _energy = new float[EnergyBlocks];
         private double _b0, _b1, _b2, _a1, _a2;
@@ -89,10 +94,23 @@ namespace LibFopSLop.Client.Voice
         /// <summary>Estimated speech level before gain control, dBFS (diagnostics).</summary>
         public float SpeechLevelDbfs => _gainControl.SpeechLevelDbfs;
 
+        /// <summary>The echo canceller (fed by the voice output through <see cref="VoiceMix.EchoReference"/>).</summary>
+        public VoiceEchoCanceller EchoCanceller { get; } = new();
+
+        /// <summary>VoiceTransientSuppression (WebRTC's transient_suppression, on in the official configuration).</summary>
+        public bool TransientSuppression { get; set; } = true;
+
+        /// <summary>Blocks whose key-click transient was suppressed (diagnostics).</summary>
+        public long TransientsSuppressed => _suppressor.TransientsSuppressed;
+
+        /// <summary>A keyboard key went down (any thread); the next 150 ms of broadband transients are treated as clicks.</summary>
+        public void NoteKeyPress() => Volatile.Write(ref _lastKeyPress, Environment.TickCount64);
+
         /// <summary>Clears filter, suppressor and gain-control state (a new capture stream); keeps the settings.</summary>
         public void Reset()
         {
             _x1 = _x2 = _y1 = _y2 = 0;
+            EchoCanceller.Reset();
             _suppressor.Reset();
             _gainControl.Reset();
             Array.Clear(_energy);
@@ -117,7 +135,15 @@ namespace LibFopSLop.Client.Voice
                 ApplyHighPass(block);
             }
 
-            var speech = _suppressor.Process(block);
+            var echo = EchoCanceller.Enabled;
+            if (echo)
+            {
+                EchoCanceller.Process(block);
+            }
+
+            var keyRecent = TransientSuppression && Environment.TickCount64 - Volatile.Read(ref _lastKeyPress) < 150;
+            var speech = _suppressor.Process(block, echo ? EchoCanceller.ResidualEchoPower : default, keyRecent,
+                processWhenOff: echo || TransientSuppression);
             if (AutomaticGainControl)
             {
                 _gainControl.Process(block, speech, _suppressor.Level > 0 ? _suppressor.NoiseLevelDbfs : float.NaN);
@@ -217,7 +243,19 @@ namespace LibFopSLop.Client.Voice
         private readonly float[] _previousGain = new float[Bins];
         private readonly float[] _previousPosterior = new float[Bins];
         private readonly float[] _gain = new float[Bins];
+        private readonly float[] _background = new float[Bins];
         private readonly ComplexFft _fft = new(FftSize);
+
+        // Residual echo is weighted like WebRTC's echo-dominated suppression: twice its estimate, down to -26 dB.
+        private const float EchoOverSubtraction = 2f;
+        private const float EchoMinimumGain = 0.05f;
+
+        // Transient (key click) detection band, ~2-16 kHz, and the jump over the background that counts (10 dB).
+        private const int TransientLowBin = 43;
+        private const int TransientHighBin = 341;
+        private const float TransientJump = 10f;
+        private const int TransientClampLowBin = 2;
+        private int _transientHold;
         private int _blocks;
         private int _level = 4;
         private float _overSubtraction = 1.25f;
@@ -264,13 +302,23 @@ namespace LibFopSLop.Client.Voice
             Array.Clear(_noise);
             Array.Clear(_previousPosterior);
             Array.Fill(_previousGain, 1f);
+            Array.Clear(_background);
+            _transientHold = 0;
             _blocks = 0;
             NoiseLevelDbfs = -120;
             SpeechProbability = 0;
         }
 
-        /// <summary>Suppresses noise in one block (in place, delayed by one block); returns whether the block looks like speech.</summary>
-        public bool Process(Span<float> block)
+        /// <summary>Blocks whose key-click transient was pulled down to the background level.</summary>
+        public long TransientsSuppressed { get; private set; }
+
+        /// <summary>
+        /// Suppresses noise, residual echo (<paramref name="echo"/>: per-bin power, empty for none) and key-click transients
+        /// (<paramref name="keyRecent"/>: a key went down within 150 ms) in one block, in place and delayed by one block.
+        /// <paramref name="processWhenOff"/> keeps the STFT path (and its delay) while noise suppression is off so echo or
+        /// transient suppression can switch in without a timing jump. Returns whether the block looks like speech.
+        /// </summary>
+        public bool Process(Span<float> block, ReadOnlySpan<float> echo = default, bool keyRecent = false, bool processWhenOff = false)
         {
             // Slide the analysis window: previous hop + new hop.
             Array.Copy(_input, Hop, _input, 0, Hop);
@@ -311,22 +359,35 @@ namespace LibFopSLop.Client.Voice
                 noisePower += noise;
             }
 
+            var hasEcho = echo.Length >= Bins;
+            double echoPower = 0;
+            if (hasEcho)
+            {
+                for (var k = 0; k < Bins; k++)
+                {
+                    echoPower += echo[k];
+                }
+            }
+
             // Window energy sum(w^2) = Window/2 per frame; Parseval: sum|X|^2 = FftSize * sum x^2 (one-sided bins ~ half).
             var normalise = 2.0 / (FftSize * (Window / 2.0));
             NoiseLevelDbfs = (float)(10 * Math.Log10(Math.Max(noisePower * normalise, 1e-12)));
-            var posteriorSnr = signalPower / Math.Max(noisePower, 1e-12);
+            var posteriorSnr = signalPower / Math.Max(noisePower + echoPower, 1e-12);
             SpeechProbability = (float)Math.Clamp((10 * Math.Log10(Math.Max(posteriorSnr, 1e-6)) - 3) / 9, 0, 1);
+            var transient = DetectTransient(keyRecent || _transientHold > 0, learning);
 
-            if (_level == 0)
+            if (_level == 0 && !processWhenOff)
             {
                 // Pass through unchanged (no added latency).
                 return posteriorSnr > 4;
             }
 
+            var noiseWeight = _level == 0 ? 0f : _overSubtraction;
             for (var k = 0; k < Bins; k++)
             {
                 var power = (_re[k] * _re[k]) + (_im[k] * _im[k]);
-                var posterior = power / (_overSubtraction * _noise[k]);
+                var interference = (noiseWeight * _noise[k]) + (hasEcho ? EchoOverSubtraction * echo[k] : 0f);
+                var posterior = Math.Min(power / Math.Max(interference, 1e-12f), 1e6f);
                 // Decision-directed a-priori SNR (Ephraim-Malah), alpha 0.98.
                 var prior = (0.98f * _previousGain[k] * _previousGain[k] * _previousPosterior[k]) + (0.02f * Math.Max(posterior - 1, 0));
                 var gain = prior / (1 + prior);
@@ -342,7 +403,22 @@ namespace LibFopSLop.Client.Voice
                 var current = _gain[k];
                 var smoothedGain = (0.25f * last) + (0.5f * current) + (0.25f * next);
                 last = current;
-                var gain = Math.Max(smoothedGain, _minimumGain);
+                var floor = _level == 0 ? 1f : _minimumGain;
+                if (hasEcho && EchoOverSubtraction * echo[k] > noiseWeight * _noise[k])
+                {
+                    floor = Math.Min(floor, EchoMinimumGain);
+                }
+
+                var gain = Math.Max(smoothedGain, floor);
+                if (transient && k >= TransientClampLowBin)
+                {
+                    var power = (_re[k] * _re[k]) + (_im[k] * _im[k]);
+                    if (power > 2 * _background[k])
+                    {
+                        gain = Math.Min(gain, MathF.Sqrt(2 * _background[k] / power));
+                    }
+                }
+
                 _previousGain[k] = gain;
                 _re[k] *= gain;
                 _im[k] *= gain;
@@ -361,7 +437,56 @@ namespace LibFopSLop.Client.Voice
                 _overlap[i] = _re[Hop + i] * _window[Hop + i];
             }
 
-            return posteriorSnr > 4;
+            return posteriorSnr > 4 && !transient;
+        }
+
+        /// <summary>
+        /// A key click: most of the 2-16 kHz bins jump 10 dB over their background while a key was just pressed. The click
+        /// and the following block are suppressed; the background (a slow per-bin average) skips them.
+        /// </summary>
+        private bool DetectTransient(bool armed, bool learning)
+        {
+            var transient = false;
+            if (armed && !learning)
+            {
+                var jumps = 0;
+                for (var k = TransientLowBin; k <= TransientHighBin; k++)
+                {
+                    var power = (_re[k] * _re[k]) + (_im[k] * _im[k]);
+                    if (power > TransientJump * _background[k])
+                    {
+                        jumps++;
+                    }
+                }
+
+                if (jumps * 10 >= (TransientHighBin - TransientLowBin + 1) * 6)
+                {
+                    _transientHold = 2;
+                }
+
+                if (_transientHold > 0)
+                {
+                    _transientHold--;
+                    transient = true;
+                    TransientsSuppressed++;
+                }
+            }
+            else
+            {
+                _transientHold = 0;
+            }
+
+            if (!transient)
+            {
+                var rate = learning ? 0.3f : 0.05f;
+                for (var k = 0; k < Bins; k++)
+                {
+                    var power = (_re[k] * _re[k]) + (_im[k] * _im[k]);
+                    _background[k] += rate * (power - _background[k]);
+                }
+            }
+
+            return transient;
         }
     }
 

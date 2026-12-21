@@ -21,6 +21,9 @@ namespace LibFopSLop.Client.Voice
         /// <summary>Muted output still decodes every stream (levels stay current) but plays silence.</summary>
         public bool Muted { get; set; }
 
+        /// <summary>Receives every buffer exactly as it is played (after gain), the echo canceller's far-end reference.</summary>
+        public VoiceEchoCanceller? EchoReference { get; set; }
+
         /// <summary>The streams being mixed (snapshot).</summary>
         public IReadOnlyList<IVoiceAudioSource> Streams => Volatile.Read(ref _streams);
 
@@ -163,6 +166,8 @@ namespace LibFopSLop.Client.Voice
             {
                 Scale(stereo, gain);
             }
+
+            EchoReference?.PushRender(stereo);
         }
     }
 }

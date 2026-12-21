@@ -26,7 +26,8 @@ drives the encoder's FEC). V4c portable AES-GCM for runtimes without `AesGcm` (c
 mute-list voice mute, the over-head voice dot, Preferences Voice tab with device pickers, `/status.voice`). V10b lip sync,
 /voicelevel gestures and AFK clearing while speaking. V11 neighbour-region connections, renegotiation and the
 logout break. V12 p2p and group calls (both directions, decline, hang-up, the muted-caller auto-decline). V13a
-in-world sounds and sound previews on the voice device layer.
+in-world sounds and sound previews on the voice device layer. V11b crossing flips observed (Dore/Miramare). V13b
+echo cancellation and key-click transient suppression (offline measured; live with a real microphone pending, V13c).
 
 ## Open
 
@@ -35,11 +36,12 @@ in-world sounds and sound previews on the voice device layer.
   (`voice ptt=true`), check `microphone.samplesCaptured` grows at 48k/s, `level` follows the voice and a peer hears it
   (`gui-peer-voice-hear` reports the talker's pitch). The rest of the talk path is verified with `voice talk=`.
   Core Audio, AAudio and PulseAudio backends are later work (V13).
-- **V11b Observe a crossing flip.** Estate voice keeps a connection per nearby region and flips the primary on a
-  crossing (V11) instead of reconnecting, but this was not observed: Ahern's parcels disallow voice and only Ahern and
-  Dore may be used. With permission for two adjacent voice-enabled regions: stand near the border, cross, and check
-  `voice` shows `primaryFlips` +1, `connects` unchanged, and a peer still hears us (`gui-peer-voice-hear`).
-- **V13 Later.** Echo cancellation port (needed for open mic with speakers; platforms without a system AEC),
-  transient suppression, mobile audio backends. NAudio is left only for Ogg Vorbis decoding (`AudioClip.Decode`,
+- **V13c Hand test of echo cancellation and key clicks.** Needs a microphone and speakers (no headset): with someone
+  talking, check they do not hear themselves; `voice` shows `microphone.echoCancellation.adapted` true and `erleDb`
+  rising (15-30 dB is good), `divergences` 0. Type while talking: `transientsSuppressed` grows and the peer hears fewer
+  clicks. Toggle Preferences > Voice > Echo cancellation to compare. If echo leaks right after each push-to-talk
+  press, look at `resyncs` (each is a re-alignment the filter must re-learn). A real-input FFT would halve the
+  0.2 ms/block cost (Release, far end active) if mobile needs it.
+- **V13 Later.** Mobile audio backends. NAudio is left only for Ogg Vorbis decoding (`AudioClip.Decode`,
   `SoundPreviewService.ReadInfo`) and Windows Media Foundation parcel music streams (MP3/AAC); dropping it needs
   in-tree Vorbis and MP3/AAC decoder ports.

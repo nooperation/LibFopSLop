@@ -471,7 +471,7 @@
                       Padding="8,4"
                       Margin="0,0,0,4"
                       CornerRadius="6">
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
                   <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <TextBlock Text="{Binding SelectedConversation.Title}" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" />
@@ -488,6 +488,12 @@
                           IsVisible="{Binding SelectedConversation.IsGroupChat}"
                           Click="OnChatGroupInfoClick"
                           AutomationProperties.Name="Open group info for this group chat" />
+                  <Button Grid.Column="3" Classes="compact" Content="Voice call"
+                          IsVisible="{Binding SelectedConversation.CanVoiceCall}"
+                          IsEnabled="{Binding CanStartVoiceCall}"
+                          Click="OnChatVoiceCallClick"
+                          AutomationProperties.Name="Start a voice call in this conversation"
+                          AutomationProperties.HelpText="Calls this resident, or joins the voice call of this group or conference. Nearby voice pauses until you hang up." />
                 </Grid>
               </Border>
 

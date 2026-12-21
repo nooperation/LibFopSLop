@@ -522,6 +522,27 @@ namespace LibFopSLop.LiveTests.Features
             using var clockDevice = new NullVoiceAudioDevice();
             clockDevice.StartPlayback(recorder);
             Console.WriteLine(JsonSerializer.Serialize(new { kind = "gui-peer-voice-hear", code = "Listening", listenerId = listener.Avatar.Id }));
+            // LIBFOPSLOP_PEER_HEAR_TALK=1: also talk (noise frames) for 30 s, so the GUI session's echo canceller has an
+            // active far end while its own talk is checked (double talk without acoustic echo must leave the talker intact).
+            using var talkStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var talking = Environment.GetEnvironmentVariable("LIBFOPSLOP_PEER_HEAR_TALK") == "1"
+                ? Task.Run(async () =>
+                {
+                    var noise = new byte[80];
+                    noise[0] = 0xF8;
+                    var pace = System.Diagnostics.Stopwatch.StartNew();
+                    for (var frame = 0; frame < 1500 && !talkStop.IsCancellationRequested; frame++)
+                    {
+                        while (pace.Elapsed.TotalMilliseconds < frame * 20.0)
+                        {
+                            await Task.Delay(1, talkStop.Token);
+                        }
+
+                        Random.Shared.NextBytes(noise.AsSpan(1));
+                        listen.SendAudio(noise, 960, frame == 0);
+                    }
+                }, talkStop.Token)
+                : Task.CompletedTask;
             var position = System.Diagnostics.Stopwatch.StartNew();
             while (position.Elapsed.TotalSeconds < 40)
             {
@@ -533,6 +554,15 @@ namespace LibFopSLop.LiveTests.Features
                 await Task.Delay(1000, token);
             }
 
+            talkStop.Cancel();
+            try
+            {
+                await talking;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
             clockDevice.StopPlayback();
             var stats = playback.Stats;
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -540,6 +570,7 @@ namespace LibFopSLop.LiveTests.Features
                 kind = "gui-peer-voice-hear",
                 code = "Heard",
                 rtpReceived = listen.RtpReceived,
+                rtpSent = listen.RtpSent,
                 stats.PacketsReceived,
                 stats.Lost,
                 stats.Concealed,

@@ -880,7 +880,13 @@ settings.
   server sent it. A parcel channel is a separate single-connection session. Live (Dore 2026-12-21): at Dore x=250
   the Ahern connection (east, 255232/256512) comes up and gets data-channel traffic but no RTP while the only
   speaker (NopBot, Dore) is carried on the Dore connection; it closes back at x=128 and reopens at x=250. Ahern's
-  parcels disallow voice, so an estate-to-estate primary flip could not be observed in the allowed regions.
+  parcels disallow voice. Miramare (254720/256512, west of Dore) allows estate voice: three walks across the
+  Dore/Miramare border each flipped both connections' join without a reconnect. The server mixes a speaker only into
+  the connections joined with `p:true` on the speaker's own region: NopBot talking in Dore reached the viewer in
+  Miramare on its non-primary Dore connection (598 of 600 packets), while a peer holding only a Dore connection heard
+  nothing from the viewer talking in Miramare; hearing across a border needs the listener's neighbour connection.
+  Right after a crossing the region just left is briefly not yet a known neighbour (its child seed is re-established),
+  so an immediate wanted-set check would close and re-provision it; the official viewer keeps it in LLWorld.
 - **Calls (group, ad-hoc, p2p)** (`llimview.cpp:94-101`, `479-510`, `825-842`, `3091-3240`, `4441-4458`;
   `llvoicechannel.cpp:615-680`; `llvoicewebrtc.cpp:1580-1592`, `3801-3860`): WebRTC p2p calls ride the multiagent
   mechanism. The caller posts ChatSessionRequest `{method:"start p2p voice", session-id: agent XOR other,

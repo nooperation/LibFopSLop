@@ -1183,6 +1183,14 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private async void OnChatVoiceCallClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel?.SelectedConversation is { CanVoiceCall: true } conversation)
+        {
+            await _viewModel.StartConversationVoiceCallAsync(conversation);
+        }
+    }
+
     private void OnChatGroupInfoClick(object? sender, RoutedEventArgs e)
     {
         if (_viewModel?.SelectedConversation is { Kind: ConversationKind.Group } conversation)

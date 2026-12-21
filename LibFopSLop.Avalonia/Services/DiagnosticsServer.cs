@@ -4650,6 +4650,16 @@ namespace LibFopSLop.Avalonia.Services
                         case "start":
                             return await _viewModel.StartVoiceCallAsync(Guid.Parse(ReadString(root, "id")),
                                 root.TryGetProperty("name", out var callName) && callName.ValueKind == JsonValueKind.String ? callName.GetString()! : "resident");
+                        case "conversation":
+                            {
+                                // The selected conversation's Call button (or `id` picks a conversation by target id).
+                                var conversation = root.TryGetProperty("id", out var conversationId) && Guid.TryParse(conversationId.GetString(), out var targetId)
+                                    ? _viewModel.Conversations.FirstOrDefault(item => item.TargetId == targetId)
+                                    : _viewModel.SelectedConversation;
+                                return conversation is { CanVoiceCall: true }
+                                    ? await _viewModel.StartConversationVoiceCallAsync(conversation)
+                                    : "No conversation with a call.";
+                            }
                         case "startGroup":
                             return await _viewModel.StartGroupVoiceCallAsync(Guid.Parse(ReadString(root, "id")),
                                 root.TryGetProperty("name", out var groupName) && groupName.ValueKind == JsonValueKind.String ? groupName.GetString()! : "group");
@@ -4662,7 +4672,7 @@ namespace LibFopSLop.Avalonia.Services
                             _viewModel.HangUpVoiceCall();
                             return "Hung up.";
                         default:
-                            throw new HttpRequestException(400, "op must be start, startGroup, accept, decline or hangup.");
+                            throw new HttpRequestException(400, "op must be start, startGroup, conversation, accept, decline or hangup.");
                     }
                 });
                 var call = await Dispatcher.UIThread.InvokeAsync(_viewModel.VoiceCallDiagnostics);
@@ -7825,6 +7835,12 @@ namespace LibFopSLop.Avalonia.Services
                             voiceSettingsChanged = true;
                         }
 
+                        if (root.TryGetProperty("echoCancellation", out var echoCancellation) && echoCancellation.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            voiceSettings.VoiceEchoCancellation = echoCancellation.ValueKind == JsonValueKind.True;
+                            voiceSettingsChanged = true;
+                        }
+
                         if (root.TryGetProperty("micMuted", out var micMuted) && micMuted.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         {
                             _viewModel.VoiceMicMuted = micMuted.ValueKind == JsonValueKind.True;
@@ -7944,6 +7960,7 @@ namespace LibFopSLop.Avalonia.Services
                             lastError = voiceSession?.LastError,
                             positionUpdates = voiceSession?.PositionUpdatesSent,
                             primaryFlips = voiceSession?.PrimaryFlips,
+                            connectionLog = voiceSession?.ConnectionLog,
                             connections = voiceSession?.Connections.Select(connection => new
                             {
                                 region = $"{connection.RegionHandle >> 32}/{connection.RegionHandle & 0xFFFFFFFF}",
@@ -7973,6 +7990,21 @@ namespace LibFopSLop.Avalonia.Services
                                 gain = voiceSettings.AudioLevelMic,
                                 noiseSuppression = voiceSettings.VoiceNoiseSuppressionLevel,
                                 agc = voiceSettings.VoiceAutomaticGainControl,
+                                echoCancellation = new
+                                {
+                                    enabled = microphone.Processor.EchoCanceller.Enabled,
+                                    farEndActive = microphone.Processor.EchoCanceller.FarEndActive,
+                                    adapted = microphone.Processor.EchoCanceller.Adapted,
+                                    erleDb = Math.Round(microphone.Processor.EchoCanceller.ErleDb, 1),
+                                    leakage = Math.Round(microphone.Processor.EchoCanceller.Leakage, 4),
+                                    blocks = microphone.Processor.EchoCanceller.BlocksProcessed,
+                                    farActiveBlocks = microphone.Processor.EchoCanceller.FarActiveBlocks,
+                                    resyncs = microphone.Processor.EchoCanceller.Resyncs,
+                                    divergences = microphone.Processor.EchoCanceller.Divergences,
+                                    bypassed = microphone.Processor.EchoCanceller.Bypassed,
+                                },
+                                transientsSuppressed = microphone.Processor.TransientsSuppressed,
+                                processMsAverage = Math.Round(microphone.ProcessMsAverage, 3),
                                 level = Math.Round(microphone.Level, 3),
                                 energy = Math.Round(microphone.Processor.MicrophoneEnergy, 1),
                                 adaptiveGainDb = Math.Round(microphone.Processor.AdaptiveGainDb, 1),
@@ -11528,6 +11560,7 @@ namespace LibFopSLop.Avalonia.Services
                             if (voicePrefs.TryGetProperty("pttToggle", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.PushToTalkToggle = v.GetBoolean();
                             if (voicePrefs.TryGetProperty("pttEnabled", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.PttEnabled = v.GetBoolean();
                             if (voicePrefs.TryGetProperty("agc", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.VoiceAutomaticGainControl = v.GetBoolean();
+                            if (voicePrefs.TryGetProperty("echoCancellation", out v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) privacyModel.VoiceEchoCancellation = v.GetBoolean();
                             if (TryReadNumber(voicePrefs, "noiseSuppression", out var ns)) privacyModel.NoiseSuppressionIndex = (int)ns;
                             if (TryReadNumber(voicePrefs, "micVolume", out var mv)) privacyModel.MicVolume = mv;
                             if (TryReadNumber(voicePrefs, "voiceVolume", out var vv)) privacyModel.VoiceVolume = vv;
@@ -11551,6 +11584,7 @@ namespace LibFopSLop.Avalonia.Services
                                 pttEnabled = privacyModel.PttEnabled,
                                 pttToggle = privacyModel.PushToTalkToggle,
                                 agc = privacyModel.VoiceAutomaticGainControl,
+                                echoCancellation = privacyModel.VoiceEchoCancellation,
                                 visualizer = privacyModel.VoiceVisualizerEnabled,
                                 earLocation = privacyModel.VoiceEarLocationIndex,
                                 inputDevices = privacyModel.VoiceInputDevices,
