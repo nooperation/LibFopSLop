@@ -4793,6 +4793,33 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void RemovingWorldPrimsOrOrphanedAttachmentsKeepsEveryAvatarsCachedRevision()
+    {
+        // AR9: a prim kill used to bump an owner-less avatar revision, advancing the epoch and so clearing every
+        // cached avatar fragment; only the owning avatar's revision may move.
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        var primId = Guid.NewGuid();
+        var orphanId = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(avatarId, Vector3.Zero) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 10 });
+        scene.AddOrUpdate(CreateObject(attachmentId, new Vector3(0, 0, 1)) with { LocalId = 12, ParentLocalId = 10, AttachmentPoint = 1 });
+        scene.AddOrUpdate(CreateObject(primId, new Vector3(5, 5, 20)) with { LocalId = 20 });
+        scene.AddOrUpdate(CreateObject(orphanId, new Vector3(0, 0, 1)) with { LocalId = 30, ParentLocalId = 99, AttachmentPoint = 2 });
+        var before = scene.CaptureAvatarRevisions();
+
+        Assert.True(scene.Remove(primId));
+        Assert.True(scene.Remove(orphanId));
+        var after = scene.CaptureAvatarRevisions();
+        Assert.Equal(before.Epoch, after.Epoch);
+        Assert.Equal(before.Revisions[avatarId], after.Revisions[avatarId]);
+
+        // Removing the avatar's own attachment still moves its revision.
+        Assert.True(scene.Remove(attachmentId));
+        Assert.NotEqual(before.Revisions[avatarId], scene.CaptureAvatarRevisions().Revisions[avatarId]);
+    }
+
+    [Fact]
     public void ApplyingEqualFaceMaterialsIsANoOp()
     {
         var scene = new WorldScene();

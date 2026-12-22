@@ -12,6 +12,8 @@
     invoke  -Handle <hwnd> -Name <name>      Press Escape (closes open menus), then Invoke the first descendant
                                              with that automation name.
     capture -ProcessId <pid> -OutputPath <png>  Bring the main window forward and save a primary-screen PNG.
+    window  -Handle <hwnd> -OutputPath <png>    Save just that window (PrintWindow, full content), even when it is
+                                             covered or the terminal holds the foreground.
 
   Prefer the diagnostics server (tools/sl.ps1) for world state; use this for Avalonia UI the server
   does not expose. Capture is a desktop screenshot: DIP-scaled and includes other windows.
@@ -24,7 +26,7 @@
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('list', 'read', 'invoke', 'capture')]
+    [ValidateSet('list', 'read', 'invoke', 'capture', 'window')]
     [string]$Verb,
     [int]$ProcessId,
     [long]$Handle,
@@ -185,6 +187,49 @@ public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
         "invoked $Name"
+    }
+
+    'window' {
+        if ($Handle -eq 0 -or [string]::IsNullOrWhiteSpace($OutputPath)) {
+            throw '-Handle and -OutputPath are required.'
+        }
+
+        Add-Type -AssemblyName System.Drawing
+        Add-Type -Namespace FopSlopUi -Name Print -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+'@
+        # Physical pixels: without this a scaled display reports a smaller rect and the capture is clipped.
+        [FopSlopUi.Print]::SetProcessDPIAware() | Out-Null
+        $rect = New-Object FopSlopUi.Print+Rect
+        [FopSlopUi.Print]::GetWindowRect([IntPtr]$Handle, [ref]$rect) | Out-Null
+        $width = $rect.Right - $rect.Left
+        $height = $rect.Bottom - $rect.Top
+        $bitmap = New-Object System.Drawing.Bitmap $width, $height
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $hdc = $graphics.GetHdc()
+            # PW_RENDERFULLCONTENT (2): includes DirectComposition content such as the Avalonia scene.
+            $ok = [FopSlopUi.Print]::PrintWindow([IntPtr]$Handle, $hdc, 2)
+            $graphics.ReleaseHdc($hdc)
+            if (-not $ok) {
+                throw "PrintWindow failed for $Handle."
+            }
+
+            $directory = Split-Path -Parent $OutputPath
+            if ([string]::IsNullOrWhiteSpace($directory) -eq $false -and (Test-Path -LiteralPath $directory) -eq $false) {
+                New-Item -ItemType Directory -Path $directory | Out-Null
+            }
+
+            $bitmap.Save($OutputPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            "$OutputPath ${width}x${height}"
+        }
+        finally {
+            $graphics.Dispose()
+            $bitmap.Dispose()
+        }
     }
 
     'capture' {

@@ -166,6 +166,32 @@ namespace LibFopSLop.Client.Voice
         }
 
         /// <inheritdoc />
+        public int BufferedFrames
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    // Not playing: Read returns silence (idle or re-buffering), which never runs short.
+                    if (!_playing)
+                    {
+                        return int.MaxValue;
+                    }
+
+                    // Only in-order audio: a missing next packet keeps its reordering slack until the device must
+                    // pull anyway (then it is concealed as before).
+                    var frames = _pcmFrames;
+                    for (var seq = _nextSeq; _packets.TryGetValue(seq, out var packet); seq++)
+                    {
+                        frames += packet.Samples;
+                    }
+
+                    return frames;
+                }
+            }
+        }
+
+        /// <inheritdoc />
         public void Read(Span<float> stereo)
         {
             lock (_gate)

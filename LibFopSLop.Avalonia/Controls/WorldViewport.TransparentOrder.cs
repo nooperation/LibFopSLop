@@ -99,8 +99,11 @@ namespace LibFopSLop.Avalonia.Controls
         // In-pass glow (renderer-todo E7, lldrawpoolalpha.cpp:249-254): opaque glow is written into the scene alpha
         // before the transparent lists, blended faces suppress it with separate alpha blend factors and glowing ones
         // add their own glow right after their draw, so the glow mask only adds particle glow. Frames that draw the
-        // water-exclusion alpha mask keep the separate pass. LIBFOPSLOP_SCENE_GLOW=0 or transparentOrder sceneGlow:false.
+        // water-exclusion alpha mask write the opaque glow after the refraction copy instead (AR6,
+        // transparentOrder sceneGlowAfterWaterMask:false restores the separate pass). LIBFOPSLOP_SCENE_GLOW=0 or
+        // transparentOrder sceneGlow:false.
         private bool _sceneGlowEnabled = Environment.GetEnvironmentVariable("LIBFOPSLOP_SCENE_GLOW") != "0";
+        private bool _sceneGlowAfterWaterMask = true;
         private bool _sceneGlowPlanned;
         private bool _sceneGlowThisFrame;
         // Main-view frames that planned in-pass glow, and those of them that fell back to the separate glow pass
@@ -947,7 +950,7 @@ namespace LibFopSLop.Avalonia.Controls
             if (_sortedBlendIndexCapacityBytes < bytes)
             {
                 var capacity = Math.Max(bytes, Math.Max(64 * 1024, _sortedBlendIndexCapacityBytes * 2));
-                api.BufferData(OpenGlApi.ElementArrayBuffer, new IntPtr(capacity), IntPtr.Zero, OpenGlApi.DynamicDraw);
+                api.BufferData(OpenGlApi.ElementArrayBuffer, new IntPtr(capacity), IntPtr.Zero, MeshBufferUsage);
                 _sortedBlendIndexCapacityBytes = capacity;
             }
 
@@ -1180,17 +1183,21 @@ namespace LibFopSLop.Avalonia.Controls
         /// the glow behind it and then adds its own glow. Faces farther than every glowing face cannot
         /// cover glow and are skipped.
         /// </summary>
-        private void DrawTransparentGlow(OpenGlApi api, float farthestGlowDepth)
+        private void DrawTransparentGlow(OpenGlApi api, float farthestGlowDepth, bool preWaterOnly = false)
         {
             _glowSuppressionDraws = 0;
             _glowSuppressionScreenSkips = 0;
-            if (_mainTransparentListsValid == false)
+            if (_mainTransparentListsValid == false && preWaterOnly == false)
             {
                 return;
             }
 
             DrawGlowList(_transparentPreWaterBatches);
-            DrawGlowList(_transparentPostWaterBatches);
+            if (preWaterOnly == false)
+            {
+                DrawGlowList(_transparentPostWaterBatches);
+            }
+
             _blendMinimumAlpha = BlendMinimumAlpha;
 
             void DrawGlowList(List<TransparentEntry> entries)
@@ -1240,6 +1247,44 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
         }
+
+        /// <summary>
+        /// In-pass glow on frames with a water-exclusion mask (AR6). The mask borrows the scene alpha for the refraction
+        /// copy, so the opaque glow is written after the copy instead of before the pre-water list. The pre-water faces
+        /// (beyond the water plane) were already drawn and get the classic suppression redraw; the post-water faces, which
+        /// hold everything on the camera's side of the water (avatars on land, most hair and clothing), keep the in-pass
+        /// glow factors. Faces straddling the plane suppress only through their post-water half.
+        /// </summary>
+        private void DrawSceneGlowAfterWaterMask(OpenGlApi api, Vector3 eye, Vector3 sortForward)
+        {
+            DrawOpaqueSceneGlow(api);
+            var farthestGlowDepth = float.NegativeInfinity;
+            BeginGlowCoverage();
+            foreach (var entry in _glowBatches)
+            {
+                var center = BatchDrawCenter(entry.Batch, entry.Skin);
+                farthestGlowDepth = MathF.Max(farthestGlowDepth, Vector3.Dot(center - eye, sortForward) + entry.Batch.BoundingRadius);
+                MarkGlowCoverage(center, entry.Skin is null ? entry.Batch.BoundingRadius : entry.Batch.BoundingRadius * 1.5f + 0.5f);
+            }
+
+            if (_transparentPreWaterBatches.Count > 0)
+            {
+                api.ColorMask(false, false, false, true);
+                DrawTransparentGlow(api, farthestGlowDepth, preWaterOnly: true);
+                _sceneGlowWaterPreSuppressions += _glowSuppressionDraws;
+                api.Uniform1f(_waterExclusionMaskPassLocation, 0f);
+                _lastWaterExclusionMaskUniform = 0f;
+                SetBlendEnabled(api, false);
+                SetDepthMask(api, true);
+                RestoreSceneColorMask(api);
+            }
+
+            InvalidateBlendStateCache();
+            _sceneGlowWaterFrames++;
+        }
+
+        private long _sceneGlowWaterFrames;
+        private long _sceneGlowWaterPreSuppressions;
 
         /// <summary>
         /// The official final alpha pass for depth of field: post-water, non-rigged alpha faces are
@@ -1301,12 +1346,18 @@ namespace LibFopSLop.Avalonia.Controls
             float? resortDistance,
             float? resortAngleDegrees,
             bool? glowScreenCull = null,
-            bool? sceneGlow = null)
+            bool? sceneGlow = null,
+            bool? sceneGlowAfterWaterMask = null)
         {
             EnsureUiThread();
             if (sceneGlow is { } inPassGlow)
             {
                 _sceneGlowEnabled = inPassGlow;
+            }
+
+            if (sceneGlowAfterWaterMask is { } afterWaterMask)
+            {
+                _sceneGlowAfterWaterMask = afterWaterMask;
             }
 
 
@@ -1356,6 +1407,10 @@ namespace LibFopSLop.Avalonia.Controls
                 sceneGlowLastFrame = _sceneGlowThisFrame,
                 sceneGlowPlannedFrames = _sceneGlowPlannedFrames,
                 sceneGlowWaterFallbackFrames = _sceneGlowWaterFallbackFrames,
+                // AR6: water-mask frames that kept in-pass glow, and the pre-water suppression redraws they made.
+                sceneGlowAfterWaterMask = _sceneGlowAfterWaterMask,
+                sceneGlowWaterFrames = _sceneGlowWaterFrames,
+                sceneGlowWaterPreSuppressions = _sceneGlowWaterPreSuppressions,
                 sceneGlowOpaqueDraws = _sceneGlowOpaqueDraws,
                 sceneGlowBlendDraws = _sceneGlowBlendDraws,
                 resortDistance = _transparentResortDistance,

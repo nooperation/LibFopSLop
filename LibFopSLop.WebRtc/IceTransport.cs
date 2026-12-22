@@ -35,7 +35,19 @@ namespace LibFopSLop.WebRtc
         private IPEndPoint? _selected;
         private long _lastConsentTicks;
         private Task? _receiveLoop;
+        private Thread? _receiveThread;
         private Task? _checkLoop;
+        private long _lastRtpTimestamp;
+        private long _rtpGapsOver60Ms;
+        private long _maxRtpGapTicks;
+
+        /// <summary>
+        /// V14: receive on a dedicated Highest-priority thread with a blocking socket read. The thread-pool loop shared
+        /// workers with texture decodes and mesh builds, and since .NET 7 socket completions queue to that pool, so audio
+        /// packets waited behind them and arrived after their playout time (concealment, the robotic sound).
+        /// LIBFOPSLOP_VOICE_RECEIVE_POOL=1 restores the thread-pool loop for an A/B.
+        /// </summary>
+        private static readonly bool s_receiveOnPool = Environment.GetEnvironmentVariable("LIBFOPSLOP_VOICE_RECEIVE_POOL") == "1";
 
         public IceTransport(string localUfrag, string localPassword)
         {
@@ -81,6 +93,15 @@ namespace LibFopSLop.WebRtc
         public event Action<string>? Failed;
 
         public long PacketsReceived { get; private set; }
+
+        /// <summary>Gaps over 60 ms between consecutive SRTP/SRTCP packets on the selected pair (talk pauses included).</summary>
+        public long RtpGapsOver60Ms => Interlocked.Read(ref _rtpGapsOver60Ms);
+
+        /// <summary>Largest gap between consecutive SRTP/SRTCP packets since the last call (milliseconds); resets.</summary>
+        public double TakeMaxRtpGapMs() => Interlocked.Exchange(ref _maxRtpGapTicks, 0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>True when packets are read on the dedicated receive thread (not the thread pool).</summary>
+        public bool DedicatedReceiveThread => s_receiveOnPool == false;
         public long PacketsSent { get; private set; }
         public int ChecksSent { get; private set; }
 
@@ -151,7 +172,21 @@ namespace LibFopSLop.WebRtc
                 throw new InvalidOperationException("The answer has no IPv4 UDP candidate.");
             }
 
-            _receiveLoop ??= Task.Run(ReceiveLoopAsync);
+            if (s_receiveOnPool)
+            {
+                _receiveLoop ??= Task.Run(ReceiveLoopAsync);
+            }
+            else if (_receiveThread is null)
+            {
+                _receiveThread = new Thread(ReceiveThreadMain)
+                {
+                    IsBackground = true,
+                    Name = "Voice receive",
+                    Priority = ThreadPriority.Highest,
+                };
+                _receiveThread.Start();
+            }
+
             _checkLoop ??= Task.Run(() => CheckLoopAsync(targets));
             return _connected.Task.WaitAsync(token);
         }
@@ -224,6 +259,49 @@ namespace LibFopSLop.WebRtc
             ChecksSent++;
         }
 
+        /// <summary>
+        /// Blocking receive loop on <see cref="_receiveThread"/>: wakes as soon as a datagram lands, whatever the thread
+        /// pool is doing. <see cref="Dispose"/> closes the socket, which ends the blocking read.
+        /// </summary>
+        private void ReceiveThreadMain()
+        {
+            var buffer = ArrayPool<byte>.Shared.Rent(65536);
+            EndPoint any = new IPEndPoint(IPAddress.Any, 0);
+            try
+            {
+                while (_closed.IsCancellationRequested == false)
+                {
+                    int received;
+                    try
+                    {
+                        received = _socket.ReceiveFrom(buffer, SocketFlags.None, ref any);
+                    }
+                    catch (SocketException error) when (error.SocketErrorCode is SocketError.ConnectionReset or SocketError.MessageSize)
+                    {
+                        continue;
+                    }
+                    catch (SocketException) when (_closed.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    PacketsReceived++;
+                    Dispatch(buffer.AsMemory(0, received), (IPEndPoint)any);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SocketException error)
+            {
+                Failed?.Invoke("Socket:" + error.SocketErrorCode);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
         private async Task ReceiveLoopAsync()
         {
             var buffer = ArrayPool<byte>.Shared.Rent(65536);
@@ -288,7 +366,30 @@ namespace LibFopSLop.WebRtc
             }
             else if (first is >= 128 and <= 191)
             {
+                TrackRtpGap();
                 RtpReceived?.Invoke(packet);
+            }
+        }
+
+        private void TrackRtpGap()
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var last = _lastRtpTimestamp;
+            _lastRtpTimestamp = now;
+            if (last == 0)
+            {
+                return;
+            }
+
+            var gap = now - last;
+            if (gap > System.Diagnostics.Stopwatch.Frequency * 60 / 1000)
+            {
+                Interlocked.Increment(ref _rtpGapsOver60Ms);
+            }
+
+            if (gap > Interlocked.Read(ref _maxRtpGapTicks))
+            {
+                Interlocked.Exchange(ref _maxRtpGapTicks, gap);
             }
         }
 

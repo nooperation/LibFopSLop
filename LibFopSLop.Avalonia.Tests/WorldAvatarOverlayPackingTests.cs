@@ -8,6 +8,7 @@ namespace LibFopSLop.Avalonia.Tests;
 /// Overlay-builder parity for worn attachment auto alpha-masks (LLFace::canRenderAsMask) and the index rebase
 /// used when cached avatar fragments are replayed into a rebuild.
 /// </summary>
+[Collection(AvatarOverlayStaticsCollection.Name)]
 public sealed class WorldAvatarOverlayPackingTests
 {
     private const uint AvatarLocalId = 42;
@@ -129,8 +130,8 @@ public sealed class WorldAvatarOverlayPackingTests
         var first = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: revisions, fragmentCache: cache);
         var replay = WorldAvatarOverlayBuilder.Build(snapshot, scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: revisions, fragmentCache: cache);
 
-        // This test failed once in ~40 full-suite runs without a captured message (renderer-todo); report the
-        // cache and mesh state so a recurrence says which step diverged.
+        // This test once failed intermittently when a parallel BumpDebugFilters cleared the cache between the two
+        // builds (now one xUnit collection); report the cache and mesh state so a recurrence says which step diverged.
         var state = $"built={cache.FragmentsBuilt} reused={cache.FragmentsReused} "
             + $"indices={first.Indices.Length}/{replay.Indices.Length} vertices={first.Vertices.Length}/{replay.Vertices.Length} "
             + $"segments={first.AvatarSegments?.Count ?? -1}/{replay.AvatarSegments?.Count ?? -1}";
@@ -159,6 +160,126 @@ public sealed class WorldAvatarOverlayPackingTests
             replay.Skinning!.AsSpan(replaySegment.VertexStart, replaySegment.VertexCount),
             expected);
         Assert.Equal(expected, packed);
+    }
+
+    [Fact]
+    public void MaterialOnlyChangesRefreshTheCachedFragmentAndUnchangedBytesAreAdopted()
+    {
+        // AR9: face colour lives in the batch material, so a scripted colour change keeps the cached fragment's
+        // geometry and only resolves its group materials again; a change that rebuilds the fragment without moving
+        // a vertex keeps the old packed array; a change that moves vertices packs new bytes.
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        scene.AddOrUpdate(Avatar(avatarId));
+        var attachment = Attachment(attachmentId) with
+        {
+            FaceMaterials = Enumerable.Range(0, 8).Select(_ => new WorldSurfaceMaterial()).ToArray(),
+        };
+        scene.AddOrUpdate(attachment);
+        scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+        {
+            [attachmentId] = Matrix4x4.CreateTranslation(10, 10, 21),
+        });
+        var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+        WorldAvatarOverlayBuilder.AvatarFragment BuildFragment(out WorldMesh mesh)
+        {
+            mesh = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: scene.CaptureAvatarRevisions(), fragmentCache: cache);
+            return Assert.IsType<WorldAvatarOverlayBuilder.AvatarFragment>(mesh.AvatarSegments!.Single(segment => segment.AvatarId == avatarId).ContentKey);
+        }
+
+        var first = BuildFragment(out var firstMesh);
+        var firstBytes = first.GetPackedSkinnedVertices();
+        Assert.NotNull(firstBytes);
+
+        var red = new Vector4(1f, 0f, 0f, 1f);
+        var recolouredObject = attachment with
+        {
+            FaceMaterials = Enumerable.Range(0, 8).Select(_ => new WorldSurfaceMaterial { Color = red }).ToArray(),
+            HoverText = "changed",
+        };
+        scene.AddOrUpdate(recolouredObject);
+        var recoloured = BuildFragment(out var recolouredMesh);
+        Assert.NotSame(first, recoloured);
+        Assert.Equal(1L, cache.Refresh.Refreshed);
+        Assert.Equal(0L, cache.FragmentsBuilt - 1);
+        Assert.Same(first.Vertices, recoloured.Vertices);
+        Assert.Same(firstBytes, recoloured.GetPackedSkinnedVertices());
+        Assert.All(recoloured.Groups.Take(recoloured.GroupCount), group => Assert.Equal(red, group.Material.Color));
+        Assert.Contains(recolouredMesh.Batches, batch => batch.Material.Color == red);
+        Assert.Equal(firstMesh.Indices, recolouredMesh.Indices);
+
+        // The refreshed overlay matches a from-scratch build of the same scene.
+        var fresh = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: scene.CaptureAvatarRevisions(), fragmentCache: new WorldAvatarOverlayBuilder.AvatarFragmentCache());
+        Assert.Equal(fresh.Indices, recolouredMesh.Indices);
+        Assert.Equal(fresh.Batches.Count, recolouredMesh.Batches.Count);
+        for (var index = 0; index < fresh.Batches.Count; index++)
+        {
+            Assert.Equal(fresh.Batches[index].Material, recolouredMesh.Batches[index].Material);
+            Assert.Equal(fresh.Batches[index].StartIndex, recolouredMesh.Batches[index].StartIndex);
+            Assert.Equal(fresh.Batches[index].IndexCount, recolouredMesh.Batches[index].IndexCount);
+        }
+
+        // A variant change rebuilds the prim (it is compared), but a box's vertices do not depend on it.
+        var variedObject = recolouredObject with { Variant = 3 };
+        scene.AddOrUpdate(variedObject);
+        var varied = BuildFragment(out _);
+        Assert.True(cache.Refresh.Prim == 1, $"{cache.Refresh} built={cache.FragmentsBuilt}");
+        Assert.Same(firstBytes, varied.GetPackedSkinnedVertices());
+        Assert.Equal((1L, 0L, firstBytes!.LongLength), cache.PackedAdoption);
+
+        // Scaling it moves every vertex: new bytes.
+        scene.AddOrUpdate(variedObject with { Scale = variedObject.Scale * 2f });
+        var scaled = BuildFragment(out _);
+        Assert.NotSame(firstBytes, scaled.GetPackedSkinnedVertices());
+        Assert.Equal(1L, cache.PackedAdoption.Differed);
+    }
+
+    [Fact]
+    public void TextureArrivalAfterARefreshResolvesUnchangedPrimsAgain()
+    {
+        // AR9: a refreshed fragment keeps the materials of prims that did not change, but a texture arriving (its
+        // alpha decides the auto mask) must still re-resolve them; the result matches a from-scratch build.
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        var textureId = Guid.NewGuid();
+        scene.AddOrUpdate(Avatar(avatarId));
+        var textured = Attachment(attachmentId) with
+        {
+            FaceMaterials = Enumerable.Range(0, 8).Select(_ => new WorldSurfaceMaterial { TextureId = textureId }).ToArray(),
+        };
+        var other = Attachment(otherId) with
+        {
+            LocalId = textured.LocalId + 1,
+            FaceMaterials = Enumerable.Range(0, 8).Select(_ => new WorldSurfaceMaterial()).ToArray(),
+        };
+        scene.AddOrUpdate(textured);
+        scene.AddOrUpdate(other);
+        scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+        {
+            [attachmentId] = Matrix4x4.CreateTranslation(10, 10, 21),
+            [otherId] = Matrix4x4.CreateTranslation(10, 10, 22),
+        });
+        var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+        WorldMesh Build(WorldAvatarOverlayBuilder.AvatarFragmentCache fragmentCache) =>
+            WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), Vector3.Zero, 64, avatarRevisions: scene.CaptureAvatarRevisions(), fragmentCache: fragmentCache);
+
+        Build(cache);
+        scene.ApplyTexture(MaskTexture(textureId));
+        // Recolour the other prim so the avatar's revision moves and the cached fragment is refreshed.
+        scene.AddOrUpdate(other with
+        {
+            FaceMaterials = Enumerable.Range(0, 8).Select(_ => new WorldSurfaceMaterial { Color = new Vector4(0f, 1f, 0f, 1f) }).ToArray(),
+        });
+        var refreshed = Build(cache);
+        var fresh = Build(new WorldAvatarOverlayBuilder.AvatarFragmentCache());
+
+        Assert.True(cache.Refresh.Refreshed >= 1, cache.Refresh.ToString());
+        Assert.Equal(fresh.Indices, refreshed.Indices);
+        Assert.Equal(fresh.Batches.Select(batch => batch.Material), refreshed.Batches.Select(batch => batch.Material));
+        Assert.Contains(refreshed.Batches, batch => batch.Material.AlphaMode == WorldAlphaMode.Mask);
     }
 
     private static WorldMesh BuildWithAttachment(Guid textureId, WorldTextureAsset texture, bool rigged, float faceAlpha)

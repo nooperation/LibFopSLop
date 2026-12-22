@@ -1,13 +1,15 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        xmlns:controls="using:LibFopSLop.Avalonia.Controls"
         x:Class="LibFopSLop.Avalonia.Views.PerformanceWindow"
         x:DataType="vm:MainViewModel"
         Title="Performance"
-        Width="460"
-        Height="620"
-        MinWidth="360"
-        MinHeight="400"
+        Width="860"
+        Height="780"
+        MinWidth="480"
+        MinHeight="480"
         WindowStartupLocation="CenterOwner"
         ShowActivated="False"
         CanResize="True"
@@ -16,41 +18,84 @@
   <DockPanel Margin="14">
     <StackPanel DockPanel.Dock="Top" Spacing="8">
       <TextBlock x:Name="FrameText" FontSize="18" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
-      <TextBlock x:Name="TunerText" Classes="muted" TextWrapping="Wrap" />
-      <CheckBox Content="Auto-tune to reach the target frame rate" IsChecked="{Binding WorldAutoTuneFps, Mode=TwoWay}" />
-      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="10">
-        <TextBlock Text="Target FPS" VerticalAlignment="Center" />
-        <NumericUpDown Grid.Column="1" Minimum="1" Maximum="120" Increment="1" FormatString="0" Width="120" HorizontalAlignment="Left"
-                       Value="{Binding WorldTargetFps, Mode=TwoWay}" AutomationProperties.Name="Target frames per second" />
-        <TextBlock Grid.Row="1" Text="Tune" VerticalAlignment="Center" />
-        <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding WorldTuningStrategyOptions}"
-                  SelectedIndex="{Binding WorldTuningStrategy, Mode=TwoWay}" AutomationProperties.Name="Tuning strategy" />
-        <TextBlock Grid.Row="2" Text="Draw distance" VerticalAlignment="Center" />
-        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="6">
-          <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
-                         Value="{Binding WorldAutoTuneMinimumDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Minimum draw distance" />
-          <TextBlock Text="to" VerticalAlignment="Center" />
-          <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
-                         Value="{Binding WorldAutoTuneTargetDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Preferred draw distance" />
-          <TextBlock Text="m" VerticalAlignment="Center" />
+      <TextBlock Text="Where the frame time goes (CPU, last 180 frames; grey is time spent waiting between frames)" Classes="muted" TextWrapping="Wrap" />
+      <controls:FrameStageGraph x:Name="StageGraph" AutomationProperties.Name="Frame time by stage" />
+      <TextBlock x:Name="StageText" Classes="muted" TextWrapping="Wrap" />
+      <Expander Header="Auto-tune and avatar limits" IsExpanded="False">
+        <StackPanel Spacing="8">
+          <TextBlock x:Name="TunerText" Classes="muted" TextWrapping="Wrap" />
+          <CheckBox Content="Auto-tune to reach the target frame rate" IsChecked="{Binding WorldAutoTuneFps, Mode=TwoWay}" />
+          <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="10">
+            <TextBlock Text="Target FPS" VerticalAlignment="Center" />
+            <NumericUpDown Grid.Column="1" Minimum="1" Maximum="120" Increment="1" FormatString="0" Width="120" HorizontalAlignment="Left"
+                           Value="{Binding WorldTargetFps, Mode=TwoWay}" AutomationProperties.Name="Target frames per second" />
+            <TextBlock Grid.Row="1" Text="Tune" VerticalAlignment="Center" />
+            <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding WorldTuningStrategyOptions}"
+                      SelectedIndex="{Binding WorldTuningStrategy, Mode=TwoWay}" AutomationProperties.Name="Tuning strategy" />
+            <TextBlock Grid.Row="2" Text="Draw distance" VerticalAlignment="Center" />
+            <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
+                             Value="{Binding WorldAutoTuneMinimumDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Minimum draw distance" />
+              <TextBlock Text="to" VerticalAlignment="Center" />
+              <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
+                             Value="{Binding WorldAutoTuneTargetDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Preferred draw distance" />
+              <TextBlock Text="m" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Grid.Row="3" Text="Max avatar time" VerticalAlignment="Center" />
+            <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+              <NumericUpDown Minimum="0" Maximum="50" Increment="0.1" FormatString="0.00" Width="120"
+                             Value="{Binding WorldAvatarMaximumRenderTime, Mode=TwoWay}" AutomationProperties.Name="Maximum avatar render time in milliseconds" />
+              <TextBlock Text="ms (0 = no limit; slower avatars become impostors)" VerticalAlignment="Center" Classes="muted" />
+            </StackPanel>
+            <CheckBox Grid.Row="4" Grid.ColumnSpan="2" Content="Keep tuning after the target is reached (lock)"
+                      IsChecked="{Binding WorldAutoTuneLock, Mode=TwoWay}" />
+          </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <CheckBox Content="Only avatars within" IsChecked="{Binding WorldAutoTuneImpostorByDistance, Mode=TwoWay}" />
+            <NumericUpDown Minimum="16" Maximum="256" Increment="8" FormatString="0" Width="100"
+                           Value="{Binding WorldAutoTuneImpostorDistance, Mode=TwoWay}" AutomationProperties.Name="Full-detail avatar distance" />
+            <TextBlock Text="m at full detail" VerticalAlignment="Center" />
+          </StackPanel>
         </StackPanel>
-        <TextBlock Grid.Row="3" Text="Max avatar time" VerticalAlignment="Center" />
-        <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="6">
-          <NumericUpDown Minimum="0" Maximum="50" Increment="0.1" FormatString="0.00" Width="120"
-                         Value="{Binding WorldAvatarMaximumRenderTime, Mode=TwoWay}" AutomationProperties.Name="Maximum avatar render time in milliseconds" />
-          <TextBlock Text="ms (0 = no limit)" VerticalAlignment="Center" Classes="muted" />
-        </StackPanel>
-        <CheckBox Grid.Row="4" Grid.ColumnSpan="2" Content="Keep tuning after the target is reached (lock)"
-                  IsChecked="{Binding WorldAutoTuneLock, Mode=TwoWay}" />
+      </Expander>
+      <TextBlock Text="Avatars by render time (per frame; draw counts are opaque / blend / shadow)" FontWeight="SemiBold" Margin="0,6,0,0" />
+      <Grid ColumnDefinitions="170,64,110,62,62,62,110,80,56,40,*" Margin="4,0">
+        <TextBlock Grid.Column="0" Text="Avatar" Classes="muted" />
+        <TextBlock Grid.Column="1" Text="Total" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="2" Text="  draw | shadow" Classes="muted" />
+        <TextBlock Grid.Column="3" Text="Draw ms" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="4" Text="Shadow" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="5" Text="GPU" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="6" Text="Draws" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="7" Text="Triangles" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="8" Text="Dist" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="9" Text="LOD" Classes="muted" TextAlignment="Right" />
+        <TextBlock Grid.Column="10" Text="  Shown as" Classes="muted" />
       </Grid>
-      <StackPanel Orientation="Horizontal" Spacing="6">
-        <CheckBox Content="Only avatars within" IsChecked="{Binding WorldAutoTuneImpostorByDistance, Mode=TwoWay}" />
-        <NumericUpDown Minimum="16" Maximum="256" Increment="8" FormatString="0" Width="100"
-                       Value="{Binding WorldAutoTuneImpostorDistance, Mode=TwoWay}" AutomationProperties.Name="Full-detail avatar distance" />
-        <TextBlock Text="m at full detail" VerticalAlignment="Center" />
-      </StackPanel>
-      <TextBlock Text="Avatars by render time" FontWeight="SemiBold" Margin="0,6,0,0" />
     </StackPanel>
-    <ListBox x:Name="AvatarList" AutomationProperties.Name="Avatars by render time" />
+    <ScrollViewer>
+      <ItemsControl x:Name="AvatarList" AutomationProperties.Name="Avatars by render time">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="views:PerformanceAvatarRow">
+            <Grid ColumnDefinitions="170,64,110,62,62,62,110,80,56,40,*" Margin="4,1" ToolTip.Tip="{Binding Detail}">
+              <TextBlock Grid.Column="0" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Text="{Binding Total}" TextAlignment="Right" FontWeight="SemiBold" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,4,0,4">
+                <Rectangle Width="{Binding MainBar}" Fill="#E05A4F" />
+                <Rectangle Width="{Binding ShadowBar}" Fill="#8E6CC8" />
+              </StackPanel>
+              <TextBlock Grid.Column="3" Text="{Binding Main}" TextAlignment="Right" />
+              <TextBlock Grid.Column="4" Text="{Binding Shadow}" TextAlignment="Right" />
+              <TextBlock Grid.Column="5" Text="{Binding Gpu}" TextAlignment="Right" />
+              <TextBlock Grid.Column="6" Text="{Binding Draws}" TextAlignment="Right" />
+              <TextBlock Grid.Column="7" Text="{Binding Triangles}" TextAlignment="Right" />
+              <TextBlock Grid.Column="8" Text="{Binding Distance}" TextAlignment="Right" />
+              <TextBlock Grid.Column="9" Text="{Binding Lod}" TextAlignment="Right" />
+              <TextBlock Grid.Column="10" Text="{Binding State}" Margin="8,0,0,0" TextTrimming="CharacterEllipsis" />
+            </Grid>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
   </DockPanel>
 </Window>

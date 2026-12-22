@@ -100,6 +100,15 @@ namespace LibFopSLop.WebRtc
         /// <summary>Milliseconds since the voice server last answered an ICE consent check (0 until checks start).</summary>
         public long ConsentAgeMs => _ice.ConsentAgeMs;
 
+        /// <summary>Gaps over 60 ms between consecutive received SRTP packets (V14; talk pauses count too).</summary>
+        public long RtpGapsOver60Ms => _ice.RtpGapsOver60Ms;
+
+        /// <summary>Largest gap between received SRTP packets since the last call, in milliseconds; resets.</summary>
+        public double TakeMaxRtpGapMs() => _ice.TakeMaxRtpGapMs();
+
+        /// <summary>True when packets are read on the dedicated high-priority receive thread.</summary>
+        public bool DedicatedReceiveThread => _ice.DedicatedReceiveThread;
+
         /// <summary>Applies the answer and connects; completes when the data channel is open.</summary>
         public async Task ConnectAsync(string answerSdp, CancellationToken token)
         {

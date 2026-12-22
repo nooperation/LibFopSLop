@@ -3545,3 +3545,12 @@ User-reported items, live verified in Ahern on the Release build.
 - The movement pad has hold-down Up and Down controls for flying, swimming, jumping, and crouching;
   Page Up and Page Down hold the same controls when focus is not in a text field. The full GUI smoke
   checks both new controls.
+- MB1 (2026-12-21, user report): the main toolbar wrapped into five rows (about 160 logical px) in the window
+  `tools/start-live-viewer.ps1` opens, because the right-hand group (music, voice, sound, Find, Next unread, My
+  profile, Preferences) was an Auto column that squeezed the wrapping left side. It is now one row (about 47 px)
+  in `ToolbarRowPanel`: the region button shrinks (trimmed name, MinWidth 130), then parcel chips, music and master
+  volume drop out in that order; audio and voice stay right-aligned. Find, Next unread, My profile and Preferences
+  are menu-only (all have shortcuts); the avatar name is in the window title and the region tooltip. Parcel chips use
+  the smaller `chip` style. Captured at 2100, 1792 and 1300 px (150% scale) with the new
+  `tools/ui-window.ps1 window -Handle` (PrintWindow, works behind the terminal). `ToolbarRowPanelTests` cover
+  the fit order. The GUI smoke opens the transcript find box with Ctrl+F.

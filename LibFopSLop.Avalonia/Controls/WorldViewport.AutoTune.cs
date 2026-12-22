@@ -24,7 +24,55 @@ namespace LibFopSLop.Avalonia.Controls
     public readonly record struct WorldPerformanceTuningUpdate(WorldTunerChanges Changes, double? ArtCapMilliseconds);
 
     /// <summary>One avatar's measured render time for the Performance window and diagnostics.</summary>
-    public readonly record struct WorldAvatarRenderTime(Guid AvatarId, double Milliseconds, double CpuMilliseconds, double GpuMilliseconds, bool TooSlow, bool FullDetail);
+    public readonly record struct WorldAvatarRenderTime(Guid AvatarId, double Milliseconds, double CpuMilliseconds, double GpuMilliseconds, bool TooSlow, bool FullDetail)
+    {
+        /// <summary>Per-frame breakdown (moving averages over the frames the avatar was drawn).</summary>
+        public WorldAvatarDrawBreakdown Breakdown { get; init; }
+    }
+
+    /// <summary>
+    /// One rendered frame split into disjoint CPU stages (milliseconds) for the Performance window graph. Avatars is the
+    /// remote-avatar draw time (0 unless avatar profiling runs), taken out of Scene and Shadows; Overlays covers the
+    /// post-scene overlay block with the glow mask; Captures the reflection probe and water/mirror reflection renders.
+    /// </summary>
+    public readonly record struct WorldFrameStageSample(
+        float IntervalMilliseconds,
+        float RenderMilliseconds,
+        float AvatarsMilliseconds,
+        float SceneMilliseconds,
+        float ShadowsMilliseconds,
+        float UploadsMilliseconds,
+        float CapturesMilliseconds,
+        float OverlaysMilliseconds,
+        float PostMilliseconds,
+        float OtherMilliseconds);
+
+    /// <summary>
+    /// Where one avatar's render time goes, averaged over the frames it was drawn: main-view opaque and blend draws,
+    /// other passes (glow, water-exclusion masks, reflections, probes), shadow draws and their CPU time, triangles,
+    /// draws that changed a texture binding (ANGLE's expensive case), distance and the avatar's batches in the mesh.
+    /// </summary>
+    public readonly record struct WorldAvatarDrawBreakdown(
+        double MainMilliseconds,
+        double ShadowMilliseconds,
+        double OpaqueDraws,
+        double BlendDraws,
+        double OtherDraws,
+        double ShadowDraws,
+        double Triangles,
+        double ShadowTriangles,
+        double TextureChanges,
+        float Distance,
+        int MeshBatches,
+        int MeshBlendBatches,
+        int MeshTriangles)
+    {
+        /// <summary>
+        /// Time in single draws over 2 ms: ANGLE waiting for the GPU (a full command queue) inside whichever draw came
+        /// next, not this avatar's submission cost, so it is kept out of the render time.
+        /// </summary>
+        public double GpuWaitMilliseconds { get; init; }
+    }
 
     /// <summary>
     /// Avatar render time (ART) and FPS auto-tune (llperfstats.cpp, LLPipeline::profileAvatar at pipeline.cpp:10728).
@@ -99,6 +147,16 @@ namespace LibFopSLop.Avalonia.Controls
             public double Milliseconds;
             public double CpuMilliseconds;
             public double GpuMilliseconds;
+            public double MainMilliseconds;
+            public double ShadowMilliseconds;
+            public double OpaqueDraws;
+            public double BlendDraws;
+            public double OtherDraws;
+            public double ShadowDraws;
+            public double Triangles;
+            public double ShadowTriangles;
+            public double TextureChanges;
+            public double GpuWaitMilliseconds;
             /// <summary>When the GPU profile was last taken (0 never).</summary>
             public long Timestamp;
             public int Samples;
@@ -130,34 +188,141 @@ namespace LibFopSLop.Avalonia.Controls
         private double _publishedCapMilliseconds = -1;
         private long _lastCapPublishTimestamp;
         private bool _avatarDrawTimingActive;
-        private long[] _avatarDrawTicks = new long[64];
-        private int _avatarDrawTicksUsed;
+        private AvatarDrawCounters[] _avatarDrawCounters = new AvatarDrawCounters[64];
+        private int _avatarDrawCountersUsed;
+        private WorldMesh? _avatarMeshCensusMesh;
+        private (int Batches, int BlendBatches, int Triangles)[] _avatarMeshCensus = [];
 
-        /// <summary>DrawBatch hook: adds one remote-avatar draw's CPU ticks to its skin root.</summary>
-        private void AddAvatarDrawTicks(int skinRoot, long ticks)
+        /// <summary>One frame's remote-avatar submissions for one skin root.</summary>
+        private struct AvatarDrawCounters
         {
-            if (skinRoot >= _avatarDrawTicks.Length)
+            public long MainTicks;
+            public long ShadowTicks;
+            public long WaitTicks;
+            public int OpaqueDraws;
+            public int BlendDraws;
+            public int OtherDraws;
+            public int ShadowDraws;
+            public int Triangles;
+            public int ShadowTriangles;
+            public int TextureChanges;
+        }
+
+        /// <summary>A single draw slower than this was a GPU wait, not submission work (see <see cref="WorldAvatarDrawBreakdown.GpuWaitMilliseconds"/>).</summary>
+        private static readonly long s_avatarDrawStallTicks = Stopwatch.Frequency / 500;
+
+        private ref AvatarDrawCounters AvatarCounters(int skinRoot)
+        {
+            if (skinRoot >= _avatarDrawCounters.Length)
             {
-                Array.Resize(ref _avatarDrawTicks, Math.Max(skinRoot + 1, _avatarDrawTicks.Length * 2));
+                Array.Resize(ref _avatarDrawCounters, Math.Max(skinRoot + 1, _avatarDrawCounters.Length * 2));
             }
 
-            _avatarDrawTicks[skinRoot] += ticks;
-            if (skinRoot >= _avatarDrawTicksUsed)
+            if (skinRoot >= _avatarDrawCountersUsed)
             {
-                _avatarDrawTicksUsed = skinRoot + 1;
+                _avatarDrawCountersUsed = skinRoot + 1;
+            }
+
+            return ref _avatarDrawCounters[skinRoot];
+        }
+
+        /// <summary>DrawBatch hook: adds one remote-avatar draw (CPU ticks, pass, triangles, texture change) to its skin root.</summary>
+        private void AddAvatarDraw(int skinRoot, long ticks, bool otherPass, bool blend, int triangles, int textureChanges)
+        {
+            ref var counters = ref AvatarCounters(skinRoot);
+            if (ticks > s_avatarDrawStallTicks)
+            {
+                counters.WaitTicks += ticks;
+            }
+            else
+            {
+                counters.MainTicks += ticks;
+            }
+
+            counters.Triangles += triangles;
+            counters.TextureChanges += textureChanges;
+            if (otherPass)
+            {
+                counters.OtherDraws++;
+            }
+            else if (blend)
+            {
+                counters.BlendDraws++;
+            }
+            else
+            {
+                counters.OpaqueDraws++;
             }
         }
 
-        /// <summary>End of frame: folds the frame's per-root draw ticks into each avatar's CPU moving average.</summary>
+        /// <summary>Shadow-pass hook: one remote-avatar caster draw (or merged run) for its skin root.</summary>
+        private void AddAvatarShadowDraw(int skinRoot, long ticks, int triangles)
+        {
+            if (skinRoot < 0)
+            {
+                return;
+            }
+
+            ref var counters = ref AvatarCounters(skinRoot);
+            if (ticks > s_avatarDrawStallTicks)
+            {
+                counters.WaitTicks += ticks;
+            }
+            else
+            {
+                counters.ShadowTicks += ticks;
+            }
+
+            counters.ShadowDraws++;
+            counters.ShadowTriangles += triangles;
+        }
+
+        private static double Smooth(double current, double sample, bool first) =>
+            first ? sample : current + ((sample - current) * AvatarCpuSmoothing);
+
+        /// <summary>Per-root batch, blend-batch and triangle counts of the remote mesh, recounted only when the mesh changes.</summary>
+        private (int Batches, int BlendBatches, int Triangles) AvatarMeshCensus(int root)
+        {
+            var mesh = _activeRemoteAvatarMesh;
+            if (mesh is null)
+            {
+                return default;
+            }
+
+            if (ReferenceEquals(mesh, _avatarMeshCensusMesh) == false)
+            {
+                _avatarMeshCensusMesh = mesh;
+                var roots = _remoteSkin.State.Layout?.Roots.Count ?? 0;
+                var census = new (int Batches, int BlendBatches, int Triangles)[Math.Max(roots, 1)];
+                foreach (var batch in mesh.Batches)
+                {
+                    if (batch.SkinRoot < 0 || batch.SkinRoot >= census.Length)
+                    {
+                        continue;
+                    }
+
+                    ref var entry = ref census[batch.SkinRoot];
+                    entry.Batches++;
+                    entry.BlendBatches += batch.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0;
+                    entry.Triangles += batch.IndexCount / 3;
+                }
+
+                _avatarMeshCensus = census;
+            }
+
+            return root >= 0 && root < _avatarMeshCensus.Length ? _avatarMeshCensus[root] : default;
+        }
+
+        /// <summary>End of frame: folds the frame's per-root counters into each avatar's moving averages.</summary>
         private void FoldAvatarDrawTicks(WorldSkinLayout? layout)
         {
-            var used = _avatarDrawTicksUsed;
+            var used = _avatarDrawCountersUsed;
             if (used == 0)
             {
                 return;
             }
 
-            var ticks = _avatarDrawTicks;
+            var counters = _avatarDrawCounters;
             if (layout is not null)
             {
                 var cap = _tuner.ArtCapNanoseconds;
@@ -165,7 +330,8 @@ namespace LibFopSLop.Avalonia.Controls
                 var count = Math.Min(used, layout.Roots.Count);
                 for (var root = 0; root < count; root++)
                 {
-                    if (ticks[root] == 0)
+                    ref var frame = ref counters[root];
+                    if (frame.MainTicks == 0 && frame.ShadowTicks == 0 && frame.WaitTicks == 0)
                     {
                         continue;
                     }
@@ -182,10 +348,21 @@ namespace LibFopSLop.Avalonia.Controls
                         _avatarProfiles[id] = profile;
                     }
 
-                    var milliseconds = ticks[root] * 1000.0 / Stopwatch.Frequency;
-                    profile.CpuMilliseconds = profile.CpuSamples == 0
-                        ? milliseconds
-                        : profile.CpuMilliseconds + ((milliseconds - profile.CpuMilliseconds) * AvatarCpuSmoothing);
+                    // The official ART covers every pass the avatar is drawn in, shadows included.
+                    var main = frame.MainTicks * 1000.0 / Stopwatch.Frequency;
+                    var shadow = frame.ShadowTicks * 1000.0 / Stopwatch.Frequency;
+                    var first = profile.CpuSamples == 0;
+                    profile.CpuMilliseconds = Smooth(profile.CpuMilliseconds, main + shadow, first);
+                    profile.MainMilliseconds = Smooth(profile.MainMilliseconds, main, first);
+                    profile.ShadowMilliseconds = Smooth(profile.ShadowMilliseconds, shadow, first);
+                    profile.OpaqueDraws = Smooth(profile.OpaqueDraws, frame.OpaqueDraws, first);
+                    profile.BlendDraws = Smooth(profile.BlendDraws, frame.BlendDraws, first);
+                    profile.OtherDraws = Smooth(profile.OtherDraws, frame.OtherDraws, first);
+                    profile.ShadowDraws = Smooth(profile.ShadowDraws, frame.ShadowDraws, first);
+                    profile.Triangles = Smooth(profile.Triangles, frame.Triangles, first);
+                    profile.ShadowTriangles = Smooth(profile.ShadowTriangles, frame.ShadowTriangles, first);
+                    profile.TextureChanges = Smooth(profile.TextureChanges, frame.TextureChanges, first);
+                    profile.GpuWaitMilliseconds = Smooth(profile.GpuWaitMilliseconds, frame.WaitTicks * 1000.0 / Stopwatch.Frequency, first);
                     profile.CpuSamples++;
                     profile.Milliseconds = Math.Max(profile.CpuMilliseconds, profile.GpuMilliseconds);
                     if (profile.CpuSamples >= AvatarCpuMinimumSamples
@@ -197,8 +374,8 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            Array.Clear(ticks, 0, used);
-            _avatarDrawTicksUsed = 0;
+            Array.Clear(counters, 0, used);
+            _avatarDrawCountersUsed = 0;
         }
 
         private static bool RegisterAutoTuneHandlers()
@@ -641,10 +818,12 @@ namespace LibFopSLop.Avalonia.Controls
                 Dispatcher.UIThread.Post(() => PerformanceTuningChanged?.Invoke(this, update));
             }
 
-            PublishAvatarRenderTimes();
+            PublishAvatarRenderTimes(layout, eye);
         }
 
-        private void PublishAvatarRenderTimes()
+        private readonly Dictionary<Guid, int> _avatarPublishRoots = [];
+
+        private void PublishAvatarRenderTimes(WorldSkinLayout? layout, Vector3 eye)
         {
             var now = Stopwatch.GetTimestamp();
             if (_lastAvatarRenderTimesPublish != 0 && Stopwatch.GetElapsedTime(_lastAvatarRenderTimesPublish, now).TotalSeconds < 0.5)
@@ -653,17 +832,49 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _lastAvatarRenderTimesPublish = now;
+            var roots = _avatarPublishRoots;
+            roots.Clear();
+            if (layout is not null)
+            {
+                for (var index = 0; index < layout.Roots.Count; index++)
+                {
+                    roots.TryAdd(layout.Roots[index], index);
+                }
+            }
+
             var rows = new WorldAvatarRenderTime[_avatarProfiles.Count];
             var count = 0;
             foreach (var (id, profile) in _avatarProfiles)
             {
+                var root = roots.TryGetValue(id, out var found) ? found : -1;
+                var census = AvatarMeshCensus(root);
+                var distance = root >= 0 ? Vector3.Distance(_remoteSkin.State.GetRootRenderPosition(root), eye) : float.NaN;
                 rows[count++] = new WorldAvatarRenderTime(
                     id,
                     profile.Milliseconds,
                     profile.CpuMilliseconds,
                     profile.GpuMilliseconds,
                     _avatarTooSlow.Contains(id),
-                    _impostorActive.Contains(id) == false);
+                    _impostorActive.Contains(id) == false)
+                {
+                    Breakdown = new WorldAvatarDrawBreakdown(
+                        profile.MainMilliseconds,
+                        profile.ShadowMilliseconds,
+                        profile.OpaqueDraws,
+                        profile.BlendDraws,
+                        profile.OtherDraws,
+                        profile.ShadowDraws,
+                        profile.Triangles,
+                        profile.ShadowTriangles,
+                        profile.TextureChanges,
+                        distance,
+                        census.Batches,
+                        census.BlendBatches,
+                        census.Triangles)
+                    {
+                        GpuWaitMilliseconds = profile.GpuWaitMilliseconds,
+                    },
+                };
             }
 
             Array.Sort(rows, static (left, right) => right.Milliseconds.CompareTo(left.Milliseconds));
@@ -713,7 +924,8 @@ namespace LibFopSLop.Avalonia.Controls
                     lastProfileBlendDraws = _lastAvatarProfileBreakdown.BlendDraws,
                     changes = _tunerChangeCount,
                     lastChange = _lastTunerChanges,
-                    slowest = rows.Take(8).Select(row => new
+                    smallAvatarBatchesCulled = _smallAvatarBatchesCulled,
+                    slowest = rows.Take(12).Select(row => new
                     {
                         id = row.AvatarId,
                         ms = Math.Round(row.Milliseconds, 3),
@@ -721,6 +933,23 @@ namespace LibFopSLop.Avalonia.Controls
                         gpuMs = Math.Round(row.GpuMilliseconds, 3),
                         tooSlow = row.TooSlow,
                         fullDetail = row.FullDetail,
+                        // Per-frame averages over the frames the avatar was drawn: main-view and shadow CPU time,
+                        // draws per pass (other = glow, masks, reflections, probes), triangles, draws that changed a
+                        // texture binding, and the avatar's batches/blend batches/triangles in the overlay mesh.
+                        mainMs = Math.Round(row.Breakdown.MainMilliseconds, 3),
+                        shadowMs = Math.Round(row.Breakdown.ShadowMilliseconds, 3),
+                        opaqueDraws = Math.Round(row.Breakdown.OpaqueDraws, 1),
+                        blendDraws = Math.Round(row.Breakdown.BlendDraws, 1),
+                        otherDraws = Math.Round(row.Breakdown.OtherDraws, 1),
+                        shadowDraws = Math.Round(row.Breakdown.ShadowDraws, 1),
+                        triangles = Math.Round(row.Breakdown.Triangles),
+                        shadowTriangles = Math.Round(row.Breakdown.ShadowTriangles),
+                        textureChanges = Math.Round(row.Breakdown.TextureChanges, 1),
+                        gpuWaitMs = Math.Round(row.Breakdown.GpuWaitMilliseconds, 3),
+                        distance = float.IsFinite(row.Breakdown.Distance) ? MathF.Round(row.Breakdown.Distance, 1) : (float?)null,
+                        meshBatches = row.Breakdown.MeshBatches,
+                        meshBlendBatches = row.Breakdown.MeshBlendBatches,
+                        meshTriangles = row.Breakdown.MeshTriangles,
                     }).ToArray(),
                 };
             }

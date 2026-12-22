@@ -85,21 +85,32 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>
         /// Repack instead of writing per avatar once more than this share of the vertices changed. 0 means any
         /// changed vertex repacks (a rebuild that changed nothing still writes nothing); 1 never repacks by share.
-        /// Default 0: measured live on ANGLE/D3D11 (Ahern, Iris Xe), orphaning repacks of ~16 MB averaged
-        /// 3.8 ms (max 7.1 ms) while one incremental glBufferSubData into the live arena took 15.2 ms, the same
-        /// ANGLE stall the static arena showed for writes into a buffer the GPU may still be reading. The
-        /// incremental path stays available for other drivers through the remoteAvatarArena diagnostics action.
+        /// Default 0.5 (AR8, 2026-12-21): with the arena on STATIC_DRAW (AR2a) incremental writes no longer stall.
+        /// Live Ahern, draw distance 256, two alternating 40 s rounds: repack-every-change uploaded ~7.5 GB per
+        /// 40 s at 19-22 ms per upload (26-29 ms of render thread per second); 0.5 uploaded 0.46-0.69 GB at
+        /// 3.0-3.6 ms per upload (4.5-4.7 ms per second). The earlier default of 0 was measured while the buffers
+        /// were DYNAMIC_DRAW (one incremental write 15.2 ms against a 3.8 ms orphaning repack). Above 0.5 the
+        /// changed avatars rarely fit the 1.5x slack anyway, so a repack follows either way.
         /// </summary>
-        private double _remoteArenaRepackFraction = 0.0;
+        private double _remoteArenaRepackFraction = 0.5;
 
         /// <summary>
         /// Repacks copy resident avatars GPU-side into a fresh buffer instead of re-sending every byte
         /// (<see cref="TryRepackRemoteVerticesOnGpu"/>). Off by default: measured live on ANGLE/D3D11 (Ahern, Iris Xe,
         /// 2026-12-16) a GPU-copy repack of 6–7 MB took 9–17 ms (max 77 ms) while a CPU repack of 7–9 MB took
         /// 1.5–2 ms; ANGLE synchronises on a copy whose source buffer frames still read. Kept for native GLES drivers
-        /// (mobile) through the remoteAvatarArena diagnostics action (<c>gpuCopy:true</c>).
+        /// (mobile) through the remoteAvatarArena diagnostics action (<c>gpuCopy:true</c>). Not re-measured on
+        /// STATIC_DRAW: with incremental uploads the remaining repacks are mostly <c>nothingReused</c> (every avatar
+        /// changed), where there is nothing to copy.
         /// </summary>
         private bool _remoteArenaGpuCopy;
+
+        /// <summary>
+        /// AR9: a rebuilt avatar whose packed bytes and batch triangles equal its resident segment keeps that segment
+        /// instead of re-uploading it. <c>LIBFOPSLOP_REMOTE_CONTENT_REUSE=0</c> or the remoteAvatarArena action
+        /// (<c>contentReuse</c>) turns it off for A/B.
+        /// </summary>
+        private bool _remoteArenaContentReuse = Environment.GetEnvironmentVariable("LIBFOPSLOP_REMOTE_CONTENT_REUSE") != "0";
 
         private sealed class RemoteAvatarArenaStats
         {
@@ -133,13 +144,29 @@ namespace LibFopSLop.Avalonia.Controls
             public long GpuRepacks;
             public long GpuCopiedBytesTotal;
             public long LastGpuCopiedBytes;
+
+            /// <summary>Repacks per <see cref="ArenaPlaceFailure"/> cause (index = enum value).</summary>
+            public readonly long[] RepackCauses = new long[6];
+            public long KeyMissesTotal;
+            public long CountMismatchesTotal;
+            public long MaterialMismatchesTotal;
+            public long ContentReusesTotal;
+            public long ComparedVerticesTotal;
+            public long EqualVerticesTotal;
+
+            /// <summary>Per avatar: segments uploaded, and how many of those had no content key (rebuilt every build).</summary>
+            public readonly Dictionary<Guid, (long Uploads, long Uncached, long Bytes)> UploadsByAvatar = new();
         }
 
         /// <summary>
         /// What a remote build needs to skip packing resident avatars: the residency snapshot published by the
         /// last commit and the repack threshold the uploader will apply.
         /// </summary>
-        internal sealed record RemoteAvatarPackingHint(IReadOnlyDictionary<object, int> Resident, double RepackFraction);
+        internal sealed record RemoteAvatarPackingHint(IReadOnlyDictionary<object, int> Resident, double RepackFraction)
+        {
+            /// <summary>Per avatar: the resident key and the bytes it was written from (AR9 content reuse).</summary>
+            public IReadOnlyDictionary<Guid, WorldAvatarArenaResidency.ResidentAvatar>? ResidentByAvatar { get; init; }
+        }
 
         /// <summary>
         /// Segments of a prepared remote overlay whose vertex bytes the build worker left unpacked (uninitialized)
@@ -174,6 +201,20 @@ namespace LibFopSLop.Avalonia.Controls
             /// only the residual segments, not the whole mesh, and must be written segment by segment.
             /// </summary>
             public bool HasDirectSources { get; } = sources.Any(source => source is not null);
+
+            /// <summary>
+            /// Per segment: the resident key whose packed bytes equal this segment's although its own key is new
+            /// (the avatar's fragment was rebuilt without changing its vertices), or null. Null array: none.
+            /// </summary>
+            public object?[]? EqualResidentKeys { get; init; }
+
+            /// <summary>Per mesh batch: relative index hash for segments that are not resident by key (0 = none).</summary>
+            public ulong[]? BatchHashes { get; init; }
+
+            /// <summary>Vertices whose bytes the worker compared against a resident avatar, and how many matched.</summary>
+            public long ComparedVertices { get; init; }
+
+            public long EqualVertices { get; init; }
         }
 
         /// <summary>Captures the packing hint on the thread that queues the build; null packs everything.</summary>
@@ -184,7 +225,10 @@ namespace LibFopSLop.Avalonia.Controls
                 return null;
             }
 
-            return new RemoteAvatarPackingHint(resident, _remoteArenaRepackFraction);
+            return new RemoteAvatarPackingHint(resident, _remoteArenaRepackFraction)
+            {
+                ResidentByAvatar = _remoteArenaContentReuse ? _remoteArena.ResidentByAvatar : null,
+            };
         }
 
         private long _wornAnimeshSignatureRevision = -1;
@@ -405,11 +449,103 @@ namespace LibFopSLop.Avalonia.Controls
                 Array.Clear(sources);
             }
 
+            var content = hint is null ? default : FindEqualResidentContent(mesh, segments, sources, hint);
             return new PreparedMesh(mesh, vertexData, byteCount, pooled)
             {
-                DeferredPacking = new RemoteAvatarDeferredPacking(skipped, skippedVertices, copiedVertices, sources, residualOffsets),
+                DeferredPacking = new RemoteAvatarDeferredPacking(skipped, skippedVertices, copiedVertices, sources, residualOffsets)
+                {
+                    EqualResidentKeys = content.EqualKeys,
+                    BatchHashes = content.BatchHashes,
+                    ComparedVertices = content.ComparedVertices,
+                    EqualVertices = content.EqualVertices,
+                },
                 Owner = owner,
             };
+        }
+
+        /// <summary>
+        /// AR9, on the build worker: for every drawn segment whose key is not resident (its avatar's fragment was
+        /// rebuilt or is new), hashes its batches' relative indices so the arena can keep them, and when the avatar's
+        /// resident bytes are known compares them with the new bytes exactly. A scripted colour or alpha change
+        /// rebuilds a fragment without moving a vertex (colour lives in the material); such a segment then reuses
+        /// its resident ranges instead of re-uploading megabytes. Only segments uploaded from fragment bytes take
+        /// part, so the comparison reads two existing arrays.
+        /// </summary>
+        private static (object?[]? EqualKeys, ulong[]? BatchHashes, long ComparedVertices, long EqualVertices) FindEqualResidentContent(
+            WorldMesh mesh,
+            IReadOnlyList<WorldAvatarMeshSegment> segments,
+            byte[]?[] sources,
+            RemoteAvatarPackingHint hint)
+        {
+            if (hint.ResidentByAvatar is not { } residentByAvatar || mesh.Batches is not { Count: > 0 } batches)
+            {
+                return default;
+            }
+
+            object?[]? equalKeys = null;
+            Dictionary<int, int>? hashedRoots = null;
+            long compared = 0;
+            long equal = 0;
+            for (var index = 0; index < segments.Count; index++)
+            {
+                var segment = segments[index];
+                if (segment.VertexCount <= 0
+                    || segment.ContentKey is not { } key
+                    || hint.Resident.ContainsKey(key) == true)
+                {
+                    continue;
+                }
+
+                (hashedRoots ??= new Dictionary<int, int>()).TryAdd(segment.RootIndex, index);
+                if (sources[index] is not { } bytes
+                    || residentByAvatar.TryGetValue(segment.AvatarId, out var resident) == false
+                    || resident.VertexCount != segment.VertexCount
+                    || ReferenceEquals(resident.Key, key) == true)
+                {
+                    continue;
+                }
+
+                var length = segment.VertexCount * SkinnedVertexStride;
+                if (bytes.Length < length || resident.Bytes.Length < length)
+                {
+                    continue;
+                }
+
+                compared += segment.VertexCount;
+
+                // A rebuilt fragment that adopted its predecessor's packed array (unchanged bytes) shares it.
+                if (ReferenceEquals(bytes, resident.Bytes) == true
+                    || bytes.AsSpan(0, length).SequenceEqual(resident.Bytes.AsSpan(0, length)) == true)
+                {
+                    (equalKeys ??= new object?[segments.Count])[index] = resident.Key;
+                    equal += segment.VertexCount;
+                }
+            }
+
+            if (hashedRoots is null)
+            {
+                return default;
+            }
+
+            var hashes = new ulong[batches.Count];
+            var indices = mesh.Indices;
+            for (var batchIndex = 0; batchIndex < batches.Count; batchIndex++)
+            {
+                var batch = batches[batchIndex];
+                if (hashedRoots.TryGetValue(batch.SkinRoot, out var segmentIndex) == false
+                    || batch.StartIndex < 0
+                    || batch.IndexCount < 0
+                    || (long)batch.StartIndex + batch.IndexCount > indices.Length)
+                {
+                    continue;
+                }
+
+                hashes[batchIndex] = WorldAvatarArenaResidency.HashRelativeIndices(
+                    indices.AsSpan(batch.StartIndex, batch.IndexCount),
+                    (uint)segments[segmentIndex].VertexStart);
+            }
+
+            return (equalKeys, hashes, compared, equal);
         }
 
         /// <summary>
@@ -532,9 +668,14 @@ namespace LibFopSLop.Avalonia.Controls
         /// Diagnostics A/B: false uploads the remote overlay as one exact-size buffer pair again (the pre-arena
         /// path). <paramref name="repackFraction"/> (0–1) tunes when a mostly-changed overlay repacks instead.
         /// </summary>
-        public void SetRemoteAvatarArena(bool enabled, double? repackFraction = null, bool? gpuCopy = null)
+        public void SetRemoteAvatarArena(bool enabled, double? repackFraction = null, bool? gpuCopy = null, bool? contentReuse = null)
         {
             _remoteArenaEnabled = enabled;
+            if (contentReuse is { } reuse)
+            {
+                _remoteArenaContentReuse = reuse;
+            }
+
             if (gpuCopy is { } copy)
             {
                 _remoteArenaGpuCopy = copy;
@@ -544,6 +685,17 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _remoteArenaRepackFraction = Math.Clamp(fraction, 0.0, 1.0);
             }
+        }
+
+        /// <summary>
+        /// Diagnostics: rebuilds the self and remote avatar overlays on the next frames (cached fragments are reused,
+        /// so only the merge and upload run), e.g. after a build-time A/B switch such as avatarBlendMerge.
+        /// </summary>
+        internal void RequestAvatarOverlayRebuild()
+        {
+            _preparedRemoteAvatarGeneration = -1;
+            _preparedAvatarGeneration = -1;
+            RequestNextFrameRendering();
         }
 
         /// <summary>Called once per rendered frame before uploads; releases ranges retired long enough ago.</summary>
@@ -575,6 +727,54 @@ namespace LibFopSLop.Avalonia.Controls
                 freeDelayFrames = _remoteArena.FreeDelayFrames,
                 incrementalUploads = stats.IncrementalUploads,
                 repacks = stats.Repacks,
+                repackCauses = new
+                {
+                    noStorage = stats.RepackCauses[(int)ArenaPlaceFailure.NoStorage],
+                    nothingReused = stats.RepackCauses[(int)ArenaPlaceFailure.NothingReused],
+                    overFraction = stats.RepackCauses[(int)ArenaPlaceFailure.OverFraction],
+                    noVertexSpace = stats.RepackCauses[(int)ArenaPlaceFailure.NoVertexSpace],
+                    noIndexSpace = stats.RepackCauses[(int)ArenaPlaceFailure.NoIndexSpace],
+                },
+                segmentKeyMisses = stats.KeyMissesTotal,
+                segmentCountMismatches = stats.CountMismatchesTotal,
+                segmentMaterialMismatches = stats.MaterialMismatchesTotal,
+                contentReuse = _remoteArenaContentReuse,
+                chunkFragmentRents = WorldAvatarOverlayBuilder.ChunkFragmentPool.Rents,
+                chunkFragmentRentHits = WorldAvatarOverlayBuilder.ChunkFragmentPool.Hits,
+                chunkFragmentPooledBytes = WorldAvatarOverlayBuilder.ChunkFragmentPool.PooledBytes,
+                overlayStageMilliseconds = new
+                {
+                    setup = WorldAvatarOverlayBuilder.StageTicks(WorldAvatarOverlayBuilder.BuildStage.Setup) * 1000.0 / Stopwatch.Frequency,
+                    units = WorldAvatarOverlayBuilder.StageTicks(WorldAvatarOverlayBuilder.BuildStage.Units) * 1000.0 / Stopwatch.Frequency,
+                    append = WorldAvatarOverlayBuilder.StageTicks(WorldAvatarOverlayBuilder.BuildStage.Append) * 1000.0 / Stopwatch.Frequency,
+                    toMesh = WorldAvatarOverlayBuilder.StageTicks(WorldAvatarOverlayBuilder.BuildStage.ToMesh) * 1000.0 / Stopwatch.Frequency,
+                    prepare = Interlocked.Read(ref _remoteAvatarPrepareTicks) * 1000.0 / Stopwatch.Frequency,
+                },
+                overlayStageAllocatedBytes = new
+                {
+                    setup = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.Setup),
+                    units = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.Units),
+                    append = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.Append),
+                    toMesh = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.ToMesh),
+                    unitSetup = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.UnitSetup),
+                    unitBody = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.UnitBody),
+                    unitAttachments = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.UnitAttachments),
+                    unitCapture = WorldAvatarOverlayBuilder.StageAllocatedBytes(WorldAvatarOverlayBuilder.BuildStage.UnitCapture),
+                },
+                contentReusedSegments = stats.ContentReusesTotal,
+                contentComparedVertices = stats.ComparedVerticesTotal,
+                contentEqualVertices = stats.EqualVerticesTotal,
+                topUploadedAvatars = stats.UploadsByAvatar
+                    .OrderByDescending(pair => pair.Value.Bytes)
+                    .Take(8)
+                    .Select(pair => new
+                    {
+                        avatarId = pair.Key,
+                        uploads = pair.Value.Uploads,
+                        uncached = pair.Value.Uncached,
+                        megabytes = Math.Round(pair.Value.Bytes / 1048576.0, 1),
+                    })
+                    .ToArray(),
                 packBufferRents = s_remotePackBuffer.Rents,
                 packBufferReuses = s_remotePackBuffer.Reuses,
                 packBufferBytes = s_remotePackBuffer.RetainedBytes,
@@ -646,15 +846,15 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindBuffer(OpenGlApi.ArrayBuffer, _remoteAvatarVertexBuffer);
                 if (prepared.DeferredPacking is { HasDirectSources: true } && mesh.AvatarSegments is { } directSegments)
                 {
-                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(prepared.VertexDataLength), IntPtr.Zero, OpenGlApi.DynamicDraw);
+                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(prepared.VertexDataLength), IntPtr.Zero, MeshBufferUsage);
                     WriteRemoteVerticesBySegment(api, OpenGlApi.ArrayBuffer, prepared, directSegments);
                 }
                 else
                 {
-                    UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+                    UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, MeshBufferUsage);
                 }
                 api.BindBuffer(OpenGlApi.ElementArrayBuffer, _remoteAvatarIndexBuffer);
-                UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+                UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
                 ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null || mesh.VertexParts is not null);
 
                 var segments = mesh.AvatarSegments?.Count ?? 0;
@@ -694,7 +894,15 @@ namespace LibFopSLop.Avalonia.Controls
                 ranges[index] = new WorldAvatarBatchRange(batch.SkinRoot, batch.StartIndex, batch.IndexCount, batch.Material);
             }
 
-            var plan = _remoteArena.Plan(segments, ranges, mesh.VertexCount, mesh.Indices.Length);
+            var deferred = prepared.DeferredPacking;
+            var plan = _remoteArena.Plan(
+                segments,
+                ranges,
+                mesh.VertexCount,
+                mesh.Indices.Length,
+                deferred?.EqualResidentKeys,
+                deferred?.BatchHashes,
+                deferred is { HasDirectSources: true } ? deferred.Sources : null);
             if (plan.Valid == false)
             {
                 _remoteArenaStats.InvalidPlans++;
@@ -707,6 +915,16 @@ namespace LibFopSLop.Avalonia.Controls
             long indexBytes;
             int uploadedAvatars;
             int reusedAvatars;
+            _remoteArenaStats.KeyMissesTotal += plan.KeyMisses;
+            _remoteArenaStats.CountMismatchesTotal += plan.CountMismatches;
+            _remoteArenaStats.MaterialMismatchesTotal += plan.MaterialMismatches;
+            _remoteArenaStats.ContentReusesTotal += plan.ContentReuses;
+            if (deferred is not null)
+            {
+                _remoteArenaStats.ComparedVerticesTotal += deferred.ComparedVertices;
+                _remoteArenaStats.EqualVerticesTotal += deferred.EqualVertices;
+            }
+
             if (_remoteArena.TryPlaceIncremental(plan, _remoteArenaRepackFraction) == true)
             {
                 if (WriteRemoteArenaSegments(api, prepared, plan, out vertexBytes, out indexBytes) == false)
@@ -724,6 +942,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
             else
             {
+                _remoteArenaStats.RepackCauses[(int)_remoteArena.LastPlaceFailure]++;
                 RepackRemoteArena(api, prepared, plan, out vertexBytes, out indexBytes);
                 mode = "repack";
                 uploadedAvatars = plan.UploadSegments + plan.ReusedSegments;
@@ -740,6 +959,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            RecordRemoteArenaUploadsByAvatar(plan, mode == "repack");
             uploadedBytes = vertexBytes + indexBytes;
             RecordRemoteArenaUpload(mode, plan.Segments.Length, uploadedAvatars, reusedAvatars, vertexBytes, indexBytes, started);
             return true;
@@ -877,7 +1097,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             // The element binding is VAO state; the remote VAO is bound.
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _remoteAvatarIndexBuffer);
-            api.BufferData(OpenGlApi.ElementArrayBuffer, new IntPtr(indexCapacity * sizeof(uint)), IntPtr.Zero, OpenGlApi.DynamicDraw);
+            api.BufferData(OpenGlApi.ElementArrayBuffer, new IntPtr(indexCapacity * sizeof(uint)), IntPtr.Zero, MeshBufferUsage);
             if (indexBytes > 0)
             {
                 var indexHandle = GCHandle.Alloc(mesh.Indices, GCHandleType.Pinned);
@@ -921,7 +1141,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var old = _remoteAvatarVertexBuffer;
             api.BindBuffer(OpenGlApi.CopyWriteBuffer, fresh);
-            api.BufferData(OpenGlApi.CopyWriteBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
+            api.BufferData(OpenGlApi.CopyWriteBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, MeshBufferUsage);
             api.BindBuffer(OpenGlApi.CopyReadBuffer, old);
             long copiedBytes = 0;
             for (var index = 0; index < plan.Segments.Length; index++)
@@ -975,7 +1195,7 @@ namespace LibFopSLop.Avalonia.Controls
             if (prepared.DeferredPacking is { HasDirectSources: true } && prepared.Mesh.AvatarSegments is { } directSegments)
             {
                 // Fresh storage, then each avatar straight from its fragment's packed bytes.
-                api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
+                api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, MeshBufferUsage);
                 WriteRemoteVerticesBySegment(api, OpenGlApi.ArrayBuffer, prepared, directSegments);
                 return;
             }
@@ -986,11 +1206,11 @@ namespace LibFopSLop.Avalonia.Controls
                 if (prepared.VertexData.LongLength >= vertexCapacityBytes)
                 {
                     // A pooled upload array is usually larger than the packed size; its tail becomes free space.
-                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), vertexHandle.AddrOfPinnedObject(), OpenGlApi.DynamicDraw);
+                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), vertexHandle.AddrOfPinnedObject(), MeshBufferUsage);
                 }
                 else
                 {
-                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, OpenGlApi.DynamicDraw);
+                    api.BufferData(OpenGlApi.ArrayBuffer, new IntPtr(vertexCapacityBytes), IntPtr.Zero, MeshBufferUsage);
                     if (vertexBytes > 0)
                     {
                         api.BufferSubData(OpenGlApi.ArrayBuffer, IntPtr.Zero, new IntPtr(vertexBytes), vertexHandle.AddrOfPinnedObject());
@@ -1000,6 +1220,33 @@ namespace LibFopSLop.Avalonia.Controls
             finally
             {
                 vertexHandle.Free();
+            }
+        }
+
+        /// <summary>Attributes the segments an upload wrote to their avatars (repacks rewrite every drawn segment).</summary>
+        private void RecordRemoteArenaUploadsByAvatar(WorldAvatarArenaPlan plan, bool repack)
+        {
+            var byAvatar = _remoteArenaStats.UploadsByAvatar;
+            if (byAvatar.Count > 512)
+            {
+                byAvatar.Clear();
+            }
+
+            for (var index = 0; index < plan.Segments.Length; index++)
+            {
+                if (plan.SegmentBatches[index].Length == 0 || (repack == false && plan.Upload[index] == false))
+                {
+                    continue;
+                }
+
+                var segment = plan.Segments[index];
+                ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(byAvatar, segment.AvatarId, out _);
+                entry.Uploads++;
+                entry.Bytes += (long)segment.VertexCount * SkinnedVertexStride;
+                if (segment.ContentKey is null)
+                {
+                    entry.Uncached++;
+                }
             }
         }
 

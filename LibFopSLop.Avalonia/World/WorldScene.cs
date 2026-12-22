@@ -442,6 +442,12 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Changes to dynamic-mesh attachments that refreshed the dynamic mesh instead of the owner's overlay.</summary>
         public long DynamicWornUpdates { get; init; }
+
+        /// <summary>
+        /// The avatars whose overlay fragment was invalidated most often, with the cause counts and the last
+        /// field/object that did it ("avatar: n (update u, geometry g, materials m) last field object").
+        /// </summary>
+        public IReadOnlyList<string> TopAvatarBumps { get; init; } = Array.Empty<string>();
     }
 
     public sealed class WorldScene : LibFopSLop.Avalonia.Services.ITrimmableCache
@@ -645,6 +651,19 @@ namespace LibFopSLop.Avalonia.World
         private static readonly long VolatileAttachmentWindowTicks = Stopwatch.Frequency * 10;
         private long _volatileAttachmentsMarked;
         private long _dynamicWornUpdates;
+
+        /// <summary>Per-avatar fragment invalidations (diagnostics; cleared past 1024 avatars).</summary>
+        private readonly Dictionary<Guid, AvatarBumpStats> _avatarBumps = new();
+
+        private sealed class AvatarBumpStats
+        {
+            public long Count;
+            public long Updates;
+            public long Geometry;
+            public long Materials;
+            public string? LastField;
+            public Guid LastObject;
+        }
         private long _staticCellEpochBumps;
         private long _staticCellUnresolvedChildMarks;
         private long _staticCellMarks;
@@ -1875,7 +1894,7 @@ namespace LibFopSLop.Avalonia.World
                                 CollectionsMarshal.GetValueRefOrAddDefault(_avatarGeometryUpdateFields, changedField, out _)++;
                                 _lastAvatarGeometryUpdateByField[changedField] = (existing, worldObject);
                                 TryMarkVolatileAttachmentLocked(ref worldObject, changedField);
-                                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update);
+                                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(worldObject), AvatarGeometryBumpCause.Update, changedField, worldObject.Id);
                             }
                         }
                         else
@@ -2037,6 +2056,11 @@ namespace LibFopSLop.Avalonia.World
                     AvatarGeometryUpdateFields = new Dictionary<string, long>(_avatarGeometryUpdateFields, StringComparer.Ordinal),
                     VolatileAttachmentsMarked = _volatileAttachmentsMarked,
                     DynamicWornUpdates = _dynamicWornUpdates,
+                    TopAvatarBumps = _avatarBumps
+                        .OrderByDescending(pair => pair.Value.Count)
+                        .Take(8)
+                        .Select(pair => $"{pair.Key}: {pair.Value.Count} (update {pair.Value.Updates}, geometry {pair.Value.Geometry}, materials {pair.Value.Materials}) last {pair.Value.LastField} {pair.Value.LastObject}")
+                        .ToArray(),
                     LastAvatarGeometryUpdateDetail = string.Join(
                         " | ",
                         _lastAvatarGeometryUpdateByField.Select(pair => $"{pair.Key}: {DescribeOverlayChange(pair.Key, pair.Value.Existing, pair.Value.Updated)}")),
@@ -2317,7 +2341,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(updated), cause);
+            BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(updated), cause, cause == AvatarGeometryBumpCause.Geometry ? "wornGeometry" : "wornMaterials", updated.Id);
         }
 
         /// <summary>The first field whose change invalidates the owner's overlay fragment, or null.</summary>
@@ -2954,7 +2978,14 @@ namespace LibFopSLop.Avalonia.World
                 _avatarGeometry.Remove(id);
                 _avatarAttachmentTransforms.Remove(id);
                 _avatarAttachmentSkins.Remove(id);
-                BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed), AvatarGeometryBumpCause.Removal);
+                if (IsAvatarOrAttachmentLocked(removed) == true)
+                {
+                    // AR9: only avatars and worn objects are in the avatar overlay. Every in-world prim kill
+                    // (temp-rez, derez, leaving the interest list) used to bump here with no owner, which advanced
+                    // the epoch and cleared every cached avatar fragment (live Bonifacio: ~7 times a minute).
+                    BumpAvatarGeometryLocked(ResolveAvatarOwnerLocked(removed), AvatarGeometryBumpCause.Removal);
+                }
+
                 _revision++;
                 _revisionFromRemovals++;
                 _objectTransformVersion++;
@@ -2986,7 +3017,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometry[avatarId] = geometry;
-                BumpAvatarGeometryLocked(avatarId, AvatarGeometryBumpCause.Geometry);
+                BumpAvatarGeometryLocked(avatarId, AvatarGeometryBumpCause.Geometry, "bodyGeometry", avatarId);
             }
         }
 
@@ -3184,10 +3215,40 @@ namespace LibFopSLop.Avalonia.World
             Bulk,
         }
 
-        private void BumpAvatarGeometryLocked(Guid avatarId, AvatarGeometryBumpCause cause)
+        private void BumpAvatarGeometryLocked(Guid avatarId, AvatarGeometryBumpCause cause, string? field = null, Guid objectId = default)
         {
             _avatarGeometryVersion++;
             _avatarVersionChanges++;
+            if (avatarId != Guid.Empty)
+            {
+                if (_avatarBumps.Count >= 1024 && _avatarBumps.ContainsKey(avatarId) == false)
+                {
+                    _avatarBumps.Clear();
+                }
+
+                ref var bumps = ref CollectionsMarshal.GetValueRefOrAddDefault(_avatarBumps, avatarId, out _);
+                bumps ??= new AvatarBumpStats();
+                bumps.Count++;
+                switch (cause)
+                {
+                    case AvatarGeometryBumpCause.Update:
+                        bumps.Updates++;
+                        break;
+                    case AvatarGeometryBumpCause.Geometry:
+                        bumps.Geometry++;
+                        break;
+                    case AvatarGeometryBumpCause.Materials:
+                        bumps.Materials++;
+                        break;
+                }
+
+                if (field is not null)
+                {
+                    bumps.LastField = field;
+                    bumps.LastObject = objectId;
+                }
+            }
+
             switch (cause)
             {
                 case AvatarGeometryBumpCause.Update:
@@ -3209,7 +3270,10 @@ namespace LibFopSLop.Avalonia.World
 
             if (avatarId == Guid.Empty)
             {
-                _avatarRevisionEpoch++;
+                // A worn object whose avatar is not known (its avatar left first, or a linkset is still arriving)
+                // is in no avatar's fragment: worn lists are resolved through the same parent chain at build time,
+                // and the arrival that completes a chain bumps the owning avatar. Advancing the epoch here cleared
+                // every cached fragment in the crowd for nothing; the version above still wakes the overlay gates.
                 return;
             }
 

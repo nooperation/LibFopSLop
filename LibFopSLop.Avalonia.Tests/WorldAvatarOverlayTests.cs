@@ -4,6 +4,7 @@ using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests
 {
+    [Collection(AvatarOverlayStaticsCollection.Name)]
     public sealed class WorldAvatarOverlayTests
     {
         [Fact]
@@ -355,6 +356,38 @@ namespace LibFopSLop.Avalonia.Tests
             // The stored local transform is rebased on the avatar's current transform, so moving
             // the avatar five metres carries the attachment by five metres.
             Assert.Equal(5f, Vector3.Distance(beforeCenter, afterCenter), 2);
+        }
+
+        [Fact]
+        public void AttachmentBatchesCarryTheirOwnCullSizeThroughTheFragmentCache()
+        {
+            // AR5: an attachment batch is culled from the avatar root with a generous radius, but the small-feature
+            // pixel cull must use the attachment's own size. Both the direct build and the cached-fragment path
+            // (the one live remote avatars take) carry it.
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var attachmentId = Guid.NewGuid();
+            var avatar = CreateAvatar(avatarId);
+            scene.AddOrUpdate(avatar);
+            scene.AddOrUpdate(CreateAttachment(attachmentId, 6));
+            var cache = new WorldAvatarOverlayBuilder.AvatarFragmentCache();
+            foreach (var pass in new[] { "build", "reuse" })
+            {
+                var mesh = WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    avatar.Position,
+                    64,
+                    filter: AvatarOverlayFilter.RemoteOnly,
+                    avatarRevisions: scene.CaptureAvatarRevisions(),
+                    fragmentCache: cache);
+                var attachment = Assert.Single(mesh.Batches, batch => batch.SizeRadius >= 0f);
+                Assert.True(attachment.SizeRadius > 0f, pass);
+                Assert.True(attachment.SizeRadius < attachment.BoundingRadius, pass);
+                Assert.Equal(attachment.SizeRadius, attachment.CullSizeRadius);
+            }
+
+            Assert.Equal(1, cache.FragmentsReused);
         }
 
         [Fact]
@@ -897,6 +930,28 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(
                 merged.AvatarBounds!.OrderBy(pair => pair.Key),
                 parted.AvatarBounds!.OrderBy(pair => pair.Key));
+
+            // The bounds come from ranges cached on each fragment; they equal a walk of every batch's indices.
+            var expected = new Dictionary<int, (float Min, float Max)>();
+            foreach (var batch in merged.Batches.Where(batch => batch.SkinRoot > 0 && batch.IndexCount > 0))
+            {
+                var range = expected.TryGetValue(batch.SkinRoot, out var known) ? known : (float.PositiveInfinity, float.NegativeInfinity);
+                for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
+                {
+                    var y = merged.Vertices[merged.Indices[index]].Position.Y;
+                    range = (MathF.Min(range.Item1, y), MathF.Max(range.Item2, y));
+                }
+
+                expected[batch.SkinRoot] = range;
+            }
+
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected.Count, merged.AvatarBounds!.Count);
+            foreach (var (root, range) in expected)
+            {
+                Assert.Equal(new WorldAvatarLocalBounds(range.Min, range.Max), merged.AvatarBounds[root]);
+            }
+
             Assert.Equal(1, parted.OverlayBuildSerial);
         }
 
@@ -1308,14 +1363,84 @@ namespace LibFopSLop.Avalonia.Tests
 
             var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
 
-            var order = overlay.Batches
-                .Where(batch => batch.Material.AlphaMode == WorldAlphaMode.Blend)
-                .Select(batch => overlay.Vertices[(int)overlay.Indices[batch.StartIndex]].ObjectId)
-                .ToArray();
+            // AR2: the three groups share a material and follow each other, so they draw as one batch whose
+            // triangles keep that order (one draw of adjacent ranges is the draws back to back).
+            var blendBatches = overlay.Batches.Where(batch => batch.Material.AlphaMode == WorldAlphaMode.Blend).ToArray();
+            var merged = Assert.Single(blendBatches);
+            var order = new List<Guid>();
+            for (var index = merged.StartIndex; index < merged.StartIndex + merged.IndexCount; index += 3)
+            {
+                var objectId = overlay.Vertices[(int)overlay.Indices[index]].ObjectId;
+                if (order.Count == 0 || order[^1] != objectId)
+                {
+                    order.Add(objectId);
+                }
+            }
+
             Assert.Equal(new[] { upper, later, first }, order);
             Assert.Equal(
                 WorldAvatarOverlayBuilder.AttachmentRenderOrder(5, 51),
                 Math.Max(WorldAvatarOverlayBuilder.AttachmentRenderOrder(2, 52), WorldAvatarOverlayBuilder.AttachmentRenderOrder(5, 51)));
+        }
+
+        [Fact]
+        public void RiggedBlendAttachmentsWithDifferentMaterialsStaySeparateBatches()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+            var tints = new[] { new Vector4(1, 0, 0, 0.5f), new Vector4(0, 1, 0, 0.5f), new Vector4(1, 0, 0, 0.5f) };
+            for (var index = 0; index < ids.Length; index++)
+            {
+                scene.AddOrUpdate(CreateAttachment(ids[index], 2) with
+                {
+                    LocalId = 60u + (uint)index,
+                    Geometry = CreateSkinnedGeometry(),
+                    FaceMaterials = [new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, AutoDetectAlpha = false, Color = tints[index] }],
+                });
+            }
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+
+            // Red, green, red in draw order: no two neighbours share a material, so nothing merges and the
+            // two red groups are not pulled together across the green one.
+            var blendBatches = overlay.Batches.Where(batch => batch.Material.AlphaMode == WorldAlphaMode.Blend).ToArray();
+            Assert.Equal(3, blendBatches.Length);
+            Assert.Equal(
+                new[] { ids[2], ids[1], ids[0] },
+                blendBatches.Select(batch => overlay.Vertices[(int)overlay.Indices[batch.StartIndex]].ObjectId).ToArray());
+        }
+
+        [Fact]
+        public void HiddenRiggedBlendSectionsMoveLastSoVisibleNeighboursMerge()
+        {
+            // A mesh body hides sections with alpha-0 faces between its visible ones; those are never drawn, so
+            // they go after the drawn groups and the two visible red groups become one draw.
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+            var alphas = new[] { 0.5f, 0f, 0.5f };
+            for (var index = 0; index < ids.Length; index++)
+            {
+                scene.AddOrUpdate(CreateAttachment(ids[index], 2) with
+                {
+                    LocalId = 70u + (uint)index,
+                    Geometry = CreateSkinnedGeometry(),
+                    FaceMaterials = [new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, AutoDetectAlpha = false, Color = new Vector4(1, 0, 0, alphas[index]) }],
+                });
+            }
+
+            var overlay = WorldAvatarOverlayBuilder.Build(scene.Capture(), scene.CaptureAvatarGeometry(), new Vector3(10, 10, 20), 64);
+
+            var blendBatches = overlay.Batches.Where(batch => batch.Material.AlphaMode == WorldAlphaMode.Blend).ToArray();
+            Assert.Equal(2, blendBatches.Length);
+            Assert.False(blendBatches[0].Material.IsFullyTransparent);
+            Assert.True(blendBatches[1].Material.IsFullyTransparent);
+            Assert.True(blendBatches[1].StartIndex > blendBatches[0].StartIndex);
+            Assert.Equal(ids[1], overlay.Vertices[(int)overlay.Indices[blendBatches[1].StartIndex]].ObjectId);
+            Assert.Equal(2 * blendBatches[1].IndexCount, blendBatches[0].IndexCount);
         }
 
         [Fact]

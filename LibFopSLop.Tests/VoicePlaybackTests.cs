@@ -83,6 +83,49 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void BufferedFramesCountsOnlyInOrderAudioWhilePlaying()
+        {
+            // V14: the device pulls no more than this while it holds enough queued audio, so a missing packet keeps its
+            // reordering slack instead of being concealed as soon as a later one is here.
+            var (playback, _) = Create();
+            Assert.Equal(int.MaxValue, playback.BufferedFrames); // idle: silence never runs short
+            foreach (var seq in new[] { 0, 1, 2, 3 })
+            {
+                playback.Push(Frame(seq));
+            }
+
+            ReadPeriods(playback, 1); // reaches the 40 ms target and starts playing; 10 ms of frame 0 consumed
+            Assert.True(playback.Stats.Playing);
+            Assert.Equal(480 + (3 * 960), playback.BufferedFrames);
+
+            playback.Push(Frame(5)); // 4 is missing: frame 5 is not playable yet
+            Assert.Equal(480 + (3 * 960), playback.BufferedFrames);
+            playback.Push(Frame(4)); // the reordered packet arrives in time
+            Assert.Equal(480 + (5 * 960), playback.BufferedFrames);
+            ReadPeriods(playback, 11);
+            Assert.Equal(0, playback.Stats.Concealed);
+            Assert.Equal(0, playback.Stats.Lost);
+        }
+
+        [Fact]
+        public void MixReportsTheLeastBufferedStream()
+        {
+            var (first, _) = Create();
+            var (second, _) = Create();
+            var mix = new VoiceMix();
+            Assert.Equal(int.MaxValue, mix.BufferedFrames);
+            mix.Add(first);
+            mix.Add(second);
+            foreach (var seq in new[] { 0, 1, 2 })
+            {
+                first.Push(Frame(seq));
+            }
+
+            first.Read(new float[Period]);
+            Assert.Equal(480 + (2 * 960), mix.BufferedFrames); // the idle second stream plays silence
+        }
+
+        [Fact]
         public void MissingPacketIsConcealedOnce()
         {
             var (playback, _) = Create();

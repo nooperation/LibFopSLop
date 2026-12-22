@@ -55,6 +55,21 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Material per batch (null when the caller does not supply one).</summary>
         public object?[] BatchMaterials { get; init; } = [];
 
+        /// <summary>
+        /// Per mesh batch: hash of its indices relative to the segment's first vertex (0 = not computed). Lets a
+        /// resident segment be reused when its key changed but its bytes did not (AR9).
+        /// </summary>
+        public ulong[] BatchHashes { get; init; } = [];
+
+        /// <summary>Per segment: the packed vertex bytes the upload writes from (a cached fragment's), or null.</summary>
+        public byte[]?[] SourceBytes { get; init; } = [];
+
+        /// <summary>Per segment: reused because its content equals a resident segment whose key differs.</summary>
+        public bool[] ContentReused { get; init; } = [];
+
+        /// <summary>Segments reused by content (vertex bytes and batch index hashes) rather than by key.</summary>
+        public int ContentReuses { get; init; }
+
         public int UploadSegments { get; init; }
 
         public int ReusedSegments { get; init; }
@@ -67,9 +82,29 @@ namespace LibFopSLop.Avalonia.World
 
         public long TotalIndices { get; init; }
 
+        /// <summary>Drawn segments with no content key (rebuilt every build) or a key that is not resident.</summary>
+        public int KeyMisses { get; init; }
+
+        /// <summary>Drawn segments whose key is resident but whose vertex or batch index counts changed.</summary>
+        public int CountMismatches { get; init; }
+
+        /// <summary>Drawn segments whose key and counts match but a batch draws with another material (A9).</summary>
+        public int MaterialMismatches { get; init; }
+
         public bool Repacked { get; internal set; }
 
         public bool Placed { get; internal set; }
+    }
+
+    /// <summary>Why an incremental arena placement fell back to a repack.</summary>
+    internal enum ArenaPlaceFailure
+    {
+        None,
+        NoStorage,
+        NothingReused,
+        OverFraction,
+        NoVertexSpace,
+        NoIndexSpace,
     }
 
     /// <summary>
@@ -94,6 +129,13 @@ namespace LibFopSLop.Avalonia.World
             public long[] BatchStarts = [];
             public int[] BatchCounts = [];
             public object?[] BatchMaterials = [];
+            public Guid AvatarId;
+
+            /// <summary>Per batch, in draw order: relative index hashes, or null when they were not computed.</summary>
+            public ulong[]? BatchHashes;
+
+            /// <summary>The packed vertex bytes this range was written from, or null when not kept (no content reuse).</summary>
+            public byte[]? SourceBytes;
             public bool Live;
         }
 
@@ -105,6 +147,10 @@ namespace LibFopSLop.Avalonia.World
         private WorldRangeAllocator? _vertices;
         private WorldRangeAllocator? _indices;
         private IReadOnlyDictionary<object, int>? _residentSnapshot;
+        private IReadOnlyDictionary<Guid, ResidentAvatar>? _residentByAvatar;
+
+        /// <summary>What a build worker needs to test whether a rebuilt avatar's bytes equal its resident ones.</summary>
+        internal readonly record struct ResidentAvatar(object Key, int VertexCount, byte[] Bytes);
 
         public WorldAvatarArenaResidency(int freeDelayFrames = DefaultFreeDelayFrames)
         {
@@ -141,6 +187,31 @@ namespace LibFopSLop.Avalonia.World
         /// vertices whose bytes are already resident (see <see cref="SelectSkippablePacking"/>).
         /// </summary>
         public IReadOnlyDictionary<object, int>? ResidentVertexCounts => Volatile.Read(ref _residentSnapshot);
+
+        /// <summary>
+        /// Immutable snapshot, per avatar, of the resident segment's key and the packed bytes it was written from
+        /// (only segments uploaded from a cached fragment's bytes). Republished by every commit.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, ResidentAvatar>? ResidentByAvatar => Volatile.Read(ref _residentByAvatar);
+
+        /// <summary>
+        /// Hash of a batch's indices relative to its segment's first vertex, so the same triangles hash alike
+        /// wherever the segment sits in the mesh. Never 0 (0 marks "not computed").
+        /// </summary>
+        public static ulong HashRelativeIndices(ReadOnlySpan<uint> indices, uint segmentStart)
+        {
+            var hash = 0x9E3779B97F4A7C15UL ^ (ulong)indices.Length;
+            for (var index = 0; index < indices.Length; index++)
+            {
+                hash ^= (indices[index] - segmentStart) * 0xC2B2AE3D27D4EB4FUL;
+                hash = (System.Numerics.BitOperations.RotateLeft(hash, 31) * 0x9E3779B97F4A7C15UL) + 0x165667B19E3779F9UL;
+            }
+
+            hash ^= hash >> 33;
+            hash *= 0xFF51AFD7ED558CCDUL;
+            hash ^= hash >> 33;
+            return hash == 0 ? 1 : hash;
+        }
 
         /// <summary>
         /// Chooses the segments of a built overlay whose vertices a build worker may leave unpacked because the
@@ -268,6 +339,7 @@ namespace LibFopSLop.Avalonia.World
             _byKey.Clear();
             _pending.Clear();
             Volatile.Write(ref _residentSnapshot, null);
+            Volatile.Write(ref _residentByAvatar, null);
         }
 
         /// <summary>
@@ -278,10 +350,27 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyList<WorldAvatarMeshSegment> segments,
             IReadOnlyList<WorldAvatarBatchRange> batches,
             int totalVertices,
-            int totalIndices)
+            int totalIndices,
+            IReadOnlyList<object?>? equalResidentKeys = null,
+            IReadOnlyList<ulong>? batchHashes = null,
+            IReadOnlyList<byte[]?>? sourceBytes = null)
         {
             ArgumentNullException.ThrowIfNull(segments);
             ArgumentNullException.ThrowIfNull(batches);
+            if (equalResidentKeys is not null && equalResidentKeys.Count != segments.Count)
+            {
+                equalResidentKeys = null;
+            }
+
+            if (batchHashes is not null && batchHashes.Count != batches.Count)
+            {
+                batchHashes = null;
+            }
+
+            if (sourceBytes is not null && sourceBytes.Count != segments.Count)
+            {
+                sourceBytes = null;
+            }
 
             var segmentArray = new WorldAvatarMeshSegment[segments.Count];
             var segmentByRoot = new Dictionary<int, int>(segments.Count);
@@ -346,8 +435,14 @@ namespace LibFopSLop.Avalonia.World
             var reuse = new Entry?[segmentArray.Length];
             var vertexStarts = new long[segmentArray.Length];
             var seenKeys = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            var claimed = new HashSet<Entry>(ReferenceEqualityComparer.Instance);
+            var contentReused = new bool[segmentArray.Length];
+            var contentReuses = 0;
             var uploadSegments = 0;
             var reusedSegments = 0;
+            var keyMisses = 0;
+            var countMismatches = 0;
+            var materialMismatches = 0;
             long uploadVertices = 0;
             long uploadIndices = 0;
             for (var index = 0; index < segmentArray.Length; index++)
@@ -366,13 +461,48 @@ namespace LibFopSLop.Avalonia.World
                 if (key is not null
                     && seenKeys.Add(key) == true
                     && HasStorage == true
-                    && _byKey.TryGetValue(key, out var entry) == true
-                    && Matches(entry, segment, segmentBatches[index], batches))
+                    && _byKey.TryGetValue(key, out var entry) == true)
                 {
-                    reuse[index] = entry;
-                    vertexStarts[index] = entry.VertexStart;
-                    reusedSegments++;
-                    continue;
+                    var match = Matches(entry, segment, segmentBatches[index], batches);
+                    if (match == MatchResult.Match && claimed.Add(entry) == true)
+                    {
+                        reuse[index] = entry;
+                        vertexStarts[index] = entry.VertexStart;
+                        reusedSegments++;
+                        continue;
+                    }
+
+                    if (match == MatchResult.Material)
+                    {
+                        materialMismatches++;
+                    }
+                    else
+                    {
+                        countMismatches++;
+                    }
+                }
+                else
+                {
+                    // AR9: the key is new (the avatar's fragment was rebuilt) but the worker found its packed bytes
+                    // equal to the resident ones; reuse the ranges when every batch's triangles hash alike too.
+                    if (key is not null
+                        && HasStorage == true
+                        && batchHashes is not null
+                        && equalResidentKeys?[index] is { } equalKey
+                        && _byKey.TryGetValue(equalKey, out var equalEntry) == true
+                        && equalEntry.AvatarId == segment.AvatarId
+                        && MatchesContent(equalEntry, segment, segmentBatches[index], batches, batchHashes)
+                        && claimed.Add(equalEntry) == true)
+                    {
+                        reuse[index] = equalEntry;
+                        vertexStarts[index] = equalEntry.VertexStart;
+                        contentReused[index] = true;
+                        contentReuses++;
+                        reusedSegments++;
+                        continue;
+                    }
+
+                    keyMisses++;
                 }
 
                 upload[index] = true;
@@ -395,10 +525,17 @@ namespace LibFopSLop.Avalonia.World
                 BatchStartIndexes = batchStarts,
                 BatchIndexCounts = batchCounts,
                 BatchMaterials = batchMaterials,
+                BatchHashes = batchHashes is null ? [] : [.. batchHashes],
+                SourceBytes = sourceBytes is null ? new byte[]?[segmentArray.Length] : [.. sourceBytes],
+                ContentReused = contentReused,
+                ContentReuses = contentReuses,
                 UploadSegments = uploadSegments,
                 ReusedSegments = reusedSegments,
                 UploadVertices = uploadVertices,
                 UploadIndices = uploadIndices,
+                KeyMisses = keyMisses,
+                CountMismatches = countMismatches,
+                MaterialMismatches = materialMismatches,
                 TotalVertices = totalVertices,
                 TotalIndices = totalIndices,
             };
@@ -413,13 +550,21 @@ namespace LibFopSLop.Avalonia.World
         public bool TryPlaceIncremental(WorldAvatarArenaPlan plan, double repackFraction)
         {
             ArgumentNullException.ThrowIfNull(plan);
-            if (plan.Valid == false || _vertices is null || _indices is null || plan.ReusedSegments == 0)
+            if (plan.Valid == false || _vertices is null || _indices is null)
             {
+                LastPlaceFailure = ArenaPlaceFailure.NoStorage;
+                return false;
+            }
+
+            if (plan.ReusedSegments == 0)
+            {
+                LastPlaceFailure = ArenaPlaceFailure.NothingReused;
                 return false;
             }
 
             if (plan.TotalVertices > 0 && plan.UploadVertices > plan.TotalVertices * repackFraction)
             {
+                LastPlaceFailure = ArenaPlaceFailure.OverFraction;
                 return false;
             }
 
@@ -435,6 +580,7 @@ namespace LibFopSLop.Avalonia.World
                 if (_vertices.TryAllocate(vertexCount, out var vertexStart) == false)
                 {
                     RollBack(plan, index);
+                    LastPlaceFailure = ArenaPlaceFailure.NoVertexSpace;
                     return false;
                 }
 
@@ -448,6 +594,7 @@ namespace LibFopSLop.Avalonia.World
 
                     _vertices.Free(vertexStart, vertexCount);
                     RollBack(plan, index);
+                    LastPlaceFailure = ArenaPlaceFailure.NoIndexSpace;
                     return false;
                 }
 
@@ -456,8 +603,12 @@ namespace LibFopSLop.Avalonia.World
             }
 
             plan.Placed = true;
+            LastPlaceFailure = ArenaPlaceFailure.None;
             return true;
         }
+
+        /// <summary>Why the last <see cref="TryPlaceIncremental"/> fell back to a repack (None when it placed).</summary>
+        public ArenaPlaceFailure LastPlaceFailure { get; private set; }
 
         /// <summary>
         /// Records a placed plan after its changed segments were written: reused entries stay, uploaded ones become
@@ -501,12 +652,26 @@ namespace LibFopSLop.Avalonia.World
                     entry = new Entry
                     {
                         Key = segment.ContentKey,
+                        AvatarId = segment.AvatarId,
                         VertexStart = plan.VertexStarts[index],
                         VertexCount = segment.VertexCount,
                         BatchStarts = starts,
                         BatchCounts = counts,
                         BatchMaterials = materials,
+                        BatchHashes = GatherHashes(plan, batchIndexes),
+                        SourceBytes = plan.SourceBytes.Length > index ? plan.SourceBytes[index] : null,
                     };
+                }
+                else if (plan.ContentReused.Length > index && plan.ContentReused[index] == true)
+                {
+                    // Same bytes under the rebuilt fragment's key: later builds find it by that key.
+                    var segment = plan.Segments[index];
+                    entry.Key = segment.ContentKey;
+                    entry.SourceBytes = plan.SourceBytes.Length > index ? plan.SourceBytes[index] ?? entry.SourceBytes : entry.SourceBytes;
+                    for (var batch = 0; batch < batchIndexes.Length && batch < entry.BatchMaterials.Length; batch++)
+                    {
+                        entry.BatchMaterials[batch] = plan.BatchMaterials[batchIndexes[batch]];
+                    }
                 }
 
                 entry.Live = true;
@@ -580,14 +745,28 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 plan.VertexStarts[index] = segment.VertexStart;
+                var hashes = GatherHashes(plan, batchIndexes);
+                var source = plan.SourceBytes.Length > index ? plan.SourceBytes[index] : null;
+                if (segment.ContentKey is { } key
+                    && _byKey.TryGetValue(key, out var previous) == true
+                    && Matches(previous, segment, batchIndexes, plan) == MatchResult.Match)
+                {
+                    // The same fragment drawn the same way: its hashes and bytes still describe it.
+                    hashes ??= previous.BatchHashes;
+                    source ??= previous.SourceBytes;
+                }
+
                 live.Add(new Entry
                 {
                     Key = segment.ContentKey,
+                    AvatarId = segment.AvatarId,
                     VertexStart = segment.VertexStart,
                     VertexCount = segment.VertexCount,
                     BatchStarts = starts,
                     BatchCounts = counts,
                     BatchMaterials = materials,
+                    BatchHashes = hashes,
+                    SourceBytes = source,
                     Live = true,
                 });
             }
@@ -601,6 +780,7 @@ namespace LibFopSLop.Avalonia.World
             _entries.Clear();
             _byKey.Clear();
             var snapshot = new Dictionary<object, int>(live.Count, ReferenceEqualityComparer.Instance);
+            var byAvatar = new Dictionary<Guid, ResidentAvatar>(live.Count);
             foreach (var entry in live)
             {
                 entry.Live = false;
@@ -609,10 +789,92 @@ namespace LibFopSLop.Avalonia.World
                 {
                     _byKey[entry.Key] = entry;
                     snapshot[entry.Key] = entry.VertexCount;
+                    if (entry.SourceBytes is { } bytes && entry.BatchHashes is not null && entry.AvatarId != Guid.Empty)
+                    {
+                        byAvatar[entry.AvatarId] = new ResidentAvatar(entry.Key, entry.VertexCount, bytes);
+                    }
                 }
             }
 
             Volatile.Write(ref _residentSnapshot, snapshot);
+            Volatile.Write(ref _residentByAvatar, byAvatar);
+        }
+
+        /// <summary>A segment's batch hashes in draw order, or null unless every one was computed.</summary>
+        private static ulong[]? GatherHashes(WorldAvatarArenaPlan plan, int[] batchIndexes)
+        {
+            if (plan.BatchHashes.Length == 0 || batchIndexes.Length == 0)
+            {
+                return null;
+            }
+
+            var hashes = new ulong[batchIndexes.Length];
+            for (var index = 0; index < batchIndexes.Length; index++)
+            {
+                var hash = plan.BatchHashes[batchIndexes[index]];
+                if (hash == 0)
+                {
+                    return null;
+                }
+
+                hashes[index] = hash;
+            }
+
+            return hashes;
+        }
+
+        /// <summary>
+        /// A resident entry holds the same triangles as a segment whose key differs when the vertex count, every
+        /// batch's index count and every batch's relative index hash agree, in draw order. Materials may differ:
+        /// the draws take theirs from the mesh, the arena only supplies index starts. The caller has compared the
+        /// vertex bytes exactly.
+        /// </summary>
+        private static bool MatchesContent(Entry entry, WorldAvatarMeshSegment segment, int[] batchIndexes, IReadOnlyList<WorldAvatarBatchRange> batches, IReadOnlyList<ulong> hashes)
+        {
+            if (entry.BatchHashes is not { } resident
+                || entry.VertexCount != segment.VertexCount
+                || resident.Length != batchIndexes.Length
+                || entry.BatchCounts.Length != batchIndexes.Length)
+            {
+                return false;
+            }
+
+            for (var index = 0; index < batchIndexes.Length; index++)
+            {
+                var batchIndex = batchIndexes[index];
+                var hash = hashes[batchIndex];
+                if (hash == 0 || resident[index] != hash || entry.BatchCounts[index] != batches[batchIndex].IndexCount)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static MatchResult Matches(Entry entry, WorldAvatarMeshSegment segment, int[] batchIndexes, WorldAvatarArenaPlan plan)
+        {
+            if (entry.VertexCount != segment.VertexCount || entry.BatchCounts.Length != batchIndexes.Length)
+            {
+                return MatchResult.Count;
+            }
+
+            for (var index = 0; index < batchIndexes.Length; index++)
+            {
+                var batchIndex = batchIndexes[index];
+                if (entry.BatchCounts[index] != plan.BatchIndexCounts[batchIndex])
+                {
+                    return MatchResult.Count;
+                }
+
+                var residentMaterial = index < entry.BatchMaterials.Length ? entry.BatchMaterials[index] : null;
+                if (Equals(residentMaterial, plan.BatchMaterials[batchIndex]) == false)
+                {
+                    return MatchResult.Material;
+                }
+            }
+
+            return MatchResult.Match;
         }
 
         private void RollBack(WorldAvatarArenaPlan plan, int failedSegment)
@@ -645,11 +907,11 @@ namespace LibFopSLop.Avalonia.World
         /// draw order, are unchanged. The content key already pins the bytes: a fragment is never mutated
         /// while it is cached, and a rebuilt fragment is a new instance.
         /// </summary>
-        private static bool Matches(Entry entry, WorldAvatarMeshSegment segment, int[] batchIndexes, IReadOnlyList<WorldAvatarBatchRange> batches)
+        private static MatchResult Matches(Entry entry, WorldAvatarMeshSegment segment, int[] batchIndexes, IReadOnlyList<WorldAvatarBatchRange> batches)
         {
             if (entry.VertexCount != segment.VertexCount || entry.BatchCounts.Length != batchIndexes.Length)
             {
-                return false;
+                return MatchResult.Count;
             }
 
             for (var index = 0; index < batchIndexes.Length; index++)
@@ -657,18 +919,25 @@ namespace LibFopSLop.Avalonia.World
                 var batch = batches[batchIndexes[index]];
                 if (entry.BatchCounts[index] != batch.IndexCount)
                 {
-                    return false;
+                    return MatchResult.Count;
                 }
 
                 // A9: equal counts are not enough; the batch must also draw with the same material.
                 var residentMaterial = index < entry.BatchMaterials.Length ? entry.BatchMaterials[index] : null;
                 if (Equals(residentMaterial, batch.Material) == false)
                 {
-                    return false;
+                    return MatchResult.Material;
                 }
             }
 
-            return true;
+            return MatchResult.Match;
+        }
+
+        private enum MatchResult
+        {
+            Match,
+            Count,
+            Material,
         }
 
         private static WorldAvatarArenaPlan Invalid(string reason)

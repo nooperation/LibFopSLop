@@ -53,6 +53,21 @@ namespace LibFopSLop.Client.Voice
             }
         }
 
+        /// <summary>The least any playing stream can supply without concealing (see <see cref="IVoiceAudioSource.BufferedFrames"/>).</summary>
+        public int BufferedFrames
+        {
+            get
+            {
+                var least = int.MaxValue;
+                foreach (var stream in Volatile.Read(ref _streams))
+                {
+                    least = Math.Min(least, stream.BufferedFrames);
+                }
+
+                return least;
+            }
+        }
+
         /// <summary>Counters summed over the streams; buffer, delay, jitter and levels are the largest of them.</summary>
         public VoicePlaybackStats Stats
         {

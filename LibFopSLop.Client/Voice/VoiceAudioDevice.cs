@@ -5,6 +5,13 @@ namespace LibFopSLop.Client.Voice
     {
         /// <summary>Fills the whole buffer (silence when nothing is playing). Called on the device thread; must not block.</summary>
         void Read(Span<float> stereo);
+
+        /// <summary>
+        /// Frames (48 kHz) the source can supply now without concealing. A device holding enough queued audio pulls no more
+        /// than this, so after a pause it waits for the receive backlog instead of concealing ahead of it (V14).
+        /// <see cref="int.MaxValue"/> when the source never runs short (or plays silence).
+        /// </summary>
+        int BufferedFrames => int.MaxValue;
     }
 
     /// <summary>
@@ -27,6 +34,21 @@ namespace LibFopSLop.Client.Voice
 
         /// <summary>Last device failure (stream could not be opened or was invalidated), if any.</summary>
         string? LastError { get; }
+
+        /// <summary>
+        /// Render wake-ups that found the device buffer already empty: the output glitched because the render thread ran
+        /// late (V14). 0 for backends that cannot tell.
+        /// </summary>
+        long RenderStarvations => 0;
+
+        /// <summary>Render wake-ups more than one device period after the previous one (V14).</summary>
+        long RenderLateWakes => 0;
+
+        /// <summary>Longest time one render fill (mix, decode, write) took since the previous call, in ms; resets.</summary>
+        double TakeMaxRenderFillMs() => 0;
+
+        /// <summary>Audio kept queued in the output device, in milliseconds (0 when the backend does not say).</summary>
+        int RenderQueueMs => 0;
 
         /// <summary>Starts rendering <paramref name="source"/> on <paramref name="outputId"/> (null: system default).</summary>
         void StartPlayback(IVoiceAudioSource source, string? outputId = null);

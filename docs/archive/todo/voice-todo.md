@@ -363,3 +363,33 @@
 - Calls from conversations: the chat header has a Voice call button for IMs (p2p), group chats and ad-hoc
   conferences (ChatSessionRequest "call" on the session id, the IM floater's call button). Live: from the Bad Coders
   group conversation the call went Connecting -> Connected.
+
+## V14 Choppy voice while the world view renders (2026-12-21)
+
+User report: voice turns robotic and choppy, worst while the world view renders. Measured in Dore (draw distance
+256, quality 2) with NopBot sending 10 x 6 s bursts (3,000 packets) and the `voice` action's counters:
+
+- **Cause: the output device starved during garbage collections.** The WASAPI render thread (Highest + MMCSS "Pro
+  Audio") is managed, so every GC suspends it. Ephemeral pauses were 26-69 ms (13 in 60 s, server GC, 1.6-2.1 GB
+  heap, 74% machine memory load), longer than the 20 ms device buffer. Baseline: 38 device starvations, 47 late
+  wake-ups, one 157 ms fill, 93 concealed frames, 16 jitter-buffer underruns. `late` was 0 in every run: no packet
+  reached the jitter buffer after its playout time, so the receive path was not the bottleneck.
+- **Adaptive device queue.** The WASAPI buffer is 200 ms; render keeps a queue that starts at 40 ms, grows 20 ms per
+  starvation up to 160 ms and shrinks 10 ms after 30 s without one (`WasapiVoiceDevice`). Capture uses the same
+  200 ms buffer (it drains whatever arrived, no added latency). The echo canceller's 320 ms filter covers the queue.
+- **In-order refill.** After a pause the receive backlog is still in the socket; a device topping up its whole queue
+  at once concealed ahead of it. While 20 ms or more is queued the device pulls at most
+  `IVoiceAudioSource.BufferedFrames`: in-order audio from the next expected packet (`VoicePlayback`), least over the
+  streams (`VoiceMix`). A missing packet keeps its reordering slack until the device must pull.
+- **Dedicated receive thread.** `IceTransport` reads on a Highest-priority thread with a blocking `ReceiveFrom`
+  instead of the thread pool (`LIBFOPSLOP_VOICE_RECEIVE_POOL=1` restores the old loop). No measurable change in
+  late packets (0 either way); it keeps voice receive off a pool that texture decodes and mesh builds can saturate.
+- **Peer sender.** `gui-peer-voice` paced frames with `Task.Delay(1)` on the pool; on the same busy laptop it sent
+  late and the server mix dropped ticks, which looked like loss on the viewer (2,876 of 3,000 received). It now
+  paces on a Highest thread (`maxLateMs` per burst, 15-19 ms) and 2,968-2,983 arrive.
+- Result (same scene, back to back): device starvations 38 -> 6 (queue settled at 130-150 ms), lost 41 -> 20,
+  concealed 93 -> 82, underruns 16 -> 13. About 10 underruns and 50 concealed frames are the ten talk-spurt ends
+  (an empty buffer conceals up to 100 ms as it fades), so the remaining excess is small.
+- Diagnostics: `voice` action `device.renderStarvations`, `renderLateWakes`, `maxRenderFillMs`, `renderQueueMs`;
+  `connections[].rtpGapsOver60Ms`, `maxRtpGapMs`, `dedicatedReceiveThread`; `/status` `runtime.gc.lastPauses`.
+  Unit tests: `BufferedFramesCountsOnlyInOrderAudioWhilePlaying`, `MixReportsTheLeastBufferedStream`.

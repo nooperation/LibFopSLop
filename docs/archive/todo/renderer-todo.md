@@ -3,6 +3,151 @@
 
 # World renderer TODO
 
+## Avatar render time (done 2026-12-21)
+
+User report: some avatars took up to 30 ms of frame time. Live Ahern, Release, quality 2, draw distance 256,
+throttled laptop (Iris Xe). Baseline: render 84 ms CPU, scene 31 (submit 23), directional + spot shadows 33, glow
+mask 8.5; 554 remote-avatar draws and 657k triangles per frame; per-avatar CPU 3.7-8.2 ms.
+
+- **AR2a. Avatar, flexible and HUD mesh buffers are STATIC_DRAW (the main fix).** ANGLE's Direct3D 11 backend binds
+  only STATIC-usage buffers directly (`Buffer11::supportsDirectBinding`). Every draw from a DYNAMIC_DRAW buffer copied
+  its index range and each vertex attribute over that range through ANGLE's streaming buffer, so avatar draws cost
+  about 25 ns per triangle on the CPU (de633e6e: 70 us per draw at 250k triangles) and single draws stalled 40-47 ms
+  when the streaming discards ran out. ANGLE promotes a dynamic buffer to static only after three buffer-sizes of
+  unmodified use, and the arena repack every ~2 s (`BufferData`) reset that. `MeshBufferUsage`
+  (`WorldViewport.cs`) now applies to the remote arena, self avatar, flexible (including the patch path), HUD and the
+  sorted transparent index buffer; `LIBFOPSLOP_MESH_BUFFERS_DYNAMIC=1` restores DYNAMIC_DRAW. Two back-to-back
+  A/Bs (opposite order): interval 78.9 -> 53.3 and 74.2 -> 55.8 ms, p95 183 -> 73 and 168 -> 83 ms, avatar draw
+  time 29.7 + 5.0 -> 6.5 + 1.4 and 23.8 + 4.5 -> 7.0 + 1.6 ms (main + shadow), shadow stage 15.3 -> 6.9 and
+  14.3 -> 4.1 ms, same batch counts. The GPU-wait stalls (`gpuWaitMs`) disappeared. Fixture render regression
+  against a DYNAMIC_DRAW baseline: all six views pass (`reflection` mean 0.18).
+- **AR1. Instrumentation and Performance window.** `autoTune.slowest` rows (12) carry `mainMs`, `shadowMs`,
+  `gpuWaitMs` (single draws over 2 ms, kept out of the avatar's time), `opaqueDraws`, `blendDraws`, `otherDraws`
+  (glow, water mask, reflections, probes), `shadowDraws`, `triangles`, `shadowTriangles`, `textureChanges`,
+  `distance`, `meshBatches`, `meshBlendBatches`, `meshTriangles`. Official ART includes shadow passes, so the row
+  time is main + shadow. `/frames` gained `avatarMs` and `avatarShadowMs`. The Performance window has a stacked
+  graph of the last 180 frames (`FrameStageGraph`: avatars, scene, shadows, uploads, reflections, overlays,
+  post/HUD, other, plus grey for time between frames), stage averages, a "largest stage" line, and an avatar
+  table with draw/shadow bars, draw counts, triangles, distance and mesh LOD (`WorldViewport.CopyFrameStages`,
+  `MainViewModel.PeerMeshLod`). The auto-tune controls moved into a collapsed expander.
+- **AR3. LOD is used.** Rigged attachments follow the official rule (`llvovolume.cpp:1536-1643`: radius = avatar
+  extents diagonal, distance = avatar camera distance, thresholds 0.03/0.06/0.24 on lodFactor * radius /
+  (distance * pi / 3)), G18 in `MainViewModel.RenderWorld.cs`; the Performance window's LOD column shows the chosen
+  level per avatar. 409e0f42 at 9.9 m drawing 932k of 1.33M triangles is LOD 3 by that rule (official too).
+- **AR5. Avatar small-feature cull uses the attachment's own size.** Batches were tested with the root-based radius
+  (at least 1.25 m), so nails or jewellery never fell under the 8 px official cull. The overlay builder now keeps an
+  avatar-local size sphere per attachment group (`AttachmentSizeRadius`, merged with `UnionSizeSpheres`) on
+  `WorldDrawBatch.SizeRadius`; `CullSizeRadius` drives the main-view pixel cull and the remote shadow sub-texel cull,
+  while frustum and distance tests keep the root radius. The cached-fragment path first dropped the sphere (all
+  live batches read -1); fixed and covered by `AttachmentBatchesCarryTheirOwnCullSizeThroughTheFragmentCache`.
+  Live: 733 of 737 remote batches carry a size (341 under 0.1 m); `autoTune.smallAvatarBatchesCulled` counts drops.
+- **AR4. Distant textures use smaller sizes and mips.** Verified: decode size follows the demand bucket from
+  projected size (`DemandPriority`: >= 0.25 full cap, >= 0.08 512, >= 0.02 256, else 128; off-screen 4), the
+  official desired-discard analogue, and the viewport reports the projected radius of what it drew. Avatar batches
+  reported the root radius (1.25 m or more), so every attachment texture of a near avatar asked for full size; they
+  now report `CullSizeRadius`. Textures decoded large stay large after they recede until the budget bias needs room
+  (official: scale-down only under VRAM pressure). Mips: 987 of 1,000 resident textures in an Ahern sample were
+  compressed uploads with their level chains; uncompressed power-of-two textures get generated mips (non-power-of-two
+  uncompressed ones get none, which SL assets never are). Resident texture bytes 425 -> 373 MB at the same spot
+  (not a controlled A/B).
+- **AR6 (part). Shadow and glow cost.** (1) Finer-cascade caster skip: a caster whose sphere lies inside a finer
+  cascade's single-sample zone (light-space Chebyshev edge plus radius within 0.8 - 0.05, depth 0-1) is never
+  sampled from the coarser cascade, so the coarser capture skips it (`IsInsideCascadeSingleSampleZone`,
+  `shadowFinerCascade` action, `shadowCascades.skippedFinerCascade`). A/B: dynamic ms per tile 32.5/32.9 ->
+  14.1/19.0, shadow stage 25.8/27.3 -> 13.4/17.5 ms. (2) Opaque glow after the water mask: frames with a water
+  exclusion mask redrew every blend face in a separate glow mask pass; scene glow now runs after the mask copy and
+  suppresses only the pre-water list (`transparentOrder sceneGlowAfterWaterMask`). Glow mask 10.7 -> 0.1 ms.
+  (3) Alpha-0, glow-0 blend faces cast no shadow (`IsShadowExcludedMaterial`; the official viewer leaves them out
+  of every pool, G21): mesh-body hidden sections were 233 of one avatar's 324 blend batches; draws per tile
+  765 -> 283.
+- **AR8. Remote avatar arena uploads are incremental by default.** Ahern, draw distance 256: the remote overlay
+  rebuilt about once a second and every rebuild repacked the whole arena (~170 MB, 2.2 M vertices; 92 repacks in
+  ~150 s, 21 ms average, 129 ms max), because `repackFraction` defaulted to 0. That default was measured while the
+  buffers were DYNAMIC_DRAW (an incremental write stalled 15 ms); on STATIC_DRAW (AR2a) the incremental path does
+  not stall. Two alternating 40 s rounds: repack-every-change 54/53 uploads, 19.3/21.6 ms each, ~7.5 GB, 26/29 ms
+  of render thread per second; `repackFraction` 0.5 59/53 uploads, 3.0/3.6 ms each, 0.46/0.69 GB, 4.5/4.7 ms per
+  second. Default is now 0.5; captures with both settings show the same avatars. New diagnostics:
+  `remoteAvatarArena.repackCauses` (the remaining repacks are `nothingReused` and `noVertexSpace`, ~1 per minute),
+  segment key/count/material mismatch counters, `topUploadedAvatars`, and `scene` `TopAvatarBumps`. The rebuilds
+  themselves come from three avatars: scripted face colour/alpha changes on rigged attachments (~30 per minute
+  each) and repeated body-geometry swaps on one of them; see AR9. The GPU-copy repack was not re-measured: the
+  remaining repacks have nothing resident to copy.
+- **AR9 (part). A rebuilt avatar with unchanged bytes keeps its arena ranges.** Scripted colour/alpha changes
+  rebuild an avatar's fragment without moving a vertex (face colour is in the batch material). The build worker now
+  compares a rebuilt segment's packed bytes with the bytes its resident segment was written from (exact
+  `SequenceEqual`) and hashes each batch's indices relative to the segment start; the arena reuses the resident
+  ranges when the bytes are equal and every batch's count and hash agree in draw order (materials may differ, the
+  draws take theirs from the mesh), then re-keys the entry to the new fragment (`Plan` `equalResidentKeys`/
+  `batchHashes`, `MatchesContent`). Live Ahern, draw distance 256, two alternating 40 s rounds: off 34/40 uploads,
+  3.4/3.1 ms each, 306/316 MB, 39/41 avatars written; on 41/40 uploads, 1.4/1.1 ms each, 43/0 MB, 7/0 avatars
+  written, 55/41 segments reused by content. Of 17.2 M vertices compared, all but 456 were equal. A/B:
+  `contentReuse` on the `remoteAvatarArena` action, `LIBFOPSLOP_REMOTE_CONTENT_REUSE=0`.
+- **AR2 (part). Rigged alpha draws merged.** Mesh bodies interleave hundreds of hidden (alpha 0, glow 0) sections
+  with visible ones, and each worn attachment's rigged alpha is its own group (O2 render order), so same-material
+  neighbours were never adjacent. `ToMesh` now orders fully transparent blend groups after every drawn group (they
+  are skipped at draw; only Highlight Transparent shows them) and folds a rigged alpha group into the previous batch
+  when it follows it with the same material, skin root, palette base and auto-mask flag (`CanExtendRiggedBlendBatch`):
+  one draw of adjacent index ranges is the two draws back to back, so the result is exact. Unrigged blend batches
+  stay separate (they are depth-sorted one by one). Live Ahern, draw distance 256, alternating in one session
+  (`avatarBlendMerge` action): remote batches 2480 -> 2094; visible blend draws of the 12 slowest avatars 352/352 ->
+  258/244; the worst avatar (cca5678b) 217 -> 111 blend draws and 2.15/1.93 -> 1.41/1.21 ms main; render
+  34.3/33.1 -> 31.6/30.2 ms. A/B: `avatarBlendMerge enabled=false`, `LIBFOPSLOP_AVATAR_BLEND_MERGE=0`.
+- **AR6 (closed). Spot shadow cost.** Re-measured after AR6 part, AR2 part and AR8 (Ahern start point, draw distance
+  256, `gpuTiming` on): spot shadows 0.92 ms GPU per frame and 0.73 ms CPU on average (directional 0.86 ms GPU), not
+  the 7.5 ms recorded before alpha-0 faces stopped casting. Both spot slots hold projectors 183-185 m away in a
+  neighbouring region; upstream would pick them too (visible spot lights by pixel area, `pipeline.cpp:9217-9245`,
+  `llvovolume.cpp:3334-3352`), and they are recaptured on about a third of frames (`shadowInterval`) because idle
+  avatars stand inside their radius. The impostor question: an avatar marked impostor whose card has not baked yet
+  still draws full geometry in the main pass, so its shadow matches what is drawn; too-slow avatars become cards
+  (`updateTooSlow`) and lose their shadow with the card, as `lldrawpoolavatar.cpp:381-385` requires.
+- **AR7 (closed). The frame interval is vsync-rounded render CPU, not GPU time.** `renderScale` 1/0.5 alternating:
+  GPU scene 17.4/16.1 -> 15.7/14.9 ms (the scene is not fill-bound), interval minus render CPU 12.2/12.0 ->
+  11.0/9.2 ms. Of 240 frames, 205 took exactly two refreshes (33.3 ms) with render CPU 16.5-31 ms, 33 took three;
+  this is the vsync wait already described in `performance-todo.md` (A5 addendum, 2026-12-17). The lever for 60 Hz
+  is render CPU under ~14 ms (scene submit ~22-26 ms per frame at draw distance 256), not GPU work.
+- **AR9 (part 2). Avatar fragment rebuilds: cache clears, material-only refresh, array reuse.** Instrumented
+  first (`overlayStageAllocatedBytes`, cache store/clear counters, an allocation-tick trace parsed with TraceEvent in
+  `agent-temp/ar9/allocparse`). Findings and fixes, live, draw distance 256:
+  - *Whole-cache clears.* `WorldScene.Remove` bumped the avatar revision of every removed object; a world prim has no
+    avatar owner, so the bump advanced the epoch and the next overlay build cleared every cached fragment (an
+    attachment whose avatar had already left did the same). Bonifacio: 7 clears a minute, 60-99 fragments
+    re-tessellated a minute, every one a first store. Removal now bumps only for avatars and worn objects, and an
+    owner-less bump no longer advances the epoch (the epoch was never read by the rebuild gate; the arrival that
+    completes an attachment chain bumps its avatar). After: 0 clears, 0-1 full rebuilds a minute.
+  - *Material-only refresh.* Groups now carry their face; a cached fragment records what it was tessellated from
+    (`FragmentSource`). When every worn prim's tessellation inputs are unchanged (`SameTessellationInputs`: all
+    fields but materials, colour, hover text, flags, click action, light, probe, position/rotation and motion; same
+    face count and planar flags) and the body, LOD band and worn animesh match, the build copies the fragment and
+    resolves group materials again, only for prims that changed or after a texture-alpha or bake change
+    (`TryRefreshFragmentMaterials`, `llvovolume.cpp:2350-2373` REBUILD_COLOR). The copy shares vertex, skin, index
+    and packed arrays, so the old fragment is dropped instead of parked. Bonifacio, 60 s: 133 refreshed, 0 full
+    rebuilds, 0 refusals; overlay-build allocation 196 MB/min (setup 17 MB), process allocation 2.2-2.5 GB/min
+    (3.3-4.0 before).
+  - *Packed-byte adoption.* A fragment rebuilt without moving a vertex keeps its predecessor's packed array
+    (`PackAdoptingEqualBytes`, shared scratch): Ahern 60/60 rebuilt fragments adopted, 352 MB/min saved; the arena's
+    content compare short-circuits on the shared array.
+  - *Array reuse.* Avatars rebuilt again within 20 s are hot: their fragment stays unpacked and the retired one stays
+    parked for the next rebuild (160 MB budget): Ahern 239 hits / 11 misses. Chunk fragments of split avatars come from
+    a pool (192 MB, 64 entries) after merging: 1000 of 1409 rents hit.
+  - Verified: unit tests for refresh vs a fresh build (indices, batch materials, offsets), texture arrival after a
+    refresh, adoption and the removal epoch; Bonifacio capture of the crowd at full detail looked right. With the
+    impostor limit raised to 16 the 13 profiled avatars cost 4.1 ms a frame together, the slowest 3.7 ms (mostly GPU,
+    alpha layers); render CPU 14 ms, interval 25 ms.
+- **AR9 (part 3). Overlay build: avatar bounds cached per fragment.** Stage timing (`overlayStageMilliseconds`:
+  setup, units, append, toMesh, prepare) showed a one-avatar material refresh still cost ~125 ms per remote build in
+  Bonifacio, 97 ms of it in `ToMesh`: `ComputeAvatarBounds` walked every index of the overlay (3.75 M) through a
+  delegate, locating the vertex part and unpacking each packed position, to get each avatar's height range for
+  impostor framing. Each fragment now computes that range once over its own group indices (`HeightRange`, kept by
+  `with` copies) and `ToMesh` scans only roots with list-built groups. Bonifacio, 60 s: toMesh 97.2 -> 3.7 ms per
+  build (overlay 805 k / 3.75 M indices before, 476 k / 2.1 M after: 26 -> 1.8 ms per million indices); whole build
+  ~125 -> ~13 ms (setup 3.3, units 3.5, append 2.1, prepare 0.9). Test: bounds equal a walk of the merged mesh.
+- **Flaky `ReplayedCachedFragmentsProduceTheSameMeshAsTheFirstBuild` (fixed).** The 2026-12-18 note that "no test
+  assigns a static the build reads" was wrong: `WorldAvatarOverlayTests` calls `BumpDebugFilters()`, which bumps the
+  static `DebugFilterRevision`, and the next `Build` with any fragment cache clears it (`Prepare`). Run in parallel
+  with `WorldAvatarOverlayPackingTests`, a bump between a test's two builds wiped its cache. The new adoption test
+  failed 3 of 8 group runs that way; both classes now share the `AvatarOverlayStaticsCollection` xUnit collection
+  (10 of 10 clean group runs after).
+
 ## Animesh control-avatar gaps (done 2026-12-19)
 
 - **Whole linkset skinned.** `UpdateAnimeshPalettes` collects the linkset (`WorldScene.CollectLinksetMembers`, no

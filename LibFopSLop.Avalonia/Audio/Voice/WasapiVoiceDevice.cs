@@ -14,7 +14,19 @@ namespace LibFopSLop.Avalonia.Audio.Voice
     public sealed class WasapiVoiceDevice : IVoiceAudioDevice
     {
         private const int SampleRate = 48000;
-        private const long BufferDuration100Ns = 200_000; // 20 ms
+        /// <summary>
+        /// Device buffer: 200 ms of room. Render keeps only an adaptive queue in it (see <see cref="StreamWorker"/>), and
+        /// capture drains whatever arrived, so the size adds no latency by itself. A 20 ms buffer starved whenever a
+        /// garbage collection paused the (managed) audio thread for longer, which is what made voice choppy (V14).
+        /// </summary>
+        private const long BufferDuration100Ns = 2_000_000;
+
+        /// <summary>Render queue bounds and steps in milliseconds (V14).</summary>
+        private const int MinimumQueueMs = 40;
+        private const int MaximumQueueMs = 160;
+        private const int QueueGrowMs = 20;
+        private const int QueueShrinkMs = 10;
+        private static readonly long QueueShrinkAfterTicks = System.Diagnostics.Stopwatch.Frequency * 30;
         private const int AudclntShareModeShared = 0;
         private const int AudclntStreamFlagsEventCallback = 0x00040000;
         private const int AudclntStreamFlagsAutoConvertPcm = unchecked((int)0x80000000);
@@ -41,6 +53,12 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         public bool IsPlaying => _render?.Running == true;
         public bool IsCapturing => _capture?.Running == true;
         public string? LastError => _render?.LastError ?? _capture?.LastError;
+        public long RenderStarvations => _render?.Starvations ?? 0;
+        public long RenderLateWakes => _render?.LateWakes ?? 0;
+        public double TakeMaxRenderFillMs() => _render?.TakeMaxFillMs() ?? 0;
+
+        /// <summary>Audio the render loop currently keeps queued in the device, in milliseconds (adaptive, V14).</summary>
+        public int RenderQueueMs => _render?.QueueMs ?? 0;
 
         public void StartPlayback(IVoiceAudioSource source, string? outputId = null)
         {
@@ -194,6 +212,16 @@ namespace LibFopSLop.Avalonia.Audio.Voice
 
             public string EndpointName { get; private set; } = string.Empty;
             public bool Running { get; private set; }
+            public long Starvations => Interlocked.Read(ref _starvations);
+            public long LateWakes => Interlocked.Read(ref _lateWakes);
+            public int QueueMs => Volatile.Read(ref _queueMs);
+            private int _queueMs = MinimumQueueMs;
+
+            public double TakeMaxFillMs() => Interlocked.Exchange(ref _maxFillTicks, 0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+            private long _starvations;
+            private long _lateWakes;
+            private long _maxFillTicks;
             public string? LastError { get; private set; }
 
             public void Start() => _thread.Start();
@@ -272,17 +300,64 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                     var serviceIid = IidAudioRenderClient;
                     Check(client.GetService(ref serviceIid, out var renderObject));
                     var render = (IAudioRenderClient)renderObject;
-                    Render(render, bufferFrames, scratch);
+                    var queueFrames = Math.Min(bufferFrames, MinimumQueueMs * SampleRate / 1000);
+                    Volatile.Write(ref _queueMs, MinimumQueueMs);
+                    Render(render, queueFrames, scratch);
                     Check(client.Start());
                     Running = true;
                     LastError = null;
                     try
                     {
+                        // V14 counters: an empty buffer at wake-up is an audible glitch; a wake-up more than one
+                        // 10 ms shared-mode period late is how one starts.
+                        // The queue grows by 20 ms after each starvation (up to 160 ms) and shrinks by 10 ms after 30 s
+                        // without one, so latency is only added on a machine whose pauses need it.
+                        var lastWake = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var lastQueueChange = lastWake;
+                        var lateTicks = System.Diagnostics.Stopwatch.Frequency * 20 / 1000;
                         while (!_stop)
                         {
                             wake.WaitOne(100);
+                            var woke = System.Diagnostics.Stopwatch.GetTimestamp();
+                            if (woke - lastWake > lateTicks)
+                            {
+                                Interlocked.Increment(ref _lateWakes);
+                            }
+
+                            lastWake = woke;
                             Check(client.GetCurrentPadding(out var padding));
-                            Render(render, bufferFrames - padding, scratch);
+                            var queueMs = _queueMs;
+                            if (padding == 0)
+                            {
+                                Interlocked.Increment(ref _starvations);
+                                if (queueMs < MaximumQueueMs)
+                                {
+                                    queueMs = Math.Min(MaximumQueueMs, queueMs + QueueGrowMs);
+                                    lastQueueChange = woke;
+                                }
+                            }
+                            else if (queueMs > MinimumQueueMs && woke - lastQueueChange > QueueShrinkAfterTicks)
+                            {
+                                queueMs = Math.Max(MinimumQueueMs, queueMs - QueueShrinkMs);
+                                lastQueueChange = woke;
+                            }
+
+                            Volatile.Write(ref _queueMs, queueMs);
+                            var target = Math.Min(bufferFrames, queueMs * SampleRate / 1000);
+                            var frames = target - padding;
+                            if (padding >= MinimumQueueMs / 2 * SampleRate / 1000)
+                            {
+                                // Enough is queued to wait 10 ms for the receive thread: take only what the source holds,
+                                // so the refill after a pause does not conceal ahead of the packets still in the socket.
+                                frames = Math.Min(frames, _source!.BufferedFrames);
+                            }
+
+                            Render(render, frames, scratch);
+                            var fill = System.Diagnostics.Stopwatch.GetTimestamp() - woke;
+                            if (fill > Interlocked.Read(ref _maxFillTicks))
+                            {
+                                Interlocked.Exchange(ref _maxFillTicks, fill);
+                            }
                         }
                     }
                     finally

@@ -31,6 +31,12 @@ echo cancellation and key-click transient suppression (offline measured; live wi
 
 ## Open
 
+- **V14b GC pauses still reach 160 ms.** V14 (archived) made voice survive pauses up to about 150 ms with an adaptive
+  device queue; six starvations remained in a 90 s test because one fill took 163 ms. Server GC ephemeral pauses
+  were 26-69 ms (13 per minute). `DOTNET_gcServer=0` cut them to 5-10 ms (119 per minute) but one full blocking
+  collection took 915 ms and total pause time rose from 1.2% to 5.4%, so it is not a fix as is. Try server GC
+  with a gen0 budget cap (`GCgen0size`), find what promotes ~1.5 GB per gen2 cycle, and lower allocation (30 MB/s
+  in Dore). This also removes render hitches.
 - **V6b Capture endpoint check.** `WasapiVoiceDevice` capture is coded but unobserved: this machine has no capture
   endpoint (`ListInputs()` empty, default endpoint "Element not found"). On a machine with a microphone: open the mic
   (`voice ptt=true`), check `microphone.samplesCaptured` grows at 48k/s, `level` follows the voice and a peer hears it

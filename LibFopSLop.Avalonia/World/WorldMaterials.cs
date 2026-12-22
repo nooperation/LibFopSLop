@@ -1018,6 +1018,16 @@ namespace LibFopSLop.Avalonia.World
         public float BoundingRadius { get; init; }
 
         /// <summary>
+        /// The geometry's own extent when <see cref="BoundingRadius"/> is measured from somewhere else (avatar overlay
+        /// batches measure it from the avatar root, so it is at least 1.25 m); -1 when it is the same. The small-feature
+        /// and shadow sub-texel culls use it, the frustum test keeps the conservative radius (AR5).
+        /// </summary>
+        public float SizeRadius { get; init; } = -1f;
+
+        /// <summary><see cref="SizeRadius"/> when known, else <see cref="BoundingRadius"/>.</summary>
+        public float CullSizeRadius => SizeRadius >= 0f ? SizeRadius : BoundingRadius;
+
+        /// <summary>
         /// For a GPU-skinned overlay batch, the palette index of the avatar root that places it; -1 otherwise. The renderer
         /// culls and sorts the batch around that root's current position, with <see cref="BoundingRadius"/> measured from it.
         /// </summary>

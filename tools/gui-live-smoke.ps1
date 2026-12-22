@@ -4251,9 +4251,8 @@ try {
 
         # The find box is hidden until requested; filtering and Escape must both work.
         $root = Get-UiaRoot $viewer
-        $findButton = Wait-UiaByName $root 'Find in transcript' 6
-        if ($null -eq $findButton) { throw "The transcript find button was not found." }
-        $findButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        # Ctrl+F (View > Find in transcript); the toolbar button was dropped with MB1.
+        [System.Windows.Forms.SendKeys]::SendWait('^f')
         Start-Sleep -Milliseconds 600
         $findEdit = Find-UiaEditByName $root 'Find in transcript'
         if ($null -eq $findEdit) { throw "The transcript find box did not appear on demand." }

@@ -1223,6 +1223,8 @@ namespace LibFopSLop.Avalonia.Controls
         private int _occlusionModelLocation;
         private bool _occlusionCullingSupported;
         private int _frameOccludedStaticCells;
+        /// <summary>AR5: main-view avatar batches dropped by the small-feature cull using their own size (lifetime).</summary>
+        private long _smallAvatarBatchesCulled;
         private long _occludedStaticCells;
         private WorldMesh? _activeAvatarMesh;
         private WorldAvatarOverlayBuffers? _retiredAvatarBuffers;
@@ -1322,6 +1324,9 @@ namespace LibFopSLop.Avalonia.Controls
         private long _preparedRemoteAvatarJellyRevision = -1;
         private long _preparedRemoteAvatarAnimeshRevision = -1;
         private long _jellyAvatarsRevision;
+
+        // Diagnostics: Stopwatch ticks spent in PrepareRemoteAvatarMesh (packing, content hashing) on the build worker.
+        private long _remoteAvatarPrepareTicks;
         // The remote overlay references cached fragments in place (WorldMesh.VertexParts) instead of merging a
         // crowd-sized vertex/skin copy; the cache then recycles a stale fragment only after UploadRemoteAvatarMesh
         // reports a newer overlay active.
@@ -1559,6 +1564,14 @@ namespace LibFopSLop.Avalonia.Controls
         private int _shadowAvatarRunMerges;
         private WorldMesh? _shadowAvatarOrderMesh;
         private int[] _shadowAvatarOrder = [];
+
+        /// <summary>AR6 A/B: false draws avatar casters into every cascade they reach, even when a finer one covers them.</summary>
+        public void SetShadowFinerCascadeSkip(bool enabled)
+        {
+            EnsureUiThread();
+            _shadowFinerCascadeSkip = enabled;
+            _shadowNeedsCapture = true;
+        }
 
         public void SetShadowAvatarRuns(bool enabled)
         {
@@ -1799,6 +1812,9 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Lock _frameTimelineGate = new();
         private readonly float[] _frameTimelineIntervals = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineRenders = new float[FrameTimelineCapacity];
+        // AR1: remote-avatar CPU draw time per frame (main-view passes, shadow casters), while avatar timing runs.
+        private readonly float[] _frameTimelineAvatarMains = new float[FrameTimelineCapacity];
+        private readonly float[] _frameTimelineAvatarShadows = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineScenes = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineSceneCulls = new float[FrameTimelineCapacity];
         private readonly float[] _frameTimelineSceneOthers = new float[FrameTimelineCapacity];
@@ -3512,6 +3528,9 @@ namespace LibFopSLop.Avalonia.Controls
             lastRemoteAvatarPackAllocBytes = Interlocked.Read(ref _lastRemoteAvatarPackAllocationBytes),
             remoteAvatarBuildAllocatedBytes = Interlocked.Read(ref _remoteAvatarMeshBuildAllocatedBytes),
             remoteAvatarFragmentsBuilt = _remoteAvatarFragments.FragmentsBuilt,
+            remoteAvatarPackedAdopted = _remoteAvatarFragments.PackedAdoption.Adopted,
+            remoteAvatarPackedDiffered = _remoteAvatarFragments.PackedAdoption.Differed,
+            remoteAvatarPackedAdoptedBytes = _remoteAvatarFragments.PackedAdoption.Bytes,
             remoteAvatarFragmentsReused = _remoteAvatarFragments.FragmentsReused,
             // Fragments kept for avatars the last build excluded (30 s grace, 64 MB cap).
             remoteAvatarFragmentsRetained = _remoteAvatarFragments.RetainedExcludedFragments,
@@ -3875,6 +3894,24 @@ namespace LibFopSLop.Avalonia.Controls
                 avatarFragmentBytes = _remoteAvatarFragments.CachedBytes,
                 avatarFragmentUsed = DescribeFragmentUse(_remoteAvatarFragments.UsedBytes),
                 avatarFragmentsCompacted = _remoteAvatarFragments.Compacted.Fragments,
+                avatarFragmentArrayReuseHits = _remoteAvatarFragments.ArrayReuse.Hits,
+                avatarFragmentArrayReuseMisses = _remoteAvatarFragments.ArrayReuse.Misses,
+                avatarFragmentsHot = _remoteAvatarFragments.ArrayReuse.Hot,
+                avatarFragmentsRefreshed = _remoteAvatarFragments.Refresh.Refreshed,
+                avatarFragmentStoredFirst = _remoteAvatarFragments.StoreOrigins.First,
+                avatarFragmentClearsEpoch = _remoteAvatarFragments.Clears.Epoch,
+                avatarFragmentClearsFilters = _remoteAvatarFragments.Clears.Filters,
+                avatarFragmentStoredAfterPrune = _remoteAvatarFragments.StoreOrigins.AfterPrune,
+                avatarFragmentPrunedExpired = _remoteAvatarFragments.StoreOrigins.PrunedExpired,
+                avatarFragmentPrunedBudget = _remoteAvatarFragments.StoreOrigins.PrunedBudget,
+                avatarFragmentRefreshRefused = new
+                {
+                    settings = _remoteAvatarFragments.Refresh.Settings,
+                    body = _remoteAvatarFragments.Refresh.Body,
+                    wornList = _remoteAvatarFragments.Refresh.WornList,
+                    prim = _remoteAvatarFragments.Refresh.Prim,
+                    faces = _remoteAvatarFragments.Refresh.Faces,
+                },
                 avatarFragmentCompactedBytes = _remoteAvatarFragments.Compacted.Bytes,
                 // Pooled overlay builds (capped at 4) and per-avatar work-unit scratch (capped per core, trimmed).
                 pooledOverlayBuilds = WorldAvatarOverlayBuilder.PooledOverlayBuildCounts.Builds,
@@ -6919,6 +6956,55 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        /// <summary>
+        /// Copies the most recent frames' stage split, oldest first, for the Performance window graph. Returns the number
+        /// copied. Stages are disjoint: avatar time is taken out of the scene and shadow stages it was measured in.
+        /// </summary>
+        public int CopyFrameStages(Span<WorldFrameStageSample> destination)
+        {
+            lock (_frameTimelineGate)
+            {
+                var take = Math.Min(destination.Length, _frameTimelineCount);
+                var start = (_frameTimelineNext - take + FrameTimelineCapacity) % FrameTimelineCapacity;
+                for (var index = 0; index < take; index++)
+                {
+                    var slot = (start + index) % FrameTimelineCapacity;
+                    var avatarMain = _frameTimelineAvatarMains[slot];
+                    var avatarShadow = _frameTimelineAvatarShadows[slot];
+                    var overlay = _frameTimelineOverlays[slot];
+                    var scene = MathF.Max(0f, _frameTimelineScenes[slot] - avatarMain);
+                    var shadow = MathF.Max(0f, _frameTimelineShadows[slot] - avatarShadow);
+                    destination[index] = new WorldFrameStageSample(
+                        _frameTimelineIntervals[slot],
+                        _frameTimelineRenders[slot],
+                        avatarMain + avatarShadow,
+                        scene,
+                        shadow,
+                        _frameTimelineMeshUploads[slot] + _frameTimelineTextureUploads[slot],
+                        _frameTimelineProbes[slot] + _frameTimelineMirrors[slot],
+                        overlay,
+                        _frameTimelinePosts[slot] + _frameTimelineHuds[slot],
+                        MathF.Max(0f, _frameTimelineOthers[slot] - overlay) + _frameTimelineSkies[slot] + _frameTimelineParticles[slot]);
+                }
+
+                return take;
+            }
+        }
+
+        private (double Main, double Shadow) SumFrameAvatarDrawMilliseconds()
+        {
+            long main = 0;
+            long shadow = 0;
+            var counters = _avatarDrawCounters;
+            for (var root = 0; root < _avatarDrawCountersUsed; root++)
+            {
+                main += counters[root].MainTicks + counters[root].WaitTicks;
+                shadow += counters[root].ShadowTicks;
+            }
+
+            return (main * 1000.0 / Stopwatch.Frequency, shadow * 1000.0 / Stopwatch.Frequency);
+        }
+
         private void RecordFrameTimeline(double frameMilliseconds, double renderMilliseconds, long allocatedBytes)
         {
             lock (_frameTimelineGate)
@@ -6926,6 +7012,9 @@ namespace LibFopSLop.Avalonia.Controls
                 var slot = _frameTimelineNext;
                 _frameTimelineIntervals[slot] = (float)frameMilliseconds;
                 _frameTimelineRenders[slot] = (float)renderMilliseconds;
+                var (avatarMain, avatarShadow) = SumFrameAvatarDrawMilliseconds();
+                _frameTimelineAvatarMains[slot] = (float)avatarMain;
+                _frameTimelineAvatarShadows[slot] = (float)avatarShadow;
                 _frameTimelineScenes[slot] = (float)_stageTimings.SceneMilliseconds;
                 _frameTimelineSceneCulls[slot] = (float)_sceneCullMilliseconds;
                 _frameTimelineSceneOthers[slot] = (float)_sceneOtherMilliseconds;
@@ -7035,6 +7124,10 @@ namespace LibFopSLop.Avalonia.Controls
                         setupMs = Math.Round(_frameTimelineSetups[slot], 2),
                         overlayMs = Math.Round(_frameTimelineOverlays[slot], 2),
                         glowMaskMs = Math.Round(_frameTimelineGlowMasks[slot], 2),
+                        // AR1: remote-avatar draw time inside the scene/overlay passes and the shadow passes (0 unless
+                        // avatar profiling runs: Performance window open, auto-tune or a render-time cap).
+                        avatarMs = Math.Round(_frameTimelineAvatarMains[slot], 2),
+                        avatarShadowMs = Math.Round(_frameTimelineAvatarShadows[slot], 2),
                         // shadowMs split: spot/point/projector maps, and directional tiles captured / of them
                         // refilled from scratch (static cache miss) this frame.
                         spotShadowMs = Math.Round(_frameTimelineSpotShadows[slot], 2),
@@ -7375,6 +7468,8 @@ namespace LibFopSLop.Avalonia.Controls
             public Guid ModelObjectId;
             public Vector3 SortCenter;
             public float BoundingRadius;
+            /// <summary><see cref="WorldDrawBatch.CullSizeRadius"/>: the small-feature cull's radius.</summary>
+            public float SizeRadius;
             public int SkinRoot;
             public byte Flags;
 
@@ -7386,6 +7481,7 @@ namespace LibFopSLop.Avalonia.Controls
                     ModelObjectId = batch.ModelObjectId,
                     SortCenter = batch.SortCenter,
                     BoundingRadius = batch.BoundingRadius,
+                    SizeRadius = batch.CullSizeRadius,
                     SkinRoot = batch.SkinRoot,
                     Flags = FlagsOf(batch),
                 };
@@ -8503,7 +8599,9 @@ namespace LibFopSLop.Avalonia.Controls
                         reuseBuffers: reuseBuffers,
                         cancellationToken: token);
                     var overlayAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+                    var prepareStarted = Stopwatch.GetTimestamp();
                     var prepared = PrepareRemoteAvatarMesh(overlayMesh, packingHint);
+                    Interlocked.Add(ref _remoteAvatarPrepareTicks, Stopwatch.GetTimestamp() - prepareStarted);
                     Interlocked.Exchange(ref _lastRemoteAvatarOverlayAllocationBytes, overlayAllocated);
                     Interlocked.Exchange(ref _lastRemoteAvatarPackAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore - overlayAllocated);
                     _remoteAvatarFragments.PruneNotIncluded();
@@ -15134,6 +15232,21 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void CaptureShadowCascade(OpenGlApi api, int cascade, Vector3 center, Vector3 lightDirection, Vector3 up)
         {
+            _shadowCapturingCascade = cascade;
+            try
+            {
+                CaptureShadowCascadeCore(api, cascade, center, lightDirection, up);
+            }
+            finally
+            {
+                _shadowCapturingCascade = -1;
+                _shadowSkippedFinerCascadeTotal += _shadowSkippedFinerCascade;
+                _shadowSkippedFinerCascade = 0;
+            }
+        }
+
+        private void CaptureShadowCascadeCore(OpenGlApi api, int cascade, Vector3 center, Vector3 lightDirection, Vector3 up)
+        {
             var extent = _shadowCascadeExtents[cascade];
             var tileX = (cascade % 2) * _shadowMapSize;
             var tileY = (cascade / 2) * _shadowMapSize;
@@ -15842,7 +15955,7 @@ namespace LibFopSLop.Avalonia.Controls
                             continue;
                         }
 
-                        if (batch.Material.WaterExclusion || batch.Material.IsWater)
+                        if (IsShadowExcludedMaterial(batch.Material))
                         {
                             FlushOpaqueRun();
                             _shadowSkippedInvisible++;
@@ -15938,7 +16051,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_vertexArray);
                 foreach (var batch in _activeMesh.Batches)
                 {
-                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
+                    if (IsShadowExcludedMaterial(batch.Material))
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -15971,7 +16084,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_flexibleVertexArray);
                 foreach (var batch in _activeFlexibleMesh.Batches)
                 {
-                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
+                    if (IsShadowExcludedMaterial(batch.Material))
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -16003,7 +16116,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.BindVertexArray(_avatarVertexArray);
                 foreach (var batch in _activeAvatarMesh.Batches)
                 {
-                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
+                    if (IsShadowExcludedMaterial(batch.Material))
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -16012,6 +16125,12 @@ namespace LibFopSLop.Avalonia.Controls
                     if (IsShadowCasterVisible(batch, _selfSkin, center, radius, coneDirection, coneCosine) == false)
                     {
                         _shadowSkippedCulled++;
+                        continue;
+                    }
+
+                    if (IsCoveredByFinerCascade(BatchDrawCenter(batch, _selfSkin), batch.BoundingRadius))
+                    {
+                        _shadowSkippedFinerCascade++;
                         continue;
                     }
 
@@ -16028,10 +16147,12 @@ namespace LibFopSLop.Avalonia.Controls
                 WorldDrawBatch? run = null;
                 var runStart = 0;
                 var runCount = 0;
+                // AR1: shadow casters count toward each avatar's render time, like the official ART.
+                var avatarTiming = _avatarDrawTimingActive;
                 for (var position = 0; position < remoteBatches.Count; position++)
                 {
                     var batch = remoteBatches[order is null ? position : order[position]];
-                    if (batch.Material.WaterExclusion || batch.Material.IsWater)
+                    if (IsShadowExcludedMaterial(batch.Material))
                     {
                         _shadowSkippedInvisible++;
                         continue;
@@ -16052,7 +16173,7 @@ namespace LibFopSLop.Avalonia.Controls
                     // E3: the same sub-texel cull as static and flexible casters. Remote avatars are ~1,000 of the
                     // dynamic layer's draws in a crowd, many of them jewellery, nails and hair pieces that cover less
                     // than a texel of the far cascade.
-                    if (_shadowAvatarSmallCull && batch.BoundingRadius < minimumCasterRadius)
+                    if (_shadowAvatarSmallCull && batch.CullSizeRadius < minimumCasterRadius)
                     {
                         _shadowSkippedSmall++;
                         _shadowSkippedSmallAvatar++;
@@ -16062,6 +16183,12 @@ namespace LibFopSLop.Avalonia.Controls
                     if (IsShadowCasterVisible(batch, _remoteSkin, center, radius, coneDirection, coneCosine) == false)
                     {
                         _shadowSkippedCulled++;
+                        continue;
+                    }
+
+                    if (IsCoveredByFinerCascade(BatchDrawCenter(batch, _remoteSkin), batch.BoundingRadius))
+                    {
+                        _shadowSkippedFinerCascade++;
                         continue;
                     }
 
@@ -16076,8 +16203,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                         if (run is not null)
                         {
-                            SetShadowBatchState(api, run, _remoteSkin);
-                            DrawShadowElements(api, runCount, runStart, run, true);
+                            DrawRemoteShadowRun(api, run, runStart, runCount, avatarTiming);
                         }
 
                         run = batch;
@@ -16086,13 +16212,12 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
-                    DrawShadowBatch(api, batch, _remoteSkin);
+                    DrawRemoteShadowRun(api, batch, batch.DrawStartIndex, batch.IndexCount, avatarTiming);
                 }
 
                 if (run is not null)
                 {
-                    SetShadowBatchState(api, run, _remoteSkin);
-                    DrawShadowElements(api, runCount, runStart, run, true);
+                    DrawRemoteShadowRun(api, run, runStart, runCount, avatarTiming);
                 }
             }
 
@@ -16161,6 +16286,87 @@ namespace LibFopSLop.Avalonia.Controls
                 radius,
                 coneDirection,
                 coneCosine);
+        }
+
+        /// <summary>
+        /// The directional cascade being captured (-1 outside directional captures). Avatar casters already covered by a
+        /// finer cascade are skipped in it (<see cref="IsCoveredByFinerCascade"/>).
+        /// </summary>
+        private int _shadowCapturingCascade = -1;
+
+        private bool _shadowFinerCascadeSkip = true;
+        private int _shadowSkippedFinerCascade;
+        private long _shadowSkippedFinerCascadeTotal;
+
+        /// <summary>
+        /// The receiver's cascade is the finest light-aligned square that contains its light-space XY (shadowFactor), and
+        /// an orthographic caster's shadow lands at its own light-space XY. So a caster whose disc lies inside a finer
+        /// captured cascade's single-sample zone (Chebyshev edge below the 0.8 blend start, after the PCF border) can only
+        /// shade receivers that sample that finer cascade, and drawing it into the coarser tile is wasted. The margin covers
+        /// the caster moving between the two tiles' captures. Receivers beyond the finer tile's far plane (more than 1.5x
+        /// its extent below the shadow centre along the light) fall through to the coarser tile and lose such a caster.
+        /// </summary>
+        private bool IsCoveredByFinerCascade(Vector3 drawCenter, float boundingRadius)
+        {
+            var cascade = _shadowCapturingCascade;
+            if (cascade <= 0 || _shadowFinerCascadeSkip == false)
+            {
+                return false;
+            }
+
+            var usable = ShadowUsableEdgeScale(_shadowMapSize);
+            for (var finer = 0; finer < cascade; finer++)
+            {
+                var extent = _shadowCascadeCapturedExtent[finer];
+                if (_shadowCascadeCaptured[finer] == false || extent <= 0f)
+                {
+                    continue;
+                }
+
+                if (IsInsideCascadeSingleSampleZone(_shadowMatrices[finer], extent, usable, drawCenter, boundingRadius))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Margin (in usable-edge units) kept inside the 0.8 blend start for casters that move between captures.</summary>
+        internal const float FinerCascadeSkipMargin = 0.05f;
+
+        internal static bool IsInsideCascadeSingleSampleZone(Matrix4x4 shadowMatrix, float extent, float usableScale, Vector3 center, float radius)
+        {
+            var coordinate = Vector4.Transform(new Vector4(center, 1f), shadowMatrix);
+            if (coordinate.W <= 0f || coordinate.Z < 0f || coordinate.Z > 1f)
+            {
+                return false;
+            }
+
+            var x = MathF.Abs((coordinate.X / coordinate.W * 2f) - 1f) * usableScale;
+            var y = MathF.Abs((coordinate.Y / coordinate.W * 2f) - 1f) * usableScale;
+            var radiusUnits = radius / extent * usableScale;
+            return MathF.Max(x, y) + radiusUnits <= ShadowCascadeBlendStart - FinerCascadeSkipMargin;
+        }
+
+        /// <summary>
+        /// Water and invisiprim faces never cast; neither do alpha-0, glow-0 blend faces, which the official viewer leaves
+        /// out of every render pool (G21). The depth-only shader reads only texture alpha, so without this check hidden
+        /// sections of mesh bodies cast shadows (AR6).
+        /// </summary>
+        internal static bool IsShadowExcludedMaterial(WorldSurfaceMaterial material) =>
+            material.WaterExclusion || material.IsWater || material.IsFullyTransparent;
+
+        /// <summary>One remote-avatar caster draw (a batch or a merged run), timed per avatar while profiling.</summary>
+        private void DrawRemoteShadowRun(OpenGlApi api, WorldDrawBatch batch, int startIndex, int indexCount, bool avatarTiming)
+        {
+            var started = avatarTiming ? Stopwatch.GetTimestamp() : 0;
+            SetShadowBatchState(api, batch, _remoteSkin);
+            DrawShadowElements(api, indexCount, startIndex, batch, true);
+            if (avatarTiming)
+            {
+                AddAvatarShadowDraw(batch.SkinRoot, Stopwatch.GetTimestamp() - started, indexCount / 3);
+            }
         }
 
         private void DrawShadowBatch(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin)
@@ -18806,10 +19012,10 @@ namespace LibFopSLop.Avalonia.Controls
             var mesh = prepared.Mesh;
             api.BindVertexArray(_avatarVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _avatarVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, MeshBufferUsage);
             prepared.ReleaseVertexData();
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _avatarIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
 
             ConfigureSkinnedVertexAttributes(api, mesh.Skinning is not null);
 
@@ -18867,10 +19073,10 @@ namespace LibFopSLop.Avalonia.Controls
             var mesh = prepared.Mesh;
             api.BindVertexArray(_flexibleVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, MeshBufferUsage);
             RetainFlexiblePackedMirror(prepared);
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _flexibleIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
             ConfigureStaticVertexAttributes(api);
             api.DisableVertexAttribArray(SkinWeightAttribute);
 
@@ -19272,10 +19478,10 @@ namespace LibFopSLop.Avalonia.Controls
 
             api.BindVertexArray(_hudVertexArray);
             api.BindBuffer(OpenGlApi.ArrayBuffer, _hudVertexBuffer);
-            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, MeshBufferUsage);
             prepared.ReleaseVertexData();
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _hudIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, OpenGlApi.DynamicDraw);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
             ConfigureStaticVertexAttributes(api);
             _activeHudMesh = mesh;
             // HUD-only textures are not referenced by any other active mesh; tracking them keeps the
@@ -20493,10 +20699,10 @@ namespace LibFopSLop.Avalonia.Controls
                 _drawTextureBindCallsByUnit.AsSpan().CopyTo(_opaqueTextureBindCallsByUnit);
             }
 
+            var sceneGlowAfterWaterMask = false;
             if (mainView == true)
             {
-                // The water-exclusion mask borrows the scene alpha before the refraction copy and then restores it;
-                // those frames keep the separate glow-mask pass.
+                // The water-exclusion mask borrows the scene alpha before the refraction copy and then restores it.
                 var waterMaskExpected = transparentHasWater
                     && mainWidth > 0
                     && mainHeight > 0
@@ -20504,16 +20710,19 @@ namespace LibFopSLop.Avalonia.Controls
                     && _waterExclusionEnabled
                     && _waterRefractionEnabled
                     && _waterRefractionSupported;
-                _sceneGlowThisFrame = _sceneGlowPlanned && waterMaskExpected == false;
+                // AR6: with a water mask the opaque glow is written after the refraction copy instead
+                // (DrawSceneGlowAfterWaterMask); the legacy fallback redrew every blended face near a glow.
+                sceneGlowAfterWaterMask = _sceneGlowPlanned && waterMaskExpected && _sceneGlowAfterWaterMask;
+                _sceneGlowThisFrame = _sceneGlowPlanned && (waterMaskExpected == false || sceneGlowAfterWaterMask);
                 if (_sceneGlowPlanned)
                 {
                     _sceneGlowPlannedFrames++;
-                    if (waterMaskExpected)
+                    if (waterMaskExpected && sceneGlowAfterWaterMask == false)
                     {
                         _sceneGlowWaterFallbackFrames++;
                     }
                 }
-                if (_sceneGlowThisFrame)
+                if (_sceneGlowThisFrame && sceneGlowAfterWaterMask == false)
                 {
                     DrawOpaqueSceneGlow(api);
                     InvalidateBlendStateCache();
@@ -20558,8 +20767,19 @@ namespace LibFopSLop.Avalonia.Controls
                     // The mask lives only in the copy; restore the scene alpha so later passes and
                     // the window composite never see the masked-out pixels.
                     _waterExclusionMaskValid = _waterRefractionActive;
-                    RestoreSceneAlpha(api);
+                    if (sceneGlowAfterWaterMask == false)
+                    {
+                        RestoreSceneAlpha(api);
+                    }
                 }
+            }
+
+            if (sceneGlowAfterWaterMask)
+            {
+                // The scene alpha now becomes the glow: opaque glow, the pre-water faces' suppression, and the
+                // post-water faces below blend with the in-pass glow factors.
+                DrawSceneGlowAfterWaterMask(api, eye, sortForward);
+                _sceneGlowBlendActive = true;
             }
 
             sortStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
@@ -20979,6 +21199,7 @@ namespace LibFopSLop.Avalonia.Controls
                     WorldDrawBatch batch;
                     Vector3 sortCenter;
                     float boundingRadius;
+                    float sizeRadius;
                     byte cullFlags;
                     if (cullEntries is not null)
                     {
@@ -20991,6 +21212,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                         cullFlags = entry.Flags;
                         boundingRadius = entry.BoundingRadius;
+                        sizeRadius = entry.SizeRadius;
                         sortCenter = skin is not null && entry.SkinRoot > 0
                             ? skin.State.GetRootRenderPosition(entry.SkinRoot)
                             : entry.SortCenter;
@@ -21004,6 +21226,7 @@ namespace LibFopSLop.Avalonia.Controls
                         batch = batches[batchIndex];
                         cullFlags = BatchCullEntry.FlagsOf(batch);
                         boundingRadius = batch.BoundingRadius;
+                        sizeRadius = batch.CullSizeRadius;
                         sortCenter = BatchDrawCenter(batch, skin);
                     }
 
@@ -21044,8 +21267,14 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
-                    if (boundingRadius * focalPixels / MathF.Max(distance, 0.001f) < minimumPixelRadius)
+                    // AR5: avatar batches measure boundingRadius from the avatar root; the part's own size decides.
+                    if (sizeRadius * focalPixels / MathF.Max(distance, 0.001f) < minimumPixelRadius)
                     {
+                        if (skin is not null && mainView == true)
+                        {
+                            _smallAvatarBatchesCulled++;
+                        }
+
                         continue;
                     }
 
@@ -21074,10 +21303,12 @@ namespace LibFopSLop.Avalonia.Controls
                     if (mainView == true)
                     {
                         // Feed the texture-demand scan with the projected size of geometry that was
-                        // actually submitted, not the object's bounding radius.
+                        // actually submitted, not the object's bounding radius. Avatar batches use their
+                        // attachment's own size (AR4): the root-based radius asked for full resolution for
+                        // every attachment texture of a near avatar, where the official virtual size is the face's.
                         RecordDrawnTextureProjectedRadius(
                             batch.Material,
-                            batch.BoundingRadius / MathF.Max(distance, 0.001f) * (focalPixels / TextureDemandReferenceFocalPixels));
+                            batch.CullSizeRadius / MathF.Max(distance, 0.001f) * (focalPixels / TextureDemandReferenceFocalPixels));
                     }
 
                     count++;
@@ -21667,10 +21898,18 @@ namespace LibFopSLop.Avalonia.Controls
         {
             if (_avatarDrawTimingActive && batch.SkinRoot >= 0 && skin is not null && ReferenceEquals(skin, _remoteSkin))
             {
-                // PF1: per-avatar CPU submit time, attributed by skin root (all passes, like the official ART).
+                // PF1/AR1: per-avatar CPU submit time and draw counts, attributed by skin root (all passes, like the
+                // official ART; shadow casters are added by the shadow pass).
+                var changesBefore = _drawTextureChangeDraws;
                 var start = Stopwatch.GetTimestamp();
                 DrawBatchCore(api, batch, skin, waterExclusionMask, avatarTransparentPass, glowMask, indexStartOverride, indexCountOverride, glowAttenuate, multiDrawCount);
-                AddAvatarDrawTicks(batch.SkinRoot, Stopwatch.GetTimestamp() - start);
+                AddAvatarDraw(
+                    batch.SkinRoot,
+                    Stopwatch.GetTimestamp() - start,
+                    otherPass: waterExclusionMask || glowMask || glowAttenuate || _capturingWaterReflection || _probeCaptureContent != ProbeCaptureContent.None,
+                    blend: batch.Material.AlphaMode == WorldAlphaMode.Blend,
+                    triangles: (indexCountOverride >= 0 ? indexCountOverride : batch.IndexCount) / 3,
+                    textureChanges: (int)(_drawTextureChangeDraws - changesBefore));
                 return;
             }
 
@@ -23421,6 +23660,18 @@ namespace LibFopSLop.Avalonia.Controls
         {
             return first is null && second is null ? null : (first ?? 0) + (second ?? 0);
         }
+
+        /// <summary>
+        /// Usage hint for the avatar, flexible and HUD mesh buffers (AR2). ANGLE's Direct3D 11 backend binds only
+        /// STATIC-usage buffers directly (Buffer11::supportsDirectBinding). A DYNAMIC_DRAW buffer has every draw's index
+        /// range and every vertex attribute over that range copied through ANGLE's streaming buffer, so draws cost CPU time
+        /// in proportion to their size and stall when the streaming buffer's discards run out. ANGLE promotes a dynamic
+        /// buffer to static only after three buffer-sizes of unmodified use, which the avatar arena re-specification every
+        /// few seconds kept resetting. An update to a static buffer costs one copy instead.
+        /// LIBFOPSLOP_MESH_BUFFERS_DYNAMIC=1 restores DYNAMIC_DRAW for an A/B.
+        /// </summary>
+        private static readonly uint MeshBufferUsage =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_MESH_BUFFERS_DYNAMIC") == "1" ? OpenGlApi.DynamicDraw : OpenGlApi.StaticDraw;
 
         private static void UploadArray<T>(OpenGlApi api, uint target, T[] data, uint usage = OpenGlApi.StaticDraw) where T : struct
         {
@@ -25503,7 +25754,7 @@ namespace LibFopSLop.Avalonia.Controls
             return texture.ArrayPage is null ? "bound" : "arrayed";
         }
 
-        internal object DescribeDrawBatches(int limit, string? sort, string? kind = null)
+        internal object DescribeDrawBatches(int limit, string? sort, string? kind = null, Guid? avatar = null)
         {
             var rows = new List<(string Kind, int Cell, WorldDrawBatch Batch)>();
             if (_staticMeshUsesCells == true)
@@ -25558,6 +25809,13 @@ namespace LibFopSLop.Avalonia.Controls
                     : rows
                         .Where(row => string.Equals(row.Kind, kind, StringComparison.OrdinalIgnoreCase))
                         .ToList();
+            }
+
+            if (avatar is { } avatarId)
+            {
+                // One remote avatar's batches, in draw order (its segment's skin root).
+                var root = _activeRemoteAvatarMesh?.AvatarSegments?.FirstOrDefault(segment => segment.AvatarId == avatarId).RootIndex ?? -1;
+                rows = rows.Where(row => row.Kind == "remote" && root > 0 && row.Batch.SkinRoot == root).ToList();
             }
 
             var materialGroups = new Dictionary<WorldSurfaceMaterial, int>();
@@ -25643,6 +25901,9 @@ namespace LibFopSLop.Avalonia.Controls
                         FiniteOrZero(row.Batch.SortCenter.Z),
                     },
                     radius = FiniteOrZero(row.Batch.BoundingRadius),
+                    sizeRadius = FiniteOrZero(row.Batch.SizeRadius),
+                    skinRoot = row.Batch.SkinRoot,
+                    skinBase = row.Batch.SkinBase,
                     modelObjectId = row.Batch.ModelObjectId,
                     terrain = row.Batch.IsTerrain,
                     // Terrain layer binds (units 0-3): empty draws the fallback checker, pending the grey placeholder.

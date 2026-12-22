@@ -96,6 +96,12 @@
     <Setter Property="Padding" Value="10,4" />
     <Setter Property="MinHeight" Value="28" />
   </Style>
+  <!-- Status chips in the main toolbar (parcel restrictions): smaller so the row fits a laptop-sized window. -->
+  <Style Selector="Button.chip">
+    <Setter Property="Padding" Value="6,2" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="FontSize" Value="12" />
+  </Style>
   <Style Selector="ListBox.chat">
     <Setter Property="Background" Value="{DynamicResource ViewerChatBackground}" />
     <Setter Property="BorderThickness" Value="0" />

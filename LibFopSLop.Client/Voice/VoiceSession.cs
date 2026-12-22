@@ -41,7 +41,17 @@ namespace LibFopSLop.Client.Voice
     public readonly record struct VoiceParticipantState(Guid AgentId, bool IsSpeaking, float Level, bool IsModeratorMuted, bool IsSelf);
 
     /// <summary>One spatial connection: the region's voice server, whether it is the agent's (primary) region, and traffic.</summary>
-    public readonly record struct VoiceConnectionInfo(ulong RegionHandle, int? ParcelLocalId, bool Primary, bool Up, long RtpReceived, long DataMessages, string? LastError);
+    public readonly record struct VoiceConnectionInfo(ulong RegionHandle, int? ParcelLocalId, bool Primary, bool Up, long RtpReceived, long DataMessages, string? LastError)
+    {
+        /// <summary>Gaps over 60 ms between received SRTP packets (V14).</summary>
+        public long RtpGapsOver60Ms { get; init; }
+
+        /// <summary>Largest receive gap since the previous snapshot (milliseconds).</summary>
+        public double MaxRtpGapMs { get; init; }
+
+        /// <summary>Packets are read on the dedicated receive thread rather than the thread pool.</summary>
+        public bool DedicatedReceiveThread { get; init; }
+    }
 
     /// <summary>
     /// Spatial (parcel or estate) WebRTC voice for the agent's region, ported from LLVoiceWebRTCConnection and the
@@ -121,7 +131,12 @@ namespace LibFopSLop.Client.Voice
                         var transport = connection.Transport;
                         result[index] = new VoiceConnectionInfo(connection.RegionHandle, connection.ParcelLocalId, connection.Primary,
                             transport is not null, transport is null ? 0 : Interlocked.Read(ref transport.RtpReceived),
-                            transport is null ? 0 : Interlocked.Read(ref transport.DataMessagesReceived), connection.LastError);
+                            transport is null ? 0 : Interlocked.Read(ref transport.DataMessagesReceived), connection.LastError)
+                        {
+                            RtpGapsOver60Ms = transport?.RtpGapsOver60Ms ?? 0,
+                            MaxRtpGapMs = transport?.TakeMaxRtpGapMs() ?? 0,
+                            DedicatedReceiveThread = transport?.DedicatedReceiveThread ?? false,
+                        };
                     }
 
                     return result;

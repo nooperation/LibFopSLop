@@ -9,6 +9,24 @@ Live numbers on the development laptop swing 3–4x with package throttling (che
 `% Processor Performance`); compare builds back to back or on the offline fixture
 (`tools/start-world-fixture.ps1`, `tools/render-regression.ps1`).
 
+## Avatar render time (2026-12-21, user report; do these first)
+
+Done items (AR1, AR2a, AR2 part, AR3, AR4, AR5, AR6, AR7, AR8, AR9 parts 1-3) are in `archive/todo/renderer-todo.md`
+with measurements. After them (live Bonifacio next to the crowd, draw distance 256, impostor limit raised to 16,
+2026-12-21): 13 profiled avatars 4.1 ms a frame together, slowest 3.7 ms; render CPU 14 ms, interval 25 ms. Ahern
+earlier the same day: render CPU 30-34 ms, all avatars ~9 ms.
+
+- [ ] **AR2. Fewer opaque draws per avatar** (C2 below). Rigged alpha merging is done (archive, AR2 part). Opaque
+  and mask groups already merge per material; what is left differs by texture (31-45 distinct textures per
+  avatar), so only a texture-array layer merge (as static, see `viewer-static-layer-merge`) would cut them. The
+  worst avatar after the merge still has 111 visible blend draws of many distinct textures.
+- [ ] **AR9. Blinks still re-tessellate an avatar.** Cache clears, material-only changes, array churn and the
+  per-build bounds walk are done (archive, AR9 parts 2-3; a one-avatar refresh build is ~13 ms in Bonifacio). Left:
+  a classic-body blink (`UpdateAvatarBlink` swaps the body geometry at 20 ms steps) fails the refresh's body check
+  and rebuilds the avatar's fragment, attachments included (Ahern f94d59cf ~30 a minute; none in the Bonifacio
+  crowd, which wears mesh bodies). Upstream morphs only the head mesh. Refresh only the body's vertex range (same
+  topology) and repack those bytes, or split the classic body into its own cached unit.
+
 ## Performance audit 2026-12-16 (measured; do these first)
 
 Measured on the development laptop (i7-1165G7, 4C/8T, 16 GB, Iris Xe, ANGLE/D3D11), window 1658×988,
@@ -273,14 +291,3 @@ compactions of 1.1–1.6 s.
   `Vector<T>` with `IsSupported` guards for mobile ARM64 (NEON is baseline) and x64 fallback, keep 128-bit
   lanes as the common denominator (do not require AVX2/AVX-512), and measure each item against the 16.67 ms
   frame budget plus static/flexible/overlay build timings and render-regression captures.
-
-## Validation (blocked on content or hardware)
-
-- [ ] `WorldAvatarOverlayPackingTests.ReplayedCachedFragmentsProduceTheSameMeshAsTheFirstBuild` failed once in ~40
-  full-suite runs (2026-12-17); the assertion message was not captured and it passes alone. *2026-12-18:* not
-  reproduced in 60,000 runs of its body on 16 threads alongside three full viewer-suite runs, so shared builder
-  pools are unlikely. The reuse key has no clock input, included avatars are never pruned, and no test assigns a
-  static the build reads. Its assertions now print cache and mesh state (built/reused, index, vertex and
-  segment counts); if it recurs, keep that output.
-  (The other flake seen that day, `BuildPoseDefaultIntoRepeatedCallsDoNotAllocate`, was a one-off runtime
-  allocation; the test now needs one zero window out of three.)

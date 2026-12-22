@@ -1,4 +1,4 @@
-# FopSLop Viewer: agent guide
+﻿# FopSLop Viewer: agent guide
 
 Condensed working knowledge for `LibFopSLop.Avalonia` (Avalonia 12 desktop viewer on LibFopSLop; OpenGL
 World tab through ANGLE/D3D11 on Windows). Where code lives: `docs/agent-source-map.md`. Completed work
@@ -185,7 +185,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
-| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage; per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
+| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage; per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture; sculpt position map; one-avatar 256² impostor bake. |
 | `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
@@ -259,8 +259,15 @@ their value. Main groups:
   `groups` event), `gesture`, `gestureKey`, `gestureRefresh`, `playAnimation`/`stopAnimation`/`stopAllAnimations`.
 - **Avatars:** `impostors`, `avatarComplexity`, `avatarSurfaceArea`, `avatarComplexityMode`,
   `avatarRenderMode`, `jellyColorize`, `avatarCloud`, `avatarDebug` (filters incl. `uvChecker`),
+  `avatarBlendMerge` (`enabled`, default on, AR2: hidden rigged alpha sections order last and adjacent same-material
+  rigged alpha groups draw as one batch; also `LIBFOPSLOP_AVATAR_BLEND_MERGE=0`),
   `avatarAnimation`, `avatarParallel`, `constraintsEnabled`, `attachmentBones`, `physicsTest`, `lookAt`,
-  `pointAt`, `resetSkeleton`, `reloadAvatar`, `dumpAvatarXml`, `remoteAvatarArena`, `avatarLod` (`enabled`; false
+  `pointAt`, `resetSkeleton`, `reloadAvatar`, `dumpAvatarXml`, `remoteAvatarArena` (`enabled`, `repackFraction` default
+  0.5, `gpuCopy`, `contentReuse` (AR9, default on: a rebuilt avatar whose packed bytes and batch triangles are
+  unchanged keeps its resident ranges; `contentReusedSegments`, `contentComparedVertices`, `contentEqualVertices`); `/status` `renderer.meshBuilds.remoteAvatarArena` has `repackCauses` (noStorage, nothingReused,
+  overFraction, noVertexSpace, noIndexSpace), `segmentKeyMisses`/`segmentCountMismatches`/`segmentMaterialMismatches` and
+  `topUploadedAvatars` (uploads, uncached, MB per avatar); `scene` stats `TopAvatarBumps` name the avatars whose
+  fragment is invalidated most and the last field/object that did it), `avatarLod` (`enabled`; false
   pins every system body to full-detail meshes. `/status` `scene.lod` reports the bucket histogram (index 0 = full
   detail), `builtBuckets`, `changes`, `pending` rebuilds, the crowd count, `pixelsPerRadian` and
   `bodyTriangles`/`bodyVertices` over all built system bodies), `idleMotions` (`enabled`; false stops the torso
@@ -277,12 +284,16 @@ their value. Main groups:
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
   `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
   `environmentPush`, `experiencePermission`, `transparentOrder` (`faceSort`, `particleInterleave`, `glowSuppression`,
-  `glowScreenCull`, `sceneGlow`, `resortDistance`, `resortAngle`), `staticDrawSort`, `wind` (`x`, `y` m/s:
+  `glowScreenCull`, `sceneGlow`, `resortDistance`, `resortAngle`, `sceneGlowAfterWaterMask`: on water-mask frames
+  run opaque glow after the mask copy instead of the separate glow mask pass; `sceneGlowWaterFrames`,
+  `sceneGlowWaterPreSuppressions`), `staticDrawSort`, `wind` (`x`, `y` m/s:
   uniform agent-region wind; a live simulator wind layer overwrites it), `shadowCadence` (`frames` 1–8: directional
   cascade capture cadence, default 3), `shadowNearFlexible` (`enabled`: near-tile refresh that follows loose
   flexible prims, G6), `shadowMultiDraw` (`enabled`: opaque static shadow casters as
   coalesced arena multi-draws, E3), `shadowAvatarRuns` (`enabled`: merge adjacent opaque remote-avatar
-  shadow casters of one palette into one draw; `shadowDrawStats.avatarRunMerges`), `shadowAvatarSmallCull` (`enabled`: sub-texel
+  shadow casters of one palette into one draw; `shadowDrawStats.avatarRunMerges`), `shadowFinerCascade` (`enabled`:
+  directional casters inside a finer cascade's single-sample zone skip the coarser cascade;
+  `shadowCascades.skippedFinerCascade`), `shadowAvatarSmallCull` (`enabled`: sub-texel
   remote-avatar shadow casters skipped, `shadowDrawStats.skippedSmallAvatar`), `glStateTrace` (`enabled`: main-pass
   GL state trace, see "One-frame flicker"), `shadowStaticRefill` (`ms`: minimum time between applying bounded static caster
   changes to the cached shadow tiles, default 2000, 0 = every capture; `staticCache.refillIntervalMs`/`deferredApplies`/
@@ -315,8 +326,10 @@ their value. Main groups:
   tone (4 Hz swell) or a 16-bit WAV through the real talk path instead of the capture device, with the speak state on
   for its duration; records state, channel, server version, connects/failures/last error, position updates,
   `primaryFlips`, `connections` (one per voice server: region, parcel id, primary, up, RTP and data-channel counts,
-  last error), `connectionLog` (the last 16 add/remove/drop/connect-failed/session decisions with their reason),
-  listener, device (output/input, playing/capturing), `microphone` (open, level, energy, adaptive gain, captured
+  last error, `rtpGapsOver60Ms`, `maxRtpGapMs` since the last call, `dedicatedReceiveThread`), `connectionLog` (the last 16 add/remove/drop/connect-failed/session decisions with their reason),
+  listener, device (output/input, playing/capturing, `renderStarvations` (wake-ups that found the device buffer
+  empty: audible glitches), `renderLateWakes`, `maxRenderFillMs` since the last call, `renderQueueMs` (adaptive
+  output queue, 40-160 ms)), `microphone` (open, level, energy, adaptive gain, captured
   samples, frames/bytes encoded, encode ms, `processMsAverage` per 10 ms block, packets sent, `echoCancellation`
   {enabled, farEndActive, adapted, erleDb, leakage, blocks, farActiveBlocks, resyncs, divergences, bypassed},
   `transientsSuppressed`), playback stats, participants (with `mutedByUs` and
@@ -479,8 +492,13 @@ their value. Main groups:
   request), `perfTune` (World > Performance, all fields optional: `enabled` (AutoTuneFPS), `targetFps`,
   `strategy` 0 avatars/1 both/2 scene, `lock`, `minDrawDistance`/`targetDrawDistance`, `impostorByDistance`/
   `impostorDistance`, `maxRenderTimeMs` (RenderAvatarMaxART, 0 unlimited), `profiling`, `drawDistance`, `open`;
-  `/status` `renderer.autoTune` has the tuner state, avatar totals, profile counters and the eight slowest
-  avatars, and `perfTune` events log every change the tuner makes).
+  `/status` `renderer.autoTune` has the tuner state, avatar totals, profile counters,
+  `smallAvatarBatchesCulled` (main-view avatar batches dropped by the pixel cull using their own size) and the 12
+  slowest avatars with a per-frame breakdown (`mainMs`, `shadowMs`, `gpuWaitMs` (single draws over 2 ms, not
+  counted), `opaqueDraws`, `blendDraws`, `otherDraws`, `shadowDraws`, `triangles`, `shadowTriangles`,
+  `textureChanges`, `distance`, `meshBatches`, `meshBlendBatches`, `meshTriangles`; avatar timing runs while the
+  Performance window is open, auto-tune is on or a render-time cap is set; `/frames` has `avatarMs` and
+  `avatarShadowMs`), and `perfTune` events log every change the tuner makes).
 - **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuTiming`, `samplerBenchmark`,
   `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`.
 
@@ -500,8 +518,9 @@ their value. Main groups:
 - **Benchmarks:** `render-view-benchmark.ps1` (per-view pacing, `-Compare`, `-GpuTiming`),
   `benchmark-world-fixture.ps1`, `benchmark-live.ps1` (one JSON object; `-ColdObjectCache`, `-ColdDiskCache`,
   `-Location`), `interaction-benchmark.ps1`, `capture-ab.ps1` (before/after pixel diff around an action).
-- **Window/UI helpers:** `tools/ui-window.ps1 list|read|invoke|capture` (list a process's windows, dump a
-  dialog's controls or select a tab, invoke a control by automation name, desktop screenshot) for Avalonia UI
+- **Window/UI helpers:** `tools/ui-window.ps1 list|read|invoke|capture|window` (list a process's windows, dump a
+  dialog's controls or select a tab, invoke a control by automation name, desktop screenshot, one window by
+  handle at physical size even behind other windows) for Avalonia UI
   the diagnostics server does not expose; `tools/image-diff.ps1` compares two existing PNGs.
 - **GUI smoke:** `tools/gui-live-smoke.ps1` drives the real window through UI Automation with two smoke
   accounts; focused `-Only*` checks (ScriptDialog, InventoryCreate, PickTeleport, GroupLeave, GroupInfo,
@@ -594,11 +613,14 @@ their value. Main groups:
   a texture without an array layer, or the bridge's distance limit),
   `DOTNET_gcServer=0` (workstation GC; the viewer runs server GC). `/status.runtime` has the GC counts and
   `pauseTimePercent`. `LIBFOPSLOP_UI_PRIORITY` (render thread priority, default aboveNormal),
-  `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`, `LIBFOPSLOP_NORMAL_BYTES3=1`, `LIBFOPSLOP_REMOTE_OVERLAY_PARTS=0` (merge the
+  `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`, `LIBFOPSLOP_NORMAL_BYTES3=1`, `LIBFOPSLOP_VOICE_RECEIVE_POOL=1` (voice
+  receive on the thread pool instead of its own thread), `LIBFOPSLOP_MESH_BUFFERS_DYNAMIC=1` (avatar,
+  flexible, HUD and sorted-transparent buffers back to DYNAMIC_DRAW, which ANGLE streams on every draw), `LIBFOPSLOP_REMOTE_OVERLAY_PARTS=0` (merge the
   remote overlay's vertices into one array again instead of referencing the cached avatar fragments;
   `activeRemoteAvatarParted` in `meshBuilds` says which is active), `LIBFOPSLOP_SECONDARY_PASS_CULL=0` (probe,
   mirror and water-reflection passes cull small batches against the window height instead of their own
-  64–512 px target), `LIBFOPSLOP_REMOTE_DIRECT_SOURCES=0` (copy cached fragments' packed bytes into one
+  64–512 px target), `LIBFOPSLOP_REMOTE_CONTENT_REUSE=0` (re-upload
+  a rebuilt remote avatar even when its bytes did not change), `LIBFOPSLOP_REMOTE_DIRECT_SOURCES=0` (copy cached fragments' packed bytes into one
   mesh-sized staging array before the remote upload instead of writing each avatar from its fragment;
   `meshBuilds.remoteAvatarArena.packBufferBytes` shows the retained staging array),
   `LIBFOPSLOP_DEPTH_PREPASS=0` (no static opaque depth pre-pass; `meshBuilds.staticArena.lastDepthPrepassRanges`),
@@ -616,7 +638,18 @@ their value. Main groups:
   `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain` (Win32 composition mode; unset keeps
   Avalonia's default; `Program.ApplyCompositionOverride`). Cached avatar fragments
   settled for 5 s keep only their packed GPU bytes plus a 12-byte tag per vertex: `/status` memory
-  `avatarFragmentsCompacted` and `avatarFragmentCompactedBytes`.
+  `avatarFragmentsCompacted` and `avatarFragmentCompactedBytes`. AR9 fragment-cache counters (`/memory` render
+  block): `avatarFragmentsRefreshed` (material-only changes that re-resolved group materials on the cached geometry)
+  and `avatarFragmentRefreshRefused` (`settings`, `body`, `wornList`, `prim`, `faces`); `avatarFragmentArrayReuseHits`/
+  `Misses` and `avatarFragmentsHot` (avatars rebuilt again within 20 s keep unpacked arrays for reuse);
+  `avatarFragmentStoredFirst`/`StoredAfterPrune`, `avatarFragmentPrunedExpired`/`PrunedBudget` and
+  `avatarFragmentClearsEpoch`/`ClearsFilters` (whole-cache clears; an epoch clear rebuilds the crowd). `/status`
+  `renderer.meshBuilds`: `remoteAvatarPackedAdopted`/`Differed`/`AdoptedBytes` (a rebuilt fragment whose packed bytes
+  equal its predecessor's keeps that array) and, under `remoteAvatarArena`, `chunkFragmentRents`/`RentHits`/
+  `PooledBytes` (pooled chunk arrays of split avatars), `overlayStageMilliseconds` (cumulative build time: `setup`,
+  `units`, `append`, `toMesh`, and `prepare` for packing/content hashing) and `overlayStageAllocatedBytes` (overlay-build allocation by
+  stage: `setup`, `units`, `append`, `toMesh` on the building thread; `unitSetup`, `unitBody`, `unitAttachments`,
+  `unitCapture` on every thread, self-avatar builds included).
 - Heap ownership: `dotnet run -c Release --project tools/heapwalk -- <pid> [depth] [top] [types...]` attaches
   ClrMD (Microsoft.Diagnostics.Runtime) to a live viewer, marks live objects from the GC roots and sums each
   array type by its owner chain; `dotnet-gcdump report` only gives per-type totals. The viewer is suspended

@@ -2380,12 +2380,13 @@ namespace LibFopSLop.Avalonia.Services
 
             var sort = query.TryGetValue("sort", out var sortText) == true ? sortText : null;
             var kind = query.TryGetValue("kind", out var kindText) == true ? kindText : null;
+            Guid? avatar = query.TryGetValue("avatar", out var avatarText) == true && Guid.TryParse(avatarText, out var avatarId) ? avatarId : null;
             var result = await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 var viewport = _viewportAccessor();
                 return viewport is null
                     ? (object)new { available = false, batches = Array.Empty<object>() }
-                    : viewport.DescribeDrawBatches(limit, sort, kind);
+                    : viewport.DescribeDrawBatches(limit, sort, kind, avatar);
             });
             return JsonResponse(200, result);
         }
@@ -7970,6 +7971,9 @@ namespace LibFopSLop.Avalonia.Services
                                 connection.RtpReceived,
                                 connection.DataMessages,
                                 connection.LastError,
+                                connection.RtpGapsOver60Ms,
+                                maxRtpGapMs = Math.Round(connection.MaxRtpGapMs, 1),
+                                connection.DedicatedReceiveThread,
                             }).ToArray(),
                             listener = voiceSession?.Listener is { } ear ? new[] { Math.Round(ear.X, 2), Math.Round(ear.Y, 2), Math.Round(ear.Z, 2) } : null,
                             device = voiceDevice is null ? null : new
@@ -7979,6 +7983,10 @@ namespace LibFopSLop.Avalonia.Services
                                 input = voiceDevice.InputName,
                                 capturing = voiceDevice.IsCapturing,
                                 error = voiceDevice.LastError,
+                                renderStarvations = voiceDevice.RenderStarvations,
+                                renderLateWakes = voiceDevice.RenderLateWakes,
+                                maxRenderFillMs = Math.Round(voiceDevice.TakeMaxRenderFillMs(), 2),
+                                renderQueueMs = voiceDevice.RenderQueueMs,
                             },
                             microphone = voiceSession?.Microphone is not { } microphone ? null : new
                             {
@@ -10034,6 +10042,11 @@ namespace LibFopSLop.Avalonia.Services
                         // (shadowDrawStats.skippedSmallAvatar counts the culled ones).
                         RequireViewport().SetShadowAvatarSmallCull(ReadFlag(root, "enabled"));
                         break;
+                    case "shadowFinerCascade":
+                        // AR6 A/B: `enabled:false` draws avatar casters into coarser cascades even when a finer
+                        // captured cascade covers them (shadowCascades.skippedFinerCascade counts the skips).
+                        RequireViewport().SetShadowFinerCascadeSkip(ReadFlag(root, "enabled"));
+                        break;
                     case "shadowAvatarRuns":
                         // E3 A/B: `enabled:false` draws every opaque remote-avatar caster separately
                         // (shadowDrawStats.avatarRunMerges counts the batches folded into a previous draw).
@@ -10158,17 +10171,27 @@ namespace LibFopSLop.Avalonia.Services
                         // instead of writing into the shared arena (frameLoop.staticCellUpload times both).
                         RequireViewport().SetStaticArenaUploads(ReadFlag(root, "enabled"));
                         break;
+                    case "avatarBlendMerge":
+                        // AR2 A/B: false keeps hidden rigged alpha sections in place and one batch per rigged alpha
+                        // group; applies from the next avatar overlay build (forced by an avatar geometry bump).
+                        WorldAvatarOverlayBuilder.MergeAdjacentRiggedBlend = ReadFlag(root, "enabled");
+                        RequireViewport().RequestAvatarOverlayRebuild();
+                        break;
                     case "remoteAvatarArena":
                         // Upload A/B: `enabled:false` re-uploads the whole remote overlay into one exact-size
                         // buffer pair; optional `repackFraction` (0-1) sets when a mostly-changed overlay is
                         // repacked instead of written per avatar (meshBuilds.remoteAvatarArena,
                         // frameLoop.remoteAvatarUploadDetail); optional `gpuCopy` (bool) turns the GPU-side
-                        // copy of resident avatars during a repack on or off.
+                        // copy of resident avatars during a repack on or off; optional `contentReuse` (bool, AR9)
+                        // keeps a rebuilt avatar's resident ranges when its bytes and triangles did not change.
                         RequireViewport().SetRemoteAvatarArena(
                             ReadFlag(root, "enabled"),
                             TryReadNumber(root, "repackFraction", out var remoteRepackFraction) ? remoteRepackFraction : null,
                             root.TryGetProperty("gpuCopy", out var remoteGpuCopy) && remoteGpuCopy.ValueKind is JsonValueKind.True or JsonValueKind.False
                                 ? remoteGpuCopy.ValueKind == JsonValueKind.True
+                                : null,
+                            root.TryGetProperty("contentReuse", out var remoteContentReuse) && remoteContentReuse.ValueKind is JsonValueKind.True or JsonValueKind.False
+                                ? remoteContentReuse.ValueKind == JsonValueKind.True
                                 : null);
                         break;
                     case "ssr":
@@ -10190,7 +10213,8 @@ namespace LibFopSLop.Avalonia.Services
                         // (the 8 m material buckets) instead of the per-face sorted runs;
                         // `particleInterleave:false` draws particles after all world alpha;
                         // `glowSuppression:false` skips the glow attenuation by blended faces;
-                        // `resortDistance` (m) / `resortAngle` (deg) set the face re-sort thresholds.
+                        // `resortDistance` (m) / `resortAngle` (deg) set the face re-sort thresholds;
+                        // `sceneGlowAfterWaterMask:false` makes water-mask frames use the separate glow pass again.
                         // Stats: meshBuilds.drawStats.transparentOrder.
                         RequireViewport().SetTransparentOrderOptions(
                             ReadOptionalFlag(root, "faceSort"),
@@ -10199,7 +10223,8 @@ namespace LibFopSLop.Avalonia.Services
                             TryReadNumber(root, "resortDistance", out var resortDistance) ? (float)resortDistance : null,
                             TryReadNumber(root, "resortAngle", out var resortAngle) ? (float)resortAngle : null,
                             ReadOptionalFlag(root, "glowScreenCull"),
-                            ReadOptionalFlag(root, "sceneGlow"));
+                            ReadOptionalFlag(root, "sceneGlow"),
+                            ReadOptionalFlag(root, "sceneGlowAfterWaterMask"));
                         break;
                     case "textureStorage":
                         // Upload A/B: `enabled:false` uploads compressed textures level by level with
@@ -14539,6 +14564,18 @@ namespace LibFopSLop.Avalonia.Services
                 totalAvailableMemoryBytes = info.TotalAvailableMemoryBytes,
                 highMemoryLoadThresholdBytes = info.HighMemoryLoadThresholdBytes,
                 memoryLoadBytes = info.MemoryLoadBytes,
+                // V14: the latest pause of each kind (a pause suspends every managed thread, audio included).
+                lastPauses = new[] { GCKind.Ephemeral, GCKind.FullBlocking, GCKind.Background }.Select(kind =>
+                {
+                    var last = GC.GetGCMemoryInfo(kind);
+                    var total = TimeSpan.Zero;
+                    foreach (var pause in last.PauseDurations)
+                    {
+                        total += pause;
+                    }
+
+                    return new { kind = kind.ToString(), index = last.Index, generation = last.Generation, pauseMs = Math.Round(total.TotalMilliseconds, 2) };
+                }).ToArray(),
             };
         }
 

@@ -130,136 +130,127 @@
     </Menu>
 
     <Border DockPanel.Dock="Top" Classes="toolbar" IsVisible="{Binding ShowMainToolbar}">
-      <Grid ColumnDefinitions="*,Auto">
-        <!-- Wraps instead of running under the right-hand controls when the window is narrow. -->
-        <WrapPanel ItemSpacing="16" LineSpacing="4" VerticalAlignment="Center">
-          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-            <TextBlock Text="Avatar:" Classes="muted" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding SelfSummary}" VerticalAlignment="Center" />
-          </StackPanel>
-          <Button Classes="compact"
-                  Click="OnRegionClick"
-                  ToolTip.Tip="Open About Land"
-                  AutomationProperties.Name="Open About Land"
-                  AutomationProperties.HelpText="Shows the parcel name, position, covenant, objects, access, media, and environment settings.">
-            <StackPanel Orientation="Horizontal" Spacing="6">
-              <TextBlock Text="Region:" Classes="muted" VerticalAlignment="Center" />
-              <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center"
-                         AutomationProperties.AutomationId="RegionSummary" />
-              <TextBlock Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center" />
-            </StackPanel>
-          </Button>
-          <!-- Parcel property chips (LLPanelTopInfoBar parcel icons); a click explains the restriction. -->
-          <ItemsControl ItemsSource="{Binding ParcelIcons}"
-                        IsVisible="{Binding HasParcelIcons}"
-                        VerticalAlignment="Center"
-                        AutomationProperties.Name="Parcel restrictions">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <StackPanel Orientation="Horizontal" Spacing="4" />
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:ParcelIconItem">
-                <Button Classes="compact"
-                        Content="{Binding Label}"
-                        Click="OnParcelIconClick"
-                        ToolTip.Tip="{Binding Explanation}"
-                        AutomationProperties.Name="{Binding AutomationName}" />
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
-          <Button Classes="compact"
-                  Click="OnBalanceClick"
-                  ToolTip.Tip="Refresh balance"
-                  AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
-            <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" />
-          </Button>
-          <Button Classes="compact" Click="OnNotificationsMenuClick"
-                  Content="{Binding Notifications.ChicletText}"
-                  ToolTip.Tip="Notifications"
-                  AutomationProperties.Name="{Binding Notifications.ChicletAccessibleName}" />
-        </WrapPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      AutomationProperties.Name="Parcel music controls">
-            <Button Classes="compact" Content="▶" Click="OnPlayParcelMusicClick"
-                    IsEnabled="{Binding HasParcelMusic}"
-                    ToolTip.Tip="Play parcel music"
-                    AutomationProperties.Name="Play parcel music"
-                    AutomationProperties.HelpText="{Binding ParcelMusicText}" />
-            <Button Classes="compact" Content="■" Click="OnStopParcelMusicClick"
-                    IsEnabled="{Binding HasParcelMusic}"
-                    ToolTip.Tip="Stop parcel music"
-                    AutomationProperties.Name="Stop parcel music" />
-            <TextBlock Text="Music" Classes="muted" VerticalAlignment="Center" Margin="4,0,0,0" />
-            <Slider x:Name="ParcelVolumeSlider"
-                    Width="80"
-                    Minimum="0"
-                    Maximum="100"
-                    Value="{Binding MusicVolumePercent}"
-                    VerticalAlignment="Center"
-                    AutomationProperties.Name="Streaming music volume"
-                    AutomationProperties.HelpText="The official AudioLevelMusic: parcel music plays at master volume times this level." />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      IsVisible="{Binding VoiceEnabledSetting}"
-                      AutomationProperties.Name="Voice controls">
-            <Button x:Name="SpeakButton" Classes="compact" MinWidth="76"
-                    Classes.accent="{Binding VoicePttState}"
-                    Content="{Binding VoiceSpeakLabel}"
-                    IsEnabled="{Binding VoiceConnected}"
-                    Click="OnSpeakClick"
-                    ToolTip.Tip="{Binding VoiceSpeakHelp}"
-                    AutomationProperties.Name="Speak"
-                    AutomationProperties.HelpText="{Binding VoiceSpeakHelp}" />
-            <ProgressBar Width="40" MinWidth="40" Height="8" MinHeight="8" Minimum="0" Maximum="1" VerticalAlignment="Center"
-                         Value="{Binding VoiceMicLevel}"
-                         ToolTip.Tip="Your microphone level"
-                         AutomationProperties.Name="Microphone level" />
-            <TextBlock Text="{Binding VoiceStateText}" Classes="muted" VerticalAlignment="Center" MaxWidth="170"
-                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding VoiceStateText}" />
-            <Button Classes="compact" Content="Hang up" IsVisible="{Binding InVoiceCall}" Click="OnHangUpClick"
-                    ToolTip.Tip="End the call and go back to nearby voice"
-                    AutomationProperties.Name="Hang up"
-                    AutomationProperties.HelpText="End the voice call and go back to nearby voice." />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      IsVisible="{Binding HasIncomingVoiceCall}"
-                      AutomationProperties.Name="Incoming voice call">
-            <TextBlock Text="{Binding IncomingVoiceCallText}" VerticalAlignment="Center" MaxWidth="220"
-                       TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding IncomingVoiceCallText}" />
-            <Button Classes="compact accent" Content="Answer" Click="OnAnswerCallClick"
-                    AutomationProperties.Name="Answer the call"
-                    AutomationProperties.HelpText="Join the voice call. Nearby voice pauses until the call ends." />
-            <Button Classes="compact" Content="Decline" Click="OnDeclineCallClick"
-                    AutomationProperties.Name="Decline the call" />
-          </StackPanel>
-          <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
-                      AutomationProperties.Name="Master volume controls">
-            <TextBlock Text="Sound" Classes="muted" VerticalAlignment="Center" />
-            <Slider Width="80"
-                    Minimum="0"
-                    Maximum="100"
-                    Value="{Binding MasterVolumePercent}"
-                    VerticalAlignment="Center"
-                    AutomationProperties.Name="Master volume"
-                    AutomationProperties.HelpText="All sound in the viewer. More levels are under Preferences, Sound." />
-            <ToggleButton Classes="compact" Content="Mute" IsChecked="{Binding MuteAllAudio}"
-                          AutomationProperties.Name="Mute all sound"
-                          AutomationProperties.HelpText="The official status bar mute: silences every sound until turned off." />
-          </StackPanel>
-          <Button Classes="compact" Content="Find" Command="{Binding ShowTranscriptFindCommand}"
-                  AutomationProperties.Name="Find in transcript"
-                  AutomationProperties.HelpText="Shows the transcript find box. Press Control F." />
-          <Button Classes="compact" Content="Next unread" Command="{Binding NextUnreadCommand}"
-                  AutomationProperties.HelpText="Selects the next conversation with unread messages." />
-          <Button Classes="compact" Content="My profile" Command="{Binding ShowSelfProfileCommand}"
-                  AutomationProperties.Name="Open my profile"
-                  AutomationProperties.HelpText="Opens your own profile for editing." />
-          <Button Classes="compact" Content="Preferences" Command="{Binding ShowPreferencesCommand}" />
+      <!-- One row, like the official top info bar plus status bar (MB1). The avatar name is in the window title, and
+           Find, Next unread, My profile and Preferences are in the menus with shortcuts. When the window narrows the
+           region text trims first, then the parcel chips, music and master volume drop out in that order. -->
+      <controls:ToolbarRowPanel Spacing="8">
+        <Button Classes="compact" MinWidth="130" VerticalAlignment="Center"
+                controls:ToolbarRowPanel.Stretch="True"
+                Click="OnRegionClick"
+                ToolTip.Tip="{Binding SelfSummary, StringFormat='{}{0}. Open About Land'}"
+                AutomationProperties.Name="Open About Land"
+                AutomationProperties.HelpText="Shows the parcel name, position, covenant, objects, access, media, and environment settings.">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Right" Text="{Binding PositionText}" Classes="muted" VerticalAlignment="Center"
+                       Margin="6,0,0,0" />
+            <TextBlock Text="{Binding RegionSummary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.AutomationId="RegionSummary" />
+          </DockPanel>
+        </Button>
+        <!-- Parcel property chips (LLPanelTopInfoBar parcel icons); a click explains the restriction. -->
+        <ItemsControl controls:ToolbarRowPanel.DropPriority="3"
+                      ItemsSource="{Binding ParcelIcons}"
+                      IsVisible="{Binding HasParcelIcons}"
+                      VerticalAlignment="Center"
+                      AutomationProperties.Name="Parcel restrictions">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Horizontal" Spacing="4" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:ParcelIconItem">
+              <Button Classes="compact chip"
+                      Content="{Binding Label}"
+                      Click="OnParcelIconClick"
+                      ToolTip.Tip="{Binding Explanation}"
+                      AutomationProperties.Name="{Binding AutomationName}" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Button Classes="compact"
+                Click="OnBalanceClick"
+                ToolTip.Tip="Refresh balance"
+                AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
+          <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" />
+        </Button>
+        <Button Classes="compact" Click="OnNotificationsMenuClick"
+                Content="{Binding Notifications.ChicletText}"
+                ToolTip.Tip="Notifications"
+                AutomationProperties.Name="{Binding Notifications.ChicletAccessibleName}" />
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                    controls:ToolbarRowPanel.AlignRight="True" controls:ToolbarRowPanel.DropPriority="2"
+                    AutomationProperties.Name="Parcel music controls">
+          <Button Classes="compact" Content="▶" Click="OnPlayParcelMusicClick"
+                  IsEnabled="{Binding HasParcelMusic}"
+                  ToolTip.Tip="Play parcel music"
+                  AutomationProperties.Name="Play parcel music"
+                  AutomationProperties.HelpText="{Binding ParcelMusicText}" />
+          <Button Classes="compact" Content="■" Click="OnStopParcelMusicClick"
+                  IsEnabled="{Binding HasParcelMusic}"
+                  ToolTip.Tip="Stop parcel music"
+                  AutomationProperties.Name="Stop parcel music" />
+          <TextBlock Text="♪" Classes="muted" VerticalAlignment="Center" Margin="2,0,0,0" ToolTip.Tip="Music" />
+          <Slider x:Name="ParcelVolumeSlider"
+                  Width="72"
+                  ToolTip.Tip="Music volume"
+                  Minimum="0"
+                  Maximum="100"
+                  Value="{Binding MusicVolumePercent}"
+                  VerticalAlignment="Center"
+                  AutomationProperties.Name="Streaming music volume"
+                  AutomationProperties.HelpText="The official AudioLevelMusic: parcel music plays at master volume times this level." />
         </StackPanel>
-      </Grid>
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                    IsVisible="{Binding VoiceEnabledSetting}"
+                    AutomationProperties.Name="Voice controls">
+          <Button x:Name="SpeakButton" Classes="compact" MinWidth="76"
+                  Classes.accent="{Binding VoicePttState}"
+                  Content="{Binding VoiceSpeakLabel}"
+                  IsEnabled="{Binding VoiceConnected}"
+                  Click="OnSpeakClick"
+                  ToolTip.Tip="{Binding VoiceSpeakHelp}"
+                  AutomationProperties.Name="Speak"
+                  AutomationProperties.HelpText="{Binding VoiceSpeakHelp}" />
+          <ProgressBar Width="40" MinWidth="40" Height="8" MinHeight="8" Minimum="0" Maximum="1" VerticalAlignment="Center"
+                       Value="{Binding VoiceMicLevel}"
+                       ToolTip.Tip="Your microphone level"
+                       AutomationProperties.Name="Microphone level" />
+          <TextBlock Text="{Binding VoiceStateText}" Classes="muted" VerticalAlignment="Center" MaxWidth="100"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding VoiceStateText}" />
+          <Button Classes="compact" Content="Hang up" IsVisible="{Binding InVoiceCall}" Click="OnHangUpClick"
+                  ToolTip.Tip="End the call and go back to nearby voice"
+                  AutomationProperties.Name="Hang up"
+                  AutomationProperties.HelpText="End the voice call and go back to nearby voice." />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                    IsVisible="{Binding HasIncomingVoiceCall}"
+                    AutomationProperties.Name="Incoming voice call">
+          <TextBlock Text="{Binding IncomingVoiceCallText}" VerticalAlignment="Center" MaxWidth="220"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding IncomingVoiceCallText}" />
+          <Button Classes="compact accent" Content="Answer" Click="OnAnswerCallClick"
+                  AutomationProperties.Name="Answer the call"
+                  AutomationProperties.HelpText="Join the voice call. Nearby voice pauses until the call ends." />
+          <Button Classes="compact" Content="Decline" Click="OnDeclineCallClick"
+                  AutomationProperties.Name="Decline the call" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                    controls:ToolbarRowPanel.DropPriority="1"
+                    AutomationProperties.Name="Master volume controls">
+          <TextBlock Text="Sound" Classes="muted" VerticalAlignment="Center" />
+          <Slider Width="72"
+                  ToolTip.Tip="Master volume"
+                  Minimum="0"
+                  Maximum="100"
+                  Value="{Binding MasterVolumePercent}"
+                  VerticalAlignment="Center"
+                  AutomationProperties.Name="Master volume"
+                  AutomationProperties.HelpText="All sound in the viewer. More levels are under Preferences, Sound." />
+          <ToggleButton Classes="compact" Content="Mute" IsChecked="{Binding MuteAllAudio}"
+                        AutomationProperties.Name="Mute all sound"
+                        AutomationProperties.HelpText="The official status bar mute: silences every sound until turned off." />
+        </StackPanel>
+      </controls:ToolbarRowPanel>
     </Border>
 
     <Border DockPanel.Dock="Top"

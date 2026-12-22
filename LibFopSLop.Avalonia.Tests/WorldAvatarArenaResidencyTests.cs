@@ -397,5 +397,132 @@ public sealed class WorldAvatarArenaResidencyTests
         var reordered = residency.Plan(Segments(keyA, keyB), swapped, 200, 90);
         Assert.Equal(1, reordered.ReusedSegments);
         Assert.True(reordered.Upload[0]);
+        Assert.Equal(1, reordered.MaterialMismatches);
+        Assert.Equal(0, reordered.CountMismatches);
+        Assert.Equal(0, reordered.KeyMisses);
+    }
+
+    [Fact]
+    public void PlansCountWhySegmentsUploadAndPlacementSaysWhyItRepacks()
+    {
+        var keyA = new object();
+        var keyB = new object();
+        var residency = new WorldAvatarArenaResidency(2);
+        var first = residency.Plan(Segments(keyA, keyB), Batches, 200, 90);
+        Assert.False(residency.TryPlaceIncremental(first, 0.5));
+        Assert.Equal(ArenaPlaceFailure.NoStorage, residency.LastPlaceFailure);
+        // Both keys are new: two misses (the empty region slice draws nothing and is not counted).
+        Assert.Equal(2, first.KeyMisses);
+        residency.CommitRepack(first, 300, 200);
+
+        var allNew = residency.Plan(Segments(new object(), null), Batches, 200, 90);
+        Assert.Equal(2, allNew.KeyMisses);
+        Assert.False(residency.TryPlaceIncremental(allNew, 1.0));
+        Assert.Equal(ArenaPlaceFailure.NothingReused, residency.LastPlaceFailure);
+
+        var oneChanged = residency.Plan(Segments(keyA, new object()), Batches, 200, 90);
+        Assert.False(residency.TryPlaceIncremental(oneChanged, 0.25));
+        Assert.Equal(ArenaPlaceFailure.OverFraction, residency.LastPlaceFailure);
+        Assert.True(residency.TryPlaceIncremental(oneChanged, 0.5));
+        Assert.Equal(ArenaPlaceFailure.None, residency.LastPlaceFailure);
+        residency.CommitIncremental(oneChanged);
+
+        // B's opaque batch grew from 30 to 36 indices: the resident key matches but the counts do not.
+        var grown = residency.Plan(
+            [
+                new WorldAvatarMeshSegment(AvatarA, 1, 0, 100, keyA),
+                new WorldAvatarMeshSegment(AvatarB, 2, 100, 100, oneChanged.Segments[1].ContentKey),
+                new WorldAvatarMeshSegment(Guid.Empty, 0, 200, 0, null),
+            ],
+            [
+                new WorldAvatarBatchRange(1, 0, 30),
+                new WorldAvatarBatchRange(2, 30, 36),
+                new WorldAvatarBatchRange(1, 66, 12),
+                new WorldAvatarBatchRange(2, 78, 18),
+            ],
+            200,
+            96);
+        Assert.Equal(1, grown.CountMismatches);
+        Assert.Equal(1, grown.ReusedSegments);
+    }
+
+    // Per-batch hashes for Batches (A0, B0, A1, B1) and B's packed bytes, as a build worker supplies them.
+    private static readonly ulong[] Hashes = [11, 22, 33, 44];
+
+    [Fact]
+    public void RebuiltAvatarWithEqualBytesAndTrianglesReusesItsRangesUnderTheNewKey()
+    {
+        var keyA = new object();
+        var keyB = new object();
+        var bytesB = new byte[6000];
+        var residency = new WorldAvatarArenaResidency(2);
+        var first = residency.Plan(Segments(keyA, keyB), Batches, 200, 90, null, Hashes, [null, bytesB, null]);
+        residency.CommitRepack(first, 300, 200);
+        var resident = residency.ResidentByAvatar!;
+        Assert.Same(keyB, resident[AvatarB].Key);
+        Assert.Same(bytesB, resident[AvatarB].Bytes);
+        // A was not uploaded from fragment bytes, so it cannot be compared.
+        Assert.False(resident.ContainsKey(AvatarA));
+
+        // B's fragment was rebuilt (a colour change): new key, the worker found the bytes equal.
+        var rebuiltB = new object();
+        WorldAvatarBatchRange[] recoloured =
+        [
+            new WorldAvatarBatchRange(1, 0, 30),
+            new WorldAvatarBatchRange(2, 30, 30, "red"),
+            new WorldAvatarBatchRange(1, 60, 12),
+            new WorldAvatarBatchRange(2, 72, 18, "red"),
+        ];
+        var plan = residency.Plan(Segments(keyA, rebuiltB), recoloured, 200, 90, [null, keyB, null], Hashes, [null, new byte[6000], null]);
+        Assert.Equal(2, plan.ReusedSegments);
+        Assert.Equal(1, plan.ContentReuses);
+        Assert.Equal(0, plan.UploadSegments);
+        Assert.True(plan.ContentReused[1]);
+        Assert.Equal(100, plan.VertexStarts[1]);
+        Assert.True(residency.TryPlaceIncremental(plan, 0.5));
+        residency.CommitIncremental(plan);
+        Assert.Equal(new[] { 0, 30, 60, 72 }, plan.BatchGpuStarts);
+
+        // The entry now answers to the rebuilt key, with the new materials, so the next build reuses it by key.
+        var next = residency.Plan(Segments(keyA, rebuiltB), recoloured, 200, 90);
+        Assert.Equal(2, next.ReusedSegments);
+        Assert.Equal(0, next.ContentReuses);
+        Assert.Equal(0, next.MaterialMismatches);
+    }
+
+    [Fact]
+    public void ContentReuseNeedsEqualTrianglesAndTheSameAvatar()
+    {
+        var keyA = new object();
+        var keyB = new object();
+        var residency = new WorldAvatarArenaResidency(2);
+        var first = residency.Plan(Segments(keyA, keyB), Batches, 200, 90, null, Hashes, [new byte[6000], new byte[6000], null]);
+        residency.CommitRepack(first, 300, 200);
+
+        // Equal bytes but one batch's triangles changed order (another hash): upload.
+        var reordered = residency.Plan(Segments(keyA, new object()), Batches, 200, 90, [null, keyB, null], [11, 99, 33, 44], null);
+        Assert.Equal(0, reordered.ContentReuses);
+        Assert.True(reordered.Upload[1]);
+
+        // Missing hashes (0) never match.
+        var unhashed = residency.Plan(Segments(keyA, new object()), Batches, 200, 90, [null, keyB, null], [11, 0, 33, 44], null);
+        Assert.Equal(0, unhashed.ContentReuses);
+
+        // A worker claim pointing at another avatar's resident key is refused.
+        var foreign = residency.Plan(Segments(new object(), keyB), Batches, 200, 90, [keyB, null, null], Hashes, null);
+        Assert.Equal(0, foreign.ContentReuses);
+        Assert.True(foreign.Upload[0]);
+    }
+
+    [Fact]
+    public void RelativeIndexHashesIgnoreWhereTheSegmentSits()
+    {
+        uint[] atZero = [0, 1, 2, 2, 1, 3];
+        uint[] atHundred = [100, 101, 102, 102, 101, 103];
+        uint[] swapped = [0, 2, 1, 2, 1, 3];
+        var hash = WorldAvatarArenaResidency.HashRelativeIndices(atZero, 0);
+        Assert.Equal(hash, WorldAvatarArenaResidency.HashRelativeIndices(atHundred, 100));
+        Assert.NotEqual(hash, WorldAvatarArenaResidency.HashRelativeIndices(swapped, 0));
+        Assert.NotEqual(0UL, WorldAvatarArenaResidency.HashRelativeIndices([], 0));
     }
 }

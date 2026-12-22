@@ -476,21 +476,36 @@ namespace LibFopSLop.LiveTests.Features
             noise[0] = 0xF8;
             // LIBFOPSLOP_PEER_TALK_BURSTS: more 6 s bursts for longer viewer checks (mute, indicators).
             var bursts = int.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_PEER_TALK_BURSTS"), out var configured) ? Math.Clamp(configured, 1, 50) : 2;
+            // The frames are paced on a dedicated Highest-priority thread: a thread-pool Task.Delay loop on the same laptop
+            // as a busy viewer sent late and made the server mix skip ticks, which looked like loss on the viewer (V14).
+            var maxLateMs = 0.0;
             for (var burst = 0; burst < bursts; burst++)
             {
-                var pace = System.Diagnostics.Stopwatch.StartNew();
-                for (var frame = 0; frame < 300; frame++)
+                var sender = new Thread(() =>
                 {
-                    while (pace.Elapsed.TotalMilliseconds < frame * 20.0)
+                    var pace = System.Diagnostics.Stopwatch.StartNew();
+                    for (var frame = 0; frame < 300 && token.IsCancellationRequested == false; frame++)
                     {
-                        await Task.Delay(1, token);
+                        double remaining;
+                        while ((remaining = (frame * 20.0) - pace.Elapsed.TotalMilliseconds) > 0)
+                        {
+                            Thread.Sleep(remaining > 2 ? 1 : 0);
+                        }
+
+                        maxLateMs = Math.Max(maxLateMs, -remaining);
+                        Random.Shared.NextBytes(noise.AsSpan(1));
+                        talk.SendAudio(noise, 960, frame == 0);
                     }
-
-                    Random.Shared.NextBytes(noise.AsSpan(1));
-                    talk.SendAudio(noise, 960, frame == 0);
-                }
-
-                Console.WriteLine(JsonSerializer.Serialize(new { kind = "gui-peer-voice", code = "BurstSent", burst }));
+                })
+                {
+                    IsBackground = true,
+                    Priority = ThreadPriority.Highest,
+                    Name = "Peer voice sender",
+                };
+                sender.Start();
+                await Task.Run(sender.Join, token);
+                Console.WriteLine(JsonSerializer.Serialize(new { kind = "gui-peer-voice", code = "BurstSent", burst, maxLateMs = Math.Round(maxLateMs, 1) }));
+                maxLateMs = 0;
                 await Task.Delay(3000, token);
             }
 

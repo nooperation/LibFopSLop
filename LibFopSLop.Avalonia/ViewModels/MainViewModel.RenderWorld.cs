@@ -259,6 +259,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Each peer's last rigged LOD, the hysteresis anchor for <see cref="SelectRenderMeshLod"/>.</summary>
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _peerRiggedLods = new();
+
+        /// <summary>The mesh LOD (0 lowest - 3 highest) last chosen for this peer's worn meshes, or null before any (AR3).</summary>
+        public int? PeerMeshLod(Guid avatarId) => _peerRiggedLods.TryGetValue(avatarId, out var lod) ? lod : null;
         private long _materialDecodes;
         private long _materialCacheHits;
 

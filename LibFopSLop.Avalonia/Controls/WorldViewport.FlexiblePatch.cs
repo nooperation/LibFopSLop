@@ -357,7 +357,7 @@ namespace LibFopSLop.Avalonia.Controls
                             OpenGlApi.ArrayBuffer,
                             new IntPtr(mirror.VertexDataLength),
                             handle.AddrOfPinnedObject(),
-                            OpenGlApi.DynamicDraw);
+                            MeshBufferUsage);
                         _flexiblePatchUploadedBytes += mirror.VertexDataLength;
                     }
                 }

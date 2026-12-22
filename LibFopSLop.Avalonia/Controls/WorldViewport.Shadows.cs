@@ -520,6 +520,9 @@ namespace LibFopSLop.Avalonia.Controls
                 captureCadence = _shadowCaptureCadence,
                 nearFlexibleRefresh = _shadowNearFlexibleRefresh,
                 nearFlexibleCaptures = _shadowNearFlexibleCaptures,
+                // AR6: avatar caster draws skipped because a finer captured cascade covers them (lifetime).
+                finerCascadeSkip = _shadowFinerCascadeSkip,
+                skippedFinerCascade = _shadowSkippedFinerCascadeTotal,
                 nearestLooseFlexible = _activeFlexibleMesh is { } flexibleMesh && float.IsFinite(flexibleMesh.NearestLooseFlexibleDistance)
                     ? MathF.Round(flexibleMesh.NearestLooseFlexibleDistance, 1)
                     : (float?)null,
