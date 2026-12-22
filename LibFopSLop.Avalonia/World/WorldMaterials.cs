@@ -530,6 +530,31 @@ namespace LibFopSLop.Avalonia.World
             && IsWater == false
             && WaterExclusion == false;
 
+        /// <summary>
+        /// The viewer's built-in fully transparent texture (IMG_TRANSPARENT, indra_constants.cpp:66). The official
+        /// viewer never fetches it: it is the local file transparent.j2c (llviewertexturelist.cpp:172-174), so every
+        /// texel has alpha 0 by definition. Mesh bodies and clothing put it on the sections they hide.
+        /// </summary>
+        public static Guid TransparentTextureId { get; } = new("8dcd4a48-2d37-4909-9f78-f7a9eb4ef903");
+
+        /// <summary>
+        /// True for a face whose draw can write nothing: <see cref="IsFullyTransparent"/>, or a glow-0 face textured
+        /// with <see cref="TransparentTextureId"/> that is blended (every fragment is under MINIMUM_ALPHA and is
+        /// discarded, lldrawpoolalpha.cpp:64,131), alpha-tested with a cutoff above zero, or still waiting for the
+        /// texture's alpha to be detected. The official viewer submits these draws and they produce no fragments;
+        /// skipping them is output-identical (AR10: 51 of 567 scene draws in a Bonifacio crowd, and they sat between
+        /// textured neighbours, so they also caused 55 of 212 texture changes). An opaque face with the texture
+        /// (alpha mode none) shows its colour and is drawn.
+        /// </summary>
+        public bool IsNeverDrawn => IsFullyTransparent
+            || (TextureId == TransparentTextureId
+                && Glow <= 0f
+                && IsWater == false
+                && WaterExclusion == false
+                && (AlphaMode == WorldAlphaMode.Blend
+                    || (AlphaMode == WorldAlphaMode.Mask && AlphaCutoff > 0f)
+                    || (AlphaMode == WorldAlphaMode.Opaque && AutoDetectAlpha == true)));
+
         public bool UsesUnsupportedPbrEmissiveTexturePlaceholder => PbrEmissiveTextureId != Guid.Empty;
 
         /// <summary>

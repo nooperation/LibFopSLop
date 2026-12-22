@@ -42,7 +42,7 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>Diagnostics: turns the shader variants on or off without relinking anything.</summary>
-        internal bool SetShaderVariantsEnabled(bool enabled, bool? sticky = null)
+        internal bool SetShaderVariantsEnabled(bool enabled, bool? sticky = null, bool? valueCompare = null)
         {
             ShaderVariantsEnabled = enabled;
             if (_api?.VariantGroup is { } group)
@@ -51,6 +51,11 @@ namespace LibFopSLop.Avalonia.Controls
                 if (sticky is { } policy)
                 {
                     group.Sticky = policy;
+                }
+
+                if (valueCompare is { } compare)
+                {
+                    group.ValueCompare = compare;
                 }
 
                 return true;

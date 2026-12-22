@@ -11,15 +11,43 @@ Live numbers on the development laptop swing 3–4x with package throttling (che
 
 ## Avatar render time (2026-12-21, user report; do these first)
 
-Done items (AR1, AR2a, AR2 part, AR3, AR4, AR5, AR6, AR7, AR8, AR9 parts 1-3) are in `archive/todo/renderer-todo.md`
-with measurements. After them (live Bonifacio next to the crowd, draw distance 256, impostor limit raised to 16,
-2026-12-21): 13 profiled avatars 4.1 ms a frame together, slowest 3.7 ms; render CPU 14 ms, interval 25 ms. Ahern
-earlier the same day: render CPU 30-34 ms, all avatars ~9 ms.
+Done items (AR1-AR8, AR9 parts 1-3, AR10a-c, AR11a-b, AR12) are in `archive/todo/renderer-todo.md` with
+measurements. State after them (live Bonifacio at 240, 240, 42, draw distance 256, 14-18 avatars, 2026-12-22):
+the frame is GPU-bound. GPU busy 32-36 ms a frame with avatars against 11-13 ms without, frame interval 37-40 ms
+against 17-18 ms, CPU render 12-15 ms. Avatars submit 2.7-2.8 million triangles a frame and cost about 6 ns of GPU
+time per triangle before skinning (4-5 ms) and shading (1-2 ms). Measure with utilisation x interval
+(`viewer.md`, "Measuring performance"), not CPU timers.
+
+- [ ] **AR13. Decide the default avatar complexity limit (user decision).** The official viewer never draws this
+  crowd in full by default: `RenderAvatarMaxComplexity` is 35,000-350,000 by GPU class
+  (`newview/featuretable.txt:34, 99, 140, 183, 225, 267, 309`, applied over the `settings.xml` 0 by
+  `llfeaturemanager.cpp:596-621, 672-676`), and the Bonifacio avatars estimate at 2.6-53 million. Ours defaults to
+  0 = unlimited (`ViewerSettings.WorldAvatarMaxComplexity`). Measured with `avatarComplexity limit=350000`: 7 of
+  17 avatars jelly, frame interval 39.5-50 -> 18.0 ms, GPU 36-41 -> 11.8 ms, CPU render 15-18 -> 5.1 ms. Options:
+  keep unlimited; default by quality level like the feature table; or turn the existing auto-tune
+  (`perfTune enabled=true`, PF1) on by default. Related official defaults that differ: `RenderAvatarMaxNonImpostors`
+  3-16 by class (ours 12 full + 12 cards).
+- [ ] **AR14. Triangle-proportional GPU cost that is left.** In size order, none started: (a) the shadow pass
+  resubmits 0.40-0.42 M avatar triangles a frame (15 % of the total; upstream has no directional shadows below
+  High); a lower rigged LOD or a triangle budget for casters would cut it. (b) The skinned vertex is 60 bytes
+  and every vertex reads 15 palette texels (4 influences x 3 + 3 root rows); folding the root matrix into the
+  palette saves 3 reads but touches CPU picking, shadow and bake consumers (estimate under 1 ms). (c) One
+  influence instead of four measured about 2 ms less GPU; a per-avatar "max influences" by distance would need a
+  second vertex stream or shader variant.
 
 - [ ] **AR2. Fewer opaque draws per avatar** (C2 below). Rigged alpha merging is done (archive, AR2 part). Opaque
   and mask groups already merge per material; what is left differs by texture (31-45 distinct textures per
   avatar), so only a texture-array layer merge (as static, see `viewer-static-layer-merge`) would cut them. The
-  worst avatar after the merge still has 111 visible blend draws of many distinct textures.
+  worst avatar after the merge still has 111 visible blend draws of many distinct textures. Census 2026-12-22
+  (Bonifacio): 178-274 opaque remote draws a frame would become 133-208 with the static layer-merge rule and
+  103-151 if colour and texture transform were baked into vertices too; 132 rigged blend entries become 124 runs
+  (104 ignoring colour). That is 0.3-0.8 ms of CPU on a GPU-bound frame, and baking material data into avatar
+  vertices conflicts with the material-only refresh (`TryRefreshFragmentMaterials`). Low value until the GPU
+  cost is down.
+- [ ] **AR15. Base array page binds.** 149 of 163 texture-changing draws a frame change only the base array page
+  (unit 5): 519-730 page requests over 48-50 pages of 28-29 shapes. Sorting opaque avatar draws by page inside an
+  avatar, or packing an avatar's textures into fewer pages, would cut them; several bound pages at once would not
+  (archive, "Measured and rejected").
 - [ ] **AR9. Blinks still re-tessellate an avatar.** Cache clears, material-only changes, array churn and the
   per-build bounds walk are done (archive, AR9 parts 2-3; a one-avatar refresh build is ~13 ms in Bonifacio). Left:
   a classic-body blink (`UpdateAvatarBlink` swaps the body geometry at 20 ms steps) fails the refresh's body check

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using LibFopSLop.Avalonia.Services;
@@ -257,6 +258,14 @@ namespace LibFopSLop.Avalonia.Controls
             pending = PendingCount,
             failed = Failed,
             sticky = Sticky,
+            valueCompare = ValueCompare,
+            uniformSets = _uniformSets,
+            uniformSetsUnchanged = _uniformSetsUnchanged,
+            uniformCalls = _uniformCalls,
+            uniformCallsSkipped = _uniformCallsSkipped,
+            replayCalls = _replayCalls,
+            replaySkipped = _replaySkipped,
+            uniformCallsByName = UniformCallsByName(),
             switches = VariantSwitches,
             switchesPerFrame = Math.Round(_switchesPerFrame, 1),
             drawsPerFrame = Math.Round(_drawsPerFrame, 1),
@@ -293,6 +302,124 @@ namespace LibFopSLop.Avalonia.Controls
             Bind(_current);
         }
 
+        /// <summary>
+        /// AR11: a set that repeats the logical value does not make the other variants stale, and a variant is sent a
+        /// value only when it differs from the one it last received. The frame-level uniforms are set every frame and
+        /// most keep their value, and a material uniform that goes A, B, A across two variants used to be replayed to
+        /// both; every skipped call is one ANGLE uniform write and, for the replay, most of a program switch's cost
+        /// (<c>Bind</c> was 5.7 % of the render callback in a Bonifacio crowd). LIBFOPSLOP_UNIFORM_VALUE_COMPARE=off
+        /// or <c>shaderVariants valueCompare=false</c> sends every set again for an A/B.
+        /// </summary>
+        public bool ValueCompare { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_UNIFORM_VALUE_COMPARE") != "off";
+
+        private long _uniformSets;
+        private long _uniformSetsUnchanged;
+        private long _uniformCalls;
+        private long _uniformCallsSkipped;
+
+        /// <summary>Uniform writes sent to GL so far, by setters and by variant replay (draw-cost diagnostics).</summary>
+        public long UniformWrites => _uniformCalls + _replayCalls;
+        private long _replayCalls;
+        private long _replaySkipped;
+
+        // Diagnostics: uniform writes sent per logical location (shaderVariants.group.uniformCallsByName).
+        private long[]? _callsByLocation;
+
+        private object[] UniformCallsByName()
+        {
+            var calls = _callsByLocation;
+            if (calls is null)
+            {
+                return [];
+            }
+
+            return _bindings
+                .Where(binding => calls[binding.Location] > 0)
+                .OrderByDescending(binding => calls[binding.Location])
+                .Take(40)
+                .Select(binding => (object)new { name = binding.Name, calls = calls[binding.Location] })
+                .ToArray();
+        }
+
+        private static int ComponentsOf(byte kind) => kind == 6 ? Matrix : kind == 1 ? 1 : 4;
+
+        private static bool SameBits(float[] left, int leftOffset, float[] right, int rightOffset, int count) =>
+            MemoryMarshal.Cast<float, int>(left.AsSpan(leftOffset, count)).SequenceEqual(MemoryMarshal.Cast<float, int>(right.AsSpan(rightOffset, count)));
+
+        /// <summary>
+        /// Brings <paramref name="variant"/> up to the logical value of a location; false when the variant already
+        /// holds that value (nothing was sent).
+        /// </summary>
+        private bool Apply(Variant variant, int location)
+        {
+            var offset = location * Matrix;
+            var kind = _kinds[location];
+            var count = ComponentsOf(kind);
+            var held = variant.AppliedValues;
+            if (ValueCompare && variant.Known[location] && SameBits(held, offset, _values, offset, count))
+            {
+                return false;
+            }
+
+            Array.Copy(_values, offset, held, offset, count);
+            variant.Known[location] = true;
+            (_callsByLocation ??= new long[LocationCount])[location]++;
+            switch (kind)
+            {
+                case 1:
+                    _api.RawUniform1i(location, BitConverter.SingleToInt32Bits(_values[offset]));
+                    break;
+                case 2:
+                case 3:
+                case 4:
+                case 5:
+                    RawFloat(location, kind - 1, _values[offset], _values[offset + 1], _values[offset + 2], _values[offset + 3]);
+                    break;
+                case 6:
+                    var matrix = variant.MatrixScratch ??= new float[Matrix];
+                    Array.Copy(_values, offset, matrix, 0, Matrix);
+                    _api.RawUniformMatrix4fv(location, 1, false, matrix);
+                    break;
+            }
+
+            return true;
+        }
+
+        /// <summary>Records a logical set and sends it to the bound variant when that variant needs it.</summary>
+        private void Commit(int location, bool changed)
+        {
+            _uniformSets++;
+            var current = _current;
+            long version;
+            if (changed)
+            {
+                version = ++_version;
+                _versions[location] = version;
+            }
+            else
+            {
+                _uniformSetsUnchanged++;
+                version = _versions[location];
+                if (current.Applied[location] == version)
+                {
+                    return;
+                }
+            }
+
+            current.Applied[location] = version;
+            if (current.Active[location])
+            {
+                if (Apply(current, location))
+                {
+                    _uniformCalls++;
+                }
+                else
+                {
+                    _uniformCallsSkipped++;
+                }
+            }
+        }
+
         public void Uniform1i(int location, int value)
         {
             if ((uint)location >= (uint)LocationCount)
@@ -301,16 +428,14 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            var offset = location * Matrix;
+            var bits = BitConverter.Int32BitsToSingle(value);
+            var changed = ValueCompare == false
+                || _kinds[location] != 1
+                || BitConverter.SingleToInt32Bits(_values[offset]) != value;
             _kinds[location] = 1;
-            _values[location * Matrix] = BitConverter.Int32BitsToSingle(value);
-            var version = ++_version;
-            _versions[location] = version;
-            if (_current.Active[location])
-            {
-                _api.RawUniform1i(location, value);
-            }
-
-            _current.Applied[location] = version;
+            _values[offset] = bits;
+            Commit(location, changed);
         }
 
         public void UniformFloat(int location, int components, float x, float y, float z, float w)
@@ -321,20 +446,21 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            _kinds[location] = (byte)(1 + components);
+            var kind = (byte)(1 + components);
             var offset = location * Matrix;
-            _values[offset] = x;
-            _values[offset + 1] = y;
-            _values[offset + 2] = z;
-            _values[offset + 3] = w;
-            var version = ++_version;
-            _versions[location] = version;
-            if (_current.Active[location])
-            {
-                RawFloat(location, components, x, y, z, w);
-            }
-
-            _current.Applied[location] = version;
+            var values = _values;
+            var changed = ValueCompare == false
+                || _kinds[location] != kind
+                || BitConverter.SingleToInt32Bits(values[offset]) != BitConverter.SingleToInt32Bits(x)
+                || BitConverter.SingleToInt32Bits(values[offset + 1]) != BitConverter.SingleToInt32Bits(y)
+                || BitConverter.SingleToInt32Bits(values[offset + 2]) != BitConverter.SingleToInt32Bits(z)
+                || BitConverter.SingleToInt32Bits(values[offset + 3]) != BitConverter.SingleToInt32Bits(w);
+            _kinds[location] = kind;
+            values[offset] = x;
+            values[offset + 1] = y;
+            values[offset + 2] = z;
+            values[offset + 3] = w;
+            Commit(location, changed);
         }
 
         public void UniformMatrix4(int location, bool transpose, float[] value)
@@ -345,16 +471,11 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            var offset = location * Matrix;
+            var changed = ValueCompare == false || _kinds[location] != 6 || SameBits(_values, offset, value, 0, Matrix) == false;
             _kinds[location] = 6;
-            Array.Copy(value, 0, _values, location * Matrix, Matrix);
-            var version = ++_version;
-            _versions[location] = version;
-            if (_current.Active[location])
-            {
-                _api.RawUniformMatrix4fv(location, 1, false, value);
-            }
-
-            _current.Applied[location] = version;
+            Array.Copy(value, 0, _values, offset, Matrix);
+            Commit(location, changed);
         }
 
         private void CountSwitchBits(int pass, Variant? from, Variant to)
@@ -937,23 +1058,13 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var offset = location * Matrix;
-                switch (_kinds[location])
+                if (Apply(variant, location))
                 {
-                    case 1:
-                        _api.RawUniform1i(location, BitConverter.SingleToInt32Bits(_values[offset]));
-                        break;
-                    case 2:
-                    case 3:
-                    case 4:
-                    case 5:
-                        RawFloat(location, _kinds[location] - 1, _values[offset], _values[offset + 1], _values[offset + 2], _values[offset + 3]);
-                        break;
-                    case 6:
-                        var matrix = variant.MatrixScratch ??= new float[Matrix];
-                        Array.Copy(_values, offset, matrix, 0, Matrix);
-                        _api.RawUniformMatrix4fv(location, 1, false, matrix);
-                        break;
+                    _replayCalls++;
+                }
+                else
+                {
+                    _replaySkipped++;
                 }
             }
         }
@@ -1012,6 +1123,11 @@ namespace LibFopSLop.Avalonia.Controls
 
             public long[] Applied { get; private set; } = [];
 
+            /// <summary>The value this program last received per location, and whether it has received one at all.</summary>
+            public float[] AppliedValues { get; private set; } = [];
+
+            public bool[] Known { get; private set; } = [];
+
             public float[]? MatrixScratch { get; set; }
 
             public long Draws { get; set; }
@@ -1019,6 +1135,8 @@ namespace LibFopSLop.Avalonia.Controls
             public Variant Initialize(int locationCount)
             {
                 Applied = new long[locationCount];
+                AppliedValues = new float[locationCount * Matrix];
+                Known = new bool[locationCount];
                 return this;
             }
         }

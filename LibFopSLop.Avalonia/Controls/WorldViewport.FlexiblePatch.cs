@@ -13,8 +13,8 @@ namespace LibFopSLop.Avalonia.Controls
     /// <c>LLVolumeImplFlexible::doIdleUpdate</c> marking only a due flexie for <c>REBUILD_POSITION</c>
     /// (llflexibleobject.cpp:345-415). Each frame every loose flexible-path prim of the active dynamic mesh checks the
     /// simulator's period test; only when its update period came up (1-32 virtual frames at 60 Hz, by pixel area) is it
-    /// re-tessellated on its own, its vertex range rewritten in the retained packed mirror, and the buffer orphaned and
-    /// refilled once for the frame (see <see cref="FlexiblePatchUploadMode"/>). The full dynamic
+    /// re-tessellated on its own, its vertex range rewritten in the retained packed mirror, and the whole mirror sent
+    /// once for the frame to the next buffer set of a small ring (see <see cref="FlexibleBufferSet"/>). The full dynamic
     /// build keeps its cadence for structure, LOD and moving prims; between builds near flexies now move at their own
     /// rate instead of the build's 5-10 Hz.
     /// </summary>
@@ -42,11 +42,156 @@ namespace LibFopSLop.Avalonia.Controls
             /// <summary>One <c>glBufferSubData</c> covering every range refreshed this frame.</summary>
             Union,
 
-            /// <summary>Orphan and refill the whole flexible buffer from the packed mirror.</summary>
+            /// <summary>Refill a whole flexible buffer from the packed mirror, rotating through the buffer sets.</summary>
             Orphan,
         }
 
         private volatile FlexiblePatchUploadMode _flexiblePatchUploadMode = FlexiblePatchUploadMode.Orphan;
+
+        /// <summary>Most buffer sets the flexible mesh can rotate through.</summary>
+        private const int MaxFlexibleBufferSets = 4;
+
+        /// <summary>
+        /// One vertex array with its own vertex and index buffer. The flexible mesh is rewritten most frames, and a write
+        /// into a static buffer the GPU has not finished reading makes ANGLE map its Direct3D staging copy, which blocks
+        /// the render thread until the GPU has caught up (AR11: 9.3 % of the thread in the kernel's GPU wait under
+        /// <c>glBufferData</c> in a Bonifacio crowd). Each whole-buffer write therefore goes to the set written longest
+        /// ago, whose last use is several frames old; <c>flexiblePatch ring=1</c> restores the single set for an A/B.
+        /// </summary>
+        private struct FlexibleBufferSet
+        {
+            public uint VertexArray;
+            public uint VertexBuffer;
+            public uint IndexBuffer;
+
+            /// <summary>The <see cref="_flexibleUploadSerial"/> whose indices and attribute layout this set holds.</summary>
+            public long IndexSerial;
+        }
+
+        private readonly FlexibleBufferSet[] _flexibleBufferSets = new FlexibleBufferSet[MaxFlexibleBufferSets];
+        private volatile int _flexibleBufferRing = ParseFlexibleBufferRing(Environment.GetEnvironmentVariable("LIBFOPSLOP_FLEXIBLE_BUFFER_RING"));
+        private int _flexibleBufferSet;
+        private long _flexibleBufferWrittenFrame = -1;
+        private long _flexibleUploadSerial;
+        private long _flexibleBufferRotations;
+
+        private static int ParseFlexibleBufferRing(string? value) =>
+            int.TryParse(value, out var parsed) == true ? Math.Clamp(parsed, 1, MaxFlexibleBufferSets) : 3;
+
+        /// <summary>Diagnostics A/B: how many buffer sets whole-buffer flexible writes rotate through (1-4).</summary>
+        public void SetFlexibleBufferRing(int sets) => _flexibleBufferRing = Math.Clamp(sets, 1, MaxFlexibleBufferSets);
+
+        /// <summary>
+        /// Picks the buffer set a whole-buffer flexible write goes to, makes it the set the frame draws with, and leaves
+        /// its vertex array and vertex buffer bound. A second write in one frame reuses the set: nothing has drawn from
+        /// it yet, so it has no pending GPU use.
+        /// </summary>
+        private void BeginFlexibleBufferWrite(OpenGlApi api)
+        {
+            var sets = _flexibleBufferSets;
+            if (sets[0].VertexArray == 0)
+            {
+                // The set created with the context.
+                sets[0] = new FlexibleBufferSet
+                {
+                    VertexArray = _flexibleVertexArray,
+                    VertexBuffer = _flexibleVertexBuffer,
+                    IndexBuffer = _flexibleIndexBuffer,
+                    IndexSerial = -1,
+                };
+            }
+
+            var ring = _flexibleBufferRing;
+            var frame = Interlocked.Read(ref _renderedFrames);
+            var next = _flexibleBufferSet;
+            if (next >= ring)
+            {
+                next = 0;
+            }
+            else if (ring > 1 && _flexibleBufferWrittenFrame != frame)
+            {
+                next = (next + 1) % ring;
+                _flexibleBufferRotations++;
+            }
+
+            ref var set = ref sets[next];
+            if (set.VertexArray == 0)
+            {
+                api.GenVertexArrays(1, out set.VertexArray);
+                api.GenBuffers(1, out set.VertexBuffer);
+                api.GenBuffers(1, out set.IndexBuffer);
+                set.IndexSerial = -1;
+            }
+
+            _flexibleBufferSet = next;
+            _flexibleBufferWrittenFrame = frame;
+            _flexibleVertexArray = set.VertexArray;
+            _flexibleVertexBuffer = set.VertexBuffer;
+            _flexibleIndexBuffer = set.IndexBuffer;
+            api.BindVertexArray(set.VertexArray);
+            api.BindBuffer(OpenGlApi.ArrayBuffer, set.VertexBuffer);
+        }
+
+        /// <summary>
+        /// Gives the current buffer set the active mesh's indices and attribute layout unless it already has them; call
+        /// with the set's vertex array and vertex buffer bound.
+        /// </summary>
+        private void SyncFlexibleBufferSetIndices(OpenGlApi api, WorldMesh mesh)
+        {
+            ref var set = ref _flexibleBufferSets[_flexibleBufferSet];
+            if (set.IndexSerial == _flexibleUploadSerial)
+            {
+                return;
+            }
+
+            api.BindBuffer(OpenGlApi.ElementArrayBuffer, set.IndexBuffer);
+            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
+            ConfigureStaticVertexAttributes(api);
+            api.DisableVertexAttribArray(SkinWeightAttribute);
+            set.IndexSerial = _flexibleUploadSerial;
+        }
+
+        /// <summary>Deletes every flexible buffer set (context teardown).</summary>
+        private void DeleteFlexibleBufferSets(OpenGlApi api)
+        {
+            var sets = _flexibleBufferSets;
+            if (sets[0].VertexArray == 0)
+            {
+                sets[0] = new FlexibleBufferSet { VertexArray = _flexibleVertexArray, VertexBuffer = _flexibleVertexBuffer, IndexBuffer = _flexibleIndexBuffer };
+            }
+
+            for (var index = 0; index < sets.Length; index++)
+            {
+                ref var set = ref sets[index];
+                if (set.IndexBuffer != 0)
+                {
+                    api.DeleteBuffers(1, ref set.IndexBuffer);
+                }
+
+                if (set.VertexBuffer != 0)
+                {
+                    api.DeleteBuffers(1, ref set.VertexBuffer);
+                }
+
+                if (set.VertexArray != 0)
+                {
+                    api.DeleteVertexArrays(1, ref set.VertexArray);
+                }
+            }
+
+            ForgetFlexibleBufferSets();
+        }
+
+        /// <summary>Drops the buffer set names without deleting them (the context that owned them is gone).</summary>
+        private void ForgetFlexibleBufferSets()
+        {
+            Array.Clear(_flexibleBufferSets);
+            _flexibleBufferSet = 0;
+            _flexibleBufferWrittenFrame = -1;
+            _flexibleVertexArray = 0;
+            _flexibleVertexBuffer = 0;
+            _flexibleIndexBuffer = 0;
+        }
 
         // The active flexible mesh's packed bytes, kept after its upload while it has patchable flexies so a refresh
         // writes straight into the same layout the GPU holds (and the union/orphan modes can send any span of it).
@@ -112,6 +257,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             enabled = _flexiblePatchEnabled,
             uploadMode = _flexiblePatchUploadMode.ToString(),
+            bufferRing = _flexibleBufferRing,
+            bufferRotations = Interlocked.Read(ref _flexibleBufferRotations),
             coversAnimation = _activeFlexibleMesh?.AnimationCoveredByFlexiblePatches ?? false,
             mirrorBytes = _flexiblePackedMirror?.VertexDataLength ?? 0,
             uploadCalls = Interlocked.Read(ref _flexiblePatchUploadCalls),
@@ -338,11 +485,20 @@ namespace LibFopSLop.Avalonia.Controls
             if (patched > 0 && rangeMode == false)
             {
                 var uploadStarted = Stopwatch.GetTimestamp();
-                api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
+                var union = _flexiblePatchUploadMode == FlexiblePatchUploadMode.Union;
+                if (union)
+                {
+                    api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
+                }
+                else
+                {
+                    BeginFlexibleBufferWrite(api);
+                }
+
                 var handle = GCHandle.Alloc(mirrorBytes, GCHandleType.Pinned);
                 try
                 {
-                    if (_flexiblePatchUploadMode == FlexiblePatchUploadMode.Union)
+                    if (union)
                     {
                         api.BufferSubData(
                             OpenGlApi.ArrayBuffer,
@@ -364,6 +520,11 @@ namespace LibFopSLop.Avalonia.Controls
                 finally
                 {
                     handle.Free();
+                }
+
+                if (union == false)
+                {
+                    SyncFlexibleBufferSetIndices(api, mesh);
                 }
 
                 _flexiblePatchUploadCalls++;

@@ -662,6 +662,89 @@ public sealed class WorldAssetMeshDecoderTests
         Assert.Equal(new[] { "mPelvis", "mTorso" }, Assert.IsType<WorldMeshSkin>(mesh.Skin).JointNames);
     }
 
+    [Fact]
+    public void MeshFacesDecodeInVertexCacheOrder()
+    {
+        // A 24x24 grid face stored in shuffled triangle order, as an exporter might leave it.
+        const int Side = 24;
+        var triangles = new List<(ushort A, ushort B, ushort C)>();
+        for (var y = 0; y < Side; y++)
+        {
+            for (var x = 0; x < Side; x++)
+            {
+                var corner = (ushort)((y * (Side + 1)) + x);
+                triangles.Add((corner, (ushort)(corner + 1), (ushort)(corner + Side + 1)));
+                triangles.Add(((ushort)(corner + 1), (ushort)(corner + Side + 2), (ushort)(corner + Side + 1)));
+            }
+        }
+
+        var random = new Random(11);
+        for (var index = triangles.Count - 1; index > 0; index--)
+        {
+            var other = random.Next(index + 1);
+            (triangles[index], triangles[other]) = (triangles[other], triangles[index]);
+        }
+
+        var vertexCount = (Side + 1) * (Side + 1);
+        var positions = new byte[vertexCount * 6];
+        for (var vertex = 0; vertex < vertexCount; vertex++)
+        {
+            WriteVector(positions, vertex * 6, (ushort)(vertex % (Side + 1) * 2000), (ushort)(vertex / (Side + 1) * 2000), 32768);
+        }
+
+        var triangleList = new byte[triangles.Count * 6];
+        for (var index = 0; index < triangles.Count; index++)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(triangleList.AsSpan(index * 6, 2), triangles[index].A);
+            BinaryPrimitives.WriteUInt16LittleEndian(triangleList.AsSpan((index * 6) + 2, 2), triangles[index].B);
+            BinaryPrimitives.WriteUInt16LittleEndian(triangleList.AsSpan((index * 6) + 4, 2), triangles[index].C);
+        }
+
+        var face = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["Position"] = Binary(positions),
+            ["TriangleList"] = Binary(triangleList),
+            ["PositionDomain"] = Domain([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]),
+        });
+        using var compressed = new MemoryStream();
+        using (var zlib = new ZLibStream(compressed, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            zlib.Write(LlsdBinary.Write(new LlsdXml.Array([face]), includeHeader: false));
+        }
+
+        var block = compressed.ToArray();
+        var header = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+        {
+            ["high_lod"] = new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
+            {
+                ["offset"] = new LlsdXml.Scalar<int>(0),
+                ["size"] = new LlsdXml.Scalar<int>(block.Length),
+            }),
+        });
+        byte[] asset = [.. LlsdBinary.Write(header, includeHeader: false), .. block];
+
+        var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(asset);
+
+        var decoded = mesh.Indices.Select(index => (int)index).ToArray();
+        var stored = triangles.SelectMany(triangle => new[] { (int)triangle.A, triangle.B, triangle.C }).ToArray();
+        static List<(int, int, int)> Sorted(int[] indices)
+        {
+            var list = new List<(int, int, int)>();
+            for (var index = 0; index + 2 < indices.Length; index += 3)
+            {
+                list.Add((indices[index], indices[index + 1], indices[index + 2]));
+            }
+
+            list.Sort();
+            return list;
+        }
+
+        // Same triangles with the same winding, in an order that reuses vertices (LLVolumeFace::cacheOptimize).
+        Assert.Equal(Sorted(stored), Sorted(decoded));
+        Assert.True(WorldVertexCacheOptimizer.AverageCacheMissRatio(stored) > 2.5);
+        Assert.True(WorldVertexCacheOptimizer.AverageCacheMissRatio(decoded) < 0.85);
+    }
+
     private static byte[] CreateMeshAsset(bool includeHeader = false, bool includeSkin = false)
     {
         var medium = CreateMeshLodBlock(-0.5, 0.5, includeSkin ? CreateMeshWeights() : null);

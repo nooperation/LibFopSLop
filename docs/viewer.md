@@ -127,6 +127,16 @@ Keep these unless the user changes them.
   group administration covers everyday membership, notices and chat; passive URLs/objects never open
   without confirmation.
 
+- **Never-drawn faces on other avatars are not built.** Faces with alpha 0 and no glow, or the transparent
+  default texture without glow, are in no official render pool; remote avatar overlays leave them out, so they are
+  also not pickable on other avatars. Your own avatar keeps them (editing, Highlight Transparent).
+- **Mesh triangle order follows the vertex cache, not the asset.** Faces are reordered when decoded, as the
+  official `LLVolumeFace::cacheOptimize` does; the order is not guaranteed to equal the official one, which only
+  matters for self-overlapping blend faces.
+- **Avatar complexity limit defaults to unlimited.** The official feature table sets `RenderAvatarMaxComplexity`
+  between 35,000 and 350,000 by GPU class; here `WorldAvatarMaxComplexity` is 0 until the user sets it (open
+  item AR13 in `renderer-todo.md`).
+
 ## Build, run, settings
 
 ```powershell
@@ -258,7 +268,9 @@ their value. Main groups:
   `groups` (lists the agent's groups; `leave` a group UUID leaves it through Groups > Leave with the prompt answered yes;
   `groups` event), `gesture`, `gestureKey`, `gestureRefresh`, `playAnimation`/`stopAnimation`/`stopAllAnimations`.
 - **Avatars:** `impostors`, `avatarComplexity`, `avatarSurfaceArea`, `avatarComplexityMode`,
-  `avatarRenderMode`, `jellyColorize`, `avatarCloud`, `avatarDebug` (filters incl. `uvChecker`),
+  `avatarRenderMode`, `jellyColorize`, `avatarCloud`, `avatarDebug` (filters incl. `uvChecker`; `keepHiddenFaces`
+  true keeps never-drawn faces in remote avatar builds for A/B, count in `meshBuilds.remoteAvatarHiddenFaces`; every
+  flag the call omits resets to false),
   `avatarBlendMerge` (`enabled`, default on, AR2: hidden rigged alpha sections order last and adjacent same-material
   rigged alpha groups draw as one batch; also `LIBFOPSLOP_AVATAR_BLEND_MERGE=0`),
   `avatarAnimation`, `avatarParallel`, `constraintsEnabled`, `attachmentBones`, `physicsTest`, `lookAt`,
@@ -279,7 +291,8 @@ their value. Main groups:
   `shadowCascades`, `shadowDebug`, `defaultProbe`, `probeIrradiance`, `probeLightScale` (high-ambiance irradiance light scale A/B),
   `flexiblePatch` (`enabled`: per-flexie refresh between dynamic builds; optional `uploadMode` `orphan` (default),
   `union` or `range`; status `renderer.meshBuilds.flexiblePatch`: patches, refreshes, upload calls/bytes, not-due,
-  mismatches, busy skips, `coversAnimation` (timed rebuild slowed to 2 s), split ms),
+  mismatches, busy skips, `coversAnimation` (timed rebuild slowed to 2 s), split ms; `ring` 1-4 sets how many
+  buffer sets flexible uploads rotate through, default 3, status `bufferRing`/`bufferRotations`),
   `recaptureProbes`, `water*`
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
   `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
@@ -312,7 +325,7 @@ their value. Main groups:
   most-drawn texture),
   `dynamicOpaqueSort`, `opaqueOrder` (`mode` 0 state sort, 1 strict front-to-back), `depthPrepass` (`enabled`; static
   opaque depth pre-pass), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
-  opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`), `whiteMaps` (`enabled`; false binds
+  opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`, `valueCompare`; the group snapshot counts `uniformSets`/`uniformSetsUnchanged`, `uniformCalls`/`uniformCallsSkipped`, `replayCalls`/`replaySkipped` and lists `uniformCallsByName`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
   `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
   Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
@@ -544,7 +557,18 @@ their value. Main groups:
   Compare builds back to back or on the fixture.
 - Foreground the window first: inactive windows present at ~4 FPS.
 - Never measure pacing with `gpuTiming` on: ANGLE blocks on query reads (render 2.2 → 7.7 ms, 30 FPS lock).
-  Use `gpuStagesAverage` over a reset window for GPU A/Bs.
+  Use `gpuStagesAverage` over a reset window for GPU A/Bs. It also changes buffer behaviour: the flexible-upload
+  stall (AR10b) did not happen with it on.
+- GPU load without queries: GPU busy ms per frame = the process's 3D engine utilisation (the `GPU Engine`
+  performance counter, `engtype_3D`, summed over the viewer's PID) x the frame interval. CPU-side timers and even
+  `gpuStagesAverage` can mirror CPU submission time when the GPU is not the limiter; this product does not. Hide a
+  class of geometry (`avatarDebug hideClassic hideWorn`) and read it again to get that class's GPU cost.
+- Crowds are GPU geometry-bound on this laptop: about 6 ns of GPU time per submitted avatar triangle before any
+  skinning or shading, so `autoTune.remoteTrianglesPerFrame` (triangles per frame by pass: opaque, blend, glow,
+  reflection, probe, exclusion, shadow) predicts avatar cost better than draw counts or resolution.
+  `autoTune.drawClasses` splits main-pass draws by what changed before them (uniforms only, texture, variant,
+  variant and texture) with microseconds per draw, and `autoTune.drawUniformWrites` buckets the uniforms-only
+  draws by uniform writes.
 - 33 ms frames with a cheap CPU render usually mean the GPU cost is over one refresh (check the counter below), less often the compositor
   (`animationFrameIntervalMilliseconds` > 20); `renderPump` is only a manual probe; `frameCap` 57/58 makes it
   worse.
@@ -598,6 +622,10 @@ their value. Main groups:
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS` (idle GPU texture eviction, 0 off), `LIBFOPSLOP_AUX_PASS_SHARE=1` (no
   probe/spot-shadow duty cycle), `LIBFOPSLOP_WORK_PRIORITY=low` (background jobs below normal priority),
   `LIBFOPSLOP_SHADER_VARIANTS=0` (uber shader only), `LIBFOPSLOP_SHADER_VARIANT_POLICY=sticky`,
+  `LIBFOPSLOP_UNIFORM_VALUE_COMPARE=off` (every uniform set bumps its version and replays on a variant switch),
+  `LIBFOPSLOP_MESH_VERTEX_CACHE=0` (mesh faces keep asset triangle order), `LIBFOPSLOP_AVATAR_HIDDEN_FACES=keep`
+  (never-drawn faces stay in remote avatar builds), `LIBFOPSLOP_RIGGED_GLOW=immediate` (rigged glow redrawn per
+  face), `LIBFOPSLOP_FLEXIBLE_BUFFER_RING=1..4` (flexible upload buffer sets),
   `LIBFOPSLOP_STATIC_MULTI_DRAW=0`, `LIBFOPSLOP_TEXTURE_STORAGE=1` (immutable compressed storage),
   `LIBFOPSLOP_TERRAIN_STITCH=0` (no terrain LOD edge stitching; the seams show at a distance),
   `LIBFOPSLOP_STATIC_LAYER_MERGE=0` (no layer-merge groups or vertex slots), `LIBFOPSLOP_STATIC_CELL_PATCH=0`

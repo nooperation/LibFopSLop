@@ -1973,6 +1973,90 @@ namespace LibFopSLop.Avalonia.Tests
                 Vector4.One);
         }
 
+        [Fact]
+        public void RemoteOverlayLeavesOutNeverDrawnFaces()
+        {
+            // One rigged mesh with three faces, the middle one hidden (alpha 0), and one whole attachment textured
+            // with the built-in transparent texture: the remote overlay carries neither, and the kept triangles
+            // still point at their own vertices and skins.
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var bodyId = Guid.NewGuid();
+            var hiddenId = Guid.NewGuid();
+            var positions = Enumerable.Range(0, 9).Select(index => new Vector3(index, index % 3, 0)).ToArray();
+            var body = new WorldObjectMesh(
+                positions,
+                positions.Select(_ => Vector3.UnitZ).ToArray(),
+                positions.Select(position => new Vector2(position.X, position.Y)).ToArray(),
+                [0, 1, 2, 3, 4, 5, 6, 7, 8])
+            {
+                MaterialSlots = [0, 0, 0, 1, 1, 1, 2, 2, 2],
+                Skin = new WorldMeshSkin(["mPelvis"], [Matrix4x4.Identity], Matrix4x4.Identity),
+                SkinWeights = new WorldMeshSkinWeights(new byte[36], Enumerable.Repeat(new Vector4(1, 0, 0, 0), 9).ToArray()),
+            };
+            WorldSurfaceMaterial Tinted(float red, float alpha) => new()
+            {
+                AlphaMode = alpha < 1f ? WorldAlphaMode.Blend : WorldAlphaMode.Opaque,
+                AutoDetectAlpha = false,
+                Color = new Vector4(red, 0, 0, alpha),
+            };
+            scene.AddOrUpdate(CreateAttachment(bodyId, 2) with
+            {
+                LocalId = 80,
+                Geometry = body,
+                FaceMaterials = [Tinted(1f, 1f), Tinted(0.5f, 0f), Tinted(0.25f, 1f)],
+            });
+            scene.AddOrUpdate(CreateAttachment(hiddenId, 2) with
+            {
+                LocalId = 81,
+                Geometry = CreateSkinnedGeometry(),
+                FaceMaterials = [new WorldSurfaceMaterial { TextureId = WorldSurfaceMaterial.TransparentTextureId, AlphaMode = WorldAlphaMode.Blend, AutoDetectAlpha = false, Color = Vector4.One }],
+            });
+
+            var snapshot = scene.Capture();
+            var geometries = scene.CaptureAvatarGeometry();
+            var everything = WorldAvatarOverlayBuilder.Build(snapshot, geometries, new Vector3(10, 10, 20), 64);
+            var remote = WorldAvatarOverlayBuilder.Build(snapshot, geometries, new Vector3(10, 10, 20), 64, filter: AvatarOverlayFilter.RemoteOnly);
+
+            Assert.Contains(everything.Batches, batch => batch.Material.IsNeverDrawn);
+            Assert.Equal(2, everything.Batches.Count(batch => batch.Material.IsNeverDrawn));
+            Assert.DoesNotContain(remote.Batches, batch => batch.Material.IsNeverDrawn);
+            Assert.DoesNotContain(remote.Vertices, vertex => vertex.ObjectId == hiddenId);
+            var bodyVertices = remote.Vertices.Where(vertex => vertex.ObjectId == bodyId).ToArray();
+            Assert.Equal(6, bodyVertices.Length);
+            Assert.Equal(new[] { 0, 0, 0, 2, 2, 2 }, bodyVertices.Select(vertex => vertex.MaterialSlot).ToArray());
+            Assert.Equal(everything.VertexCount - 6, remote.VertexCount);
+            Assert.Equal(remote.VertexCount, remote.Skinning!.Length);
+            Assert.All(remote.Indices, index => Assert.True(index < remote.VertexCount));
+            // Every kept face still draws its own three vertices.
+            foreach (var batch in remote.Batches.Where(batch => remote.Vertices[(int)remote.Indices[batch.StartIndex]].ObjectId == bodyId))
+            {
+                var slots = Enumerable.Range(batch.StartIndex, batch.IndexCount)
+                    .Select(index => remote.Vertices[(int)remote.Indices[index]].MaterialSlot)
+                    .Distinct()
+                    .ToArray();
+                Assert.Single(slots);
+                Assert.Equal(batch.Material.Color.X, slots[0] == 0 ? 1f : 0.25f);
+            }
+        }
+
+        [Fact]
+        public void TransparentTextureFacesAreNeverDrawnUnlessTheyCanShow()
+        {
+            var transparent = new WorldSurfaceMaterial { TextureId = WorldSurfaceMaterial.TransparentTextureId, Color = Vector4.One, AutoDetectAlpha = false };
+            Assert.True((transparent with { AlphaMode = WorldAlphaMode.Blend }).IsNeverDrawn);
+            Assert.True((transparent with { AlphaMode = WorldAlphaMode.Mask, AlphaCutoff = 0.5f }).IsNeverDrawn);
+            // Auto-detected alpha resolves to blend or mask once the texture is known.
+            Assert.True((transparent with { AlphaMode = WorldAlphaMode.Opaque, AutoDetectAlpha = true }).IsNeverDrawn);
+            // Alpha mode none shows the colour; glow shows in the glow pass; a zero cutoff discards nothing.
+            Assert.False((transparent with { AlphaMode = WorldAlphaMode.Opaque }).IsNeverDrawn);
+            Assert.False((transparent with { AlphaMode = WorldAlphaMode.Blend, Glow = 0.1f }).IsNeverDrawn);
+            Assert.False((transparent with { AlphaMode = WorldAlphaMode.Mask, AlphaCutoff = 0f }).IsNeverDrawn);
+            Assert.False(new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, Color = new Vector4(1, 1, 1, 0.5f) }.IsNeverDrawn);
+            Assert.True(new WorldSurfaceMaterial { AlphaMode = WorldAlphaMode.Blend, Color = new Vector4(1, 1, 1, 0f) }.IsNeverDrawn);
+        }
+
         private static WorldObjectMesh CreateSkinnedGeometry()
         {
             return new WorldObjectMesh(

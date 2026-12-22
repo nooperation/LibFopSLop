@@ -169,6 +169,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _bakeOpaqueTicks;
         private int _bakeOpaqueDraws;
         private int _bakeBlendDraws;
+        /// <summary>Fully transparent batches left out of card and profile bakes since start.</summary>
+        private long _bakeInvisibleSkipped;
         private long _bakeMaxDrawTicks;
 
         private int _bakeMaxDrawIndex;

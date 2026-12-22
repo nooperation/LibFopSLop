@@ -492,7 +492,10 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            if (_waterRefractionFramebuffer != 0 && _waterRefractionWidth == width && _waterRefractionHeight == height)
+            // Compare the scene size the targets were made for: the colour copy is half that size, and comparing its
+            // own size against the scene's rebuilt both textures and framebuffers on every frame with water in view
+            // (AR11: 1.2 % of the render thread here, plus the allocations and framebuffer re-validation it caused).
+            if (_waterRefractionFramebuffer != 0 && _waterRefractionSourceWidth == width && _waterRefractionSourceHeight == height)
             {
                 return true;
             }
@@ -532,6 +535,8 @@ namespace LibFopSLop.Avalonia.Controls
 
             _waterRefractionWidth = copyWidth;
             _waterRefractionHeight = copyHeight;
+            _waterRefractionSourceWidth = width;
+            _waterRefractionSourceHeight = height;
 
             // Full-resolution 16-bit depth target matching the scene target's depth attachment.
             // Depth blits cannot be scaled portably, so this copy is 1:1 with the scene buffer.
@@ -605,6 +610,8 @@ namespace LibFopSLop.Avalonia.Controls
             _waterRefractionDepthTexture = 0;
             _waterRefractionWidth = 0;
             _waterRefractionHeight = 0;
+            _waterRefractionSourceWidth = 0;
+            _waterRefractionSourceHeight = 0;
             _waterRefractionActive = false;
             _waterDepthActive = false;
         }

@@ -188,6 +188,16 @@ namespace LibFopSLop.Avalonia.Controls
         private double _publishedCapMilliseconds = -1;
         private long _lastCapPublishTimestamp;
         private bool _avatarDrawTimingActive;
+        // AR10: submit ticks and draws by what changed before the draw (bit 0 a texture binding, bit 1 the shader
+        // variant), remote-avatar draws in 0-3 and every other DrawBatch draw in 4-7; since resetPerformance.
+        private readonly long[] _drawClassTicks = new long[8];
+        private readonly long[] _drawClassCounts = new long[8];
+        private static readonly string[] s_drawClassNames = ["uniformsOnly", "texture", "variant", "variantAndTexture"];
+        // AR11: the uniformsOnly draws again, by how many uniform writes reached GL before the draw (last bucket: that
+        // many or more). The slope is the cost of one uniform write, the first bucket the floor of a draw call.
+        private const int DrawWriteBuckets = 10;
+        private readonly long[] _drawWriteTicks = new long[DrawWriteBuckets];
+        private readonly long[] _drawWriteCounts = new long[DrawWriteBuckets];
         private AvatarDrawCounters[] _avatarDrawCounters = new AvatarDrawCounters[64];
         private int _avatarDrawCountersUsed;
         private WorldMesh? _avatarMeshCensusMesh;
@@ -256,8 +266,15 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>Shadow-pass hook: one remote-avatar caster draw (or merged run) for its skin root.</summary>
+        // AR12: remote-avatar triangles submitted by pass since resetPerformance (main opaque, main blend, glow,
+        // water reflection, probe capture, exclusion mask, shadow casters). Avatar GPU time follows this total.
+        private static readonly string[] s_remotePassNames = ["opaque", "blend", "glow", "reflection", "probe", "exclusion", "shadow"];
+        private readonly long[] _remotePassTriangles = new long[8];
+        private long _remotePassFrameStart;
+
         private void AddAvatarShadowDraw(int skinRoot, long ticks, int triangles)
         {
+            _remotePassTriangles[6] += triangles;
             if (skinRoot < 0)
             {
                 return;
@@ -925,6 +942,27 @@ namespace LibFopSLop.Avalonia.Controls
                     changes = _tunerChangeCount,
                     lastChange = _lastTunerChanges,
                     smallAvatarBatchesCulled = _smallAvatarBatchesCulled,
+                    drawClasses = Enumerable.Range(0, 8).Select(index => new
+                    {
+                        kind = index < 4 ? "remoteAvatar" : "other",
+                        changed = s_drawClassNames[index & 3],
+                        draws = _drawClassCounts[index],
+                        ms = Math.Round(Stopwatch.GetElapsedTime(0, _drawClassTicks[index]).TotalMilliseconds, 2),
+                        microsecondsPerDraw = _drawClassCounts[index] == 0
+                            ? 0
+                            : Math.Round(Stopwatch.GetElapsedTime(0, _drawClassTicks[index]).TotalMilliseconds * 1000.0 / _drawClassCounts[index], 2),
+                    }).ToArray(),
+                    remoteTrianglesPerFrame = s_remotePassNames
+                        .Select((name, index) => new { pass = name, triangles = _remotePassTriangles[index] / Math.Max(1, RenderedFrameCount - _remotePassFrameStart) })
+                        .ToArray(),
+                    drawUniformWrites = Enumerable.Range(0, DrawWriteBuckets).Select(index => new
+                    {
+                        writes = index,
+                        draws = _drawWriteCounts[index],
+                        microsecondsPerDraw = _drawWriteCounts[index] == 0
+                            ? 0
+                            : Math.Round(Stopwatch.GetElapsedTime(0, _drawWriteTicks[index]).TotalMilliseconds * 1000.0 / _drawWriteCounts[index], 2),
+                    }).ToArray(),
                     slowest = rows.Take(12).Select(row => new
                     {
                         id = row.AvatarId,

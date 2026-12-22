@@ -840,6 +840,10 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _waterRefractionDepthTexture;
         private int _waterRefractionWidth;
         private int _waterRefractionHeight;
+
+        // The scene size the refraction colour (half size) and depth (full size) copies were allocated for.
+        private int _waterRefractionSourceWidth;
+        private int _waterRefractionSourceHeight;
         private bool _waterRefractionActive;
         // Set when the main pass wrote the invisiprim/water-exclusion alpha mask into the scene target
         // before the refraction copy; water samples the mask from the refraction texture's alpha.
@@ -3528,6 +3532,12 @@ namespace LibFopSLop.Avalonia.Controls
             lastRemoteAvatarPackAllocBytes = Interlocked.Read(ref _lastRemoteAvatarPackAllocationBytes),
             remoteAvatarBuildAllocatedBytes = Interlocked.Read(ref _remoteAvatarMeshBuildAllocatedBytes),
             remoteAvatarFragmentsBuilt = _remoteAvatarFragments.FragmentsBuilt,
+            remoteAvatarHiddenFaces = new
+            {
+                excluded = WorldAvatarOverlayBuilder.ExcludeNeverDrawnRemoteFaces,
+                facesRemoved = WorldAvatarOverlayBuilder.NeverDrawnRemoved.Faces,
+                verticesRemoved = WorldAvatarOverlayBuilder.NeverDrawnRemoved.Vertices,
+            },
             remoteAvatarPackedAdopted = _remoteAvatarFragments.PackedAdoption.Adopted,
             remoteAvatarPackedDiffered = _remoteAvatarFragments.PackedAdoption.Differed,
             remoteAvatarPackedAdoptedBytes = _remoteAvatarFragments.PackedAdoption.Bytes,
@@ -3674,6 +3684,7 @@ namespace LibFopSLop.Avalonia.Controls
                 forcedInView = _impostorForcedInView,
                 lastSlowBake = _lastSlowImpostorBake,
                 skippedBatches = _impostorBatchesSkipped,
+                bakeInvisibleSkipped = _bakeInvisibleSkipped,
                 drawnCards = _impostorCardsDrawn,
             },
             waterRefraction = new
@@ -4387,6 +4398,12 @@ namespace LibFopSLop.Avalonia.Controls
         internal void ResetFrameTiming()
         {
             _frameTimer.Reset();
+            Array.Clear(_drawClassTicks);
+            Array.Clear(_drawClassCounts);
+            Array.Clear(_drawWriteTicks);
+            Array.Clear(_drawWriteCounts);
+            Array.Clear(_remotePassTriangles);
+            _remotePassFrameStart = RenderedFrameCount;
             _stageTotals = default;
             _stageTotalSamples = 0;
             Array.Clear(_gpuStageMilliseconds);
@@ -7460,7 +7477,11 @@ namespace LibFopSLop.Avalonia.Controls
         {
             public const byte WaterFlag = 1;
             public const byte WaterExclusionFlag = 2;
-            /// <summary>Alpha-0, glow-0 blend face: official rebuildGeom leaves it out of every render pool (G21).</summary>
+            /// <summary>
+            /// A face whose draw writes nothing (<see cref="WorldSurfaceMaterial.IsNeverDrawn"/>): alpha-0, glow-0 blend
+            /// faces, which official rebuildGeom leaves out of every render pool (G21), and faces textured with the
+            /// built-in transparent texture (AR10).
+            /// </summary>
             public const byte InvisibleFlag = 4;
             public const byte TerrainFlag = 8;
 
@@ -7492,7 +7513,7 @@ namespace LibFopSLop.Avalonia.Controls
                 var material = batch.Material;
                 return (byte)((material.IsWater ? WaterFlag : 0)
                     | (material.WaterExclusion ? WaterExclusionFlag : 0)
-                    | (material.IsFullyTransparent ? InvisibleFlag : 0)
+                    | (material.IsNeverDrawn ? InvisibleFlag : 0)
                     | (batch.IsTerrain ? TerrainFlag : 0));
             }
         }
@@ -7899,18 +7920,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 api.DeleteVertexArrays(1, ref _remoteAvatarVertexArray);
             }
-            if (_flexibleIndexBuffer != 0)
-            {
-                api.DeleteBuffers(1, ref _flexibleIndexBuffer);
-            }
-            if (_flexibleVertexBuffer != 0)
-            {
-                api.DeleteBuffers(1, ref _flexibleVertexBuffer);
-            }
-            if (_flexibleVertexArray != 0)
-            {
-                api.DeleteVertexArrays(1, ref _flexibleVertexArray);
-            }
+            DeleteFlexibleBufferSets(api);
             foreach (var skin in new[] { _selfSkin, _remoteSkin, _hintSkin })
             {
                 if (skin.Texture != 0)
@@ -9224,9 +9234,7 @@ namespace LibFopSLop.Avalonia.Controls
             _preparedRemoteAvatarGeneration = -1;
             _preparedRemoteAvatarCameraPosition = new Vector3(float.NaN);
             _remoteAvatarIndexCount = 0;
-            _flexibleVertexArray = 0;
-            _flexibleVertexBuffer = 0;
-            _flexibleIndexBuffer = 0;
+            ForgetFlexibleBufferSets();
             _activeFlexibleMesh = null;
             ReleaseFlexiblePackedMirror();
             _flexiblePrimaryVertices = null;
@@ -16355,7 +16363,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// sections of mesh bodies cast shadows (AR6).
         /// </summary>
         internal static bool IsShadowExcludedMaterial(WorldSurfaceMaterial material) =>
-            material.WaterExclusion || material.IsWater || material.IsFullyTransparent;
+            material.WaterExclusion || material.IsWater || material.IsNeverDrawn;
 
         /// <summary>One remote-avatar caster draw (a batch or a merged run), timed per avatar while profiling.</summary>
         private void DrawRemoteShadowRun(OpenGlApi api, WorldDrawBatch batch, int startIndex, int indexCount, bool avatarTiming)
@@ -19071,14 +19079,12 @@ namespace LibFopSLop.Avalonia.Controls
             var splitStart = Stopwatch.GetTimestamp();
             var prepared = result.Prepared;
             var mesh = prepared.Mesh;
-            api.BindVertexArray(_flexibleVertexArray);
-            api.BindBuffer(OpenGlApi.ArrayBuffer, _flexibleVertexBuffer);
+            // Each build goes to the buffer set written longest ago (WorldViewport.FlexiblePatch.cs).
+            _flexibleUploadSerial++;
+            BeginFlexibleBufferWrite(api);
             UploadArray(api, OpenGlApi.ArrayBuffer, prepared.VertexData, prepared.VertexDataLength, MeshBufferUsage);
             RetainFlexiblePackedMirror(prepared);
-            api.BindBuffer(OpenGlApi.ElementArrayBuffer, _flexibleIndexBuffer);
-            UploadArray(api, OpenGlApi.ElementArrayBuffer, mesh.Indices, MeshBufferUsage);
-            ConfigureStaticVertexAttributes(api);
-            api.DisableVertexAttribArray(SkinWeightAttribute);
+            SyncFlexibleBufferSetIndices(api, mesh);
 
             _flexiblePrimaryVertices = result.PrimaryVertices;
             _flexiblePrimaryIndices = result.PrimaryIndices;
@@ -20857,9 +20863,51 @@ namespace LibFopSLop.Avalonia.Controls
                 var clipSign = WorldTransparentSort.WaterClipSign(preWater, waterPlane ?? float.NegativeInfinity, eye.Y);
                 var clipActive = false;
                 var particleState = false;
+                var riggedGlow = _riggedGlowEntries;
+                riggedGlow.Clear();
+
+                // AR10: one avatar's glowing rigged faces add their glow after the avatar's last rigged face, as the
+                // official pool redraws a group's emissives after the group (lldrawpoolalpha.cpp:631-639, 803, 857-867).
+                // Redrawing each face's glow right after it alternated the scene and alpha-only programs twice per
+                // glowing face (21 of 33 transparent-pass program switches a frame in a Bonifacio crowd).
+                void FlushRiggedGlow()
+                {
+                    if (riggedGlow.Count == 0)
+                    {
+                        return;
+                    }
+
+                    api.ColorMask(false, false, false, true);
+                    foreach (var glowEntry in riggedGlow)
+                    {
+                        var glowClip = glowEntry.WaterClip && waterPlane is not null;
+                        if (glowClip != clipActive)
+                        {
+                            api.Uniform2f(_waterClipLocation, glowClip ? waterPlane!.Value : 0f, glowClip ? clipSign : 0f);
+                            clipActive = glowClip;
+                        }
+
+                        api.BindVertexArray(glowEntry.VertexArray);
+                        DrawBatch(api, glowEntry.Batch!, glowEntry.Skin, glowMask: true, indexStartOverride: glowEntry.IndexStart, indexCountOverride: glowEntry.IndexCount);
+                        _sceneGlowBlendDraws++;
+                    }
+
+                    RestoreSceneColorMask(api);
+                    riggedGlow.Clear();
+                }
+
                 foreach (var entry in entries)
                 {
                     var drawStart = mainView == true ? Stopwatch.GetTimestamp() : 0L;
+                    if (riggedGlow.Count > 0
+                        && (entry.Phase != TransparentPhaseRigged
+                            || entry.Batch is null
+                            || entry.Batch.SkinRoot != riggedGlow[0].Batch!.SkinRoot
+                            || ReferenceEquals(entry.Skin, riggedGlow[0].Skin) == false))
+                    {
+                        FlushRiggedGlow();
+                    }
+
                     var wantClip = entry.WaterClip && waterPlane is not null;
                     if (wantClip != clipActive)
                     {
@@ -20936,6 +20984,17 @@ namespace LibFopSLop.Avalonia.Controls
                     DrawBatch(api, batch, entry.Skin, indexStartOverride: entry.IndexStart, indexCountOverride: entry.IndexCount);
                     if (_sceneGlowBlendActive && batch.Material.Glow > 0f && batch.Material.IsWater == false)
                     {
+                        if (entry.Phase == TransparentPhaseRigged && s_deferRiggedGlow)
+                        {
+                            riggedGlow.Add(entry);
+                            if (mainView == true)
+                            {
+                                _sceneDrawTicks += Stopwatch.GetTimestamp() - drawStart;
+                            }
+
+                            continue;
+                        }
+
                         // The face's own glow goes on after its draw suppressed what is behind it, like the official
                         // per-group emissive redraw (lldrawpoolalpha.cpp renderEmissives).
                         api.ColorMask(false, false, false, true);
@@ -20950,6 +21009,7 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                 }
 
+                FlushRiggedGlow();
                 _blendDepthWrite = false;
                 if (particleState == true)
                 {
@@ -21896,20 +21956,43 @@ namespace LibFopSLop.Avalonia.Controls
             bool glowAttenuate = false,
             int multiDrawCount = 0)
         {
-            if (_avatarDrawTimingActive && batch.SkinRoot >= 0 && skin is not null && ReferenceEquals(skin, _remoteSkin))
+            if (_avatarDrawTimingActive)
             {
                 // PF1/AR1: per-avatar CPU submit time and draw counts, attributed by skin root (all passes, like the
-                // official ART; shadow casters are added by the shadow pass).
+                // official ART; shadow casters are added by the shadow pass). AR10: every timed draw is also
+                // classed by what changed before it (texture binding, shader variant), remote avatars apart.
+                var remoteAvatar = batch.SkinRoot >= 0 && skin is not null && ReferenceEquals(skin, _remoteSkin);
                 var changesBefore = _drawTextureChangeDraws;
+                var switchesBefore = api.VariantGroup?.VariantSwitches ?? 0;
+                var writesBefore = api.VariantGroup?.UniformWrites ?? 0;
                 var start = Stopwatch.GetTimestamp();
                 DrawBatchCore(api, batch, skin, waterExclusionMask, avatarTransparentPass, glowMask, indexStartOverride, indexCountOverride, glowAttenuate, multiDrawCount);
-                AddAvatarDraw(
-                    batch.SkinRoot,
-                    Stopwatch.GetTimestamp() - start,
-                    otherPass: waterExclusionMask || glowMask || glowAttenuate || _capturingWaterReflection || _probeCaptureContent != ProbeCaptureContent.None,
-                    blend: batch.Material.AlphaMode == WorldAlphaMode.Blend,
-                    triangles: (indexCountOverride >= 0 ? indexCountOverride : batch.IndexCount) / 3,
-                    textureChanges: (int)(_drawTextureChangeDraws - changesBefore));
+                var ticks = Stopwatch.GetTimestamp() - start;
+                var textureChanges = _drawTextureChangeDraws - changesBefore;
+                var drawClass = (remoteAvatar ? 0 : 4)
+                    | (textureChanges != 0 ? 1 : 0)
+                    | ((api.VariantGroup?.VariantSwitches ?? 0) != switchesBefore ? 2 : 0);
+                _drawClassTicks[drawClass] += ticks;
+                _drawClassCounts[drawClass]++;
+                if ((drawClass & 3) == 0)
+                {
+                    var writes = (int)Math.Min(DrawWriteBuckets - 1, (api.VariantGroup?.UniformWrites ?? 0) - writesBefore);
+                    _drawWriteTicks[writes] += ticks;
+                    _drawWriteCounts[writes]++;
+                }
+                if (remoteAvatar)
+                {
+                    _remotePassTriangles[glowMask || glowAttenuate ? 2 : _capturingWaterReflection ? 3 : _probeCaptureContent != ProbeCaptureContent.None ? 4 : waterExclusionMask ? 5 : batch.Material.AlphaMode == WorldAlphaMode.Blend ? 1 : 0]
+                        += (indexCountOverride >= 0 ? indexCountOverride : batch.IndexCount) / 3;
+                    AddAvatarDraw(
+                        batch.SkinRoot,
+                        ticks,
+                        otherPass: waterExclusionMask || glowMask || glowAttenuate || _capturingWaterReflection || _probeCaptureContent != ProbeCaptureContent.None,
+                        blend: batch.Material.AlphaMode == WorldAlphaMode.Blend,
+                        triangles: (indexCountOverride >= 0 ? indexCountOverride : batch.IndexCount) / 3,
+                        textureChanges: textureChanges);
+                }
+
                 return;
             }
 
@@ -24698,6 +24781,16 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
+                // Alpha-0, glow-0 faces are in no render pool (G21) and the scene pass skips them; the bake drew
+                // them all. A mesh body carries hundreds of hidden sections: one card bake of d0328272 was 961
+                // blend draws for 60 visible batches (16.7 ms CPU, 9 ms GPU), and the avatar's GPU profile
+                // reported that as its render time.
+                if (batch.Material.IsNeverDrawn)
+                {
+                    _bakeInvisibleSkipped++;
+                    continue;
+                }
+
                 if (batch.Material.AlphaMode == WorldAlphaMode.Blend)
                 {
                     blended.Add(batch);
@@ -26512,6 +26605,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             public void Load(OpenGlApi api, uint program)
             {
+
                 Palette = api.GetUniformLocation(program, "uSkinPalette");
                 PaletteSize = api.GetUniformLocation(program, "uSkinPaletteSize");
                 Enabled = api.GetUniformLocation(program, "uSkinEnabled");

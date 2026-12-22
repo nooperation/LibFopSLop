@@ -1835,8 +1835,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             _session.SubscriptionFaulted -= OnSubscriptionFaulted;
             _connectCancellation?.Cancel();
             _connectCancellation?.Dispose();
+            // Cancelled but not disposed: the teardown below is awaited, and a frame or timer callback that still
+            // runs meanwhile reads _sessionLifetime.Token, which throws on a disposed source and took the process
+            // down on window close (UpdateAgentLookAt). A source without a timer or wait handle holds nothing to free.
             _sessionLifetime.Cancel();
-            _sessionLifetime.Dispose();
             // Voice first: its logout break needs the session's capabilities.
             await DisposeVoiceAsync().ConfigureAwait(false);
             await _session.TeardownAsync().ConfigureAwait(false);

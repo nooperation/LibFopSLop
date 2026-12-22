@@ -413,8 +413,9 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// ARC-style complexity limit for remote avatars. Avatars above it render as flat-coloured jelly
-        /// dolls with their attachments hidden, as the official RenderAvatarMaxComplexity does; 0 keeps
-        /// the official default of unlimited (never jelly).
+        /// dolls with their attachments hidden, as the official RenderAvatarMaxComplexity does; 0 means
+        /// unlimited (never jelly). The official settings.xml default is also 0, but its feature table
+        /// replaces it with 35,000 to 350,000 by GPU class (featuretable.txt), which this viewer does not do.
         /// </summary>
         public uint WorldAvatarMaxComplexity { get; set; }
 

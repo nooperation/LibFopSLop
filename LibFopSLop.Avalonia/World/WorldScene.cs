@@ -516,7 +516,9 @@ namespace LibFopSLop.Avalonia.World
         private int _animatedWornObjectCount;
         private int _avatarCount;
         private readonly HashSet<Guid> _avatarIds = [];
-        private int _movingObjectCount;
+        // Ids of the objects stored with IsMoving set. The per-frame motion step walks these instead of every object
+        // in the scene (62,000 objects at draw distance 256 cost ~3 ms a frame for a handful of movers).
+        private readonly HashSet<Guid> _movingObjectIds = [];
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly List<WorldWaterBody> _waterBodies = [];
         private readonly Dictionary<ulong, WorldTerrainMaterial> _terrainMaterialsByRegion = [];
@@ -1168,7 +1170,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 lock (_gate)
                 {
-                    return _movingObjectCount > 0;
+                    return _movingObjectIds.Count > 0;
                 }
             }
         }
@@ -1181,7 +1183,7 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
-                return (_movingObjectCount > 0, _flexibleObjectCount > 0, _animatedWornObjectCount > 0);
+                return (_movingObjectIds.Count > 0, _flexibleObjectCount > 0, _animatedWornObjectCount > 0);
             }
         }
 
@@ -1333,17 +1335,17 @@ namespace LibFopSLop.Avalonia.World
             var worldSpaceDynamicMotion = false;
             lock (_gate)
             {
-                if (_movingObjectCount == 0)
+                if (_movingObjectIds.Count == 0)
                 {
                     return 0;
                 }
 
-                foreach (var pair in _objects)
+                foreach (var movingId in _movingObjectIds)
                 {
-                    var worldObject = pair.Value;
-                    if (worldObject.IsMoving == false
+                    if (_objects.TryGetValue(movingId, out var worldObject) == false
+                        || worldObject.IsMoving == false
                         || worldObject.Shape == WorldPrimitiveShape.Avatar
-                        || (isSelected is not null && isSelected(worldObject.Id)))
+                        || (isSelected is not null && isSelected(movingId)))
                     {
                         continue;
                     }
@@ -1414,20 +1416,19 @@ namespace LibFopSLop.Avalonia.World
 
                         // mAngularVelocityRot *= dQ: remember the spin so an update that repeats the
                         // simulator rotation re-applies it instead of snapping back (S10).
-                        if (_spinStates.TryGetValue(pair.Key, out var spinState) == false)
+                        if (_spinStates.TryGetValue(movingId, out var spinState) == false)
                         {
                             spinState = new SpinState(worldObject.Rotation, Quaternion.Identity);
                         }
 
-                        _spinStates[pair.Key] = spinState with
+                        _spinStates[movingId] = spinState with
                         {
                             Accumulated = Quaternion.Normalize(Quaternion.Multiply(delta, spinState.Accumulated)),
                         };
                     }
 
-                    // Overwriting an existing value during enumeration does not invalidate the
-                    // dictionary enumerator, and this avoids a per-frame snapshot list.
-                    _objects[pair.Key] = worldObject with
+                    // The walk is over the moving-id set, which this write does not touch.
+                    _objects[movingId] = worldObject with
                     {
                         Position = position,
                         Rotation = rotation,
@@ -1831,14 +1832,6 @@ namespace LibFopSLop.Avalonia.World
                         MovingSinceRevision = _revision + 1,
                         MotionTimestamp = Stopwatch.GetTimestamp(),
                     };
-                    _movingObjectCount++;
-                }
-                else if (existing is null && worldObject.IsMoving == true)
-                {
-                    // A new object that is already moving (scripted movers and animesh arrive this
-                    // way) must count toward the motion gate that AdvanceMovingObjectMotion uses to
-                    // skip the per-frame scan; otherwise its prediction never starts.
-                    _movingObjectCount++;
                 }
 
                 var movingOnlyUpdate = existing is not null
@@ -1854,7 +1847,6 @@ namespace LibFopSLop.Avalonia.World
                         MotionTimestamp = Stopwatch.GetTimestamp(),
                     };
                     becameMoving = true;
-                    _movingObjectCount++;
                     MarkDescendantsMovingLocked(worldObject, worldObject.MovingSinceRevision);
                 }
 
@@ -1868,6 +1860,16 @@ namespace LibFopSLop.Avalonia.World
                 UpdateAvatarCountLocked(existing, worldObject);
                 TrackParentLocked(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
+                // Every way of arriving moving (latched from the existing object, rezzed under a moving linkset,
+                // already moving when new, or a motion-only update) joins the set AdvanceMovingObjectMotion walks.
+                if (worldObject.IsMoving == true)
+                {
+                    _movingObjectIds.Add(worldObject.Id);
+                }
+                else if (existing?.IsMoving == true)
+                {
+                    _movingObjectIds.Remove(worldObject.Id);
+                }
                 _objectsVersion++;
                 _objectIdsByLocalId[worldObject.LocalId] = worldObject.Id;
                 if (avatarOnlyUpdate)
@@ -2501,7 +2503,7 @@ namespace LibFopSLop.Avalonia.World
                     MovingSinceRevision = movingSinceRevision,
                 };
                 _objectsVersion++;
-                _movingObjectCount++;
+                _movingObjectIds.Add(descendantId);
             }
         }
 
@@ -2964,10 +2966,7 @@ namespace LibFopSLop.Avalonia.World
                     _avatarCount = Math.Max(0, _avatarCount - 1);
                     _avatarIds.Remove(id);
                 }
-                if (removed.IsMoving == true)
-                {
-                    _movingObjectCount = Math.Max(0, _movingObjectCount - 1);
-                }
+                _movingObjectIds.Remove(id);
 
                 if (IsAvatarOrAttachmentLocked(removed) == false)
                 {
@@ -4855,7 +4854,7 @@ namespace LibFopSLop.Avalonia.World
                 _flexibleObjectCount = 0;
                 _avatarCount = 0;
                 _avatarIds.Clear();
-                _movingObjectCount = 0;
+                _movingObjectIds.Clear();
                 foreach (var worldObject in objects)
                 {
                     // MovingSinceRevision is expressed in the source scene's revision timeline. Objects replaced from
@@ -4880,7 +4879,7 @@ namespace LibFopSLop.Avalonia.World
                     }
                     if (stored.IsMoving == true)
                     {
-                        _movingObjectCount++;
+                        _movingObjectIds.Add(stored.Id);
                     }
                 }
 
@@ -4970,7 +4969,7 @@ namespace LibFopSLop.Avalonia.World
                 _flexibleObjectCount = 0;
                 _avatarCount = 0;
                 _avatarIds.Clear();
-                _movingObjectCount = 0;
+                _movingObjectIds.Clear();
                 _terrain.Clear();
                 _waterBodies.Clear();
                 _terrainMaterialsByRegion.Clear();
@@ -5120,7 +5119,7 @@ namespace LibFopSLop.Avalonia.World
                         }
                         if (preserved.IsMoving == true)
                         {
-                            _movingObjectCount++;
+                            _movingObjectIds.Add(preserved.Id);
                         }
                     }
 

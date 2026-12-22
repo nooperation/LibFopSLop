@@ -181,6 +181,138 @@ namespace LibFopSLop.Avalonia.World
             DebugFilterRevision++;
         }
 
+        private static volatile bool s_excludeNeverDrawnRemoteFaces =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_AVATAR_HIDDEN_FACES") != "keep";
+
+        /// <summary>
+        /// AR10: the remote overlay leaves out attachment faces that can never draw
+        /// (<see cref="WorldSurfaceMaterial.IsNeverDrawn"/>), as the official viewer builds no vertex buffer for an
+        /// alpha-0 face (LLVOVolume::rebuildGeom, llvovolume.cpp ~5990). Mesh bodies carry their hidden sections as
+        /// such faces: in a Bonifacio crowd they were 563 of 1,024 batches and 1.50M of 2.46M triangles, all of them
+        /// tessellated, packed, uploaded and held in the arena for nothing. The self overlay keeps them: the agent's
+        /// own invisible attachment faces stay pickable by the transparent pick (build tools). Diagnostics A/B:
+        /// <c>avatarDebug keepHiddenFaces=true</c>, or LIBFOPSLOP_AVATAR_HIDDEN_FACES=keep.
+        /// </summary>
+        public static bool ExcludeNeverDrawnRemoteFaces
+        {
+            get => s_excludeNeverDrawnRemoteFaces;
+            set
+            {
+                if (s_excludeNeverDrawnRemoteFaces != value)
+                {
+                    s_excludeNeverDrawnRemoteFaces = value;
+                    BumpDebugFilters();
+                }
+            }
+        }
+
+        private static long s_neverDrawnFacesRemoved;
+        private static long s_neverDrawnVerticesRemoved;
+
+        /// <summary>Diagnostics: attachment faces and vertices left out of remote fragments since start.</summary>
+        public static (long Faces, long Vertices) NeverDrawnRemoved =>
+            (Interlocked.Read(ref s_neverDrawnFacesRemoved), Interlocked.Read(ref s_neverDrawnVerticesRemoved));
+
+        /// <summary>
+        /// Drops the vertices, skins and triangles of an attachment's never-drawn faces from the range just added to
+        /// <paramref name="build"/>. A face's vertices are its own (mesh submeshes and prim faces do not share them),
+        /// so the kept ones slide down in order and the indices are remapped.
+        /// </summary>
+        private static void RemoveNeverDrawnFaces(
+            OverlayBuild build,
+            IReadOnlyList<WorldSurfaceMaterial> faceMaterials,
+            bool riggedMesh,
+            int startVertex,
+            int startIndex,
+            int startSkin)
+        {
+            var faceCount = faceMaterials.Count;
+            var vertexCount = build.Vertices.Count - startVertex;
+            if (faceCount == 0 || vertexCount <= 0 || build.Skins.Count - startSkin != vertexCount)
+            {
+                return;
+            }
+
+            Span<bool> hidden = faceCount <= 128 ? stackalloc bool[faceCount] : new bool[faceCount];
+            var hiddenFaces = 0;
+            for (var face = 0; face < faceCount; face++)
+            {
+                hidden[face] = ResolveWornFaceAlpha(faceMaterials[face], build.Scene.Textures, riggedMesh).IsNeverDrawn;
+                hiddenFaces += hidden[face] ? 1 : 0;
+            }
+
+            if (hiddenFaces == 0)
+            {
+                return;
+            }
+
+            var remap = System.Buffers.ArrayPool<int>.Shared.Rent(vertexCount);
+            try
+            {
+                var vertices = CollectionsMarshal.AsSpan(build.Vertices)[startVertex..];
+                var skins = CollectionsMarshal.AsSpan(build.Skins)[startSkin..];
+                var kept = 0;
+                for (var index = 0; index < vertexCount; index++)
+                {
+                    if (hidden[Math.Clamp(vertices[index].MaterialSlot, 0, faceCount - 1)])
+                    {
+                        remap[index] = -1;
+                        continue;
+                    }
+
+                    remap[index] = kept;
+                    if (kept != index)
+                    {
+                        vertices[kept] = vertices[index];
+                        skins[kept] = skins[index];
+                    }
+
+                    kept++;
+                }
+
+                if (kept == vertexCount)
+                {
+                    return;
+                }
+
+                var indices = CollectionsMarshal.AsSpan(build.Indices);
+                var write = startIndex;
+                for (var index = startIndex; index + 2 < indices.Length; index += 3)
+                {
+                    var a = (long)indices[index] - startVertex;
+                    var b = (long)indices[index + 1] - startVertex;
+                    var c = (long)indices[index + 2] - startVertex;
+                    if ((ulong)a >= (ulong)vertexCount || (ulong)b >= (ulong)vertexCount || (ulong)c >= (ulong)vertexCount)
+                    {
+                        continue;
+                    }
+
+                    var mappedA = remap[a];
+                    var mappedB = remap[b];
+                    var mappedC = remap[c];
+                    if (mappedA < 0 || mappedB < 0 || mappedC < 0)
+                    {
+                        continue;
+                    }
+
+                    indices[write] = (uint)(startVertex + mappedA);
+                    indices[write + 1] = (uint)(startVertex + mappedB);
+                    indices[write + 2] = (uint)(startVertex + mappedC);
+                    write += 3;
+                }
+
+                build.Indices.RemoveRange(write, build.Indices.Count - write);
+                build.Vertices.RemoveRange(startVertex + kept, vertexCount - kept);
+                build.Skins.RemoveRange(startSkin + kept, vertexCount - kept);
+                Interlocked.Add(ref s_neverDrawnFacesRemoved, hiddenFaces);
+                Interlocked.Add(ref s_neverDrawnVerticesRemoved, vertexCount - kept);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<int>.Shared.Return(remap);
+            }
+        }
+
         private static readonly Guid WhiteTextureId = new("5748decc-f629-461c-9a36-a35a221fe21f");
 
         /// <summary>Representative worn-prim radius for the camera-distance band that refreshes cached fragments.</summary>
@@ -371,6 +503,8 @@ namespace LibFopSLop.Avalonia.World
                 flexibleFrame,
                 timeSeconds,
                 cameraPosition);
+            var excludeNeverDrawn = filter == AvatarOverlayFilter.RemoteOnly && ExcludeNeverDrawnRemoteFaces;
+            build.ExcludeNeverDrawn = excludeNeverDrawn;
 
             // LLVOAvatar::updateMeshVisibility: Bakes-on-Mesh faces among every attached object (HUDs, flexible,
             // animesh and debug-hidden pieces included) hide the matching classic body parts. The faces are
@@ -841,6 +975,11 @@ namespace LibFopSLop.Avalonia.World
             if (workUnits.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                foreach (var unit in workUnits)
+                {
+                    unit.ExcludeNeverDrawn = excludeNeverDrawn;
+                }
+
                 if (workUnits.Count > 1 && parallelWorkers > 1)
                 {
                     RunAvatarWorkUnits(
@@ -1092,6 +1231,7 @@ namespace LibFopSLop.Avalonia.World
         private sealed class AvatarWorkUnit
         {
             public required AvatarOverlayEntry Entry;
+            public bool ExcludeNeverDrawn;
             public bool IncludeBody;
             public int WornStart;
             public int WornCount;
@@ -1137,6 +1277,7 @@ namespace LibFopSLop.Avalonia.World
                 try
                 {
                     scratch.Reset(scene, objectsByLocalId, flexibleFrame, timeSeconds, cameraPosition);
+                    scratch.ExcludeNeverDrawn = unit.ExcludeNeverDrawn;
                     var capacity = (int)Math.Clamp(unit.EstimatedVertices + (unit.EstimatedVertices / 8), 4096, 262_144);
                     if (scratch.Vertices.Capacity < capacity)
                     {
@@ -2105,6 +2246,11 @@ namespace LibFopSLop.Avalonia.World
                 {
                     build.Skins.Add(WorldVertexSkin.Single(slot - context.SlotBase));
                 }
+            }
+
+            if (build.ExcludeNeverDrawn == true)
+            {
+                RemoveNeverDrawnFaces(build, faceMaterials, isRiggedMesh, startVertex, startIndex, startSkin);
             }
 
             if (build.Vertices.Count == startVertex || build.Indices.Count - startIndex < 3)
@@ -3703,6 +3849,9 @@ namespace LibFopSLop.Avalonia.World
 
             public float NearestAnimatedDistance { get; set; } = float.PositiveInfinity;
 
+            /// <summary>See <see cref="ExcludeNeverDrawnRemoteFaces"/>; cleared by <see cref="Reset"/>.</summary>
+            public bool ExcludeNeverDrawn { get; set; }
+
             /// <summary>
             /// The output's vertices in order: cached fragment arrays referenced in place, and ranges of the
             /// <see cref="Vertices"/>/<see cref="Skins"/> lists that hold geometry written directly into this build
@@ -3848,6 +3997,7 @@ namespace LibFopSLop.Avalonia.World
                 FlexibleFrame = flexibleFrame;
                 TimeSeconds = timeSeconds;
                 CameraPosition = cameraPosition;
+                ExcludeNeverDrawn = false;
                 Vertices.Clear();
                 Indices.Clear();
                 Skins.Clear();
@@ -4244,7 +4394,7 @@ namespace LibFopSLop.Avalonia.World
                 var ordered = MergeGroups(Groups, _mergeLookup, _mergedGroups)
                     .OrderBy(group => group.Material.AlphaMode != WorldAlphaMode.Blend
                         ? 0
-                        : s_mergeAdjacentRiggedBlend == true && group.Material.IsFullyTransparent == true ? 2 : 1)
+                        : s_mergeAdjacentRiggedBlend == true && group.Material.IsNeverDrawn == true ? 2 : 1)
                     .ThenByDescending(group => group.Material.AlphaMode == WorldAlphaMode.Blend ? Vector3.DistanceSquared(group.Center, cameraRenderPosition) : 0)
                     // The viewport draws one avatar's rigged blend batches in build order (O2), so emit
                     // them in descending attachment draw order (CompareRenderOrder).

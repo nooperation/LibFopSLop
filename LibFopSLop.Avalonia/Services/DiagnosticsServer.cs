@@ -5896,6 +5896,11 @@ namespace LibFopSLop.Avalonia.Services
                     && stickyElement.ValueKind is JsonValueKind.True or JsonValueKind.False
                         ? stickyElement.GetBoolean()
                         : null;
+                // AR11 A/B: `valueCompare` false sends every uniform set to the program again.
+                bool? valueCompare = root.TryGetProperty("valueCompare", out var valueCompareElement) == true
+                    && valueCompareElement.ValueKind is JsonValueKind.True or JsonValueKind.False
+                        ? valueCompareElement.GetBoolean()
+                        : null;
                 var installed = await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     var viewport = _viewportAccessor();
@@ -5904,7 +5909,7 @@ namespace LibFopSLop.Avalonia.Services
                         throw new HttpRequestException(503, "The 3D viewport is not available.");
                     }
 
-                    var applied = viewport.SetShaderVariantsEnabled(variantsEnabled, sticky);
+                    var applied = viewport.SetShaderVariantsEnabled(variantsEnabled, sticky, valueCompare);
                     viewport.RequestNextFrameRendering();
                     return applied;
                 });
@@ -9999,8 +10004,14 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "flexiblePatch":
                         // FX2 A/B: off leaves flexies at the dynamic build's cadence (no per-flexie refresh).
-                        // Optional uploadMode: range (default), union or orphan.
+                        // Optional uploadMode: range, union or orphan (default). Optional ring: buffer sets that
+                        // whole-buffer writes rotate through (1-4, default 3; 1 is the single-buffer A/B).
                         RequireViewport().SetFlexiblePatchEnabled(ReadFlag(root, "enabled"));
+                        if (TryReadNumber(root, "ring", out var flexibleRing) == true)
+                        {
+                            RequireViewport().SetFlexibleBufferRing((int)flexibleRing);
+                        }
+
                         var flexibleUploadMode = ReadString(root, "uploadMode", string.Empty);
                         if (flexibleUploadMode.Length > 0 && RequireViewport().SetFlexiblePatchUploadMode(flexibleUploadMode) == false)
                         {
@@ -10751,6 +10762,8 @@ namespace LibFopSLop.Avalonia.Services
                             ? (int)doubleSidedMode
                             : ReadFlag(root, "doubleSidedWorn") ? 5 : 0;
                         RequireViewport().DebugUvChecker = ReadFlag(root, "uvChecker");
+                        // AR10 A/B: keep the never-drawn (alpha-0 / transparent-texture) faces in the remote overlay.
+                        WorldAvatarOverlayBuilder.ExcludeNeverDrawnRemoteFaces = ReadFlag(root, "keepHiddenFaces") == false;
                         // Debug filters do not touch an avatar's own revision, so explicitly invalidate
                         // the cached avatar fragments and the paced remote rebuild before requesting the
                         // rebuild; otherwise a filtered capture can silently show the previous state.

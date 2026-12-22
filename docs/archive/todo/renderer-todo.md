@@ -3,6 +3,93 @@
 
 # World renderer TODO
 
+## Avatar render time, second round (done 2026-12-22)
+
+User request: find exactly why avatars take long to render and reduce it. Live Bonifacio (240, 240, 42), Release,
+draw distance 256, 14-18 avatars with 5-7 in full detail, throttled laptop (Iris Xe, `% Processor Performance`
+39-75 %). All A/Bs back to back in one session unless noted.
+
+**What the time is.** The frame is GPU-bound and the GPU cost of avatars is geometry, not pixels or draw calls:
+
+- GPU busy time per frame (3D engine utilisation x frame interval, `agent-temp`-style counter script): 34-36 ms with
+  avatars, 11-13 ms with them hidden (`avatarDebug hideClassic hideWorn`); frame interval 37-40 ms against 17-18 ms.
+  CPU render is 12-15 ms, so CPU submission is not what sets the frame rate.
+- Remote avatars submit 2.7-2.8 million triangles a frame (`autoTune.remoteTrianglesPerFrame`: opaque 1.32-1.89 M,
+  blend 0.19-0.84 M, shadow 0.41 M, glow 0.15 M). Four avatars at 5-11 m carry 0.22-0.85 M triangles each
+  (estimated complexity 3-24 million; one impostor-tier avatar 53 million).
+- Shader experiments on the world vertex shader, GPU busy per frame, three interleaved rounds: normal 34.0-35.5 ms;
+  every skinned triangle clipped after skinning 32.8-34.6 (rasterisation and shading of avatars: 1-2 ms); skinning
+  skipped as well 29.4-31.4 (skinning: 4-5 ms); one influence 31.6-33.6; `texelFetch` palette reads 33.1-34.4, and
+  35.9-37.6 against 36.2-37.1 in four more rounds (no gain, not kept). With no skinning and nothing rasterised the
+  avatars still cost ~17 ms: about 6 ns per triangle of vertex fetch, a trivial vertex shader and clipping.
+- Half render scale does not change it (30.0 ms against 33-37 ms with avatars; 7.8 against 12.5 without).
+- GPU timer queries (`gpuStagesAverage`) only show this when the GPU is the limiter: scene 21-23 ms with avatars
+  against 8 ms hidden in the heavy view, but equal to the CPU scene time in a lighter one. An earlier reading of
+  those queries ("the GPU is not the avatar bottleneck") was wrong.
+- The official viewer does not draw these avatars in full by default: its feature table sets
+  `RenderAvatarMaxComplexity` from 35,000 (Low) to 350,000 (High-Ultra and above) by GPU class
+  (`newview/featuretable.txt:34, 99, 140, 183, 225, 267, 309`; `settings.xml` alone says 0). With
+  `avatarComplexity limit=350000` here 7 of 17 avatars become jelly dolls and the frame goes from 39.5-50 ms to
+  18.0 ms (GPU 36-41 -> 11.8 ms, CPU render 15-18 -> 5.1 ms). The default stays unlimited; see the open item.
+
+- **AR12. Mesh faces are reordered for the GPU vertex cache when decoded.** The official viewer runs
+  `LLVolumeFace::cacheOptimize` (meshoptimizer's `meshopt_optimizeVertexCache`) on every face in
+  `LLVolume::unpackVolumeFacesInternal` (llvolume.cpp:2846, 5841-6047); this viewer kept asset order.
+  `WorldVertexCacheOptimizer` (score-table greedy, 16-entry cache) now runs per render face in
+  `SecondLifeAssetMeshDecoder.DecodeMeshFace` (not the physics mesh); `LIBFOPSLOP_MESH_VERTEX_CACHE=0` keeps asset
+  order. Remote avatar arena, 2.57-2.59 M triangles: vertex shader runs per triangle for a 16-entry FIFO
+  1.41-1.78 -> 0.81 (ideal 0.67). Two restarts minutes apart with identical per-pass triangle counts: GPU busy
+  35.6 -> 32.6 ms a frame (avatar share 23.1 -> 20.0 ms, -13 %). Per-triangle work dominates on this GPU, so the
+  gain is smaller than the drop in vertex shader runs. Triangle order inside a face changes (blend faces included),
+  as it does upstream; it is not guaranteed to be the same order as upstream. Tests:
+  `WorldVertexCacheOptimizerTests`, `WorldAssetMeshDecoderTests.MeshFacesDecodeInVertexCacheOrder`.
+- **AR10a. Never-drawn faces are left out of remote avatar overlays.** Faces with alpha 0 and glow 0 are in no
+  official render pool (llvovolume.cpp ~5990), and `IMG_TRANSPARENT` (indra_constants.cpp:66,
+  llviewertexturelist.cpp:172-174) faces show nothing unless they glow or draw opaque without alpha detection.
+  `WorldSurfaceMaterial.IsNeverDrawn` covers both; remote builds drop those faces
+  (`WorldAvatarOverlayBuilder.RemoveNeverDrawnFaces`), the self overlay keeps them for editing. A/B
+  (`avatarDebug keepHiddenFaces`): arena vertices 1,784,675 -> 850,604, indices 8,376,234 -> 3,580,503, batches
+  1,230 -> 565, worker `units` stage 28-46 -> 23-25 ms per rebuild. Culling, the shadow pass and the impostor bake use the
+  same test (`impostors.bakeInvisibleSkipped`). `LIBFOPSLOP_AVATAR_HIDDEN_FACES=keep` restores them.
+- **AR10b. Flexible mesh uploads use a ring of buffer sets.** `glBufferData`/`glBufferSubData` into a STATIC buffer
+  the GPU still reads made ANGLE map its Direct3D 11 staging buffer and wait
+  (`NtGdiDdDDIWaitForSynchronizationObjectFromCpu` 9.3 % of the UI thread, `GL_BufferData` 10.2 %). Each frame's
+  first flexible write now goes to the next of three vertex array/buffer sets
+  (`WorldViewport.FlexiblePatch.cs`, `BeginFlexibleBufferWrite`; indices re-upload per set when stale). A/B
+  (`flexiblePatch ring=1` against 2/3/4, three rounds, `gpuTiming` off): flexible stage 4.2-5.9 -> 0.45-0.54 ms a
+  frame, patch upload 6.8-9.3 -> 0.38-0.46 ms a call, render 15.4-19.6 -> 12.9-14.9 ms; `GL_BufferData` 0.9 % of
+  the thread after. With `gpuTiming` on ring 1 does not stall, which hid this.
+- **AR10c. One avatar's rigged glow is redrawn after its last rigged face.** The official alpha pool redraws a
+  group's emissives after the group (lldrawpoolalpha.cpp:631-639, 803-818, 857-867). Redrawing each glowing face
+  right after it switched between the scene and glow-mask programs twice per face (21.5 of the transparent pass's
+  32.8 program switches a frame, for about 11 glowing blend faces); the switch now happens once per avatar run.
+  The after count was not recorded separately. `LIBFOPSLOP_RIGGED_GLOW=immediate` restores the per-face redraw.
+- **AR11a. Uniform sets compare values.** `GlProgramVariantGroup` kept a version per location and replayed every
+  newer location on a variant switch. A set whose value equals the logical value no longer bumps the version, and a
+  variant receives a value only when it differs from what it last received (`Variant.AppliedValues`). A/B
+  (`shaderVariants valueCompare=false|true`, four rounds): replayed writes 1,636 -> 279 a frame (379 skipped), 877 of
+  2,470 sets unchanged, draws that switch variant and texture 45 -> 38 us (avatars) and 72 -> 50 us (other),
+  avatar draw time 5.0-5.3 -> 4.9 ms in three of four rounds. `LIBFOPSLOP_UNIFORM_VALUE_COMPARE=off` disables it.
+- **AR11b. The water refraction copy target was rebuilt every frame.** `EnsureWaterRefractionTarget` compared the
+  half-size copy width with the scene width, so both textures and framebuffers were recreated each frame with water
+  in view. It now compares the stored source size: `CopySceneForWaterRefraction` 7.9 % -> 0.9 % of render CPU.
+- **Moving-object motion walks only moving objects.** `WorldScene.AdvanceMovingObjectMotion` iterated every object
+  each frame; a set of moving ids cut the pre-scene stage 2.9 -> 0.22-0.36 ms.
+- **Window close no longer throws.** `MainViewModel.DisposeAsync` cancelled and disposed the session lifetime while
+  tasks still used it (`ObjectDisposedException`); it now only cancels.
+
+Measured and rejected:
+
+- Wide transparent shader variants (one program for every optional map): 12.3-13.1 against 11.3-11.9 us a draw;
+  the sticky policy: 12.0-12.5 against 11.8-12.8. Both reverted.
+- 512 extra `vec4` uniforms in the world program: no per-draw gain on the fixture (7.2 against 8.0 us); uniform block size is
+  not the per-draw cost.
+- `texelFetch` for the skin palette: no GPU change (above).
+- Binding several array pages at once: a frame requests 519-730 base-array binds over 48-50 pages of 28-29
+  shapes; an LRU set of 4 bound pages would cut 174-264 binds only to 103-157, and one page per shape to 150-228.
+- Per-draw cost by uniform writes (`autoTune.drawUniformWrites`): 4.3 us with none, 5.5 with one, 6.5 with two,
+  about 7 with three or four. The floor of a draw is ANGLE's draw call itself.
+
 ## Avatar render time (done 2026-12-21)
 
 User report: some avatars took up to 30 ms of frame time. Live Ahern, Release, quality 2, draw distance 256,

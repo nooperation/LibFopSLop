@@ -213,7 +213,8 @@ namespace LibFopSLop.Avalonia.World
                     jointIndices,
                     weights,
                     packedWeights,
-                    currentMaterialSlot);
+                    currentMaterialSlot,
+                    optimizeVertexCache: true);
                 if (positions.Count > MaximumVertices)
                 {
                     throw new FormatException("MeshVertexLimitExceeded");
@@ -515,7 +516,8 @@ namespace LibFopSLop.Avalonia.World
             List<byte> jointIndices,
             List<Vector4> weights,
             ReadOnlySpan<byte> packedWeights,
-            int materialSlot)
+            int materialSlot,
+            bool optimizeVertexCache = false)
         {
             var packedPositions = TryReadBinary(face, "Position");
             var packedIndices = TryReadBinary(face, "TriangleList");
@@ -585,6 +587,7 @@ namespace LibFopSLop.Avalonia.World
                     : Vector2.Zero);
             }
 
+            var firstIndex = indices.Count;
             for (var index = 0; index < indexCount; index += 3)
             {
                 var a = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2, 2));
@@ -599,6 +602,47 @@ namespace LibFopSLop.Avalonia.World
                 indices.Add(firstVertex + a);
                 indices.Add(firstVertex + b);
                 indices.Add(firstVertex + c);
+            }
+
+            if (optimizeVertexCache == true && WorldVertexCacheOptimizer.Enabled == true)
+            {
+                OptimizeFaceVertexCache(indices, firstIndex, firstVertex, vertexCount);
+            }
+        }
+
+        /// <summary>
+        /// Reorders the face's triangles for the GPU vertex cache, the <c>LLVolumeFace::cacheOptimize</c> step of
+        /// <c>LLVolume::unpackVolumeFacesInternal</c> (llvolume.cpp:2846). Render faces only: the physics mesh is
+        /// never drawn.
+        /// </summary>
+        private static void OptimizeFaceVertexCache(List<uint> indices, int firstIndex, uint firstVertex, int vertexCount)
+        {
+            var count = indices.Count - firstIndex;
+            if (count < 6)
+            {
+                return;
+            }
+
+            var face = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(indices).Slice(firstIndex, count);
+            var rented = System.Buffers.ArrayPool<int>.Shared.Rent(count * 2);
+            try
+            {
+                var local = rented.AsSpan(0, count);
+                var ordered = rented.AsSpan(count, count);
+                for (var index = 0; index < count; index++)
+                {
+                    local[index] = (int)(face[index] - firstVertex);
+                }
+
+                WorldVertexCacheOptimizer.Optimize(local, ordered, vertexCount);
+                for (var index = 0; index < count; index++)
+                {
+                    face[index] = firstVertex + (uint)ordered[index];
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<int>.Shared.Return(rented);
             }
         }
 

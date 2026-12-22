@@ -64,6 +64,12 @@ namespace LibFopSLop.Avalonia.Controls
         private float _transparentResortDistance = 0.1f;
         private float _transparentResortCosine = MathF.Cos(1f * MathF.PI / 180f);
 
+        // Glowing rigged blend entries of the avatar being drawn, waiting for its last rigged face (AR10).
+        private readonly List<TransparentEntry> _riggedGlowEntries = new(16);
+
+        /// <summary>LIBFOPSLOP_RIGGED_GLOW=immediate redraws each rigged face's glow right after the face (A/B).</summary>
+        private static readonly bool s_deferRiggedGlow = Environment.GetEnvironmentVariable("LIBFOPSLOP_RIGGED_GLOW") != "immediate";
+
         private readonly List<StaticBlendCandidate> _staticBlendCandidates = new(256);
         private readonly List<StaticBlendCandidate> _staticBlendSortedCandidates = new(256);
         private readonly List<StaticBlendRun> _staticBlendRuns = new(64);
