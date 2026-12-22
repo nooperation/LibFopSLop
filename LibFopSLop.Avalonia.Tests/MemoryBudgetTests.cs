@@ -259,6 +259,116 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void CompactionThatLeavesTheLevelCriticalBacksOffEvenWhenItRecoversALot()
+    {
+        // The floor (1100) is above the budget: each compaction sweeps 200 bytes of garbage and changes nothing.
+        var status = new FixedStatus { Status = Process(1300) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = CreateBudget(status, time, 1000, () =>
+        {
+            compactions++;
+            status.Status = Process(1100);
+        });
+
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        status.Status = Process(1300);
+        time.Now = TimeSpan.FromSeconds(31);
+        budget.Tick();
+        Assert.Equal(1, compactions);
+
+        time.Now = TimeSpan.FromSeconds(60);
+        budget.Tick();
+        Assert.Equal(2, compactions);
+        Assert.Equal(MemoryPressure.Critical, budget.Level);
+    }
+
+    [Fact]
+    public void CriticalSceneTrimSparesTexturesThatJustArrived()
+    {
+        var scene = new WorldScene();
+        var drawn = Guid.NewGuid();
+        var arrival = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(drawn, 4, 4, new byte[64], false));
+        scene.ApplyTexture(new WorldTextureAsset(arrival, 4, 4, new byte[64], false));
+        scene.SetActiveTextureIds(new HashSet<Guid> { drawn });
+        var second = System.Diagnostics.Stopwatch.Frequency;
+
+        // First sighting starts the clock; inside the grace nothing goes.
+        Assert.Equal(0, scene.TrimInactiveTextures(0, 100 * second, 6));
+        Assert.Equal(0, scene.TrimInactiveTextures(0, 104 * second, 6));
+        Assert.True(scene.TryGetTexture(arrival, out _));
+
+        // Still undrawn after the grace: dropped, and gated until a frame draws it.
+        Assert.True(scene.TrimInactiveTextures(0, 106 * second, 6) > 0);
+        Assert.False(scene.TryGetTexture(arrival, out _));
+        Assert.True(scene.TryGetTexture(drawn, out _));
+        Assert.True(scene.IsInactiveEvictedTexture(arrival));
+
+        // The budget's Critical trim uses the grace: a fresh arrival survives it.
+        var late = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(late, 4, 4, new byte[64], false));
+        Assert.Equal(0, ((ITrimmableCache)scene).Trim(MemoryPressure.Critical));
+        Assert.True(scene.TryGetTexture(late, out _));
+    }
+
+    [Fact]
+    public void DeferredTexturesLoadWhenAMeshFirstReferencesThem()
+    {
+        var scene = new WorldScene();
+        var held = Guid.NewGuid();
+        var drawn = Guid.NewGuid();
+        var far = Guid.NewGuid();
+        var later = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(held, 4, 4, new byte[64], false));
+
+        // Before the renderer reports anything, nothing is referenced: unknown textures wait.
+        Assert.False(scene.DeferTextureUntilReferenced(held));
+        Assert.True(scene.DeferTextureUntilReferenced(far));
+        Assert.True(scene.DeferTextureUntilReferenced(later));
+        Assert.True(scene.DeferTextureUntilReferenced(later));
+        Assert.Equal(2, scene.TexturesDeferred);
+        Assert.Equal(2, scene.DeferredTextureCount);
+
+        // A texture a built mesh already references is loaded at once.
+        scene.SetActiveTextureIds(new HashSet<Guid> { held, drawn });
+        Assert.False(scene.DeferTextureUntilReferenced(drawn));
+        var reloads = new List<Guid>();
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Empty(reloads);
+
+        // A mesh that uses a waiting texture is built: its load is queued once.
+        scene.SetActiveTextureIds(new HashSet<Guid> { held, drawn, later });
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Equal([later], reloads);
+        Assert.Equal(1, scene.DeferredTexturesActivated);
+        Assert.Equal(1, scene.DeferredTextureCount);
+        reloads.Clear();
+        scene.SetActiveTextureIds(new HashSet<Guid> { held, drawn, later });
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Empty(reloads);
+
+        // Leaving lite mode loads whatever is still waiting.
+        Assert.Equal(1, scene.ReleaseDeferredTextures());
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Equal([far], reloads);
+        Assert.Equal(0, scene.DeferredTextureCount);
+    }
+
+    [Fact]
+    public void AnArrivingTextureIsNoLongerDeferred()
+    {
+        var scene = new WorldScene();
+        var texture = Guid.NewGuid();
+        Assert.True(scene.DeferTextureUntilReferenced(texture));
+        scene.ApplyTexture(new WorldTextureAsset(texture, 4, 4, new byte[64], false));
+        Assert.Equal(0, scene.DeferredTextureCount);
+        Assert.Equal(0, scene.ReleaseDeferredTextures());
+    }
+
+    [Fact]
     public void RequestedCompactionRunsOnceOnTheNextSampleWhenWorthwhile()
     {
         // 600 of 1000 is Normal pressure but above the 50% floor for a requested compaction.

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Avalonia.OpenGL;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
@@ -24,7 +25,15 @@ namespace LibFopSLop.Avalonia.Controls
         // Preferred cards (farthest full avatars, `_impostorLimit`) plus the forced cards of every built
         // avatar past the full-detail rank (V5).
         private const int MaximumPreferredImpostorCards = 8;
-        private const int MaximumImpostorCards = MaximumPreferredImpostorCards + WorldAvatarOverlayBuilder.DefaultMaximumCardAvatars;
+
+        /// <summary>
+        /// Card pool size: one for every built remote avatar. An avatar has at most one card and only built
+        /// avatars have one (<see cref="PruneImpostorCards"/>), so nothing in use is ever evicted. The pool used to
+        /// hold the 8 preferred plus 12 forced cards of the normal modes; lite mode cards every built avatar
+        /// outside its budget (up to 23 of 24), and with 20 slots each bake evicted another avatar's card, which
+        /// then had none, drew at full detail and won the next bake.
+        /// </summary>
+        internal const int MaximumImpostorCards = WorldAvatarOverlayBuilder.DefaultMaximumBuiltRemoteAvatars;
 
         /// <summary>
         /// A forced card (an avatar past the full-detail rank) switches back to full geometry only this close,
@@ -77,8 +86,30 @@ namespace LibFopSLop.Avalonia.Controls
             /// <summary>Half the baked window's world height; the card uses the same extent.</summary>
             public float HalfExtent { get; set; } = ImpostorHalfHeight;
 
-            /// <summary>Avatar root position when the picture was taken; a 0.3 m move makes it stale.</summary>
+            /// <summary>
+            /// Where the animated pelvis stood when the picture was taken (root plus its horizontal offset); a
+            /// 0.3 m move makes it stale.
+            /// </summary>
             public Vector3 TakenCenter { get; set; }
+
+            /// <summary>
+            /// Horizontal offset from the root to the centre of what the bake drew, in render space. Animations move
+            /// the body metres off the root (dances, couple poses) and rigged attachments reach further still; the
+            /// card stands where the geometry was drawn, not at the root, so the window holds it and the scene
+            /// depth-tests it at its own distance.
+            /// </summary>
+            public Vector3 BodyOffset { get; set; }
+
+            /// <summary>Lite mode: the depth the picture in <see cref="Texture"/> was baked with (0 = none).</summary>
+            public uint DepthTexture { get; set; }
+
+            /// <summary>Lite mode: depth target of the next re-bake, swapped like <see cref="BackTexture"/>.</summary>
+            public uint BackDepthTexture { get; set; }
+
+            /// <summary>Near and far planes of the bake behind <see cref="DepthTexture"/>; far 0 when it has no depth.</summary>
+            public float DepthNear { get; set; }
+
+            public float DepthFar { get; set; }
 
             /// <summary>Normalized eye-to-avatar direction at bake time; a 4 degree turn makes it stale.</summary>
             public Vector3 TakenDirection { get; set; }
@@ -98,6 +129,281 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly HashSet<Guid> _impostorNextForced = [];
         private readonly List<(Guid Id, float Distance)> _impostorRanked = [];
         private readonly List<ImpostorRank> _impostorRankScratch = [];
+        private readonly Dictionary<Guid, ImpostorRank> _impostorRankById = [];
+
+        // Where each remote avatar's animated skeleton is this frame, relative to its root in render space: the
+        // pelvis's horizontal offset (see ImpostorCard.BodyOffset) and the joints' vertical range.
+        private readonly Dictionary<Guid, (Vector3 Offset, float Low, float High)> _impostorBodyOffsets = [];
+        private static readonly int s_impostorPelvisJoint = Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mPelvis");
+
+        // The joints that bound a body: the rest (wings, tails, face, fingers, collision volumes) either sit inside
+        // them or carry geometry only when a rigged mesh uses them, and that mesh is in the overlay's own bounds.
+        private static readonly int[] s_impostorExtentJoints = new[]
+            {
+                "mPelvis", "mHead", "mSkull", "mKneeLeft", "mKneeRight", "mFootLeft", "mFootRight", "mToeLeft", "mToeRight",
+                "mElbowLeft", "mElbowRight", "mWristLeft", "mWristRight",
+            }
+            .Select(name => Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf(name))
+            .Where(index => index >= 0)
+            .ToArray();
+
+        /// <summary>Room around the joints' vertical range for the flesh below the feet and above the head joint.</summary>
+        private const float ImpostorJointMarginLow = 0.15f;
+        private const float ImpostorJointMarginHigh = 0.3f;
+
+        /// <summary>
+        /// Records where each remote avatar's animated skeleton is relative to its root. Runs with the skin frame
+        /// lock held, right after the roots advanced.
+        /// </summary>
+        private void UpdateImpostorBodyOffsets(WorldAvatarSkinFrame frame)
+        {
+            var offsets = _impostorBodyOffsets;
+            offsets.Clear();
+            if (_impostorsEnabled == false
+                || s_impostorPelvisJoint < 0
+                || frame.Poses.Count == 0
+                || _remoteSkin.State.Layout is not { } layout)
+            {
+                return;
+            }
+
+            for (var index = 0; index < layout.Roots.Count; index++)
+            {
+                var id = layout.Roots[index];
+                if (id == Guid.Empty
+                    || frame.Poses.TryGetValue(id, out var pose) == false
+                    || pose.WorldMatrices.Length <= s_impostorPelvisJoint)
+                {
+                    continue;
+                }
+
+                // Second Life z is up; the root matrix's third column gives a joint's height above the root.
+                var root = _remoteSkin.State.GetRootMatrix(index);
+                var low = float.PositiveInfinity;
+                var high = float.NegativeInfinity;
+                foreach (var jointIndex in s_impostorExtentJoints)
+                {
+                    if (jointIndex >= pose.WorldMatrices.Length)
+                    {
+                        continue;
+                    }
+
+                    ref readonly var joint = ref pose.WorldMatrices[jointIndex];
+                    var height = (joint.M41 * root.M13) + (joint.M42 * root.M23) + (joint.M43 * root.M33);
+                    low = MathF.Min(low, height);
+                    high = MathF.Max(high, height);
+                }
+
+                var offset = SecondLifeCoordinates.ToRenderDirection(Vector3.TransformNormal(
+                    pose.WorldMatrices[s_impostorPelvisJoint].Translation,
+                    root));
+                offset.Y = 0f;
+                if (float.IsFinite(low) == true
+                    && float.IsFinite(high) == true
+                    && float.IsFinite(offset.LengthSquared()) == true
+                    && offset.LengthSquared() < 64f
+                    && high - low < 16f)
+                {
+                    offsets[id] = (offset, low - ImpostorJointMarginLow, high + ImpostorJointMarginHigh);
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: reads one avatar's current card texture back as a PNG.</summary>
+        private void ReadImpostorCard(OpenGlApi api, ImpostorBakeRequest request, int restoreFramebuffer, int restoreWidth, int restoreHeight)
+        {
+            if (_impostorCards.TryGetValue(request.AvatarId, out var card) == false || card.Texture == 0 || card.LastBakeTimestamp == 0)
+            {
+                request.Completion.TrySetException(new InvalidOperationException("The avatar has no baked impostor card."));
+                return;
+            }
+
+            try
+            {
+                EnsureImpostorBakeResources(api);
+                AttachImpostorColorTexture(api, card.Texture);
+                api.PixelStorei?.Invoke(OpenGlApi.PackAlignment, 1);
+                var pixels = new byte[ImpostorBakeSize * ImpostorBakeSize * 4];
+                var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    api.ReadPixels!(0, 0, ImpostorBakeSize, ImpostorBakeSize, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, handle.AddrOfPinnedObject());
+                }
+                finally
+                {
+                    handle.Free();
+                }
+
+                request.Completion.TrySetResult(PngEncoder.EncodeRgbaBottomUp(ImpostorBakeSize, ImpostorBakeSize, pixels));
+            }
+            catch (Exception exception)
+            {
+                request.Completion.TrySetException(exception);
+            }
+            finally
+            {
+                AttachImpostorColorTexture(api, _impostorColorTexture);
+                api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)restoreFramebuffer));
+                api.Viewport(0, 0, restoreWidth, restoreHeight);
+            }
+        }
+
+        /// <summary>About how many vertices <see cref="TrySampleCardBounds"/> skins per avatar.</summary>
+        private const int CardBoundsSamples = 1200;
+
+        /// <summary>Sampled geometry further than this from the root is ignored (a stray vertex must not blow up the window).</summary>
+        private const float CardBoundsReach = 4f;
+
+        /// <summary>
+        /// The window around one avatar's drawn geometry as it is posed now: its centre relative to the root (render
+        /// space) and the half-size of the square that holds it from any horizontal direction. Skins every n-th
+        /// index of the avatar's batches on the CPU with the palette the next draw uses, about
+        /// <see cref="CardBoundsSamples"/> vertices (~0.1 ms). The overlay's own bounds are those of the pose it
+        /// was built in and only vertical; a tiny avatar's squashed skeleton, a ground sit, a pet rigged two metres
+        /// to the side or a tail all leave that window.
+        /// </summary>
+        private bool TrySampleCardBounds(WorldMesh mesh, SkinPaletteBinding skin, int rootIndex, out Vector3 center, out float halfExtent)
+        {
+            center = default;
+            halfExtent = 0f;
+            var palette = skin.State.Data;
+            var indices = mesh.Indices;
+            var parts = mesh.VertexParts;
+            var vertices = mesh.Vertices;
+            var skins = mesh.Skinning;
+            if (palette.Length == 0 || (parts is null && skins is null))
+            {
+                return false;
+            }
+
+            var total = 0L;
+            foreach (var batch in mesh.Batches)
+            {
+                if (batch.SkinRoot == rootIndex && batch.Material.IsNeverDrawn == false)
+                {
+                    total += batch.IndexCount;
+                }
+            }
+
+            if (total < 3)
+            {
+                return false;
+            }
+
+            // An odd stride that is no multiple of three walks through all three corners of the triangles.
+            var stride = (int)Math.Max(1, total / CardBoundsSamples) | 1;
+            if (stride > 1 && stride % 3 == 0)
+            {
+                stride += 2;
+            }
+
+            var rootMatrix = skin.State.GetRootMatrix(rootIndex);
+            var rootPosition = skin.State.GetRootRenderPosition(rootIndex);
+            var minimum = new Vector3(float.PositiveInfinity);
+            var maximum = new Vector3(float.NegativeInfinity);
+            var hint = -1;
+            var carry = 0;
+            var paletteMatrices = palette.Length / WorldSkinPalette.FloatsPerMatrix;
+            foreach (var batch in mesh.Batches)
+            {
+                if (batch.SkinRoot != rootIndex || batch.Material.IsNeverDrawn == true)
+                {
+                    continue;
+                }
+
+                var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
+                var index = batch.StartIndex + carry;
+                for (; index < end; index += stride)
+                {
+                    var vertexIndex = (int)indices[index];
+                    Vector3 position;
+                    WorldVertexSkin vertexSkin;
+                    if (parts is not null)
+                    {
+                        if ((uint)vertexIndex >= (uint)parts.VertexCount)
+                        {
+                            continue;
+                        }
+
+                        ref readonly var part = ref parts.Locate(vertexIndex, ref hint, out var sourceIndex);
+                        position = part.ReadPosition(sourceIndex);
+                        vertexSkin = part.ReadSkin(sourceIndex);
+                    }
+                    else if ((uint)vertexIndex < (uint)vertices.Length && vertexIndex < skins!.Length)
+                    {
+                        position = vertices[vertexIndex].Position;
+                        vertexSkin = skins[vertexIndex];
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    var highestJoint = (int)MathF.Max(MathF.Max(vertexSkin.Joints.X, vertexSkin.Joints.Y), MathF.Max(vertexSkin.Joints.Z, vertexSkin.Joints.W));
+                    if (batch.SkinBase < 0 || batch.SkinBase + highestJoint >= paletteMatrices)
+                    {
+                        continue;
+                    }
+
+                    var (world, _) = WorldSkinPalette.SkinVertexFast(palette, batch.SkinBase, in rootMatrix, position, Vector3.UnitY, in vertexSkin);
+                    var local = world - rootPosition;
+                    if (MathF.Abs(local.X) > CardBoundsReach || MathF.Abs(local.Y) > CardBoundsReach || MathF.Abs(local.Z) > CardBoundsReach)
+                    {
+                        // Also rejects non-finite results.
+                        continue;
+                    }
+
+                    if (float.IsFinite(local.LengthSquared()) == false)
+                    {
+                        continue;
+                    }
+
+                    minimum = Vector3.Min(minimum, local);
+                    maximum = Vector3.Max(maximum, local);
+                }
+
+                carry = index - end;
+            }
+
+            if (minimum.X > maximum.X)
+            {
+                return false;
+            }
+
+            center = (minimum + maximum) * 0.5f;
+            var half = (maximum - minimum) * 0.5f;
+            var horizontal = MathF.Sqrt((half.X * half.X) + (half.Z * half.Z));
+            halfExtent = Math.Clamp((MathF.Max(half.Y, horizontal) * CardBoundsSampleMargin) + 0.05f, 0.4f, 4f);
+            return true;
+        }
+
+        /// <summary>The sampled window's margin: the sample misses some vertices and the pose moves on until the next bake.</summary>
+        private const float CardBoundsSampleMargin = 1.12f;
+
+        private Vector3 ImpostorBodyOffset(Guid avatarId)
+        {
+            return _impostorBodyOffsets.TryGetValue(avatarId, out var body) ? body.Offset : Vector3.Zero;
+        }
+
+        /// <summary>
+        /// <see cref="ResolveImpostorBounds"/> widened to hold the avatar's skeleton as it is posed now: the overlay's
+        /// bounds are those of the pose it was built in, and an animation since (a ground sit, a jump) moves the
+        /// body out of that window.
+        /// </summary>
+        private (float CenterOffset, float HalfExtent) ResolveCardBounds(WorldMesh mesh, SkinPaletteBinding skin, int rootIndex, Guid avatarId)
+        {
+            var (centerOffset, halfExtent) = ResolveImpostorBounds(mesh, skin, rootIndex);
+            if (_impostorBodyOffsets.TryGetValue(avatarId, out var body) == false)
+            {
+                return (centerOffset, halfExtent);
+            }
+
+            var low = MathF.Min(centerOffset - (halfExtent / ImpostorBoundsMargin), body.Low);
+            var high = MathF.Max(centerOffset + (halfExtent / ImpostorBoundsMargin), body.High);
+            return (
+                Math.Clamp((low + high) * 0.5f, -2f, 3f),
+                Math.Clamp((high - low) * 0.5f * ImpostorBoundsMargin, 0.4f, 3f));
+        }
 
         // Last frame: built avatars at full detail that are out of view, and in-view avatars forced to cards.
         private int _impostorFullOutOfView;
@@ -205,10 +511,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _impostorActive.Clear();
                 _impostorNextActive.Clear();
                 _impostorForced.Clear();
+                PublishLiteCardAvatars();
             }
 
             RequestNextFrameRendering();
         }
+
+        /// <summary>The card window's margin around the avatar's extent.</summary>
+        private const float ImpostorBoundsMargin = 1.08f;
 
         /// <summary>
         /// Vertical centre and half-height of one avatar's card, in render units above its root. Uses the
@@ -238,7 +548,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var centerOffset = Math.Clamp(local.CenterY * verticalScale, -2f, 3f);
-            var halfExtent = Math.Clamp(local.Height * 0.5f * verticalScale * 1.08f, 0.4f, 3f);
+            var halfExtent = Math.Clamp(local.Height * 0.5f * verticalScale * ImpostorBoundsMargin, 0.4f, 3f);
             return (centerOffset, halfExtent);
         }
 
@@ -284,8 +594,8 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var root = _remoteSkin.State.GetRootRenderPosition(index);
-                var (centerOffset, halfExtent) = ResolveImpostorBounds(remoteMesh, _remoteSkin, index);
+                var root = _remoteSkin.State.GetRootRenderPosition(index) + ImpostorBodyOffset(id);
+                var (centerOffset, halfExtent) = ResolveCardBounds(remoteMesh, _remoteSkin, index, id);
                 var (visible, pixelArea) = RankImpostorView(
                     eye,
                     forward,
@@ -301,20 +611,26 @@ namespace LibFopSLop.Avalonia.Controls
             // official one (visible first, then pixel area), so avatars behind the camera no longer take
             // full-detail slots from those in view.
             rankScratch.Sort(s_compareImpostorRank);
+            var rankById = _impostorRankById;
+            rankById.Clear();
             foreach (var entry in rankScratch)
             {
                 ranked.Add((entry.Id, entry.Distance));
+                rankById[entry.Id] = entry;
             }
             // V10: a jelly doll is always an impostor card (llvoavatar.cpp:4517-4520).
             var nextForced = _impostorNextForced;
             nextForced.Clear();
             var jellyAvatars = JellyAvatars;
+            // Lite mode: full detail only for the in-view avatars that fit its triangle and draw budget.
+            var liteFull = LiteFullAvatars(remoteMesh, layout, rankScratch);
             for (var index = 0; index < ranked.Count; index++)
             {
                 var (id, distance) = ranked[index];
                 // PF1: avatars over the render-time cap are impostors (isTooSlow, llvoavatar.cpp:4106), and
                 // impostor-by-distance lowers the full-detail count.
                 if ((ShouldForceImpostor(index, EffectiveFullRemoteAvatars, _impostorForced.Contains(id), ForcedImpostorRankHysteresis)
+                        || (liteFull is not null && liteFull.Contains(id) == false)
                         || (jellyAvatars is not null && jellyAvatars.ContainsKey(id))
                         || IsAvatarTooSlow(id))
                     && distance >= ForcedImpostorMinimumDistance
@@ -383,6 +699,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
+            PublishLiteCardAvatars();
             PruneImpostorCards(api, layout);
 
             // Bakes no longer wait for static builds or their paced uploads: the bake draws only the remote
@@ -403,6 +720,13 @@ namespace LibFopSLop.Avalonia.Controls
             // Duty-cycle cap: a bake that stalled (live: 15-50 ms right after a remote-overlay upload on a
             // GPU-bound frame) pushes the next one out to 20x its cost, so bakes stay near 5% of frame time.
             bakeFloorSeconds = MathF.Max(bakeFloorSeconds, _lastImpostorBakeMilliseconds * 0.02f);
+            if (_liteMode == true)
+            {
+                // Lite mode: cards stand in for avatars much nearer than usual, so they refresh as fast as one
+                // bake per frame allows (the bake draws one avatar's clustered geometry), capped near an eighth
+                // of the frame time.
+                bakeFloorSeconds = _lastImpostorBakeMilliseconds * 0.008f;
+            }
             if (_lastImpostorBakeTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastImpostorBakeTimestamp, now).TotalSeconds < bakeFloorSeconds)
             {
@@ -413,6 +737,7 @@ namespace LibFopSLop.Avalonia.Controls
             Guid bakeId = Guid.Empty;
             var rootIndex = -1;
             var oldestBake = long.MaxValue;
+            var mostOverdue = 0f;
             for (var index = 0; index < candidates.Count; index++)
             {
                 var (id, distance) = candidates[index];
@@ -440,9 +765,27 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _impostorCards.TryGetValue(id, out var existing);
-                var rootPosition = _remoteSkin.State.GetRootRenderPosition(candidateRoot);
+                var rebakeSeconds = ImpostorRebakeSeconds;
+                if (_liteMode == true && rankById.TryGetValue(id, out var rank) == true)
+                {
+                    if (rank.Visible == false && existing is not null)
+                    {
+                        // Lite mode: a card that is out of view keeps its old picture.
+                        continue;
+                    }
+
+                    rebakeSeconds = LiteCardRebakeSeconds(rank.PixelArea);
+                }
+
+                var skinRootPosition = _remoteSkin.State.GetRootRenderPosition(candidateRoot);
+                var rootPosition = skinRootPosition + ImpostorBodyOffset(id);
                 var centerOffset = existing?.CenterOffset ?? ImpostorCenterHeight;
-                var target = rootPosition + new Vector3(0f, centerOffset, 0f);
+                // The view angle and distance are compared with what the bake recorded, and the bake aimed at
+                // the centre of the drawn geometry (BodyOffset), not at the pelvis. Aiming this check at the
+                // pelvis made a card whose geometry sits off the body (a rigged pet, a long held item) differ by
+                // more than the angle limit on every frame, so it was always stale. The pelvis (rootPosition)
+                // stays the reference for the movement test, as TakenCenter records it.
+                var target = (existing is null ? rootPosition : skinRootPosition + existing.BodyOffset) + new Vector3(0f, centerOffset, 0f);
                 var direction = target - eye;
                 if (direction.LengthSquared() < 1e-8f)
                 {
@@ -452,7 +795,7 @@ namespace LibFopSLop.Avalonia.Controls
                 direction = direction.LengthSquared() > 1e-8f ? Vector3.Normalize(direction) : Vector3.UnitZ;
                 var eyeDistance = Vector3.Distance(eye, target);
                 var stale = existing is null
-                    || Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds > ImpostorRebakeSeconds
+                    || Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds > rebakeSeconds
                     || Vector3.DistanceSquared(rootPosition, existing.TakenCenter) > ImpostorMaxMoveMeters * ImpostorMaxMoveMeters
                     || Vector3.Dot(direction, existing.TakenDirection) < ImpostorMaxAngleCos
                     || MathF.Abs(eyeDistance - existing.TakenDistance) > existing.TakenDistance * ImpostorMaxDistanceChange;
@@ -464,7 +807,20 @@ namespace LibFopSLop.Avalonia.Controls
                 // Bake the card that has waited longest, so a continuously turning view does not
                 // starve every card but the first in the distance order.
                 var timestamp = existing?.LastBakeTimestamp ?? 0;
-                if (timestamp < oldestBake)
+                if (_liteMode == true)
+                {
+                    // Lite mode: the card most overdue against its own period, so large near cards refresh most.
+                    var overdue = existing is null
+                        ? float.MaxValue
+                        : (float)(Stopwatch.GetElapsedTime(existing.LastBakeTimestamp, now).TotalSeconds / rebakeSeconds);
+                    if (overdue > mostOverdue)
+                    {
+                        mostOverdue = overdue;
+                        bakeId = id;
+                        rootIndex = candidateRoot;
+                    }
+                }
+                else if (timestamp < oldestBake)
                 {
                     oldestBake = timestamp;
                     bakeId = id;
@@ -493,16 +849,35 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 AttachImpostorColorTexture(api, rebake == true ? card.BackTexture : card.Texture);
+                var depthBake = AttachLiteCardDepth(api, card, rebake);
                 var started = Stopwatch.GetTimestamp();
-                var (centerOffset, halfExtent) = ResolveImpostorBounds(remoteMesh, _remoteSkin, rootIndex);
-                var target = _remoteSkin.State.GetRootRenderPosition(rootIndex) + new Vector3(0f, centerOffset, 0f);
+                var (centerOffset, halfExtent) = ResolveCardBounds(remoteMesh, _remoteSkin, rootIndex, bakeId);
+                var pelvisOffset = ImpostorBodyOffset(bakeId);
+                var bodyOffset = pelvisOffset;
+                if (TrySampleCardBounds(remoteMesh, _remoteSkin, rootIndex, out var sampledCenter, out var sampledHalfExtent) == true)
+                {
+                    // The window that holds what will be drawn, as it is posed right now.
+                    bodyOffset = new Vector3(sampledCenter.X, 0f, sampledCenter.Z);
+                    centerOffset = sampledCenter.Y;
+                    halfExtent = sampledHalfExtent;
+                }
+
+                var target = _remoteSkin.State.GetRootRenderPosition(rootIndex) + bodyOffset + new Vector3(0f, centerOffset, 0f);
                 if (Vector3.DistanceSquared(eye, target) < 1e-6f)
                 {
                     target = focus;
                 }
 
-                RenderAvatarBake(api, remoteMesh, _remoteAvatarVertexArray, _remoteSkin, bakeId, eye, target, halfExtent);
-                var takenRoot = _remoteSkin.State.GetRootRenderPosition(rootIndex);
+                var (bakeNear, bakeFar) = depthBake == true ? LiteCardDepthRange(Vector3.Distance(eye, target), halfExtent) : (0f, 0f);
+                RenderAvatarBake(api, remoteMesh, _remoteAvatarVertexArray, _remoteSkin, bakeId, eye, target, halfExtent, nearPlane: bakeNear, farPlane: bakeFar, transmittanceAlpha: depthBake);
+                if (depthBake == true)
+                {
+                    // Other bakes (profiles, non-lite cards) keep using the shared depth buffer.
+                    api.FramebufferTexture2D!(OpenGlApi.Framebuffer, OpenGlApi.DepthAttachment, OpenGlApi.Texture2D, _impostorDepthTexture, 0);
+                }
+
+                var takenRoot = _remoteSkin.State.GetRootRenderPosition(rootIndex) + pelvisOffset;
+                card.BodyOffset = bodyOffset;
                 var takenDirection = target - eye;
                 card.TakenCenter = takenRoot;
                 card.TakenDistance = Vector3.Distance(eye, target);
@@ -517,7 +892,14 @@ namespace LibFopSLop.Avalonia.Controls
                 if (rebake == true)
                 {
                     (card.Texture, card.BackTexture) = (card.BackTexture, card.Texture);
+                    if (depthBake == true)
+                    {
+                        (card.DepthTexture, card.BackDepthTexture) = (card.BackDepthTexture, card.DepthTexture);
+                    }
                 }
+
+                card.DepthNear = bakeNear;
+                card.DepthFar = bakeFar;
 
                 card.BakeCount++;
                 Interlocked.Increment(ref _impostorBakesCompleted);
@@ -640,14 +1022,19 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (_impostorCards.Count >= MaximumImpostorCards)
             {
+                // A card nobody draws goes first; among equals the oldest bake.
                 Guid? oldest = null;
                 var oldestTimestamp = long.MaxValue;
+                var oldestActive = true;
                 foreach (var (id, existing) in _impostorCards)
                 {
-                    if (existing.LastBakeTimestamp < oldestTimestamp)
+                    var active = _impostorActive.Contains(id);
+                    if ((active == false && oldestActive == true)
+                        || (active == oldestActive && existing.LastBakeTimestamp < oldestTimestamp))
                     {
                         oldest = id;
                         oldestTimestamp = existing.LastBakeTimestamp;
+                        oldestActive = active;
                     }
                 }
 
@@ -682,6 +1069,18 @@ namespace LibFopSLop.Avalonia.Controls
             if (back != 0)
             {
                 api.DeleteTextures(1, ref back);
+            }
+
+            var depth = card.DepthTexture;
+            if (depth != 0)
+            {
+                api.DeleteTextures(1, ref depth);
+            }
+
+            var backDepth = card.BackDepthTexture;
+            if (backDepth != 0)
+            {
+                api.DeleteTextures(1, ref backDepth);
             }
         }
 
@@ -830,6 +1229,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.DepthMask(true);
             SetCullFace(api, false);
             var hiddenAvatars = HiddenAvatars;
+            var depthProgramBound = false;
+            var depthProgramPrepared = false;
             for (var index = 0; index < layout.Roots.Count; index++)
             {
                 var id = layout.Roots[index];
@@ -848,7 +1249,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var center = rootPosition + new Vector3(0f, card.CenterOffset, 0f);
+                var center = rootPosition + card.BodyOffset + new Vector3(0f, card.CenterOffset, 0f);
                 var toEye = eye - center;
                 if (toEye.LengthSquared() < 1e-6f)
                 {
@@ -876,7 +1277,50 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 right = Vector3.Normalize(right);
-                WriteImpostorCardVertices(center, right, card.HalfExtent);
+                // Lite mode cards carry their bake's depth, so the scene cuts them where it would cut the avatar.
+                // The program follows the card's own format, not the current mode: a depth card's colour is
+                // premultiplied over a (0,0,0,1) clear with alpha as transmittance, and drawn by the flat program
+                // (after lite mode or its depth cards were switched off) it was an opaque black square until its
+                // next bake.
+                var depthCard = card.DepthFar > 0f
+                    && card.DepthTexture != 0
+                    && api.BlendFuncSeparate is not null
+                    && EnsureLiteCardProgram(api) == true;
+                if (depthCard != depthProgramBound)
+                {
+                    depthProgramBound = depthCard;
+                    api.UseProgram(depthCard == true ? _liteCardProgram : _impostorProgram);
+                    if (depthCard == true)
+                    {
+                        // A depth card's colour is premultiplied and its alpha is what shows through. The scene's
+                        // own alpha stays as it is: the fragment's alpha is a blend factor, not a coverage to store.
+                        api.BlendFuncSeparate!(OpenGlApi.One, OpenGlApi.SourceAlpha, OpenGlApi.Zero, OpenGlApi.One);
+                    }
+                    else
+                    {
+                        api.BlendFunc(OpenGlApi.SourceAlpha, OpenGlApi.OneMinusSourceAlpha);
+                    }
+                    if (depthCard == true && depthProgramPrepared == false)
+                    {
+                        depthProgramPrepared = true;
+                        api.UniformMatrix4fv(_liteCardViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
+                        api.Uniform1i(_liteCardTextureLocation, 0);
+                        api.Uniform1i(_liteCardDepthLocation, 1);
+                        api.Uniform3f(_liteCardEyeLocation, eye.X, eye.Y, eye.Z);
+                    }
+                }
+
+                if (depthCard == true)
+                {
+                    api.Uniform3f(_liteCardForwardLocation, card.TakenDirection.X, card.TakenDirection.Y, card.TakenDirection.Z);
+                    api.Uniform2f(_liteCardRangeLocation, card.DepthNear, card.DepthFar);
+                    api.ActiveTexture(OpenGlApi.Texture0 + 1);
+                    api.BindTexture(OpenGlApi.Texture2D, card.DepthTexture);
+                    api.ActiveTexture(OpenGlApi.Texture0);
+                }
+
+                var cardExtent = card.HalfExtent;
+                WriteImpostorCardVertices(center, right, cardExtent);
                 var data = _impostorVertexData;
                 var handle = GCHandle.Alloc(data, GCHandleType.Pinned);
                 try
@@ -958,6 +1402,8 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteProgram(_impostorProgram);
                 _impostorProgram = 0;
             }
+
+            DeleteLiteCardProgram(api);
 
             if (_impostorVertexBuffer != 0)
             {

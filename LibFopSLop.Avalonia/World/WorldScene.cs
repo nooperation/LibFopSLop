@@ -462,14 +462,16 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// Elevated: drop the coldest quarter of the resident bytes (inactive textures only). Critical:
-        /// drop every texture the last frame did not draw.
+        /// drop every texture the last frame did not draw and that has been held undrawn for
+        /// <see cref="CriticalTrimGraceSeconds"/>.
         /// </summary>
         long LibFopSLop.Avalonia.Services.ITrimmableCache.Trim(LibFopSLop.Avalonia.Services.MemoryPressure level)
         {
             var current = TextureBytes;
             return level switch
             {
-                LibFopSLop.Avalonia.Services.MemoryPressure.Critical => TrimInactiveTextures(0),
+                LibFopSLop.Avalonia.Services.MemoryPressure.Critical =>
+                    TrimInactiveTextures(0, Stopwatch.GetTimestamp(), CriticalTrimGraceSeconds),
                 LibFopSLop.Avalonia.Services.MemoryPressure.Elevated => TrimInactiveTextures(current - (current / 4)),
                 _ => 0,
             };
@@ -484,12 +486,36 @@ namespace LibFopSLop.Avalonia.World
         // viewport to re-upload them. Keep enough headroom for a busy region.
         private const long MaximumTextureBytes = 1024L * 1024 * 1024;
 
-        /// <summary>Region-space edge of one static geometry cell. A 256 m region is an 8×8 grid.</summary>
+        /// <summary>Region-space edge of one static geometry cell. A 256 m region is 8×8 of them.</summary>
         public const float StaticCellSize = 32f;
 
-        public const int StaticCellGrid = 8;
+        /// <summary>
+        /// Cells kept on each side of the agent's region: one neighbouring region. Objects of neighbouring regions
+        /// sit at region positions below 0 or above 256; clamped into the region's own edge cells they made one
+        /// cell hold most of the scene near a border (2,770 of 3,846 objects in a 98 m sphere at a corner), which
+        /// no frustum, distance or small-object test could cull. Positions further out clamp to the outer ring.
+        /// </summary>
+        public const int StaticCellMargin = 8;
+
+        public const int StaticCellGrid = 8 + (2 * StaticCellMargin);
 
         public const int StaticCellCount = StaticCellGrid * StaticCellGrid;
+
+        /// <summary>The static geometry cell of a region-space position.</summary>
+        public static int StaticCellIndex(Vector3 position)
+        {
+            var x = Math.Clamp((int)MathF.Floor(position.X / StaticCellSize) + StaticCellMargin, 0, StaticCellGrid - 1);
+            var y = Math.Clamp((int)MathF.Floor(position.Y / StaticCellSize) + StaticCellMargin, 0, StaticCellGrid - 1);
+            return (y * StaticCellGrid) + x;
+        }
+
+        /// <summary>Region-space centre of a static geometry cell.</summary>
+        public static Vector2 StaticCellCenter(int cell)
+        {
+            return new Vector2(
+                ((cell % StaticCellGrid) - StaticCellMargin + 0.5f) * StaticCellSize,
+                ((cell / StaticCellGrid) - StaticCellMargin + 0.5f) * StaticCellSize);
+        }
 
         private readonly Lock _gate = new();
         private readonly long[] _staticCellSerials = new long[StaticCellCount];
@@ -929,6 +955,78 @@ namespace LibFopSLop.Avalonia.World
         // which queues them as reload requests.
         private readonly HashSet<Guid> _inactiveEvictedTextures = new();
         private readonly List<Guid> _inactiveEvictedScratch = [];
+
+        // Lite mode: textures whose first load waits until a built mesh references them (DeferTextureUntilReferenced).
+        private readonly HashSet<Guid> _deferredTextureIds = new();
+        private long _texturesDeferred;
+        private long _deferredTexturesActivated;
+
+        /// <summary>Texture loads held back by <see cref="DeferTextureUntilReferenced"/> (distinct ids, cumulative).</summary>
+        public long TexturesDeferred => Interlocked.Read(ref _texturesDeferred);
+
+        /// <summary>Deferred textures a built mesh referenced, so their load was queued.</summary>
+        public long DeferredTexturesActivated => Interlocked.Read(ref _deferredTexturesActivated);
+
+        /// <summary>Deferred textures still waiting for a mesh to reference them.</summary>
+        public int DeferredTextureCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _deferredTextureIds.Count;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Lite mode (not official behaviour): holds a texture's first load back until the renderer's active set
+        /// lists it, that is until a mesh that uses it has been built and uploaded. Every object update used to
+        /// queue all six texture slots of every face at once, drawn or not: in a lite session (draw distance 64 m)
+        /// 3,281 textures were decoded while the active set held 427 (582 uploads in all); the rest belonged to objects beyond
+        /// the draw distance, culled by size, or worn by avatars that are not drawn. Returns true when the caller
+        /// should skip the load; <see cref="SetActiveTextureIds"/> queues it as a reload request on first reference.
+        /// False when the texture is already held or already referenced.
+        /// </summary>
+        public bool DeferTextureUntilReferenced(Guid textureId)
+        {
+            lock (_gate)
+            {
+                if (_textures.ContainsKey(textureId) == true || _activeTextureIds?.Contains(textureId) == true)
+                {
+                    return false;
+                }
+
+                if (_deferredTextureIds.Add(textureId) == true)
+                {
+                    _texturesDeferred++;
+                }
+
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Queues every deferred texture for loading (lite mode was switched off, or the deferral was). Returns the
+        /// number queued.
+        /// </summary>
+        public int ReleaseDeferredTextures()
+        {
+            lock (_gate)
+            {
+                var queued = 0;
+                foreach (var textureId in _deferredTextureIds)
+                {
+                    if (_textures.ContainsKey(textureId) == false && _textureReloadRequests.Add(textureId) == true)
+                    {
+                        queued++;
+                    }
+                }
+
+                _deferredTextureIds.Clear();
+                return queued;
+            }
+        }
         private const int MaximumInactiveEvictedTextures = 65_536;
         private long _inactiveEvictedReactivated;
 
@@ -1173,6 +1271,19 @@ namespace LibFopSLop.Avalonia.World
                     return _movingObjectIds.Count > 0;
                 }
             }
+        }
+
+        private IReadOnlySet<Guid>? _cardAvatars;
+
+        /// <summary>
+        /// Lite mode: the avatars the renderer currently draws as impostor cards, or null when lite mode is off.
+        /// Published by the viewport as a new set whenever the membership changes (never mutated afterwards) and
+        /// read by the animation tick, which poses those avatars at the card re-bake cadence instead of every tick.
+        /// </summary>
+        public IReadOnlySet<Guid>? CardAvatars
+        {
+            get => Volatile.Read(ref _cardAvatars);
+            set => Volatile.Write(ref _cardAvatars, value);
         }
 
         /// <summary>
@@ -2609,9 +2720,7 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            var x = Math.Clamp((int)MathF.Floor(position.X / StaticCellSize), 0, StaticCellGrid - 1);
-            var y = Math.Clamp((int)MathF.Floor(position.Y / StaticCellSize), 0, StaticCellGrid - 1);
-            _staticCellSerials[y * StaticCellGrid + x] = ++_staticCellSerial;
+            _staticCellSerials[StaticCellIndex(position)] = ++_staticCellSerial;
             _staticCellMarks++;
         }
 
@@ -4129,6 +4238,43 @@ namespace LibFopSLop.Avalonia.World
                         }
                     }
                 }
+
+                if (textureIds is not null && _deferredTextureIds.Count > 0)
+                {
+                    // Walk the smaller side: a region defers thousands of ids, a lite frame references hundreds.
+                    _inactiveEvictedScratch.Clear();
+                    if (_deferredTextureIds.Count <= textureIds.Count)
+                    {
+                        foreach (var textureId in _deferredTextureIds)
+                        {
+                            if (textureIds.Contains(textureId) == true)
+                            {
+                                _inactiveEvictedScratch.Add(textureId);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        foreach (var textureId in textureIds)
+                        {
+                            if (_deferredTextureIds.Contains(textureId) == true)
+                            {
+                                _inactiveEvictedScratch.Add(textureId);
+                            }
+                        }
+                    }
+
+                    foreach (var textureId in _inactiveEvictedScratch)
+                    {
+                        _deferredTextureIds.Remove(textureId);
+                        if (_textures.ContainsKey(textureId) == false && _textureReloadRequests.Add(textureId) == true)
+                        {
+                            _deferredTexturesActivated++;
+                        }
+                    }
+
+                    _inactiveEvictedScratch.Clear();
+                }
             }
         }
 
@@ -4167,6 +4313,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _inactiveEvictedTextures.Remove(texture.Id);
+                _deferredTextureIds.Remove(texture.Id);
                 var previousHadAlpha = false;
                 var previousWasAlphaMask = false;
                 if (_textures.TryGetValue(texture.Id, out var previous) == true)
@@ -4339,7 +4486,7 @@ namespace LibFopSLop.Avalonia.World
         /// loop). Nothing is evicted before the renderer has reported its active set. Returns the bytes
         /// released.
         /// </summary>
-        public long TrimInactiveTextures(long targetBytes)
+        public long TrimInactiveTextures(long targetBytes, long timestamp = 0, double minimumInactiveSeconds = 0)
         {
             lock (_gate)
             {
@@ -4347,6 +4494,8 @@ namespace LibFopSLop.Avalonia.World
                 {
                     return 0;
                 }
+
+                var graceTicks = (long)(Math.Max(0, minimumInactiveSeconds) * Stopwatch.Frequency);
 
                 long released = 0;
                 var evicted = 0;
@@ -4365,11 +4514,13 @@ namespace LibFopSLop.Avalonia.World
                         && _activeTextureIds.Contains(textureId) == false
                         // A released payload frees nothing here, and evicting the record would make the
                         // next sighting reload a texture the GPU may still hold.
-                        && resident.Compressed is not { IsReleased: true })
+                        && resident.Compressed is not { IsReleased: true }
+                        && IsPastTrimGraceLocked(textureId, timestamp, graceTicks) == true)
                     {
                         _textureLru.Remove(node);
                         _textureLruNodes.Remove(textureId);
                         _textures.Remove(textureId);
+                        _textureInactiveSince.Remove(textureId);
                         NoteInactiveEvictionLocked(textureId);
                         _textureBytes -= resident.RetainedByteCount;
                         released += resident.RetainedByteCount;
@@ -4392,6 +4543,35 @@ namespace LibFopSLop.Avalonia.World
 
                 return released;
             }
+        }
+
+        /// <summary>
+        /// Seconds a texture must have been held undrawn before a Critical memory trim may drop it. Every texture
+        /// arrives undrawn: its mesh still has to be rebuilt with it and uploaded before a frame lists it as
+        /// active, so without the grace a process above its budget could drop an arrival on the next 4 s trim and
+        /// load it again when its mesh was drawn. (Measured live with the grace, budget below the process floor:
+        /// 258 MB trimmed in four minutes and only 22 textures came back, so nearly all of that volume is demand
+        /// for surfaces that are never drawn, not this race.)
+        /// </summary>
+        internal const double CriticalTrimGraceSeconds = 6.0;
+
+        // True once the texture has been seen undrawn for the grace; the first sighting starts its clock, which
+        // is the one the idle inactive eviction uses (and clears when the texture is drawn).
+        private bool IsPastTrimGraceLocked(Guid textureId, long timestamp, long graceTicks)
+        {
+            if (graceTicks <= 0)
+            {
+                return true;
+            }
+
+            ref var since = ref CollectionsMarshal.GetValueRefOrAddDefault(_textureInactiveSince, textureId, out var seen);
+            if (seen == false)
+            {
+                since = timestamp;
+                return false;
+            }
+
+            return timestamp - since >= graceTicks;
         }
 
         /// <summary>

@@ -1,0 +1,701 @@
+using System.Diagnostics;
+using Avalonia;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
+
+namespace LibFopSLop.Avalonia.Controls
+{
+    /// <summary>
+    /// Lite mode: a rendering mode for low-end computers and small screens that deliberately leaves official-viewer
+    /// behaviour behind. It keeps the same scene (the same avatars, objects, land and sky) and spends as little as
+    /// possible drawing it. Every piece is listed in docs/viewer.md ("Lite mode").
+    /// </summary>
+    public sealed partial class WorldViewport
+    {
+        /// <summary>Default clustering cell for avatar geometry, in rendered pixels at the avatar's distance.</summary>
+        public const float DefaultLiteAvatarPixels = 1.5f;
+
+        /// <summary>Default triangle budget per frame for full-detail remote avatars in lite mode.</summary>
+        public const int DefaultLiteAvatarTriangles = 200_000;
+
+        /// <summary>Default draw-call budget per frame for full-detail remote avatars in lite mode.</summary>
+        public const int DefaultLiteAvatarDraws = 160;
+
+        /// <summary>A card must fit the remaining budget with this factor to spare before it returns to full detail.</summary>
+        private const float LiteBudgetReturnSlack = 1.25f;
+        private const float DefaultLitePixelCull = 3f;
+        private const double DefaultLiteCadenceScale = 2.5;
+
+
+        private bool _liteMode;
+        private bool _liteDepthCards = true;
+        private float _litePixelCull;
+        private bool _liteCardPoseThrottle = true;
+        private double _liteCadenceScale = DefaultLiteCadenceScale;
+        private float _liteAvatarPixels;
+        private float _liteAvatarAngle;
+        private int _liteAvatarTriangleBudget;
+        private int _liteAvatarDrawBudget;
+        private int _liteFullLimit = int.MaxValue;
+        private WorldMesh? _liteRootCostMesh;
+        private int[] _liteRootTriangles = [];
+        private int[] _liteRootBatches = [];
+        private readonly Dictionary<Guid, int> _liteRootIndex = [];
+        private readonly HashSet<Guid> _liteFullAvatars = [];
+        private uint _liteCardProgram;
+        private bool _liteCardProgramFailed;
+        private int _liteCardViewProjectionLocation = -1;
+        private int _liteCardTextureLocation = -1;
+        private int _liteCardDepthLocation = -1;
+        private int _liteCardEyeLocation = -1;
+        private int _liteCardForwardLocation = -1;
+        private int _liteCardRangeLocation = -1;
+
+        /// <summary>
+        /// Master switch (bound to the persisted lite-mode setting). Turning it on applies the default lite settings
+        /// (<see cref="LiteAvatarPixels"/>, the avatar budgets, <see cref="LitePixelCull"/>); the individual
+        /// properties can then be changed for A/B checks.
+        /// </summary>
+        public static readonly StyledProperty<bool> LiteModeProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(LiteMode));
+
+        public bool LiteMode
+        {
+            get => _liteMode;
+            set => SetValue(LiteModeProperty, value);
+        }
+
+        private void ApplyLiteMode(bool value)
+        {
+            if (_liteMode == value)
+            {
+                return;
+            }
+
+            _liteMode = value;
+            LiteAvatarPixels = value ? DefaultLiteAvatarPixels : 0f;
+            _liteAvatarTriangleBudget = value ? DefaultLiteAvatarTriangles : 0;
+            _liteAvatarDrawBudget = value ? DefaultLiteAvatarDraws : 0;
+            _litePixelCull = value ? DefaultLitePixelCull : 0f;
+            _liteLeafThinning = -1;
+            PublishLiteLeafThinning();
+            if (value == false)
+            {
+                WorldAvatarOverlayBuilder.ClearSimplifyCache();
+                PublishLiteCardAvatars();
+            }
+
+            DiagnosticsHub.Record("renderer", "Lite mode changed.", new { liteMode = value });
+            RequestNextFrameRendering();
+        }
+
+        private int _liteLeafThinning = -1;
+
+        /// <summary>
+        /// Lite leaf thinning (<see cref="WorldFoliageMeshBuilder.LiteLeafThinning"/>), an experiment that is off
+        /// by default (-1) until it has been measured and looked at: 0 chooses per tree by its size on screen,
+        /// 1-3 pin a level for every tree, and <see cref="WorldFoliageMeshBuilder.NoLeaves"/> draws bare trees to
+        /// bound what leaves cost. Only applies in lite mode. A change re-tessellates the static trees.
+        /// </summary>
+        public int LiteLeafThinning
+        {
+            get => _liteLeafThinning;
+            set
+            {
+                _liteLeafThinning = value;
+                PublishLiteLeafThinning();
+            }
+        }
+
+        private void PublishLiteLeafThinning()
+        {
+            var thinning = _liteMode == true ? _liteLeafThinning : -1;
+            if (WorldFoliageMeshBuilder.LiteLeafThinning != thinning)
+            {
+                WorldFoliageMeshBuilder.LiteLeafThinning = thinning;
+                Scene?.InvalidateAllStaticCells();
+                RequestNextFrameRendering();
+            }
+        }
+
+        private int _gpuStressRepeat = 1;
+
+        /// <summary>
+        /// Weak-GPU simulation for measurements (<c>gpuStress</c> diagnostics action): the sky and the main scene
+        /// pass are drawn this many times a frame (1 = normal), the depth buffer cleared between repeats. At
+        /// 60 FPS with head-room the laptop GPU clocks down and stage times say nothing; repeated until the frame
+        /// is past one refresh, the frame rate itself measures what a change to the scene pass costs or saves.
+        /// Blended surfaces composite once per repeat, so the picture is wrong while it is above 1.
+        /// </summary>
+        public int GpuStressRepeat
+        {
+            get => _gpuStressRepeat;
+            set => _gpuStressRepeat = Math.Clamp(value, 1, 16);
+        }
+
+        /// <summary>
+        /// Lite mode stretches the background rebuild cadences by this factor (1 = the usual ones): the animated
+        /// self and remote avatar overlays, the remote overlay's minimum rebuild interval and the flexible mesh.
+        /// Flexible prims and animated attachments move in coarser steps; less worker time, uploads and garbage.
+        /// </summary>
+        public double LiteCadenceScale
+        {
+            get => _liteCadenceScale;
+            set => _liteCadenceScale = double.IsFinite(value) ? Math.Clamp(value, 1.0, 8.0) : DefaultLiteCadenceScale;
+        }
+
+        internal double LiteCadence => _liteMode ? _liteCadenceScale : 1.0;
+
+        /// <summary>A/B switch: carded avatars are posed at the card cadence (default) instead of every tick.</summary>
+        public bool LiteCardPoseThrottle
+        {
+            get => _liteCardPoseThrottle;
+            set
+            {
+                _liteCardPoseThrottle = value;
+                PublishLiteCardAvatars();
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>
+        /// Tells the animation tick which avatars are cards (<see cref="WorldScene.CardAvatars"/>): a card shows the
+        /// pose of its last bake, so posing its avatar on every tick is wasted work.
+        /// </summary>
+        private void PublishLiteCardAvatars()
+        {
+            if (Scene is not { } scene)
+            {
+                return;
+            }
+
+            if (_liteMode == false || _liteCardPoseThrottle == false)
+            {
+                if (scene.CardAvatars is not null)
+                {
+                    scene.CardAvatars = null;
+                }
+
+                return;
+            }
+
+            if (scene.CardAvatars is { } published && published.SetEquals(_impostorActive))
+            {
+                return;
+            }
+
+            scene.CardAvatars = new HashSet<Guid>(_impostorActive);
+        }
+
+        /// <summary>
+        /// Smallest projected batch radius, in rendered pixels, the lite scene pass still draws (0 = the quality
+        /// tier's own cull). Larger than the official 1.6 px: on a small screen a 3 px object is noise.
+        /// </summary>
+        public float LitePixelCull
+        {
+            get => _litePixelCull;
+            set
+            {
+                _litePixelCull = MathF.Max(0f, value);
+                RequestNextFrameRendering();
+            }
+        }
+
+        private readonly LiteDetailController _liteDetailController = new();
+        private float _liteDetail = 1f;
+        private float _liteDetailOverride = -1f;
+
+        /// <summary>Share of the avatar triangle and draw budgets left at detail 0.</summary>
+        internal const float LiteDetailMinimumAvatarBudgetScale = 0.25f;
+
+        /// <summary>Share of the draw distance left at detail 0.</summary>
+        internal const float LiteDetailMinimumDistanceScale = 0.5f;
+
+        /// <summary>Small-object cull, in rendered pixels of projected radius, at detail 0.</summary>
+        internal const float LiteDetailMaximumPixelCull = 16f;
+
+        /// <summary>
+        /// Lite scene detail, 1 (everything the mode normally draws) down to 0: the geometry half of what a weak
+        /// GPU pays for, where the dynamic resolution only reaches the pixel half. It shrinks the avatar budgets
+        /// (to <see cref="LiteDetailMinimumAvatarBudgetScale"/> of them at 0, so more avatars are cards), shortens
+        /// the draw distance (to <see cref="LiteDetailMinimumDistanceScale"/> of it at 0) and raises the
+        /// small-object cull (to <see cref="LiteDetailMaximumPixelCull"/> px at 0). The culls are tested per batch
+        /// at draw time and a card needs one bake, so a change rebuilds no mesh. <see cref="LiteDetailController"/>
+        /// drives it while the dynamic resolution is on; set a value in 0-1 to pin it (<c>liteMode detail=</c>),
+        /// negative for automatic.
+        /// </summary>
+        public float LiteDetailOverride
+        {
+            get => _liteDetailOverride;
+            set
+            {
+                _liteDetailOverride = float.IsFinite(value) ? MathF.Min(value, 1f) : -1f;
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>The detail level the scene pass uses this frame.</summary>
+        internal float EffectiveLiteDetail => _liteMode == false ? 1f : _liteDetailOverride >= 0f ? _liteDetailOverride : _liteDetail;
+
+        /// <summary>An avatar budget at a detail level; 0 (no limit) stays 0.</summary>
+        internal static int ApplyLiteDetailToBudget(float detail, int budget)
+        {
+            var level = float.IsFinite(detail) ? Math.Clamp(detail, 0f, 1f) : 1f;
+            return budget <= 0 || level >= 1f
+                ? budget
+                : Math.Max(1, (int)(budget * (LiteDetailMinimumAvatarBudgetScale + ((1f - LiteDetailMinimumAvatarBudgetScale) * level))));
+        }
+
+        /// <summary>
+        /// Feeds the detail controller from the dynamic resolution controller's state, once per adapted frame.
+        /// </summary>
+        private void AdaptLiteDetail(double timeSeconds, double targetMilliseconds)
+        {
+            if (_liteMode == false)
+            {
+                ResetLiteDetail();
+                return;
+            }
+
+            _liteDetailController.Update(new LiteDetailSample(
+                timeSeconds,
+                targetMilliseconds,
+                _dynamicResolution.BudgetMilliseconds,
+                _dynamicResolution.Mode == DynamicResolutionMode.Gpu && _dynamicResolution.GpuSamples >= _dynamicResolution.WarmupSamples,
+                _dynamicResolution.SmoothedGpuMilliseconds,
+                _dynamicResolution.SmoothedCpuMilliseconds,
+                _dynamicResolution.Scale <= _dynamicResolution.MinimumScale + 1e-6));
+            _liteDetail = (float)_liteDetailController.Detail;
+        }
+
+        private void ResetLiteDetail()
+        {
+            if (_liteDetail != 1f || _liteDetailController.Detail != 1.0)
+            {
+                _liteDetailController.Reset();
+                _liteDetail = 1f;
+            }
+        }
+
+        /// <summary>Draw distance and small-object cull for a detail level (see <see cref="LiteDetailOverride"/>).</summary>
+        internal static (float DrawDistance, float MinimumPixelRadius) ApplyLiteDetail(float detail, float drawDistance, float minimumPixelRadius)
+        {
+            var level = float.IsFinite(detail) ? Math.Clamp(detail, 0f, 1f) : 1f;
+            if (level >= 1f)
+            {
+                return (drawDistance, minimumPixelRadius);
+            }
+
+            return (
+                drawDistance * (LiteDetailMinimumDistanceScale + ((1f - LiteDetailMinimumDistanceScale) * level)),
+                MathF.Max(minimumPixelRadius, LiteDetailMaximumPixelCull * (1f - level)));
+        }
+
+        /// <summary>
+        /// A/B switch: lite cards carry their bake's depth and keep blended surfaces' opacity (default). Off, lite
+        /// cards are the usual flat ones.
+        /// </summary>
+        public bool LiteDepthCards
+        {
+            get => _liteDepthCards;
+            set
+            {
+                _liteDepthCards = value;
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>
+        /// Triangles per frame that full-detail remote avatars may use together (0 = no limit). Avatars are taken
+        /// in rank order (largest on screen first); the first one always fits and the ones that do not, and the
+        /// ones out of view, become impostor cards.
+        /// </summary>
+        public int LiteAvatarTriangleBudget
+        {
+            get => _liteAvatarTriangleBudget;
+            set
+            {
+                _liteAvatarTriangleBudget = Math.Max(0, value);
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>Draw calls per frame that full-detail remote avatars may use together (0 = no limit).</summary>
+        public int LiteAvatarDrawBudget
+        {
+            get => _liteAvatarDrawBudget;
+            set
+            {
+                _liteAvatarDrawBudget = Math.Max(0, value);
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>
+        /// The in-view avatars that fit the lite budgets, taken in rank order (largest on screen first) from each
+        /// avatar's batches and triangles in the remote overlay; null without budgets. The first avatar always
+        /// fits. Out-of-view avatars are never in the set: they cost nothing as cards and keep their old picture.
+        /// </summary>
+        private HashSet<Guid>? LiteFullAvatars(WorldMesh mesh, WorldSkinLayout layout, List<ImpostorRank> ranks)
+        {
+            if (_liteAvatarTriangleBudget <= 0 && _liteAvatarDrawBudget <= 0)
+            {
+                _liteFullLimit = int.MaxValue;
+                return null;
+            }
+
+            if (ReferenceEquals(_liteRootCostMesh, mesh) == false)
+            {
+                _liteRootCostMesh = mesh;
+                var roots = layout.Roots.Count;
+                if (_liteRootTriangles.Length < roots)
+                {
+                    _liteRootTriangles = new int[roots];
+                    _liteRootBatches = new int[roots];
+                }
+
+                Array.Clear(_liteRootTriangles);
+                Array.Clear(_liteRootBatches);
+                foreach (var batch in mesh.Batches)
+                {
+                    if ((uint)batch.SkinRoot < (uint)roots && batch.Material.IsNeverDrawn == false)
+                    {
+                        _liteRootTriangles[batch.SkinRoot] += batch.IndexCount / 3;
+                        _liteRootBatches[batch.SkinRoot]++;
+                    }
+                }
+
+                _liteRootIndex.Clear();
+                for (var index = 0; index < roots; index++)
+                {
+                    _liteRootIndex[layout.Roots[index]] = index;
+                }
+            }
+
+            var full = _liteFullAvatars;
+            full.Clear();
+            var triangles = 0f;
+            var draws = 0f;
+            var detail = EffectiveLiteDetail;
+            var triangleBudget = ApplyLiteDetailToBudget(detail, _liteAvatarTriangleBudget);
+            var drawBudget = ApplyLiteDetailToBudget(detail, _liteAvatarDrawBudget);
+            foreach (var rank in ranks)
+            {
+                if (rank.Visible == false)
+                {
+                    continue;
+                }
+
+                var avatarTriangles = 0f;
+                var avatarDraws = 0f;
+                if (_liteRootIndex.TryGetValue(rank.Id, out var root) == true && root < _liteRootTriangles.Length)
+                {
+                    avatarTriangles = _liteRootTriangles[root];
+                    avatarDraws = _liteRootBatches[root];
+                }
+
+                // An avatar that is a card now needs room to spare before it returns to full detail, so one
+                // near the limit does not flip between the two.
+                var slack = _impostorForced.Contains(rank.Id) ? LiteBudgetReturnSlack : 1f;
+                if (full.Count > 0
+                    && ((triangleBudget > 0 && triangles + (avatarTriangles * slack) > triangleBudget)
+                        || (drawBudget > 0 && draws + (avatarDraws * slack) > drawBudget)))
+                {
+                    continue;
+                }
+
+                full.Add(rank.Id);
+                triangles += avatarTriangles;
+                draws += avatarDraws;
+            }
+
+            _liteFullLimit = full.Count;
+            return full;
+        }
+
+        /// <summary>
+        /// Lite mode: points the bake framebuffer's depth attachment at this card's own depth texture (the back one
+        /// on a re-bake), creating it on first use. False outside lite mode: the bake then uses the shared depth
+        /// buffer and the card stays flat.
+        /// </summary>
+        private bool AttachLiteCardDepth(OpenGlApi api, ImpostorCard card, bool rebake)
+        {
+            if (_liteMode == false
+                || _liteDepthCards == false
+                || api.BlendFuncSeparate is null
+                || EnsureLiteCardProgram(api) == false)
+            {
+                // Without the program that draws them, a card baked in the depth format could only be drawn wrong.
+                return false;
+            }
+
+            if (rebake == true)
+            {
+                if (card.BackDepthTexture == 0)
+                {
+                    card.BackDepthTexture = CreateLiteCardDepthTexture(api);
+                }
+            }
+            else if (card.DepthTexture == 0)
+            {
+                card.DepthTexture = CreateLiteCardDepthTexture(api);
+            }
+
+            api.FramebufferTexture2D!(
+                OpenGlApi.Framebuffer,
+                OpenGlApi.DepthAttachment,
+                OpenGlApi.Texture2D,
+                rebake == true ? card.BackDepthTexture : card.DepthTexture,
+                0);
+            return true;
+        }
+
+        private static uint CreateLiteCardDepthTexture(OpenGlApi api)
+        {
+            api.GenTextures(1, out var texture);
+            api.BindTexture(OpenGlApi.Texture2D, texture);
+            api.TexImage2D(
+                OpenGlApi.Texture2D,
+                0,
+                (int)OpenGlApi.DepthComponent16,
+                ImpostorBakeSize,
+                ImpostorBakeSize,
+                0,
+                OpenGlApi.DepthComponent,
+                OpenGlApi.UnsignedShort,
+                IntPtr.Zero);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
+            api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapT, (int)OpenGlApi.ClampToEdge);
+            return texture;
+        }
+
+        /// <summary>Bake planes that hold the avatar (its card half-height, tripled for tails and wings) and little else.</summary>
+        internal static (float Near, float Far) LiteCardDepthRange(float distance, float halfExtent)
+        {
+            var reach = MathF.Max(halfExtent * 3f, 2.5f);
+            return (MathF.Max(0.05f, distance - reach), distance + reach);
+        }
+
+        private bool EnsureLiteCardProgram(OpenGlApi api)
+        {
+            if (_liteCardProgram != 0)
+            {
+                return true;
+            }
+
+            if (_liteCardProgramFailed == true)
+            {
+                return false;
+            }
+
+            // The card's picture is a perspective view from the eye, so a texel's baked depth is a distance along
+            // the bake's forward axis on (nearly) the ray the card fragment lies on. The fragment moves along its
+            // ray to that distance and writes the scene depth it has there. Texels only blended surfaces covered
+            // have no depth and stay on the card plane. The card is drawn with (ONE, SRC_ALPHA) blending.
+            const string Vertex = """
+                in vec3 aPosition;
+                in vec2 aTextureCoordinate;
+                uniform mat4 uViewProjection;
+                out vec2 vTextureCoordinate;
+                out vec3 vWorld;
+                void main()
+                {
+                    gl_Position = uViewProjection * vec4(aPosition, 1.0);
+                    vTextureCoordinate = aTextureCoordinate;
+                    vWorld = aPosition;
+                }
+                """;
+            const string Fragment = """
+                uniform sampler2D uImpostorTexture;
+                uniform sampler2D uImpostorDepth;
+                uniform mat4 uViewProjection;
+                uniform vec3 uEye;
+                uniform vec3 uBakeForward;
+                uniform vec2 uBakeRange;
+                in vec2 vTextureCoordinate;
+                in vec3 vWorld;
+                out vec4 outputColor;
+                void main()
+                {
+                    vec4 color = texture(uImpostorTexture, vTextureCoordinate);
+                    float depth = texture(uImpostorDepth, vTextureCoordinate).r;
+                    // Opaque surfaces wrote depth and hide the background; elsewhere alpha is the share of the
+                    // background the blended surfaces let through, and colour is premultiplied.
+                    float transmittance = depth < 0.9999 ? 0.0 : color.a;
+                    if (transmittance > 0.99)
+                    {
+                        discard;
+                    }
+                    vec3 position = vWorld;
+                    vec3 ray = vWorld - uEye;
+                    float along = dot(ray, uBakeForward);
+                    if (depth < 0.9999 && along > 0.001)
+                    {
+                        // The bake's projection (System.Numerics) maps near..far to clip z 0..1, which the
+                        // viewport stores as 0.5..1.
+                        float clipDepth = depth * 2.0 - 1.0;
+                        float bakeDistance = uBakeRange.x * uBakeRange.y
+                            / (uBakeRange.y - clipDepth * (uBakeRange.y - uBakeRange.x));
+                        position = uEye + ray * (bakeDistance / along);
+                    }
+                    vec4 clip = uViewProjection * vec4(position, 1.0);
+                    gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
+                    outputColor = vec4(color.rgb, transmittance);
+                }
+                """;
+            (string Name, string VertexShader, string FragmentShader)[] dialects =
+            [
+                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + Vertex, "#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n" + Fragment),
+                ("GLSL 1.50", "#version 150\n" + Vertex, "#version 150\n" + Fragment),
+            ];
+            var errors = new List<string>();
+            foreach (var sources in dialects)
+            {
+                try
+                {
+                    _liteCardProgram = CreateLinkedProgram(api, sources.VertexShader, sources.FragmentShader);
+                    break;
+                }
+                catch (NotSupportedException exception)
+                {
+                    errors.Add($"{sources.Name}: {exception.Message}");
+                }
+            }
+
+            if (_liteCardProgram == 0)
+            {
+                _liteCardProgramFailed = true;
+                Trace.TraceWarning($"Lite depth card shaders unavailable, cards stay flat: {string.Join(" | ", errors)}");
+                return false;
+            }
+
+            _liteCardViewProjectionLocation = api.GetUniformLocation(_liteCardProgram, "uViewProjection");
+            _liteCardTextureLocation = api.GetUniformLocation(_liteCardProgram, "uImpostorTexture");
+            _liteCardDepthLocation = api.GetUniformLocation(_liteCardProgram, "uImpostorDepth");
+            _liteCardEyeLocation = api.GetUniformLocation(_liteCardProgram, "uEye");
+            _liteCardForwardLocation = api.GetUniformLocation(_liteCardProgram, "uBakeForward");
+            _liteCardRangeLocation = api.GetUniformLocation(_liteCardProgram, "uBakeRange");
+            return true;
+        }
+
+        private void DeleteLiteCardProgram(OpenGlApi api)
+        {
+            if (_liteCardProgram != 0)
+            {
+                api.DeleteProgram(_liteCardProgram);
+                _liteCardProgram = 0;
+            }
+
+            _liteCardProgramFailed = false;
+        }
+
+        /// <summary>
+        /// How often a lite card of this screen coverage (<see cref="RankImpostorView"/>'s (radius / distance)²)
+        /// is re-baked: five times a second when it spans a large part of the view, down to every 1.5 s far away.
+        /// </summary>
+        internal static float LiteCardRebakeSeconds(float pixelArea)
+        {
+            var angular = MathF.Sqrt(MathF.Max(pixelArea, 1e-8f));
+            return Math.Clamp(0.03f / angular, 0.2f, 1.5f);
+        }
+
+        /// <summary>
+        /// Avatar geometry is clustered to cells of this many rendered pixels (0 = full detail). See
+        /// <see cref="WorldMeshClusterSimplifier"/>.
+        /// </summary>
+        public float LiteAvatarPixels
+        {
+            get => _liteAvatarPixels;
+            set
+            {
+                var pixels = float.IsFinite(value) ? Math.Clamp(value, 0f, 8f) : 0f;
+                if (pixels == _liteAvatarPixels)
+                {
+                    return;
+                }
+
+                _liteAvatarPixels = pixels;
+                RequestNextFrameRendering();
+            }
+        }
+
+        /// <summary>
+        /// Once per frame: turns <see cref="LiteAvatarPixels"/> into the builder's cell angle for the current field
+        /// of view and render height. The angle moves in 10% steps so resizing or zooming does not rebuild the crowd
+        /// on every pixel of change.
+        /// </summary>
+        private void UpdateLiteAvatarSimplify(int renderHeight)
+        {
+            var angle = 0f;
+            if (_liteAvatarPixels > 0f && renderHeight > 0)
+            {
+                var exact = _liteAvatarPixels * 2f * MathF.Tan(Math.Clamp(_currentFieldOfView, 0.05f, 3f) * 0.5f) / renderHeight;
+                angle = _liteAvatarAngle > 0f && MathF.Abs(exact - _liteAvatarAngle) < _liteAvatarAngle * 0.1f
+                    ? _liteAvatarAngle
+                    : exact;
+            }
+
+            if (angle == _liteAvatarAngle)
+            {
+                return;
+            }
+
+            _liteAvatarAngle = angle;
+            WorldAvatarOverlayBuilder.SimplifyPixelAngle = angle;
+            RequestImmediateAvatarOverlayRebuild();
+        }
+
+        /// <summary>Lite mode state for <c>/status</c> (<c>renderer.liteMode</c>).</summary>
+        public object LiteModeDiagnostics => LiteModeSnapshot();
+
+        private object LiteModeSnapshot()
+        {
+            var totals = WorldMeshClusterSimplifier.Totals;
+            return new
+            {
+                enabled = _liteMode,
+                depthCards = _liteDepthCards,
+                pixelCull = _litePixelCull,
+                detail = MathF.Round(EffectiveLiteDetail, 3),
+                detailOverride = _liteDetailOverride >= 0f ? _liteDetailOverride : (float?)null,
+                detailReason = _liteDetailController.Reason,
+                detailAdjustments = _liteDetailController.Adjustments,
+                leafThinning = _liteLeafThinning,
+                cardPoseThrottle = _liteCardPoseThrottle,
+                cadenceScale = _liteCadenceScale,
+                cardAvatars = Scene?.CardAvatars?.Count ?? -1,
+                avatarTriangleBudget = _liteAvatarTriangleBudget,
+                avatarDrawBudget = _liteAvatarDrawBudget,
+                fullAvatars = _liteFullLimit == int.MaxValue ? -1 : _liteFullLimit,
+                cardBodyOffsets = _impostorBodyOffsets.Count,
+                culledAttachments = WorldAvatarOverlayBuilder.SimplifyCulledAttachments,
+                avatarPixels = _liteAvatarPixels,
+                avatarCellPerMeter = _liteAvatarAngle,
+                simplifyCache = new
+                {
+                    hits = WorldAvatarOverlayBuilder.SimplifyCacheTotals.Hits,
+                    misses = WorldAvatarOverlayBuilder.SimplifyCacheTotals.Misses,
+                    entries = WorldAvatarOverlayBuilder.SimplifyCacheTotals.Entries,
+                },
+                simplify = new
+                {
+                    trianglesIn = totals.TrianglesIn,
+                    trianglesOut = totals.TrianglesOut,
+                    verticesIn = totals.VerticesIn,
+                    verticesOut = totals.VerticesOut,
+                    rangesSimplified = totals.RangesSimplified,
+                    rangesUnchanged = totals.RangesUnchanged,
+                    trianglesUnchanged = totals.TrianglesUnchanged,
+                    componentsKept = totals.ComponentsKept,
+                    trianglesKept = totals.TrianglesKept,
+                    componentsProxied = totals.ComponentsProxied,
+                    trianglesProxy = totals.TrianglesProxy,
+                    trianglesRefined = totals.TrianglesRefined,
+                    milliseconds = Math.Round(totals.Milliseconds, 1),
+                },
+            };
+        }
+    }
+}

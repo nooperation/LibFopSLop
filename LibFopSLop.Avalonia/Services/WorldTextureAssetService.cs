@@ -551,13 +551,20 @@ namespace LibFopSLop.Avalonia.Services
         /// this host can upload then carries no RGBA, only the alpha-mask verdict and the pick mask. A later
         /// caller that needs the pixels reloads them.
         /// </param>
+        /// <param name="demandPriority">
+        /// The caller's demand bucket for this texture (<see cref="DemandPriority"/>), when it already knows one.
+        /// A new load then queues and decodes at that bucket's dimension from the start instead of at the tier cap
+        /// until the next demand update reaches it, which a load that starts at once never waits for.
+        /// </param>
         public Task<WorldTextureAsset?> GetAsync(
             SecondLifeClient client,
             Guid assetId,
             CancellationToken cancellationToken,
             bool prioritize = false,
-            bool pixelsRequired = true)
+            bool pixelsRequired = true,
+            int? demandPriority = null)
         {
+            var startPriority = prioritize ? 0 : Math.Clamp(demandPriority ?? DefaultDownloadPriority, 0, 4);
             ArgumentNullException.ThrowIfNull(client);
             if (assetId == Guid.Empty)
             {
@@ -587,7 +594,7 @@ namespace LibFopSLop.Avalonia.Services
                         pixelsRequired: pixelsRequired),
                     fixedDimension: null,
                     cancellationToken,
-                    prioritize ? 0 : DefaultDownloadPriority,
+                    startPriority,
                     retainResult: prioritize,
                     fullDownload: null,
                     pixelsRequired: pixelsRequired);
@@ -621,7 +628,7 @@ namespace LibFopSLop.Avalonia.Services
                     : InitialFullDownload(dimension),
                 fixedDimension: null,
                 cancellationToken,
-                prioritize ? 0 : DefaultDownloadPriority,
+                startPriority,
                 retainResult: prioritize,
                 fullDownload: progressive ? FullDownload : null,
                 pixelsRequired: pixelsRequired);

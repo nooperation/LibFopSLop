@@ -136,6 +136,103 @@ Keep these unless the user changes them.
 - **Avatar complexity limit defaults to unlimited.** The official feature table sets `RenderAvatarMaxComplexity`
   between 35,000 and 350,000 by GPU class; here `WorldAvatarMaxComplexity` is 0 until the user sets it (open
   item AR13 in `renderer-todo.md`).
+- **Frame thread priorities depend on the processor count** (`Services/FrameThreadPolicy.cs`; every mode, not an
+  official behaviour). With three or more processors the UI thread, which renders the world, runs above normal
+  and everything else at normal. With one or two it is the other way round: the UI thread, Avalonia's composition
+  thread (reached through the one-pixel `Controls/RenderThreadPriorityHook` in the main window, whose custom draw
+  operation runs there) and the avatar animation tick run below normal, and decode, mesh-build and helper threads
+  at the lowest priority. The UI thread and the composition thread hand each frame to each other through ANGLE
+  and Direct3D and busy-wait for it; on two processors the pair occupied both, and the driver thread that would
+  end either wait only ran when a quantum expired: 9-14 FPS with both threads at 90% of a processor, on the
+  fixture and live, at any frame cap or UI priority. Below normal, the driver's threads preempt them: 57-60 FPS at
+  15-20% each. Process priority class makes no difference. `LIBFOPSLOP_FRAME_PRIORITY=low|default` and the
+  `framePriority` action override the choice; `DOTNET_PROCESSOR_COUNT=2` plus a two-processor affinity reproduces
+  the case on a larger machine. The same machines start, on Windows, with the low-latency DXGI swap chain as the
+  window composition mode (`FrameThreadPolicy.SelectComposition`, applied in `Program.ApplyCompositionOverride`
+  with the framework's own modes behind it as fallback, since the swap chain needs Direct3D feature level 11_3):
+  live lite Bonifacio on two processors ran 52-58 FPS with 13-32 hitches per timing sample through the default
+  compositor path and 58-60 FPS with 0-4 through the swap chain, in both run orders; with eight processors the
+  two measure the same and the framework's default stays. `LIBFOPSLOP_COMPOSITION=default` opts out;
+  `framePriority` reports the requested mode as `composition`.
+- **Lite mode is not the official viewer.** View > Lite mode (`ViewerSettings.WorldLiteMode`, off by default) is a
+  mode for weak computers and small screens that trades detail for frame rate with ordinary game techniques and
+  does not follow the official renderer. Nothing below runs while it is off. Turning it on stores the current
+  graphics settings in `WorldLiteRestore`, applies `GraphicsPresetStore.LiteValues` (Low tier, 64 m draw distance,
+  render scale 0.75 with the frame-time-driven dynamic resolution on (which governs the scale), tonemap/AA/DoF/SSR
+  off, impostors on, attachment lights off) and switches the viewport's lite path on (`WorldViewport.LiteMode`,
+  `WorldViewport.LiteMode.cs`); turning it off puts the stored settings back, replacing any graphics change made
+  while it was on. The lite path:
+  - *Clustered attachments* (`WorldMeshClusterSimplifier`, called from `WorldAvatarOverlayBuilder.SimplifyAttachment`
+    at fragment build): vertex clustering of each worn attachment to a cell of 1.5 rendered pixels at the avatar's
+    distance, in tiers of 4 mm x 1.5^(tier-1) up to 12 cm (nearest tier, held within 0.2 tier so a standing avatar
+    does not rebuild). Clustering is per connected component and never merges across materials, normal octants
+    or an eighth of a texture repeat (so layered clothing and texture seams survive); a component that would lose
+    over 30% of its area retries with finer cells and a component inside one cell becomes a box or tetrahedron.
+    Rigged meshes measure the cell in bind-space units (slot fallback determinant). Flexible and animated
+    attachments are not clustered. Results are cached by exact input (`WorldMeshSimplifyCache`, two generations
+    of 250,000 output vertices), because a fragment is rebuilt whole when any part changes.
+  - *Contribution cull*: an attachment whose largest extent is under one cell is left out of the fragment.
+  - *Avatar budgets*: in-view remote avatars, largest on screen first, stay full detail while they fit 200,000
+    triangles and 160 draw batches a frame (the first always fits; a card needs 1.25x room to come back). The rest,
+    and avatars out of view, are impostor cards (`LiteFullAvatars`).
+  - *Depth cards*: a lite card has its own 16-bit depth texture, baked with near/far planes fitted to the avatar,
+    and is drawn by a separate program that writes `gl_FragDepth` from it, so a card is occluded by and occludes
+    the scene per pixel instead of as a flat quad. The bake keeps transmittance in alpha (clear alpha 1, blended
+    surfaces multiply it down) and the card is drawn premultiplied, so blended hair and clothing keep their
+    opacity. Cards re-bake every `clamp(0.03 / angular size, 0.2, 1.5)` s, most overdue first, one a frame.
+  - *Small-object cull*: the scene pass drops batches under 3 px of projected radius (official 1.6 px).
+  - *Card pose throttle*: an avatar drawn as a card is posed on one animation tick in eight
+    (`LiteCardAnimationStride`; the viewport publishes the card set through `WorldScene.CardAvatars`), since its
+    card re-bakes at most five times a second.
+  - *No cosmetic body morphs* (`MainViewModel.LiteAvatarMorphs` false): avatar physics (the spring-driven chest,
+    belly and seat morphs), eye blinks, lip-sync morphs and hand-pose fades are not simulated or applied, for
+    peers and for the own avatar. Each of them re-tessellates the body and rebuilds the avatar's whole overlay
+    fragment, attachments included. Bodies keep relaxed hands and open eyes.
+  - *Stretched rebuild cadences* (`WorldViewport.LiteCadenceScale`, 2.5): the animated self and remote overlay
+    cadences, the remote overlay's minimum rebuild interval (0.75 s floor) and the flexible mesh rebuild interval
+    are multiplied, so flexible prims and colour-animated attachments move in coarser steps. Animesh is posed at
+    half its usual 15 Hz (`LiteAnimeshCadence`).
+  - *Textures load when a mesh uses them* (`MainViewModel.LiteDeferTextures`, `WorldScene.DeferTextureUntilReferenced`):
+    outside lite every object update queues all six texture slots of every face, drawn or not. In lite a face
+    texture's first load waits until the renderer's active set lists it, that is until a mesh that uses it has
+    been built and uploaded; `SetActiveTextureIds` then queues it through the reload requests. Loaded at once as
+    before: the own avatar's attachments, anything within 24 m of the eye at the update, particle and light
+    textures, terrain and bakes. Leaving lite mode queues everything still waiting. A surface therefore shows
+    its plain colour for a moment the first time its cell is built, where it used to be pre-loaded at low
+    resolution while still out of range. A legacy material's normal and specular maps wait the same way
+    (`QueueLegacyMaterialMap`): materials resolve for every object in the region over the first minutes, and
+    queueing both maps of each at once kept the decoders busy (about 130 decodes every 30 s) long after the drawn
+    scene had settled. Ids that are not fetched by id (standard bump codes, alpha ramps, the default avatar
+    image) are never deferred.
+  - *First decode at the demand size* (`MainViewModel.LiteDemandDecode`, `LiteFirstDecodePriority`): a deferred
+    texture starts its load at the demand bucket the scan has for it (`WorldTextureAssetService.GetAsync`
+    `demandPriority`), not at priority 0. With deferral the queue is short, so nearly every load found a free
+    slot at once and decoded at the tier cap (512 px at Low) whatever size its surface had on screen. Off-screen
+    textures of built meshes start at 256 px rather than 128, so a camera turn shows something usable before the
+    upgrade. A texture the scan has not sized yet waits for it, up to 5 s (`textureLiteDemandHeld`), and only then
+    starts at the cap (`textureLiteDemandUnknown`). Fewer resident pixels (17-36%), about twice the upgrade
+    decodes; no decode time saving was shown.
+  - *Half the texels per pixel* (`MainViewModel.LiteTextureDemandScale`, default 0.5): the projected size a
+    demand bucket is chosen from is halved, so a surface gets 1.1-4.3 texels per rendered pixel across its
+    diameter instead of 2.2-8.7, and the object-level estimate a texture has before its first draw is put in
+    rendered pixels like the drawn size (`WorldViewport.TextureDemandFocalScale`). Same scene, 1 against 0.5:
+    on-screen textures asking for 512 px 147 > 116, demanded pixels -13%; cold-cache captures look the same.
+  - *Scene detail for a weak GPU* (`World/LiteDetailController.cs`, `WorldViewport.LiteDetailOverride`): a level
+    from 1 (everything lite normally draws) to 0. The dynamic resolution only reaches the pixel half of a
+    frame's GPU cost; once the render scale is at its floor and the smoothed GPU time is still over budget, or
+    the render callback itself is over 90% of the frame, the level steps down by 0.125 every 0.5 s, and it
+    comes back one step every 2 s after GPU time has stayed under 70% of the budget and the callback under 55%
+    of the frame. It runs only while the dynamic resolution setting is on (it reads that controller's
+    measurements). A level scales three things, none of which rebuilds a mesh: the avatar triangle and draw
+    budgets (x0.25 at 0, so more avatars are cards), the main view's draw distance (x0.5 at 0) and the main
+    view's small-object cull (16 px of projected radius at 0). Impostor bakes and the other secondary passes
+    keep their own culls. Weak-GPU simulation (`gpuStress repeat=5`), automatic against pinned at 1, back to
+    back: 49-58 FPS against 37-53.
+  Three things found on the way apply in every mode: impostor card windows are sized from CPU-skinned samples of
+  the posed geometry (`TrySampleCardBounds`) and centred on the body rather than the avatar root; fragment height
+  ranges place rigged vertices by their slot's fallback matrix (`AvatarFragment.PlacedHeight`), since a rigged
+  mesh's bind origin is usually at the feet; and a frame without a scene target clears a stale HDR flag (a
+  run-time switch to Low at full resolution with tonemap off used to draw linear colour unencoded, far too dark).
 
 ## Build, run, settings
 
@@ -192,12 +289,12 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/status` (`/`, `/health`) | Everything: `renderer.*` (frameTiming, stages, stagesAverage, gpuStages(Average), frameLoop, meshBuilds, drawStats, textureCache, loadTimeline, dynamicResolution, qualityResources), `runtime.window`, `timers`, `scene`, `camera`, movement, animations, objectCache. |
 | `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
 | `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`; observed rows also filter `click=Sit` and `near=x,y,z,r` (region-local, neighbours included) and report `clickAction`/`regionHandle`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
-| `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
+| `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `card` is the avatar's impostor card window (`centerOffset`, `halfExtent`, `bodyOffset`, lite `depth` planes, `forced`, body-joint height range); `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
-| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage; per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
+| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
-| `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture; sculpt position map; one-avatar 256² impostor bake. |
+| `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture; sculpt position map; one-avatar 256² impostor bake (`&card=1` returns the avatar's current card texture instead; a lite depth card's colour is premultiplied and its alpha is the transmittance). |
 | `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
 | `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen` and each item's base/owner/group/everyone/next-owner masks; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
 | `/memory`, `/allocations?seconds=&top=`, `/config` | Heap/working set; sampled allocation types/threads over a window; server config. |
@@ -327,7 +424,7 @@ their value. Main groups:
   opaque depth pre-pass), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
   opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`, `valueCompare`; the group snapshot counts `uniformSets`/`uniformSetsUnchanged`, `uniformCalls`/`uniformCallsSkipped`, `replayCalls`/`replaySkipped` and lists `uniformCallsByName`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
-  `uiThreadPriority` (`priority`: normal, aboveNormal, highest), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
+  `uiThreadPriority` (`priority`: lowest, belowNormal, normal, aboveNormal, highest), `framePriority` (`low` true/false switches the one-or-two-processor thread priorities of `Services/FrameThreadPolicy.cs` at run time; without `low` it only reports `low`, `processors`, `uiThread`, the priority last applied to Avalonia's composition thread, `renderThread`, and the window composition mode requested at start-up, `composition`), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
   Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
   `voice` (spatial voice: optional `enabled` (EnableVoiceChat, saved), `volume` 0-100 (AudioLevelVoice), `mute`
   (MuteVoice), `earLocation` 0-2, `muteUser`/`unmuteUser` agent id (session-only), `toggleVoiceMute` {id, name} (the
@@ -512,8 +609,31 @@ their value. Main groups:
   `textureChanges`, `distance`, `meshBatches`, `meshBlendBatches`, `meshTriangles`; avatar timing runs while the
   Performance window is open, auto-tune is on or a render-time cap is set; `/frames` has `avatarMs` and
   `avatarShadowMs`), and `perfTune` events log every change the tuner makes).
-- **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuTiming`, `samplerBenchmark`,
+- **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
+  the sky and the main scene pass drawn that many times a frame; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
   `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`.
+- **Lite mode:** `liteMode` with `enabled` (the whole persisted mode: graphics bundle plus lite path; off restores
+  the stored settings), `renderPath` (only the viewport's lite path, at unchanged graphics settings, for A/B),
+  `avatarPixels` (clustering cell in rendered pixels, 0 off, default 1.5), `avatarTriangles` / `avatarDraws`
+  (full-detail avatar budgets, 0 no limit, defaults 200000 / 160; 1 / 1 turns all but one avatar into cards),
+  `pixelCull` (smallest drawn batch radius in pixels, 0 the tier's own), `depthCards` (false: flat cards),
+  `cardPoseThrottle` (false: cards are posed every tick), `avatarMorphs` (true: physics, blink, lip and hand
+  morphs run as usual), `cadence` (rebuild cadence multiplier, 1-8, default 2.5), `deferTextures` (false: textures
+  load on every object update as outside lite, and everything waiting is queued; start-up A/B
+  `LIBFOPSLOP_LITE_DEFER_TEXTURES=0`), `demandDecode` (false: a deferred texture's first decode is at the tier
+  cap again; start-up A/B `LIBFOPSLOP_LITE_DEMAND_DECODE=0`), `textureScale` (0.125-1 factor on the projected
+  size texture demand is chosen from, default 0.5, 1 = the usual buckets; start-up
+  `LIBFOPSLOP_LITE_TEXTURE_SCALE`), `detail` (0-1 pins the scene detail level, negative returns it to the
+  controller), `leafThinning` (experiment, off at -1: 0 thins tree leaf card sets by the tree's size on screen,
+  1-3 keep one set in two, three or four, 7 draws bare trees as a cost bound; re-tessellates the trees),
+  `resetStats`. `/status` `renderer.liteMode` has the switches (`cardPoseThrottle`, `cadenceScale`, `cardAvatars`
+  = size of the published card set), `fullAvatars`, `culledAttachments`, `detail` (the level in use),
+  `detailOverride`, `detailReason` (`full`, `gpu-over-budget`, `cpu-over-budget`, `lowering`, `at-minimum`,
+  `holding`, `recovering`, `headroom`), `detailAdjustments`,
+  `avatarCellPerMeter`, `simplifyCache` (hits, misses, entries) and `simplify` (triangles/vertices in and out,
+  ranges simplified/unchanged, components kept/proxied, cumulative worker `milliseconds`). `timers` has
+  `animationTickTotalMs` (cumulative wall time of the avatar animation tick), `animationCardSkipped` (ticks a
+  carded avatar was not posed) and `animationLiteMorphSkips` (avatar ticks that skipped the physics simulation).
 
 ## Tools and fixture
 
@@ -523,6 +643,10 @@ their value. Main groups:
   for ActiveCenter/NonPhysical/Locked), `-Alpha N` (glass pane stacks), `_MOVING`, `_EDIT`, `_UNIQUE_TEXTURES`.
   The fixture starts on the Chat tab and renders nothing until `selectWorld` (+ `activateWindow`).
   Blinks are held open so captures stay deterministic.
+- **Render regression needs a fresh fixture.** Static cells keep the prim tessellation of the camera they were
+  built from, and the run leaves the camera at its last view. Anything that rebuilds the static mesh afterwards (a
+  quality 2 > 0 > 2 round trip, lite mode on and off) re-tessellates from there (2,841 > 2,781 static triangles)
+  and the next run fails `reflection` and `beam`. Restart the fixture before comparing.
 - **Render regression:** `tools/render-regression.ps1 -BaseUrl http://127.0.0.1:18766` captures six views
   (`default`, `water`, `mask`, `hud`, `reflection`, `beam`) with a frozen clock, particles off and a forced
   probe recapture, and compares with `agent-temp/render-baseline/`. `-UpdateBaseline` only after looking at
@@ -563,6 +687,14 @@ their value. Main groups:
   performance counter, `engtype_3D`, summed over the viewer's PID) x the frame interval. CPU-side timers and even
   `gpuStagesAverage` can mirror CPU submission time when the GPU is not the limiter; this product does not. Hide a
   class of geometry (`avatarDebug hideClassic hideWorn`) and read it again to get that class's GPU cost.
+- Weak-GPU simulation: at 60 FPS with head-room the laptop GPU clocks down and neither stage queries nor
+  utilisation say what a change costs. `gpuStress repeat=n` draws the sky and the main scene pass n times (depth
+  cleared between; blended surfaces composite n times, so the picture is wrong) until the frame is past one
+  refresh; then FPS and busy ms (utilisation x interval) follow the scene pass. Turn dynamic resolution off
+  first (`dynamicResolution enabled=false source=gpu`), hold the load 20 s before reading (the first readings
+  under a new load are 30-40% slow), and alternate baseline and variant several times: the live baseline swung
+  24-37 ms within minutes at repeat 5, so effects under ~20% are not resolvable live. `debugView` 2/3 are not a
+  shading-cost bound (their variants keep every path and measured slower than normal shading).
 - Crowds are GPU geometry-bound on this laptop: about 6 ns of GPU time per submitted avatar triangle before any
   skinning or shading, so `autoTune.remoteTrianglesPerFrame` (triangles per frame by pass: opaque, blend, glow,
   reflection, probe, exclusion, shadow) predicts avatar cost better than draw counts or resolution.
@@ -640,7 +772,8 @@ their value. Main groups:
   `gapOther` say why runs broke at an index gap: a member of another texture shape, the same shape in another page,
   a texture without an array layer, or the bridge's distance limit),
   `DOTNET_gcServer=0` (workstation GC; the viewer runs server GC). `/status.runtime` has the GC counts and
-  `pauseTimePercent`. `LIBFOPSLOP_UI_PRIORITY` (render thread priority, default aboveNormal),
+  `pauseTimePercent`. `LIBFOPSLOP_UI_PRIORITY` (render thread priority: lowest, belowNormal, normal, aboveNormal, highest; default aboveNormal, belowNormal with one or two processors),
+  `LIBFOPSLOP_FRAME_PRIORITY=low|default` (forces or disables the one-or-two-processor thread priorities, see "Frame thread priorities" below),
   `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`, `LIBFOPSLOP_NORMAL_BYTES3=1`, `LIBFOPSLOP_VOICE_RECEIVE_POOL=1` (voice
   receive on the thread pool instead of its own thread), `LIBFOPSLOP_MESH_BUFFERS_DYNAMIC=1` (avatar,
   flexible, HUD and sorted-transparent buffers back to DYNAMIC_DRAW, which ANGLE streams on every draw), `LIBFOPSLOP_REMOTE_OVERLAY_PARTS=0` (merge the
@@ -663,8 +796,8 @@ their value. Main groups:
   `meshBuilds.drawStats.transparentOrder.sceneGlowLastFrame`; `sceneGlowPlannedFrames`/`sceneGlowWaterFallbackFrames`
   count main-view frames that planned in-pass glow and those that kept the separate pass because the water-exclusion
   mask borrowed the scene alpha),
-  `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain` (Win32 composition mode; unset keeps
-  Avalonia's default; `Program.ApplyCompositionOverride`). Cached avatar fragments
+  `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain|default` (Win32 composition mode; unset
+  is `lowlatency` with one or two processors and Avalonia's default otherwise; `Program.ApplyCompositionOverride`). Cached avatar fragments
   settled for 5 s keep only their packed GPU bytes plus a 12-byte tag per vertex: `/status` memory
   `avatarFragmentsCompacted` and `avatarFragmentCompactedBytes`. AR9 fragment-cache counters (`/memory` render
   block): `avatarFragmentsRefreshed` (material-only changes that re-resolved group materials on the cached geometry)
@@ -688,8 +821,11 @@ their value. Main groups:
   alloc|cpu x.nettrace [top] [frameFilter]`. It charges each allocation or sample to the innermost LibFopSLop
   frames, so pooled-list growth and the thread pool's anonymous workers show who caused them (`/allocations`
   only knows types and named threads). CPU samples include idle waits (`LowLevelLifoSemaphore.Block`,
-  `WaitForMultipleObjects`); read the LibFopSLop inclusive list. Uses Microsoft.Diagnostics.Tracing.TraceEvent;
-  not part of `LibFopSLop.slnx`.
+  `WaitForMultipleObjects`); read the LibFopSLop inclusive list. `tracewalk -- threads x.nettrace [top]` lists
+  each OS thread with its outermost LibFopSLop frame and most frequent leaves: join the thread ids with per-thread
+  CPU time (`(Get-Process -Id <pid>).Threads`, id and `TotalProcessorTime` before and after) to see which
+  threads really burn CPU; a busy thread with no managed samples is native (driver, ANGLE, GC). Uses
+  Microsoft.Diagnostics.Tracing.TraceEvent; not part of `LibFopSLop.slnx`.
 - Churn counters (`/status`): `meshBuilds.remoteAvatarBuildReasons` and `lastRemoteAvatarReason` (what triggered
   each remote overlay rebuild); `scene.updates.AvatarGeometryUpdateFields` (worn-object updates that invalidated
   their owner's fragment, by first changed field) with `LastAvatarGeometryUpdateDetail` (the sub-values of the
@@ -716,7 +852,15 @@ their value. Main groups:
   4096); `LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR` and `LIBFOPSLOP_ASSET_CACHE_DIR` point the caches elsewhere (a fresh
   directory gives a cold-cache run),
   `textureInactiveLoadsSkipped` and `textureInactiveReactivated` (object updates that skipped a texture evicted
-  while undrawn, and those reloaded once drawn); `scene.updates.VolatileAttachmentsMarked` and
+  while undrawn, and those reloaded once drawn); `textureLiteDeferred`, `textureLiteDeferredActivated` and
+  `textureLiteDeferredWaiting` (lite mode: distinct textures whose first load was held back, those a built mesh
+  then referenced, and those still waiting); `textureLiteDemandStarts` and `textureLiteDemandUnknown` (deferred
+  loads started at their demand bucket, and those the demand scan had not sized within 5 s, which start at the
+  cap), `textureLiteDemandHeld` and `textureLiteDemandWaiting` (loads that waited for the scan, and those
+  waiting now), `textureLiteDemandScale`;
+  `textureLoadSources` (texture load requests by the path that queued them: `facePrioritized`, `face`,
+  `particleLight`, `legacyMaps`, `terrain`, `repair`, `reload`; a counter that keeps climbing after the scene
+  has settled names the requester); `scene.updates.VolatileAttachmentsMarked` and
   `DynamicWornUpdates` (worn prims moved to the dynamic mesh, and the changes that then refreshed only it). `timers.animationStatesDeferred` counts UI-thread work on avatar animation state (animation sets, look-at effects, animation asset results, name-tag flushes) parked because the animation worker held `_avatarStateLock` for its tick; the pump applies it once the worker is idle. `LIBFOPSLOP_BIND_CENSUS=1` adds `drawStats.baseTextureCensus`:
   the distinct base-colour textures of the last main pass grouped by upload shape (format, width × height).
 - Base-colour textures that upload compressed with power-of-two sides of 4–1024 texels live in
@@ -756,7 +900,15 @@ their value. Main groups:
   interned face material once: `uniqueMeshes`/`meshBytes`, `uniqueSculptMaps`/`sculptBytes`,
   `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
   for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
-  for allocation rate by type.
+  for allocation rate by type. `LIBFOPSLOP_MEMORY_BUDGET_MB=<n>` fixes the budget (the default is 40% of
+  physical memory, at least 2 GB); a value below the process floor shows the behaviour of a small machine. A
+  compaction that leaves the level Critical doubles the compaction interval (30 s up to 5 min) however much it
+  recovered, and a Critical trim only drops scene textures held undrawn for 6 s
+  (`WorldScene.CriticalTrimGraceSeconds`).
+- Weak-machine simulation: `DOTNET_PROCESSOR_COUNT=<n>` at start plus a process affinity of n processors (set
+  after start; `agent-temp/lowend/restart.ps1 -Cores n`, `cores.ps1` for the fixture) and the memory budget
+  override. `tracewalk -- threads` joined with per-thread CPU from `(Get-Process).Threads` shows which threads
+  spin.
 - Pitfalls: the status-line FPS is a 600-frame mean; `drawStats` covers the last main-view pass only;
   `renderer.stages` is the last frame, `stagesAverage` the window; shadow stats describe the last capture.
 
@@ -786,7 +938,10 @@ their value. Main groups:
   variant's base-array choice (`uMaterialFlags.x` is read only behind `x > 0.5`). The official viewer binds them;
   the image is the same (`whiteMaps` capture A/B within the control's noise), with fewer texture changes and
   program switches.
-- **Static geometry:** 32 m cells assembled from per-object cached fragments (44-byte packed vertices + 4-byte
+- **Static geometry:** 32 m cells in a 24 x 24 grid that covers the agent's region and one neighbouring region on
+  each side (`WorldScene.StaticCellIndex`, `StaticCellMargin`; further positions share the outer ring), so a
+  neighbour's objects are culled per cell like the region's own (`/cells?census=1` lists tessellated triangles
+  by geometry kind). Cells are assembled from per-object cached fragments (44-byte packed vertices + 4-byte
   pick tags, no `WorldVertex` array retained); cells share one arena VBO/IBO/VAO; opaque draws are texture-sorted
   across cells; legacy texture transforms are baked into UV0 (authored ST in UV1 for picking). The static
   revision advances only for content the static mesh consumes; builds are completion-anchored (3× last build,

@@ -66,6 +66,7 @@ Paths beginning `Controls/`, `World/`, `Character/`, `ViewModels/`, `Views/`, `S
 - Avatars/interaction: `Avatars`, `Grab`, `Selection`, `RectSelect`, `FaceSelection`, `Manipulator`, `PointAt`, `Motion`, `NameTags`, `ViewerEffects`, `Beam`.
 - Overlays/beacons: `PropertyLines`, `ParcelOwners`, `BanLines`, `LightRadius`, `ProbeVolumes`, `ProbeIrradiance`, `DebugBeacons`, `CategoryHighlights`, `SkyBeacons`, `TransparentHighlight`, `Navigate`, `NavigateMarker`.
 - Rendering/post: `Smaa`, `Cas`, `DepthOfField`, `AutoExposure`, `Impostors`, `Water`.
+- Lite mode (non-official low-end path, `viewer.md` "Lite mode is not the official viewer"): `LiteMode`, with `World/WorldMeshClusterSimplifier.cs`, `World/WorldMeshSimplifyCache.cs` and `World/LiteDetailController.cs` (scene detail level for weak GPUs, fed from `WorldViewport.DynamicResolution.cs`); bundle in `Services/GraphicsPresetStore.LiteValues`, switch in `MainViewModel.GraphicsPresets.cs` (`WorldLiteMode`). Thread priorities and window composition mode by processor count (every mode): `Services/FrameThreadPolicy.cs`, `Services/UiThreadPriority.cs`, `Controls/RenderThreadPriorityHook.cs`, `Program.ApplyCompositionOverride`.
 
 ## 3. Naming and workflow conventions
 

@@ -8,8 +8,9 @@ namespace LibFopSLop.Avalonia.Services
     /// mesh builders and avatar workers keep every core busy, and a render thread at normal priority was preempted in
     /// the middle of frames: single draw calls took 30-180 ms while the GPU sat at 13-17% (London City, renderer-todo).
     /// Above-normal priority lets the frame preempt background work; the background still gets every core the frame
-    /// leaves idle. <c>LIBFOPSLOP_UI_PRIORITY</c> (normal, aboveNormal, highest) and the <c>uiThreadPriority</c>
-    /// diagnostics action override it.
+    /// leaves idle. Machines with one or two processors run it below normal instead (<see cref="FrameThreadPolicy"/>).
+    /// <c>LIBFOPSLOP_UI_PRIORITY</c> (lowest, belowNormal, normal, aboveNormal, highest) and the
+    /// <c>uiThreadPriority</c> diagnostics action override it.
     /// </summary>
     public static class UiThreadPriority
     {
@@ -20,13 +21,16 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Applies the environment override or the default. Call on the UI thread.</summary>
         public static void ApplyStartup()
         {
-            Apply(Parse(Environment.GetEnvironmentVariable("LIBFOPSLOP_UI_PRIORITY")) ?? Default);
+            Apply(Parse(Environment.GetEnvironmentVariable("LIBFOPSLOP_UI_PRIORITY"))
+                ?? FrameThreadPolicy.UiPriority(FrameThreadPolicy.FewProcessors));
         }
 
         public static ThreadPriority? Parse(string? value)
         {
             return value?.Trim().ToLowerInvariant() switch
             {
+                "lowest" => ThreadPriority.Lowest,
+                "belownormal" or "below" => ThreadPriority.BelowNormal,
                 "normal" => ThreadPriority.Normal,
                 "abovenormal" or "above" => ThreadPriority.AboveNormal,
                 "highest" => ThreadPriority.Highest,

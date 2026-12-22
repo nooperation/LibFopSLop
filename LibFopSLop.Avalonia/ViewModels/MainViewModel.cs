@@ -54,6 +54,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _worldMissingTextureMilliseconds;
         private long _worldWornRetryMilliseconds;
         private long _lastAnimationTickMilliseconds;
+        private long _animationTickTotalTicks;
         private long _lastAnimationTickAllocatedBytes;
         private long _lastWorldTickAllocatedBytes;
         private long _lastLodScanAllocatedBytes;
@@ -118,6 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public MainViewModel(ViewerSettings settings, AnnouncementService announcer)
         {
             _settings = settings;
+            _liteModeApplied = settings.WorldLiteMode;
             _lipSyncEnabled = settings.LipSyncEnabled;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
             RenderCamera.Preset = (WorldCameraPreset)Math.Clamp(settings.CameraPreset, 0, 2);
@@ -315,6 +317,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             worldMissingTextureMs = Interlocked.Read(ref _worldMissingTextureMilliseconds),
             worldWornRetryMs = Interlocked.Read(ref _worldWornRetryMilliseconds),
             animationTickMs = Interlocked.Read(ref _lastAnimationTickMilliseconds),
+            // Cumulative animation tick time; difference two readings (with animationTicks) for an average.
+            animationTickTotalMs = Math.Round(Interlocked.Read(ref _animationTickTotalTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
             animationTickAllocatedBytes = Interlocked.Read(ref _lastAnimationTickAllocatedBytes),
             animationPumpMs = Interlocked.Read(ref _animationPumpMilliseconds),
             animationPumpAllocatedBytes = Interlocked.Read(ref _animationPumpAllocatedBytes),
@@ -326,6 +330,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             animationPrepMs = Interlocked.Read(ref _animationPrepMilliseconds),
             animationAvatarMs = Interlocked.Read(ref _animationAvatarMilliseconds),
             animationJellySkipped = Volatile.Read(ref _animationJellySkipped),
+            animationCardSkipped = Volatile.Read(ref _animationCardSkipped),
+            animationLiteMorphSkips = Volatile.Read(ref _animationLiteMorphSkips),
             animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
             animationPrepAllocatedBytes = Interlocked.Read(ref _animationPrepAllocatedBytes),
             animationAvatarAllocatedBytes = Interlocked.Read(ref _animationAvatarAllocatedBytes),

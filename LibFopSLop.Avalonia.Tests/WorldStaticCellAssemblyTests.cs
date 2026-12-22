@@ -19,7 +19,7 @@ public sealed class WorldStaticCellAssemblyTests
         var (scene, objects) = CreateDenseCellScene();
         var cache = new WorldStaticCellCache();
         var cold = Build(scene.Capture(), cache, reuse: true);
-        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == 0);
+        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(1, cache.AssembledFullCells);
         Assert.Equal(0, cache.AssembledPatchedCells);
         var coldPackedCopy = coldCell.PackedVertices!.ToArray();
@@ -32,7 +32,7 @@ public sealed class WorldStaticCellAssemblyTests
         scene.AddOrUpdate(objects[150] with { Color = new Vector4(0, 0, 1, 1) });
         var snapshot = scene.Capture();
         var patched = Build(snapshot, cache, reuse: true);
-        var patchedCell = Assert.Single(patched.StaticCells, layout => layout.CellIndex == 0);
+        var patchedCell = Assert.Single(patched.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(1, cache.AssembledPatchedCells);
         Assert.False(patchedCell.Reused);
         Assert.NotSame(coldCell.PackedVertices, patchedCell.PackedVertices);
@@ -44,7 +44,7 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.Equal(coldIndicesCopy, coldCell.LocalIndices);
 
         var fresh = Build(snapshot, new WorldStaticCellCache(), reuse: false);
-        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         AssertCellsIdentical(freshCell, patchedCell);
         // Static cells bake the RGB tint into vertex colours (BakeStaticTint), so the change shows up there.
         Assert.NotNull(patchedCell.PackedVertices);
@@ -81,13 +81,13 @@ public sealed class WorldStaticCellAssemblyTests
         scene.AddOrUpdate(worldObject);
         var cache = new WorldStaticCellCache();
         var cold = Build(scene.Capture(), cache, reuse: true);
-        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == 0);
+        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
 
         scene.ApplyTexture(new WorldTextureAsset(textureId, 1, 1, [255, 255, 255, 128], HasAlpha: true));
         scene.AddOrUpdate(worldObject with { RegionHandle = 3UL });
         var snapshot = scene.Capture();
         var alpha = Build(snapshot, cache, reuse: true);
-        var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == 0);
+        var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
 
         Assert.Equal(1, cache.AssembledSharedCells);
         Assert.Same(coldCell.PackedVertices, alphaCell.PackedVertices);
@@ -101,7 +101,7 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.Contains(alphaCell.LocalBatches, batch => batch.Material.AlphaMode == WorldAlphaMode.Blend);
 
         var fresh = Build(snapshot, new WorldStaticCellCache(), reuse: false);
-        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         AssertCellsIdentical(freshCell, alphaCell);
     }
 
@@ -112,13 +112,13 @@ public sealed class WorldStaticCellAssemblyTests
         var cache = new WorldStaticCellCache { RetireAssemblyBuffers = true };
         var pool = cache.BufferPool;
         var buildA = Build(scene.Capture(), cache, reuse: true);
-        var packedA = Assert.Single(buildA.StaticCells, layout => layout.CellIndex == 0).PackedVertices!;
+        var packedA = Assert.Single(buildA.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)).PackedVertices!;
         Assert.True(packedA.Length >= StaticCellBufferPool.MinimumPooledBytes);
 
         // B replaces A's assembly: A's arrays are retired (pending), B's are live and never pooled.
         scene.AddOrUpdate(objects[10] with { Color = new Vector4(1, 0, 0, 1) });
         var buildB = Build(scene.Capture(), cache, reuse: true);
-        var packedB = Assert.Single(buildB.StaticCells, layout => layout.CellIndex == 0).PackedVertices!;
+        var packedB = Assert.Single(buildB.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)).PackedVertices!;
         Assert.True(pool.Contains(packedA));
         Assert.False(pool.Contains(packedB));
         Assert.True(cache.AssemblyBufferPendingBytes >= packedA.Length);
@@ -126,7 +126,7 @@ public sealed class WorldStaticCellAssemblyTests
         // Without a release nothing is rentable, so C allocates even though A's array has the right size.
         scene.AddOrUpdate(objects[10] with { Color = new Vector4(0, 1, 0, 1) });
         var buildC = Build(scene.Capture(), cache, reuse: true);
-        var packedC = Assert.Single(buildC.StaticCells, layout => layout.CellIndex == 0).PackedVertices!;
+        var packedC = Assert.Single(buildC.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)).PackedVertices!;
         Assert.NotSame(packedA, packedC);
         Assert.NotSame(packedB, packedC);
         Assert.Equal(0, cache.AssemblyBufferRents);
@@ -141,7 +141,7 @@ public sealed class WorldStaticCellAssemblyTests
         scene.AddOrUpdate(objects[10] with { Color = new Vector4(0, 0, 1, 1) });
         var snapshotD = scene.Capture();
         var buildD = Build(snapshotD, cache, reuse: true);
-        var cellD = Assert.Single(buildD.StaticCells, layout => layout.CellIndex == 0);
+        var cellD = Assert.Single(buildD.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         var packedD = cellD.PackedVertices!;
         Assert.True(cache.AssemblyBufferRents > 0);
         Assert.True(ReferenceEquals(packedD, packedA) || ReferenceEquals(packedD, packedB));
@@ -150,7 +150,7 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.True(pool.Contains(packedC));
 
         // Nothing the cache still holds is in the pool.
-        Assert.True(cache.TryGetCachedGeometry(0, out var cached));
+        Assert.True(cache.TryGetCachedGeometry(StaticCellTestHelper.RegionCell(0), out var cached));
         Assert.Same(packedD, cached.PackedVertices);
         Assert.False(pool.Contains(cached.PackedVertices!));
         Assert.False(pool.Contains(cached.PickTags!));
@@ -159,7 +159,7 @@ public sealed class WorldStaticCellAssemblyTests
 
         // The rented array held another build's bytes; the assembly overwrote every element.
         var fresh = Build(snapshotD, new WorldStaticCellCache(), reuse: false);
-        AssertCellsIdentical(Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0), cellD);
+        AssertCellsIdentical(Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)), cellD);
     }
 
     [Fact]

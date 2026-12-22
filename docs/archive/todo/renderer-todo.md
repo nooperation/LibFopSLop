@@ -3,6 +3,477 @@
 
 # World renderer TODO
 
+## Lite mode (done 2026-12-22)
+
+User request: a lower quality mode for weak computers that need not follow the official viewer, with every
+performance gain that keeps "the same sort of scene". Design and the list of pieces are in `viewer.md` ("Lite mode
+is not the official viewer"); open follow-ups are the LM items in `renderer-todo.md`. All numbers: Release, Intel Iris
+Xe, Bonifacio at 240, 240, 42 looking at the plaza, 11-14 avatars, window about 760 x 613 px; GPU ms is 3D engine
+utilisation x frame interval. The laptop throttles, so only rows measured back to back compare.
+
+- **Where the time was.** Lit against albedo-only at the Low tier with avatars hidden: GPU 10.2 against 10.0 ms, so
+  fragment lighting is not the cost there and a simpler lite shader would gain nothing. Sky-only view: 6.9 ms at
+  scale 1, 6.0 at 0.5 (fixed, LM1). Avatars: 637 draw batches and 2.9M triangles of the frame.
+- **Clustering alone** (1.5 px cells): avatar triangles 2.9M > 0.53M, GPU 31.2 > 15.6 ms, interval 35.6 > 23.5 ms,
+  CPU unchanged (13.5 > 13.2 ms). The first version welded clothing layers into the skin (position-only cells);
+  clustering per connected component with material/normal/UV sub-cells fixed that.
+- **Budgets** (200k triangles, 160 draws; 5-9 avatars full): GPU 12.2-12.9 ms, interval 18.0-19.9, CPU 8.5-11.4,
+  avatar draws ~630 > 161-172. A rank limit instead of a per-avatar greedy set left one full avatar when the
+  second was heavy; rejected.
+- **All but one avatar as cards**: GPU 10.2-11.1 ms, interval 17.0-18.3, CPU 3.1-6.6, 36-42 avatar draws: the
+  no-avatar floor.
+- **Whole mode against normal** (Balanced tier, 128 m), two back-to-back pairs: GPU 28.2 > 14.3 ms, interval
+  44.5 > 29.7, CPU 9.6 > 7.5 (throttled); GPU 19.1 > 11.1 ms, interval 24.3 > 17.2 (vsync floor), CPU 8.3 > 3.5.
+  Dynamic resolution stayed at scale 1.0 in both lite rows; at fixed scale GPU was 10.0 ms (1.0), 8.9 (0.75),
+  6.9 (0.5).
+- **Simplifier worker cost.** Without a cache every fragment rebuild clustered all of the avatar's attachments
+  again: 4.9 s of worker time per 30 s in steady state (13.2M triangles in). With `WorldMeshSimplifyCache`:
+  14 ms per 30 s, 2,524 hits against 23 misses.
+- **Card correctness, in the order found.** Legs cut off: the card window used raw bind-space heights although a
+  rigged mesh's bind origin is at the feet (`PlacedHeight`); then extents from all skeleton joints were bogus
+  (restricted to body joints); then crouching avatars (CPU-skinned sample bounds at bake time). Blended surfaces
+  faint: alpha applied at bake and again at draw (transmittance alpha), and the bake's direct `glBlendFunc`
+  bypassed the blend-state cache (`InvalidateBlendStateCache`). Cards behind walls they should be in front of:
+  the depth reconstruction assumed a -1..1 clip range but the bake projection maps to 0..1. Black cards: blended
+  bake draws wrote depth (the card treats a texel with depth as opaque), and the card draw's blend wrote the
+  scene's alpha.
+- **Dark picture after switching to Low at run time** (not lite-specific, fixed): `_hdrSceneActive` stayed set
+  from the HDR target when the frame stopped using a scene target, so the world wrote linear colour straight to
+  the window.
+- **Not kept.** Keeping the default reflection probe on the Low tier in lite: no visible change once the HDR flag
+  was fixed, so it was removed again.
+
+### Lite mode, second round (done 2026-12-22): worker CPU and allocation
+
+Same view and machine. Process CPU is `TotalProcessorTime` over 20 s as a share of one core; it swings +-10 points
+between identical windows, so read the build and allocation counts first.
+
+- **Where the CPU was** (lite steady state, 62-90% of a core, 78 threads). `tracewalk -- threads` joined with
+  per-thread CPU time: UI/render thread ~18%, Avalonia compositor thread ~16%, one native thread ~11%, the avatar
+  animation worker ~5%, overlay helper threads and thread-pool builders ~20% together. The always-sampled
+  `AvatarParallelHelperLoop`, `StaticCellHelperLoop` and `WasapiVoiceDevice.StreamWorker.RunStream` frames are
+  blocked waits (0.4% CPU each for the voice threads), not spins.
+- **LM2, card pose throttle** (carded avatars posed 1 tick in 8, both the parallel prepass and the serial loop):
+  animation tick 2.08/1.94 ms > 1.80/1.78 ms at the default budgets, 1.77/1.57 > 1.22/1.49 ms with every avatar
+  a card; about 28 ticks a second. A 5-25% cut of a 5%-of-a-core job; kept because it is free.
+- **Cosmetic morphs off** (physics, blink, lip sync, hand-pose fades; A/B with `liteMode avatarMorphs=`), two
+  back-to-back pairs of 20 s: avatar geometry version changes 76 and 46 > 0, self overlay builds 0.8 and 0.5 a
+  second > 0, remote overlay builds 1.3 > 1.2 and 1.3 > 0.5, overlay build allocation 7.0 > 1.4 and 3.6 > 0.6
+  MB/s, whole-process allocation 28.8 > 7.0 and 14.5 > 4.8 MB/s, process CPU 80 > 66% and 83 > 74%. The own
+  avatar was the worst case: its physics interval is zero, so it rebuilt body and overlay on every moving tick.
+- **Stretched rebuild cadences** (x2.5; A/B with `liteMode cadence=`): flexible mesh builds 8.7 > 4.0 a second,
+  remote overlay builds 1.7 > 1.3; process CPU 86 > 57% and 72 > 75%, i.e. inside the noise. Kept for the
+  halved uploads and garbage.
+- **LOD scan garbage** (all modes): `SelectRenderMeshLod` copied the whole `WorldSceneObject` record per mesh
+  per scan pass to pass a position (0.8 MB/s in this view); it now calls the position overload.
+- **Rejected: auxiliary maps at quarter resolution.** Normal, specular, metallic-roughness and occlusion maps
+  demanded with a 0.25 factor (two demand buckets down). Two cold-cache lite sessions: resident textures 59 MB
+  with the factor off against 66 MB with it on, 512 px uploads 243 against 282, i.e. no effect outside session
+  noise (10 textures left the near bucket). Three reasons: few faces here carry such maps, a texture queued
+  before the demand scan reaches its object decodes at the cap (`DefaultDownloadPriority` 0) and demand never
+  downgrades a decoded texture, and a warm decoded-texture cache restores the stored size. Removed.
+- **Scene GPU time does not respond to scene content at 60 FPS.** Stage queries, live lite, back to back
+  (Scene ms; baseline 6.8-7.5 between repeats): plain albedo (`debugView` 3) 8.6 in a disturbed window, draw
+  distance 32 6.89 (471k > 456k triangles), water off 7.09, small-object cull 12 px 7.05, avatar cell 4 px 6.77
+  and 10 px 6.75 (471k > 326k > 295k triangles), volume LOD bias 0.5 6.75 against 6.81 right after at 1.0
+  (static 219k > 183k triangles; not adopted), client 1600 x 900 instead of 1770 x 1140 px 5.90. The
+  `renderScale` action did not take effect in this session (applied scale stayed 1 with the dynamic resolution
+  setting on, also after `dynamicResolution enabled=false`), so the first round's fixed-scale rows were not
+  repeated; the window size stood in for it.
+- **Composition modes do not help lite** (`LIBFOPSLOP_COMPOSITION`). Fixture in lite, two rounds: default 39.9
+  and 47.5 FPS, `dcomp` 36.6 and 44.8, `lowlatency` 58.1 and 57.2, `swapchain` 61.2 and 60.3, `redirection`
+  57.2 and 59.3, with the GPU at 14-27% and render at 2 ms; the default mode was at 31-43 FPS outside lite in
+  the same minutes, so that is the compositor's cadence on an almost idle, clocked-down machine and not a lite
+  effect. Process CPU per frame swung 7-14 ms within a mode. Live Bonifacio in lite, back to back: default
+  60.2 / 60.1 FPS, GPU 11.3 ms a frame by counter, against `lowlatency` 60.3 / 60.2 FPS, 11.5 ms. Default kept.
+
+### Lite mode, third round (done 2026-12-22): two processors, memory pressure, texture loads
+
+A weak machine was simulated on the i7-1165G7: `DOTNET_PROCESSOR_COUNT=n` with a process affinity of n processors
+(`agent-temp/lowend/restart.ps1 -Cores`, `cores.ps1` for the fixture) and `LIBFOPSLOP_MEMORY_BUDGET_MB`. The
+affinity is set after start, so native components sized for eight processors may exaggerate; treat the absolute
+numbers as indicative and the before/after pairs as the result.
+
+**Two processors: 9-14 FPS became 52-60 (every mode, `Services/FrameThreadPolicy.cs`).** Lite Bonifacio on two
+processors ran at 8-10 FPS (p50 ~110 ms) with 4 ms of render CPU and every worker idle; the lite fixture, 8 draw
+batches, ran at 11.5 FPS on two processors, 58.3 on three and 61.1 on four. Per-thread CPU joined with
+`tracewalk -- threads`: the UI thread at 86-94% of a processor (leaves `CompositionGlTexture.BeginDraw`,
+`EglContext.MakeCurrent`) and Avalonia's composition thread at 84-90% (`GlSkiaImportedImage.TakeSnapshot`),
+nothing else above 3%. The two hand the frame to each other through ANGLE/Direct3D and busy-wait for it; with
+both processors taken, the driver thread that ends either wait only runs when a quantum expires.
+- No effect at two processors (fixture, FPS): UI priority normal 11.3, frame cap 30 10.5, cap 45 10.7, both
+  9.9; composition modes `redirection` 16.6, `swapchain` 11.4, `dcomp` 11.1; process priority class
+  AboveNormal/High (four alternations, same hitch counts).
+- `lowlatency` composition: 41.3 FPS at 101% CPU. Not adopted, the priorities do better and are not
+  Windows-only.
+- Lowering only the two spinning threads to below normal (set from outside, same process): 14.1 > 56.6 FPS,
+  threads 90/88% > 21/15%; back to normal 14.0.
+- Shipped: with one or two processors the UI thread, the composition thread (reached by a one-pixel control's
+  custom draw operation, `Controls/RenderThreadPriorityHook.cs`) and the avatar animation tick run below normal;
+  decode, mesh-build and helper threads at the lowest priority so a frame still preempts them. Three or more
+  processors keep the UI thread above normal as before. Fixture, lite, back to back:
+
+  | Processors (affinity) | Normal-machine priorities | Low priorities |
+  |---|---|---|
+  | 2 (two cores) | 11.2 FPS, 212% CPU, threads 99/98% | 59.7 FPS, 41%, 16/12% (chosen) |
+  | 2 (one core, two threads) | 11.4 FPS, 200% | 57.4 FPS, 41% (chosen) |
+  | 1 | 3.1 FPS | 9.6 FPS (chosen; one thread still at 93%, open as LM9) |
+  | 3 | 59.3 FPS, 36% (chosen) | 61.2 FPS, 39% |
+  | 4 (two cores, four threads) | 61.4 FPS, 36% (chosen) | 61.4 FPS, 33% |
+
+  Outside lite on two processors: 59.5 FPS, 44%. Live lite Bonifacio on two processors: 51-55 FPS (p50 16.7 ms,
+  p95 18-33 ms, 17-29 hitches per 20 s with maxima of 109-210 ms) at 73-85% CPU from one to four minutes after
+  login, then 58-59 FPS with 3-13 hitches per 15-20 s; UI thread 24%, composition thread 26%. Before: 8-10 FPS.
+  The remaining hitches coincide with nothing in the build, upload or GC counters
+  (`agent-temp/lowend/hitchcorr.py`: flexible builds and patch uploads step in every window, hitch or not), so
+  they are most likely scheduling; not pursued further.
+  `framePriority` action and `LIBFOPSLOP_FRAME_PRIORITY` switch it; on eight processors the action reports
+  `low=false`, UI AboveNormal, composition Normal, and toggling moves both threads and back.
+
+**Memory budget below the process floor (every mode).** Budget forced to 1.6 GB, eight processors, lite
+Bonifacio: 57-60 FPS but the level stayed Critical for the whole session (process 2.0-2.8 GB), with a trim
+every 4 s and a compacting collection every 30 s: 35 trims and 6 compactions in 3 minutes, 2-6 hitches per 20 s
+with maxima of 107-235 ms. Each compaction recovered 300+ MB of garbage, which counted as "effective" and kept
+the 30 s interval, and the process was back there before the next one.
+- A compaction that leaves the level Critical now doubles the interval like one that recovered nothing
+  (`MemoryBudget.RunCompaction`; test `CompactionThatLeavesTheLevelCriticalBacksOffEvenWhenItRecoversALot`).
+  After: 3 compactions in 4.4 minutes with the interval at 240 s, 0-3 hitches per 30 s, maxima 19-34 ms.
+- A Critical trim spares scene textures first seen undrawn less than 6 s ago
+  (`WorldScene.CriticalTrimGraceSeconds`; test `CriticalSceneTrimSparesTexturesThatJustArrived`), since every
+  texture arrives undrawn. Its own effect is not separable: the trim volume was the same with it (258 MB in
+  4.4 minutes against 260 MB in the first minute before) and only 22 trimmed textures ever came back
+  (`inactiveEvictedReactivated`), so that volume is demand for surfaces that are never drawn, which the next item
+  removes in lite, not an evict/reload loop. Steady state trims 6 MB a minute.
+- Rejected: workstation GC (`DOTNET_gcServer=0`), lite Bonifacio at 3 minutes: GC committed 3.0 GB against
+  2.0 GB, private 4.25 GB against 3.24 GB, 555 gen0 collections against 45, pause 1.6% against 0.4%.
+- Not solved: the floor itself (LM8).
+
+**Lite: textures load when a mesh uses them (`WorldScene.DeferTextureUntilReferenced`).** In a lite session
+3,281 textures had been decoded after six minutes and the renderer's active set, every texture a built mesh
+references, held 427; the texture demand listed 3,182 ids, 145 of them drawn. Every object update queues all six
+texture slots of every face regardless of whether anything draws the object (objects beyond the 64 m draw
+distance, culled by size, worn by avatars that are not drawn). In lite the first load of a face texture now
+waits until the active set lists it; the scene then queues it through the reload requests that the
+inactive-eviction gate already used. Loaded at once as before: the own avatar's attachments, objects within
+24 m of the eye, particle and light textures, terrain, bakes.
+Lite Bonifacio, lite saved in the settings before login (`restart.ps1 -PersistLite`), empty decoded-texture
+cache per run (`LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR`; raw assets still cached), `LIBFOPSLOP_LITE_DEFER_TEXTURES`
+0/1, three pairs. The later run of each pair is slower by thermal throttling, so the order is given:
+
+| Pair | Run (order) | JPEG2000 decodes | JPEG2000 time | Process CPU | Uploaded (active resident/active) |
+|---|---|---|---|---|---|
+| 1 | eager (1st) | 3,436 at 163 s | 204 s | 407 s | 445 at 42 s (382/382) |
+| 1 | deferred (2nd) | 1,672 at 177 s | 234 s | 530 s | 353 at 56 s (314/354), 437 at 87 s (383/383) |
+| 2 | deferred (1st) | 1,734 at 179 s | 126 s | 382 s | 448 at 43 s (382/382) |
+| 2 | eager (2nd) | 3,521 at 184 s | 282 s | 531 s | 452 at 48 s (398/398) |
+| 3 | deferred (1st) | 1,449 at 104 s | 149 s | | 103 at 23 s, 444 at 43 s (413/413) |
+| 3 | eager (2nd) | 3,239 at 104 s | 288 s | | 100 at 32 s, 387 at 63 s (370/416), 496 at 83 s (430/430) |
+
+- Decode count halves (-51%). Decoded pixels fall only ~10% (`textureDecodeAllocatedBytes` 663 against 736 MB,
+  pair 2), because the skipped textures were decoded small.
+- JPEG2000 time: separating the order effect in pairs 1 and 2 (second run x1.6) leaves about -28% for the
+  deferral; pair 3 agrees in direction (149 against 288 s). Process CPU by the same split: -3%, which is noise.
+- Time to a fully textured scene is not shown to change: whichever run of a pair went first finished first.
+  What does change is where the drawn textures wait: download-slot wait p50 0.12 s deferred (pair 3) against
+  4.0 s and 7.4 s eager (pairs 2 and 3, `textureLoadTrace`; its later stages and `total` are not comparable
+  between the modes, since a deferred texture is requested later).
+- Not measured: the download saving on a cold asset cache (raw assets were cached in every run).
+- 2,591-2,716 textures deferred, 923-978 activated, ~1,500 never needed. Screenshots of the settled scene match
+  apart from avatar poses. Working set and heap are the same in both modes (3.2 GB, 1.5-1.7 GB).
+- Tests `DeferredTexturesLoadWhenAMeshFirstReferencesThem`, `AnArrivingTextureIsNoLongerDeferred`.
+
+### Lite mode, fourth round (done 2026-12-22): legacy material maps, demand-sized decode, composition mode
+
+Live lite Bonifacio at 240,240, cold decoded-texture cache per run (`LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR`, raw
+assets cached), `agent-temp/lowend/texload.ps1` and `texdim.py`. Throttling made the second run of every pair
+slower (JPEG2000 time x1.6 to x3.6), so only results that hold in both orders are claimed.
+
+**Legacy normal and specular maps kept the decoders busy after the scene had settled.** The "~4 decodes a
+second" the third round left unexplained: `LoadRenderMaterialAsync` queued both maps of every resolved legacy
+material directly, past the lite deferral, and materials resolve for every object in the region over the first
+minutes. `loadTimeline.textureLoadSources` (new, load requests by queueing path) named it:
+
+| | t 46 s | t 76 s | t 106 s |
+|---|---|---|---|
+| `legacyMaps` requests, before | 1,482 | 2,848 | 3,832 |
+| textures decoded, before | 583 | 704 | 844 |
+| textures uploaded, before | 468 | 497 | 512 |
+
+| | t 46 s | t 86 s | t 126 s |
+|---|---|---|---|
+| `legacyMaps` requests, after | 2 | 2 | 2 |
+| textures decoded, after | 457 | 466 | 473 |
+| JPEG2000 time, after | 84.4 s | 85.0 s | 85.2 s |
+
+Before, 261 textures were decoded in a minute in which 44 were uploaded; after, 16 in 80 s (0.8 s of JPEG2000
+time). The maps now wait like face textures (`QueueLegacyMaterialMap`, `TryDeferLiteTexture`) and load when a
+built mesh lists them. The JPEG2000 time of the 261 was not captured; at the 100-250 ms mean decode of these
+sessions it would be 25-65 s of processor time a minute (estimate). Settled-scene screenshots match apart from
+avatars. The first session of the round also loaded two locations (region centre, then a local teleport), which
+had inflated the earlier count; the harness now logs in at the test position.
+
+**First decode at the demand size.** With deferral the load queue is short, so nearly every load started at
+priority 0 and decoded at the tier cap: 409 resident textures held 75.6 Mpx, 50.9 Mpx of it above the demand
+bucket (133 off-screen textures at 512 px). A deferred load now starts at its demand bucket
+(`LiteFirstDecodePriority`, `GetAsync` `demandPriority`; off-screen starts at 256 px).
+
+| pair | mode (order) | resident | GPU textures | 128 / 256 / 512 px | JPEG2000 decodes (time) | upgrades |
+|---|---|---|---|---|---|---|
+| 1 | demand (1st) | 82.8 Mpx | 53 MB | 84 / 93 / 309 | 555 (54.6 s) | 37 |
+| 1 | cap (2nd) | 129.2 Mpx | 89 MB | - / - / 480 | 550 (194.8 s) | 2 |
+| 2 | cap (1st) | 93.0 Mpx, 450 textures | 80 MB | 66 / 64 / 285 | 490 (85.2 s) | 23 |
+| 2 | demand (2nd) | 77.3 Mpx, 499 textures | 66 MB | 110 / 127 / 229 | 567 (140.0 s) | 47 |
+
+Pair 1 ran before the legacy-map change, pair 2 after it (both arms).
+
+- Resident pixels -36% and -17%, GPU texture memory -40% and -18%; per texture in pair 2, 0.155 against
+  0.207 Mpx (-25%).
+- No decode time saving is shown: JPEG2000 time was lower for whichever arm ran first. Decode allocation per
+  decode is the same (pair 2: 395 MB / 567 against 351 MB / 490), and the demand arm does about 25-35 more
+  upgrade decodes.
+- 229 of 499 textures are still at the cap in the demand arm: 99 of 369 deferred starts had no demand entry yet
+  (`textureLiteDemandUnknown`), and prioritized near loads (84) and particle/light textures (56) start at the cap
+  (open, LM3).
+- Kept on for the memory; `liteMode demandDecode=false` and `LIBFOPSLOP_LITE_DEMAND_DECODE=0` switch it off.
+  Test `LiteFirstDecodeFollowsTheDemandBucketAndKeepsOffScreenTexturesUsable`.
+
+**Low-latency swap chain on one or two processors.** The settled two-processor lite session still ran 54-56 FPS
+with 15-30 hitches per timing sample; the UI and composition threads were 24% and 12% of a processor, 83-86% of
+their samples waiting in `GetMessage`. Composition modes on two processors (`LIBFOPSLOP_COMPOSITION`, low
+priority policy on in every row):
+
+| fixture, lite, two processors | default | `lowlatency` | `swapchain` | `redirection` | `dcomp` |
+|---|---|---|---|---|---|
+| FPS | 57.9 | 61.0 | 57.1 | 59.9 (p95 20.3 ms) | 60.8 |
+| process CPU | 48% | 28% | 42% | 18% | 29% |
+
+| live lite Bonifacio, two processors, in run order | FPS over three 20 s samples | hitches per sample | p99 interval |
+|---|---|---|---|
+| default (earlier session, nine samples) | 53.9-56.8 | 15-30 | 35-75 ms |
+| `lowlatency` | 59.5-59.9 | 0-4 | 18-21 ms |
+| `redirection` | 55.6-57.1 | 14-16 | 34-38 ms |
+| `dcomp` | 55.0-58.1 | 10-20 | 34-54 ms |
+| default | 52.8-57.7 | 13-32 | 34-100 ms |
+| `lowlatency` | 58.5-59.9 | 0-4 | 17-24 ms |
+| default | 51.8-57.0 | 15-26 | 50-100 ms |
+
+A hitch is a frame interval over 33 ms. `lowlatency` held 58.5-59.9 FPS with 0-4 hitches both before and after
+default sessions, so the result is not run order. One- and two-processor machines now start with it on Windows
+(`FrameThreadPolicy.SelectComposition`; the framework's modes stay behind it as fallback because the swap chain
+needs Direct3D feature level 11_3; `LIBFOPSLOP_COMPOSITION=default` opts out). The mode has no window
+transparency or blur effects, which the viewer does not use. Under it the View menu was opened through UI
+Automation and captured: it drew normally. Other popups and floaters were not checked.
+
+- Eight processors, live lite: default 59.8-60.0 FPS against `lowlatency` 59.8-60.0; process CPU 71-89% against
+  57-75% with `lowlatency` run first, so not separable from the order. Default kept there, as in the first round.
+- One processor: `lowlatency` 9.6, `swapchain` 9.7, `redirection` 8.8 FPS on the fixture. Not the lever (LM9).
+- Tests `CompositionFollowsTheOverrideThenTheProcessorCount`.
+- With nothing set, a two-processor start reports `composition: lowlatency` from `framePriority`; fixture lite
+  60.9 and 61.1 FPS at 28% and 25% of a processor against 54.8 FPS at 54% with `LIBFOPSLOP_COMPOSITION=default`
+  between them; live lite Bonifacio 58.8-59.9 FPS, 0-4 hitches, 48-55% CPU, scene fully textured.
+
+**Test fix.** `RebuildCadencesStretchOnlyInLiteMode` (first round) constructed a `WorldViewport` in
+`WorldMeshClusterSimplifierTests`. The first thread to touch Avalonia's dispatcher becomes its UI thread, so
+whenever that class ran before `WorldViewportSelectionTests` the nine selection tests that pass through
+`EnsureUiThread` failed (two of three full-solution runs; the last commit passes). The test moved into
+`WorldViewportSelectionTests`, the one class that builds viewports; three full-solution runs then passed.
+
+Verification: `dotnet build LibFopSLop.slnx` clean, `dotnet test LibFopSLop.slnx` 2,598 + 49 + 1,404 + 1,051
+passed three times, fixture render regression on a fresh fixture passed all six views.
+
+### Lite mode, fifth round (done 2026-12-22): weak-GPU simulation, texture demand in rendered pixels
+
+**`gpuStress`: a load that takes the laptop GPU past one refresh.** LM1 could not judge GPU work in lite because
+at 60 FPS the GPU clocks down. `gpuStress repeat=n` (`WorldViewport.GpuStressRepeat`) draws the sky and the main
+scene pass n times a frame. Live lite Bonifacio, 1770 x 1140 px client at render scale 0.75, dynamic resolution
+off (`agent-temp/lowend/stress.ps1`, `stressab.ps1`; GPU busy = 3D engine utilisation x frame interval):
+
+| repeat | FPS | GPU busy | utilisation |
+|---|---|---|---|
+| 1 | 59.8 | 9.0 ms | 54% |
+| 3 | 59.1 | 14.5 ms | 86% |
+| 5 | 37.2 | 24.4 ms | 91% |
+| 8 | 21.6 | 43.8 ms | 95% |
+
+About 5 ms a repeat at full clock; the 9 ms at repeat 1 is the clocked-down reading. The first readings after a
+load step are 30-40% slow (repeat 3: 20.4 ms, repeat 5: 32.8 ms), and the baseline at repeat 5 swung between 24.2
+and 36.7 ms within minutes, with render CPU following it (9 to 24 ms), so only large effects resolve live:
+
+| variant at repeat 5 | GPU busy | baselines before / after |
+|---|---|---|
+| render scale 0.5 (from 0.75) | 18.6 ms | 24.2 / 26.3 |
+| render scale 1.0 | 35.3 ms | 26.3 / 30.2 |
+| no static opaque (33k of 250-300k triangles left) | 16.8 ms | 32.8 / 33.2 |
+| no depth pre-pass | 28.4 ms | 24.2 / 24.2 |
+| no water | 27.9 ms | 33.2 / 24.6 (not resolved) |
+| unlit albedo (`debugView` 2) | 27.2 ms | 30.9 / 24.2 (not resolved) |
+| pixel cull 12 px (340k triangles against 345k) | 29.8, 35.8 ms | 28.5 / 32.5, 36.7 / 36.7 |
+| pixel cull 24 px (294-302k) | 31.0, 31.5 ms | 32.5 / 36.0, 36.7 / 29.5 |
+| pixel cull 48 px (262k) | 30.7, 24.8 ms | 36.0 / 36.7, 29.5 / 24.4 |
+
+- Roughly half of the pass is proportional to pixels and half is the static opaque geometry. The second-round
+  conclusion that nothing but pixels moves the scene figure was read off a clocked-down GPU.
+- The small-object cull is weak even at 48 px (-8 to -15%, inside the noise); the depth pre-pass earns its keep.
+- `debugView` 3 (early-out after the base sample) and hiding avatars gave 15-19 FPS windows polluted by variant
+  compiles and rebuilds, and on the fixture `debugView` 3 measured slower than normal shading (22.8-23.4 against
+  20.3-20.8 ms at repeat 16): the debug variants keep every path, so they are no bound on shading cost.
+- Fixture (7 batches, 2.9k triangles): 18-20 ms at repeat 16, about 1.2 ms for one full-window layer plus sky.
+- With dynamic resolution on, repeat 4-6 ran 28-38 FPS at scale 0.5: the pixel half adapts, the geometry half
+  does not (open, LM11).
+
+**Texture demand in rendered pixels, at half scale.** The demand buckets come from radius / distance: 512 px
+from a projected diameter of 118 px, 256 px from 29 px at the 736 px reference focal length, 2.2-8.7 texels per
+pixel. Lite halves the projected size (`LiteTextureDemandScale`, 1.1-4.3 texels per pixel) and scales the
+object-level estimate by the main view's focal length, which the drawn sizes already carried. Same settled scene,
+toggled live (`agent-temp/lowend/texdemand.py`, demand bucket of each resident texture):
+
+| scale | bucket 0 | 1 | 2 | 3 | 4 (off screen) | demanded |
+|---|---|---|---|---|---|---|
+| 1 | 105 | 42 | 53 | 62 | 191 | 55.5 Mpx |
+| 0.5 | 85 | 31 | 63 | 83 | 191 | 48.4 Mpx |
+| 0.35 | 73 | 32 | 51 | 111 | 192 | 45.3 Mpx |
+| 0.25 | 72 | 30 | 45 | 119 | 193 | 44.3 Mpx |
+
+- 0.5: on-screen textures asking for 512 px 147 > 116, demanded pixels -13%. Below 0.5 little more moves: the
+  rest is near surfaces at the cap and the off-screen bucket, which is 40% of the resident textures.
+- Cold-cache captures at 0.5 and 1 show no difference at the lite render size.
+- A cold pair (0.5 first) did not resolve a session-level difference: 57.0 Mpx in 460 textures against 64.2 Mpx
+  in 524 (0.124 and 0.123 Mpx each), `textureDecodeAllocatedBytes` 258 MB for 537 decodes against 268 MB for
+  650. The scenes differed by 64 textures and in the 0.5 run 88 of 362 deferred starts had timed out waiting for
+  the scan (below) and decoded at the cap.
+
+**Deferred loads wait for the demand scan.** A texture whose mesh was built since the last scan had no demand
+entry and started at the cap (48-99 a session, `textureLiteDemandUnknown`). It now waits for the scan
+(`_liteDemandWaiting`, `textureLiteDemandHeld`), up to 5 s; 2.5 s was too short while a region loads (88
+time-outs). Final cold session with both changes: 71 held, 0 time-outs, 404 textures in 44.0 Mpx resident against
+40.9 Mpx demanded, 127 at 512 px (31%; 229 of 499 in the fourth round), 209 MB of decode allocation for 462
+decodes (0.45 MB each; 0.70 in the fourth round's demand arm), 42 upgrades. One session each, with different
+avatars present, so the comparison with the fourth round is indicative.
+
+Not established: a decode time saving (JPEG2000 time was 36 s for 460 decodes in the final session and 95 s for
+490 in the pair, by thermal state), and any change in frame rate (60 FPS settled before and after; the first
+session after the test runs sat at 39-47 FPS for two minutes and a repeat after a pause at 58-60).
+
+Tests `DemandScalesAreOneOutsideLiteMode`, `LiteDemandScalesPutTheObjectEstimateInRenderedPixels`,
+`LiteTextureScaleOverrideIsClampedAndDefaultsToHalf`, `HalvingTheProjectedSizeMovesASurfaceOneBucketDownAtMost`.
+Verification: `dotnet build LibFopSLop.slnx` clean, `dotnet test LibFopSLop.slnx` 2,613 + 49 + 1,404 + 1,051
+passed, fixture render regression on a fresh fixture passed all six views, `gpuStress` on and off on the fixture
+(60.7 > 54.1 > 60.6 FPS).
+
+### Lite mode, sixth round (done 2026-12-22): neighbour regions in their own cells, scene detail level (LM11)
+
+**Why static geometry never responded to a cull.** LM11 began as a detail level that shortens the main view's
+draw distance and raises its small-object cull at draw time. Pinned at 0 (32 m, 16 px) under
+`gpuStress repeat=5` it took the frame from 338k triangles to 326k and GPU busy from 34-38 ms to 32-34: nothing.
+`/batches?kind=static` showed why: one cell held batches of 46k, 35k and 24k triangles with 65-88 m bounding
+radii. `StaticCellOf` and `WorldScene.MarkStaticCellLocked` clamped positions into the region's own 8 x 8 grid,
+and objects of neighbouring regions sit below 0 or above 256, so near a border they all landed in the edge
+cells. At Bonifacio 240, 240 the corner cell held 2,770 of 3,846 objects and 191k of 273k triangles in a 98 m
+sphere centred outside the region: always in the frustum, never beyond the draw distance, never small. This
+was so in every mode, not only lite.
+
+Fix: the grid is 24 x 24 and covers one neighbouring region on each side (`WorldScene.StaticCellMargin`,
+`StaticCellIndex`, `StaticCellCenter`; positions further out share the outer ring). Same place, same camera,
+live lite, separate sessions:
+
+| | clamped grid | neighbour cells |
+|---|---|---|
+| cells with content | 11 | 32 |
+| largest cell | 190,953 triangles, radius 97.7 m | 52,664 triangles, radius 34.0 m |
+| triangles drawn a frame | 306k | 183-191k |
+| opaque draws in view | 140 | 213-230 |
+| render callback | 2.5 ms | 2.2-2.6 ms |
+| GPU busy at 60 FPS (clocked down) | 10.0-10.4 ms | 9.4-9.7 ms |
+| `gpuStress repeat=5`, dynamic resolution off: GPU busy | 34.2-37.9 ms | 25.7-28.0 ms |
+| `gpuStress repeat=5`, dynamic resolution off: FPS | 22.9-25.1 | 30.1-34.2 |
+| static builds in the first ~75 s / allocation per build | 135 / 3.8 MB | 60 / 3.2 MB |
+| last static build | 49 ms | 33 ms |
+
+The two columns are different sessions (15-17 avatars in each); the triangle counts and cell sizes
+are structural, the times carry the usual session-to-session swing. Tests that named cells by their number in
+the old grid go through `StaticCellTestHelper.RegionCell`. The fixture render regression passes unchanged (a
+single region).
+
+**Scene detail level (LM11).** `World/LiteDetailController.cs` holds a level from 1 to 0, fed once a frame from
+the dynamic resolution controller's state (`WorldViewport.AdaptLiteDetail`): down 0.125 every 0.5 s while the
+render scale is at its floor and smoothed GPU time is over the budget, or while the render callback is over 90%
+of the frame; up 0.125 every 2 s once GPU time has stayed under 70% of the budget and the callback under 55% of
+the frame. A level scales the full-detail avatar budgets (x0.25 at 0), the main view's draw distance (x0.5 at 0)
+and its small-object cull (16 px at 0). `liteMode detail=` pins it.
+
+What each part buys, `gpuStress repeat=5`, dynamic resolution off, alternating:
+
+| | GPU busy | FPS | triangles |
+|---|---|---|---|
+| clamped grid, detail 1 (5 readings) | 34.2-37.9 ms | 22.9-25.1 | 286-339k |
+| clamped grid, detail 0, distance and cull only (3) | 32.4-34.3 ms | 24.9-26.7 | 273-326k |
+| clamped grid, avatar budget 200k > 60k (4 pairs) | 30.0-40.7 > 30.7-33.4 ms, not resolved | | 335k > 274k |
+| neighbour cells, detail 1 (6) | 25.7-28.0 ms | 30.1-34.2 | 174-181k |
+| neighbour cells, detail 0.5 (2) | 25.7-26.2 ms | 30.9-34.5 | 160-167k |
+| neighbour cells, detail 0, all three parts (3) | 18.9-23.7 ms | 36.1-45.1 | 122-137k |
+
+Each detail 0 reading against the detail 1 readings beside it: -13%, -18%, -26% GPU busy. With the dynamic
+resolution on (scale 0.5 under this load), automatic against pinned at 1, back to back, four pairs: 50.3 / 37.4,
+49.6 / 38.9, 48.7 / 41.0, 57.7 / 52.8 FPS, GPU busy 14.6-16.6 against 15.9-20.0 ms, render callback 8.0-9.2
+against 9.1-13.7 ms. The level was at 0 by each automatic reading, 12 s after the pin was released (the frame
+was still under 60 FPS there), and back at 1 at the reading 30 s after the load ended; without the load it stays
+at 1 (two adjustments in a session, during login). On the clamped grid the same comparison gave 43.7 / 43.0, 39.7 / 33.2, 42.2 / 39.1 FPS.
+
+At level 0 the view loses what is beyond 32 m (a far tree, a planter) and small fittings (lamps, a sign, a
+hanging lantern); avatars stay, more of them as cards. A first version applied the culls in every pass, and the
+impostor bakes (one avatar in a small target) came out empty, so carded avatars vanished: main view only now.
+
+**Rejected: pruning tree recursion into larger leaf cards.** Trees are 93k of the 261k static triangles here
+(`/cells?census=1`), so a first lite tree LOD replaced each side branch of the last one or two recursion levels
+by a single leaf card sized to the area of the cards it stood for. Tessellated tree triangles 92.5k > 26.0k
+(per tree by size on screen), 39.1k (one level), 22.5k (two). `gpuStress repeat=5`, dynamic resolution off,
+against the unpruned readings beside each: by size 24.0 / 25.6 and 26.2 / 28.3-27.0 ms, two levels 25.8 /
+27.2-28.1 ms, so 6-7%; bare trees 19.5 / 28.1-28.3 ms (-31%). Leaves cost fill, and the same area in fewer
+cards is the same fill. The larger cards also magnify the leaf texture: a dogwood a few metres away turned into
+a handful of oversized maple leaves. Removed; the thinning that replaced it in the code is LM12, unmeasured.
+
+Open follow-ups are LM12 (trees and cut boxes are the static triangles here), LM13 (more draws with finer
+cells) and LM14 (the level needs the dynamic resolution setting) in `renderer-todo.md`.
+
+Verification: `dotnet build LibFopSLop.slnx` (Release), `dotnet test LibFopSLop.slnx` 2,624 + 49 + 1,404 + 1,051
+passed (again after the leaf thinning switch went in, off), fixture render regression on a fresh fixture passed
+all six views (repeated after the tree changes, see the review fixes below).
+
+### Lite mode, review fixes (done 2026-12-22)
+
+Six defects a review of the uncommitted lite work found, all fixed:
+
+- **Kept components lost their triangles** (`WorldMeshClusterSimplifier`): a component kept whole (a thin strap
+  beside geometry that clusters) still carried the position clusters of the last pass, so step 3 gave its
+  vertices a sub index and the emit loop read that as "already written": every triangle pointed below the vertex
+  base and `SimplifyAttachment` skipped it. Step 3 now marks every vertex of a component that is not clustered
+  as not emitted. Test: `AStrapKeptWholeBesideAClusteredSheetKeepsItsTriangles`.
+- **Depth cards drawn by the flat program** (`DrawImpostorBillboards`): the program followed `_liteMode`, not the
+  card's format, so cards baked in lite (premultiplied over opaque black, alpha as transmittance) were black
+  squares after lite mode or its depth cards were switched off, until their next bake. The program now follows
+  the card (`DepthFar`, `DepthTexture`), and `AttachLiteCardDepth` bakes no depth card when the lite card
+  program is unavailable. Live: lite off with 7 cards drawn, capture right after the switch shows no squares.
+- **Cards of off-centre avatars always stale, every mode** (`UpdateImpostorBakes`): the view-angle and distance
+  checks aimed at the pelvis while the bake recorded them towards the sampled geometry centre (`BodyOffset`).
+  The check now aims where the bake did; the pelvis stays the reference of the movement test. Not reproduced
+  live (needs an avatar whose drawn geometry sits about a metre off its body).
+- **Held reloads dropped** (`DrainTextureReloadRequests`): a reload held for its demand bucket was dropped when
+  the scene held the texture, which is always so for a reload after GPU eviction (the record stays, its payload
+  released). Reloads of a held record are remembered as such and dropped only when the payload is back
+  (`ShouldSkipHeldTextureLoad`, test `AHeldReloadIsOnlyDroppedWhenItsPayloadIsBack`). Not reproduced live.
+- **Lite mode committed on twice replaced the restore record** (`NotifySettingChanged`): the Debug settings
+  editor writes the flag before the switch runs, and the handler ran the switch whatever the previous value, so
+  the on-branch captured the lite values as the settings to return to. The view model tracks the value the
+  switch last applied (`_liteModeApplied`) and the setter keeps an existing record. Live: 128 m / quality 1,
+  lite on 64 m / 0, committed on again, off: 128 m / 1; committing off twice changes nothing.
+- **Card pool smaller than the lite card set** (`MaximumImpostorCards`): 20 slots (8 preferred + 12 forced)
+  against up to 23 carded avatars in lite, so each bake evicted another avatar's card. The pool is one card per
+  built remote avatar (24) and eviction takes cards nobody draws first. Not reproduced live (15 avatars
+  present; 14 carded: 13 cards, 23.7 bakes a second, 58.5 FPS).
+
+Verification: `dotnet test LibFopSLop.slnx` 2,626 + 49 + 1,404 + 1,051 passed; fixture render regression on a
+fresh fixture passed all six views (this run includes the leaf thinning code, off).
+
 ## Avatar render time, second round (done 2026-12-22)
 
 User request: find exactly why avatars take long to render and reduce it. Live Bonifacio (240, 240, 42), Release,

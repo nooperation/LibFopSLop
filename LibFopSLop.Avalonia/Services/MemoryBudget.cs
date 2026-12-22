@@ -105,7 +105,10 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Minimum spacing of Critical trims.</summary>
         public TimeSpan CriticalTrimInterval { get; init; } = TimeSpan.FromSeconds(4);
 
-        /// <summary>Base spacing of forced compacting collections; doubles (to the maximum) when one frees little.</summary>
+        /// <summary>
+        /// Base spacing of forced compacting collections; doubles (to the maximum) when one frees little or
+        /// leaves the level Critical.
+        /// </summary>
         public TimeSpan CompactionInterval { get; init; } = TimeSpan.FromSeconds(30);
 
         public TimeSpan MaximumCompactionInterval { get; init; } = TimeSpan.FromMinutes(5);
@@ -693,8 +696,14 @@ namespace LibFopSLop.Avalonia.Services
                 _lastCompactionReason = reason;
                 if (adjustInterval == true)
                 {
+                    // A compaction that leaves the level Critical did not solve anything, however much garbage
+                    // it swept up: on a machine whose floor (live data plus driver memory) is above the budget
+                    // it recovered 300+ MB every 30 s and the process was back there before the next one, at
+                    // the price of a stop-the-world pause each time. Back off as if it had recovered nothing;
+                    // the collector's own gen2s reclaim that garbage without the pause.
                     var recovered = before.ProcessBytes - after.ProcessBytes;
-                    _compactionInterval = recovered < _budgetBytes * EffectiveCompactionRatio
+                    var stillCritical = ComputePressure(MemoryPressure.Critical, after, _budgetBytes) == MemoryPressure.Critical;
+                    _compactionInterval = recovered < _budgetBytes * EffectiveCompactionRatio || stillCritical == true
                         ? TimeSpan.FromTicks(Math.Min(_compactionInterval.Ticks * 2, _options.MaximumCompactionInterval.Ticks))
                         : _options.CompactionInterval;
                 }

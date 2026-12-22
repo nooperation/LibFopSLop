@@ -303,7 +303,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/impostor") => await ImpostorResponse(request).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("GET", "/batches") => await DrawBatchesResponse(request.Query).ConfigureAwait(false),
-                    ("GET", "/cells") => StaticCellsResponse(),
+                    ("GET", "/cells") => request.Query.TryGetValue("census", out _) == true ? StaticCensusResponse() : StaticCellsResponse(),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
                     {
@@ -418,6 +418,7 @@ namespace LibFopSLop.Avalonia.Services
                     wireframeActive = viewport?.WireframeActive,
                     attachedEffects = viewport?.AttachedEffectsDiagnostics,
                     autoTune = viewport?.AutoTuneDiagnostics,
+                    liteMode = viewport?.LiteModeDiagnostics,
                     nameTagMode = viewport is null ? (int?)null : viewport.ShowNameTags == false ? 0 : viewport.BriefNameTags ? 2 : 1,
                     briefNameTagTimers = viewport?.BriefNameTagTimers,
                     nameTagsDrawn = viewport?.NameTagsDrawn,
@@ -2242,7 +2243,10 @@ namespace LibFopSLop.Avalonia.Services
                     var viewport = _viewportAccessor();
                     return viewport is null
                         ? Task.FromResult<byte[]?>(null)
-                        : viewport.BakeAvatarAsync(avatarId, TimeSpan.FromSeconds(10));
+                        : viewport.BakeAvatarAsync(
+                            avatarId,
+                            TimeSpan.FromSeconds(10),
+                            card: request.Query.TryGetValue("card", out var cardText) && cardText is "1" or "true");
                 }).ConfigureAwait(false);
             }
             catch (InvalidOperationException exception)
@@ -2341,6 +2345,21 @@ namespace LibFopSLop.Avalonia.Services
         /// WorldVertex struct, so the totals here are the retained-memory floor; per-cell rows expose
         /// vertex/index/batch counts, pick objects, legacy vertex arrays and camera-tolerance reuse.
         /// </summary>
+        /// <summary>
+        /// Diagnostics (<c>/cells?census=1</c>): triangles of the tessellated static objects by geometry kind and
+        /// level of detail (see <see cref="WorldMeshBuilder.StaticCensus"/>).
+        /// </summary>
+        private static HttpResponse StaticCensusResponse()
+        {
+            var rows = WorldMeshBuilder.StaticCensus();
+            return JsonResponse(200, new
+            {
+                objects = rows.Sum(row => row.Objects),
+                triangles = rows.Sum(row => row.Triangles),
+                rows = rows.Select(row => new { kind = row.Kind, lod = row.Lod, objects = row.Objects, triangles = row.Triangles }),
+            });
+        }
+
         private HttpResponse StaticCellsResponse()
         {
             object diagnostics = _viewportAccessor()?.StaticCellDiagnostics ?? new
@@ -3948,6 +3967,7 @@ namespace LibFopSLop.Avalonia.Services
                         impostor = row.Impostor,
                         impostorBakes = row.ImpostorBakes,
                         lastBakeAgeMs = row.LastBakeAgeMs is { } age ? Math.Round(age, 1) : (double?)null,
+                        card = viewport?.DescribeImpostorCardWindow(row.Id),
                         proxyVertices = row.ProxyVertices,
                         wornObjects = row.WornObjects,
                         clouded = row.Clouded,
@@ -5841,17 +5861,38 @@ namespace LibFopSLop.Avalonia.Services
 
             if (string.Equals(action, "uiThreadPriority", StringComparison.Ordinal) == true)
             {
-                // Perf A/B: scheduling priority of the UI/render thread (normal, aboveNormal, highest).
+                // Perf A/B: scheduling priority of the UI/render thread (lowest, belowNormal, normal, aboveNormal, highest).
                 var requested = root.TryGetProperty("priority", out var priorityElement) == true
                     ? UiThreadPriority.Parse(priorityElement.GetString())
                     : null;
                 if (requested is null)
                 {
-                    return JsonResponse(400, new { ok = false, error = "priority must be normal, aboveNormal or highest" });
+                    return JsonResponse(400, new { ok = false, error = "priority must be lowest, belowNormal, normal, aboveNormal or highest" });
                 }
 
                 UiThreadPriority.Apply(requested.Value);
                 return JsonResponse(200, new { ok = true, action = "uiThreadPriority", priority = requested.Value.ToString() });
+            }
+
+            if (string.Equals(action, "framePriority", StringComparison.Ordinal) == true)
+            {
+                // Perf A/B: the one-or-two-processor thread priorities (Services/FrameThreadPolicy.cs). `low` true
+                // runs the UI and composition threads below normal and background work at the lowest priority.
+                if (root.TryGetProperty("low", out _) == true)
+                {
+                    FrameThreadPolicy.SetFewProcessors(ReadFlag(root, "low"));
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "framePriority",
+                    low = FrameThreadPolicy.FewProcessors,
+                    processors = Environment.ProcessorCount,
+                    uiThread = UiThreadPriority.Current.ToString(),
+                    renderThread = FrameThreadPolicy.AppliedRenderThreadPriority?.ToString(),
+                    composition = FrameThreadPolicy.Composition,
+                });
             }
 
             if (string.Equals(action, "workBudget", StringComparison.Ordinal) == true)
@@ -9869,6 +9910,12 @@ namespace LibFopSLop.Avalonia.Services
                             throw new HttpRequestException(400, "chatBubble needs an avatar GUID and text.");
                         }
                         break;
+                    case "gpuStress":
+                        // Weak-GPU simulation: draw the sky and the main scene pass `repeat` times a frame (1 = off).
+                        RequireViewport().GpuStressRepeat = TryReadNumber(root, "repeat", out var stressRepeat) == true
+                            ? (int)stressRepeat
+                            : 1;
+                        break;
                     case "gpuTiming":
                         var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
@@ -10025,6 +10072,96 @@ namespace LibFopSLop.Avalonia.Services
                         // ambiance above 4 darken local lights by 4 / ambiance. Takes effect on the next recapture.
                         RequireViewport().SetProbeLocalLightScaleEnabled(ReadFlag(root, "enabled"));
                         DiagnosticsHub.Record("probeLightScale", "Probe local-light scale toggled.", new { enabled = ReadFlag(root, "enabled") });
+                        break;
+                    case "liteMode":
+                        // Lite mode: enabled switches the whole persisted mode (graphics bundle + lite render path);
+                        // renderPath switches only the viewport's lite render path until the setting next changes
+                        // (A/B at unchanged graphics settings). The pieces can then be set one by one: avatarPixels
+                        // (clustering cell in rendered pixels, 0 off), avatarTriangles and avatarDraws (per-frame
+                        // budgets for full-detail remote avatars, 0 no limit), pixelCull (smallest drawn batch radius
+                        // in pixels, 0 the tier's own), depthCards (A/B: cards with depth and transmittance, default
+                        // on). resetStats zeroes the simplifier counters.
+                        if (root.TryGetProperty("enabled", out _))
+                        {
+                            _viewModel.WorldLiteMode = ReadFlag(root, "enabled");
+                        }
+
+                        if (root.TryGetProperty("renderPath", out _))
+                        {
+                            RequireViewport().SetCurrentValue(WorldViewport.LiteModeProperty, ReadFlag(root, "renderPath"));
+                        }
+
+                        if (root.TryGetProperty("cardPoseThrottle", out _))
+                        {
+                            RequireViewport().LiteCardPoseThrottle = ReadFlag(root, "cardPoseThrottle");
+                        }
+
+                        if (root.TryGetProperty("avatarMorphs", out _))
+                        {
+                            _viewModel.LiteAvatarMorphs = ReadFlag(root, "avatarMorphs");
+                        }
+
+                        if (root.TryGetProperty("deferTextures", out _))
+                        {
+                            _viewModel.LiteDeferTextures = ReadFlag(root, "deferTextures");
+                        }
+
+                        if (root.TryGetProperty("demandDecode", out _))
+                        {
+                            _viewModel.LiteDemandDecode = ReadFlag(root, "demandDecode");
+                        }
+
+                        if (TryReadNumber(root, "textureScale", out var liteTextureScale))
+                        {
+                            _viewModel.LiteTextureDemandScale = (float)liteTextureScale;
+                        }
+
+                        if (TryReadNumber(root, "cadence", out var liteCadence))
+                        {
+                            RequireViewport().LiteCadenceScale = liteCadence;
+                        }
+
+                        if (TryReadNumber(root, "pixelCull", out var litePixelCull))
+                        {
+                            RequireViewport().LitePixelCull = (float)litePixelCull;
+                        }
+
+                        if (TryReadNumber(root, "leafThinning", out var liteLeafThinning))
+                        {
+                            RequireViewport().LiteLeafThinning = (int)liteLeafThinning;
+                        }
+
+                        if (TryReadNumber(root, "detail", out var liteDetail))
+                        {
+                            // 0-1 pins the lite scene detail; a negative value returns it to the controller.
+                            RequireViewport().LiteDetailOverride = (float)liteDetail;
+                        }
+
+                        if (TryReadNumber(root, "avatarPixels", out var liteAvatarPixels))
+                        {
+                            RequireViewport().LiteAvatarPixels = (float)liteAvatarPixels;
+                        }
+
+                        if (TryReadNumber(root, "avatarTriangles", out var liteAvatarTriangles))
+                        {
+                            RequireViewport().LiteAvatarTriangleBudget = (int)liteAvatarTriangles;
+                        }
+
+                        if (TryReadNumber(root, "avatarDraws", out var liteAvatarDraws))
+                        {
+                            RequireViewport().LiteAvatarDrawBudget = (int)liteAvatarDraws;
+                        }
+
+                        if (root.TryGetProperty("depthCards", out _))
+                        {
+                            RequireViewport().LiteDepthCards = ReadFlag(root, "depthCards");
+                        }
+
+                        if (ReadFlag(root, "resetStats") == true)
+                        {
+                            WorldMeshClusterSimplifier.ResetTotals();
+                        }
+
                         break;
                     case "shadowTaps":
                         // Shadow PCF A/B: taps 0 = default (the official five hardware-compared taps),

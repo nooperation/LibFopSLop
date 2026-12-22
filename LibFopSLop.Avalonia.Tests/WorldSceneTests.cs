@@ -744,8 +744,8 @@ public sealed class WorldSceneTests
             WorldPrimitiveShape.Box,
             Vector4.One));
         var before = scene.Capture();
-        const int rootCell = 0;
-        const int childCell = 1;
+        var rootCell = StaticCellTestHelper.RegionCell(0);
+        var childCell = StaticCellTestHelper.RegionCell(1);
 
         // A colour change is not a motion-only update, so this exercises the static-cell marking path.
         scene.AddOrUpdate(new WorldSceneObject(
@@ -794,7 +794,7 @@ public sealed class WorldSceneTests
         var after = scene.Capture();
 
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.Equal(before.StaticCellSerials[StaticCellTestHelper.RegionCell(1)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(1)]);
     }
 
     [Fact]
@@ -829,8 +829,8 @@ public sealed class WorldSceneTests
         var after = scene.Capture();
 
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
-        Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
+        Assert.Equal(before.StaticCellSerials[StaticCellTestHelper.RegionCell(1)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(1)]);
+        Assert.NotEqual(before.StaticCellSerials[StaticCellTestHelper.RegionCell(28)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(28)]);
     }
 
     [Fact]
@@ -2110,6 +2110,29 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void NeighbourRegionPositionsGetTheirOwnStaticCells()
+    {
+        // Objects of neighbouring regions sit below 0 or above 256 in region space. Clamped into the region's
+        // edge cells they made one cell hold most of a border scene, which nothing could cull.
+        var edge = WorldScene.StaticCellIndex(new Vector3(250, 250, 20));
+        var east = WorldScene.StaticCellIndex(new Vector3(300, 250, 20));
+        var northEast = WorldScene.StaticCellIndex(new Vector3(300, 300, 20));
+        var west = WorldScene.StaticCellIndex(new Vector3(-10, 250, 20));
+        Assert.Equal(4, new[] { edge, east, northEast, west }.Distinct().Count());
+
+        Assert.Equal(new Vector2(240, 240), WorldScene.StaticCellCenter(edge));
+        Assert.Equal(new Vector2(304, 240), WorldScene.StaticCellCenter(east));
+        Assert.Equal(new Vector2(-16, 240), WorldScene.StaticCellCenter(west));
+
+        // Further than one region out, positions share the outer ring; nothing indexes outside the grid.
+        Assert.Equal(
+            WorldScene.StaticCellIndex(new Vector3(600, 10, 0)),
+            WorldScene.StaticCellIndex(new Vector3(9000, 10, 0)));
+        Assert.InRange(WorldScene.StaticCellIndex(new Vector3(-9000, -9000, 0)), 0, WorldScene.StaticCellCount - 1);
+        Assert.InRange(WorldScene.StaticCellIndex(new Vector3(9000, 9000, 0)), 0, WorldScene.StaticCellCount - 1);
+    }
+
+    [Fact]
     public void UpdatingAPrimMarksOnlyItsStaticCell()
     {
         var scene = new WorldScene();
@@ -2121,8 +2144,7 @@ public sealed class WorldSceneTests
         scene.AddOrUpdate(original with { Color = new Vector4(1, 0, 0, 1) });
         var after = scene.Capture();
 
-        var cell = (int)(10 / WorldScene.StaticCellSize)
-            + (int)(10 / WorldScene.StaticCellSize) * WorldScene.StaticCellGrid;
+        var cell = WorldScene.StaticCellIndex(new Vector3(10, 10, 0));
         Assert.Equal(WorldScene.StaticCellCount, after.StaticCellSerials.Count);
         Assert.NotEqual(before.StaticCellSerials[cell], after.StaticCellSerials[cell]);
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
@@ -2155,7 +2177,7 @@ public sealed class WorldSceneTests
         // The child's resolved world origin (10, 10) lies in the same cell as its root, so only that
         // cell is marked instead of clearing the whole grid.
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
-        Assert.NotEqual(before.StaticCellSerials[0], after.StaticCellSerials[0]);
+        Assert.NotEqual(before.StaticCellSerials[StaticCellTestHelper.RegionCell(0)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(0)]);
     }
 
     [Fact]
@@ -2190,8 +2212,8 @@ public sealed class WorldSceneTests
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
         // (140, 110) was the resolved child cell. Once the root is gone the child is a hidden orphan,
         // so its linkset-local fallback (40, 10) gains no geometry and is left alone.
-        Assert.NotEqual(before.StaticCellSerials[28], after.StaticCellSerials[28]);
-        Assert.Equal(before.StaticCellSerials[1], after.StaticCellSerials[1]);
+        Assert.NotEqual(before.StaticCellSerials[StaticCellTestHelper.RegionCell(28)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(28)]);
+        Assert.Equal(before.StaticCellSerials[StaticCellTestHelper.RegionCell(1)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(1)]);
     }
 
     [Fact]
@@ -2548,8 +2570,8 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: new WorldStaticCellCache(),
             reuseStaticCells: false);
-        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == 0);
-        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(freshCell.PackedVertices, warmCell.PackedVertices);
         Assert.Equal(freshCell.LocalIndices, warmCell.LocalIndices);
         Assert.Equal(freshCell.PickTags, warmCell.PickTags);
@@ -2584,7 +2606,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: cache,
             reuseStaticCells: true);
-        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == 0);
+        var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
 
         // The region handle is consumed by static-build metadata but is not part of the static
         // object cache key, so the update bumps the cell serial and every fragment still replays
@@ -2598,7 +2620,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: cache,
             reuseStaticCells: true);
-        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == 0);
+        var warmCell = Assert.Single(warm.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(1, cache.ObjectHits);
         Assert.Same(coldCell.PackedVertices, warmCell.PackedVertices);
         Assert.Same(coldCell.LocalIndices, warmCell.LocalIndices);
@@ -2615,7 +2637,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: cache,
             reuseStaticCells: true);
-        var unrelatedCell = Assert.Single(unrelated.StaticCells, layout => layout.CellIndex == 0);
+        var unrelatedCell = Assert.Single(unrelated.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Same(coldCell.PackedVertices, unrelatedCell.PackedVertices);
 
         // The face texture gaining alpha changes auto-detected alpha, so the cell must reassemble and
@@ -2633,7 +2655,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: cache,
             reuseStaticCells: true);
-        var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == 0);
+        var alphaCell = Assert.Single(alpha.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         // Identical fragments: the immutable vertex-side arrays are shared, only batches are rebuilt.
         Assert.Same(coldCell.PackedVertices, alphaCell.PackedVertices);
         Assert.NotSame(coldCell.LocalIndices, alphaCell.LocalIndices);
@@ -2648,7 +2670,7 @@ public sealed class WorldSceneTests
             geometryFilter: WorldGeometryFilter.Static,
             staticCellCache: new WorldStaticCellCache(),
             reuseStaticCells: false);
-        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == 0);
+        var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(freshCell.PackedVertices, alphaCell.PackedVertices);
         Assert.Equal(freshCell.LocalIndices, alphaCell.LocalIndices);
         Assert.Equal(freshCell.LocalBatches.Count, alphaCell.LocalBatches.Count);
@@ -2761,8 +2783,8 @@ public sealed class WorldSceneTests
             staticCellCache: cache,
             reuseStaticCells: true);
 
-        Assert.False(moved.StaticCells.Single(layout => layout.CellIndex == 0).Reused);
-        Assert.True(moved.StaticCells.Single(layout => layout.CellIndex == 54).Reused);
+        Assert.False(moved.StaticCells.Single(layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)).Reused);
+        Assert.True(moved.StaticCells.Single(layout => layout.CellIndex == StaticCellTestHelper.RegionCell(54)).Reused);
     }
 
     [Fact]
@@ -2891,7 +2913,7 @@ public sealed class WorldSceneTests
         Assert.Equal(mesh.EffectiveIndexCount, mesh.StaticCells.Sum(layout => layout.IndexCount));
         Assert.Contains(mesh.StaticCells, layout => layout.CellIndex == -1 && layout.BatchCount > 0);
 
-        var firstCell = mesh.StaticCells.Single(layout => layout.CellIndex == 0);
+        var firstCell = mesh.StaticCells.Single(layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         // Static-builder cells retain the GPU-packed vertices plus one pick tag per vertex instead of
         // the full 112-byte WorldVertex array.
         Assert.NotNull(firstCell.PackedVertices);
@@ -2968,8 +2990,8 @@ public sealed class WorldSceneTests
             staticCellCache: cache,
             reuseStaticCells: true);
 
-        Assert.False(changed.StaticCells.Single(layout => layout.CellIndex == 0).Reused);
-        Assert.True(changed.StaticCells.Single(layout => layout.CellIndex == 9).Reused);
+        Assert.False(changed.StaticCells.Single(layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0)).Reused);
+        Assert.True(changed.StaticCells.Single(layout => layout.CellIndex == StaticCellTestHelper.RegionCell(9)).Reused);
     }
 
     [Fact]

@@ -376,6 +376,7 @@ public partial class MainWindow : Window
         // The texture-demand scan prefers the projected size of geometry the viewport actually
         // submitted last second over the object-level radius estimate.
         viewModel.DrawnTextureRadiiProvider = () => WorldViewport.CaptureDrawnTextureProjectedRadii();
+        viewModel.TextureDemandFocalScaleProvider = () => WorldViewport.TextureDemandFocalScale;
         WorldViewport.FaceCountResolver = viewModel.ResolveObjectFaceCount;
         viewModel.IsWorldViewVisible = ReferenceEquals(CenterTabs.SelectedItem, WorldTab);
         viewModel.IsViewerWindowActive = IsActive;

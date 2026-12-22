@@ -37,7 +37,11 @@
   </Window.KeyBindings>
 
   <DockPanel>
-    <Border DockPanel.Dock="Top" Height="3" Background="{DynamicResource ViewerBrandGradient}" />
+    <Panel DockPanel.Dock="Top" Height="3">
+      <Border Background="{DynamicResource ViewerBrandGradient}" />
+      <!-- Runs the frame thread priority policy on the composition thread (Services/FrameThreadPolicy.cs). -->
+      <controls:RenderThreadPriorityHook />
+    </Panel>
     <Menu DockPanel.Dock="Top" IsVisible="{Binding UiControlsVisible}" AutomationProperties.Name="Main menu">
       <MenuItem Header="_File">
         <MenuItem Header="_Disconnect" Command="{Binding DisconnectCommand}" InputGesture="Ctrl+D" />
@@ -70,6 +74,10 @@
                   ToggleType="CheckBox"
                   IsChecked="{Binding WorldHudOnly, Mode=TwoWay}"
                   AutomationProperties.HelpText="The World tab shows only your worn HUDs and the world is not loaded, for text-client use. Also in Preferences, World." />
+        <MenuItem Header="_Lite mode (weak computers)"
+                  ToggleType="CheckBox"
+                  IsChecked="{Binding WorldLiteMode, Mode=TwoWay}"
+                  AutomationProperties.HelpText="Trades detail for frame rate: low graphics at reduced resolution, a 64 metre draw distance, simplified avatar attachments, and only the most visible avatars drawn in full while the others become flat cards. Turning it off restores your previous graphics settings." />
         <MenuItem x:Name="GraphicsPresetsMenu" Header="_Graphics presets" SubmenuOpened="OnGraphicsPresetsMenuOpened">
           <MenuItem Header="(loading)" />
         </MenuItem>
@@ -651,6 +659,7 @@
                                       HighlightTransparent="{Binding WorldHighlightTransparent}"
                                       HudVisible="{Binding WorldShowHudAttachments}"
                                       HudOnly="{Binding WorldHudOnly}"
+                                      LiteMode="{Binding WorldLiteMode}"
                                       CloudsPaused="{Binding WorldPauseClouds}"
                                       Wireframe="{Binding WorldWireframe}"
                                       RenderAttachedLights="{Binding WorldRenderAttachedLights}"

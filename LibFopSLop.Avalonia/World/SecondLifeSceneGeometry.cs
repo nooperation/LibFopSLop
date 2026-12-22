@@ -913,16 +913,31 @@ namespace LibFopSLop.Avalonia.World
         /// by `getDetailFromTan`. LOD 0 is the 10-slice branch cylinder, 3 the 3-slice one; leaves keep
         /// full detail at every LOD because the official `calcNumVerts` always passes stop_level 0.
         /// </summary>
+        /// <summary>
+        /// Rough height of a tree in metres: the species' billboard height in model units at the generator's
+        /// scale (<c>getScale().magVec() * 0.05</c>, as <c>WorldFoliageMeshBuilder.AddTree</c> applies it).
+        /// </summary>
+        private static float TreeHeight(WorldSceneObject worldObject)
+        {
+            var species = WorldFoliageSpecies.GetTree(worldObject.Variant);
+            return species.BillboardScale * 0.05f * worldObject.Scale.Length();
+        }
+
         public static int SelectTreeLod(WorldSceneObject worldObject, Vector3 cameraPosition)
         {
             ArgumentNullException.ThrowIfNull(worldObject);
             // LLVOTree::updateLOD with RenderTreeLODFactor and RenderVolumeLODFactor.
-            return WorldFoliageMeshBuilder.SelectTreeLod(
+            var distance = Vector3.Distance(cameraPosition, worldObject.Position);
+            var trunkLod = WorldFoliageMeshBuilder.SelectTreeLod(
                 worldObject.Scale,
                 worldObject.Variant,
-                Vector3.Distance(cameraPosition, worldObject.Position),
+                distance,
                 WorldFoliageMeshBuilder.RenderTreeLodFactor,
                 RenderVolumeLodFactor);
+            // Lite mode adds a leaf thinning level above the trunk bits (0 outside it: the official value).
+            return WorldFoliageMeshBuilder.PackTreeLod(
+                trunkLod,
+                WorldFoliageMeshBuilder.SelectLeafThinning(TreeHeight(worldObject), distance));
         }
 
         /// <summary>
@@ -1378,6 +1393,7 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     generation = s_cellPoolGeneration;
+                    LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
                     lastGeneration = generation;
                     context = s_cellPoolContext;
                 }
@@ -1630,8 +1646,55 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        private static readonly Lock s_staticCensusGate = new();
+        private static readonly Dictionary<Guid, (string Kind, int Lod, int Triangles)> s_staticCensus = [];
+
+        /// <summary>
+        /// Diagnostics (<c>/cells?census=1</c>): triangles of the static objects tessellated since start, by geometry
+        /// kind and level of detail, each object counted once at its latest tessellation. Objects that have left
+        /// the scene stay in it, so read it soon after the scene has settled in one place.
+        /// </summary>
+        public static IReadOnlyList<(string Kind, int Lod, int Objects, long Triangles)> StaticCensus()
+        {
+            var totals = new Dictionary<(string, int), (int Objects, long Triangles)>();
+            lock (s_staticCensusGate)
+            {
+                foreach (var entry in s_staticCensus.Values)
+                {
+                    var key = (entry.Kind, entry.Lod);
+                    totals.TryGetValue(key, out var total);
+                    totals[key] = (total.Objects + 1, total.Triangles + entry.Triangles);
+                }
+            }
+
+            return totals
+                .Select(pair => (pair.Key.Item1, pair.Key.Item2, pair.Value.Objects, pair.Value.Triangles))
+                .OrderByDescending(row => row.Triangles)
+                .ToArray();
+        }
+
+        private static string StaticObjectKind(WorldSceneObject worldObject)
+        {
+            return worldObject.Geometry switch
+            {
+                { SculptMap: not null } => "sculpt",
+                not null => "mesh",
+                _ => worldObject.Shape.ToString(),
+            };
+        }
+
         private static void NoteStaticObjectSize(int vertices, int indices, WorldSceneObject worldObject)
         {
+            lock (s_staticCensusGate)
+            {
+                if (s_staticCensus.Count > 65536)
+                {
+                    s_staticCensus.Clear();
+                }
+
+                s_staticCensus[worldObject.Id] = (StaticObjectKind(worldObject), worldObject.GeometryLod, indices / 3);
+            }
+
             if (vertices <= Volatile.Read(ref s_largestStaticObjectVertices))
             {
                 return;
@@ -1644,12 +1707,7 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                var kind = worldObject.Geometry switch
-                {
-                    { SculptMap: not null } => "sculpt",
-                    not null => "mesh",
-                    _ => worldObject.Shape.ToString(),
-                };
+                var kind = StaticObjectKind(worldObject);
                 s_largestStaticObject = (vertices, indices, worldObject.Id, worldObject.LocalId, kind);
                 Volatile.Write(ref s_largestStaticObjectVertices, vertices);
             }
@@ -2585,7 +2643,7 @@ namespace LibFopSLop.Avalonia.World
                     WorldFoliageMeshBuilder.Add(vertices, indices, worldObject, transform, treeLod, grassTerrain, grassBlades);
                     if (worldObject.Shape == WorldPrimitiveShape.Tree)
                     {
-                        Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
+                        Interlocked.Increment(ref s_lastTreeLodCounts[treeLod & WorldFoliageMeshBuilder.TreeTrunkLodMask]);
                     }
                     else
                     {
@@ -3428,7 +3486,7 @@ namespace LibFopSLop.Avalonia.World
                             objectsReused++;
                             if (worldObject.Shape == WorldPrimitiveShape.Tree)
                             {
-                                Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
+                                Interlocked.Increment(ref s_lastTreeLodCounts[treeLod & WorldFoliageMeshBuilder.TreeTrunkLodMask]);
                             }
 
                             if (rebuiltObjectCacheBytes + cachedObject.Bytes <= WorldStaticCellCache.MaximumObjectCacheBytes)
@@ -3479,7 +3537,7 @@ namespace LibFopSLop.Avalonia.World
                                 WorldFoliageMeshBuilder.Add(objectVertices, objectIndices, worldObject, transform, treeLod, grassTerrain, grassBlades);
                                 if (worldObject.Shape == WorldPrimitiveShape.Tree)
                                 {
-                                    Interlocked.Increment(ref s_lastTreeLodCounts[treeLod]);
+                                    Interlocked.Increment(ref s_lastTreeLodCounts[treeLod & WorldFoliageMeshBuilder.TreeTrunkLodMask]);
                                 }
                                 else
                                 {
@@ -3820,19 +3878,14 @@ namespace LibFopSLop.Avalonia.World
 
         private static int StaticCellOf(Vector3 regionPosition)
         {
-            var x = Math.Clamp((int)MathF.Floor(regionPosition.X / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
-            var y = Math.Clamp((int)MathF.Floor(regionPosition.Y / WorldScene.StaticCellSize), 0, WorldScene.StaticCellGrid - 1);
-            return y * WorldScene.StaticCellGrid + x;
+            return WorldScene.StaticCellIndex(regionPosition);
         }
 
         private static float StaticCellDistanceSquared(int cell, Vector3 regionPosition)
         {
-            var x = cell % WorldScene.StaticCellGrid;
-            var y = cell / WorldScene.StaticCellGrid;
-            var centerX = (x + 0.5f) * WorldScene.StaticCellSize;
-            var centerY = (y + 0.5f) * WorldScene.StaticCellSize;
-            var dx = regionPosition.X - centerX;
-            var dy = regionPosition.Y - centerY;
+            var center = WorldScene.StaticCellCenter(cell);
+            var dx = regionPosition.X - center.X;
+            var dy = regionPosition.Y - center.Y;
             return (dx * dx) + (dy * dy);
         }
 
@@ -5701,6 +5754,7 @@ namespace LibFopSLop.Avalonia.World
                     batches.Add(batch with { StartIndex = batch.StartIndex + indexBase });
                 }
 
+                // Grid coordinates, own region at StaticCellMargin .. StaticCellMargin + 7 (-1: the base cell).
                 var cellX = cell < 0 ? -1 : cell % WorldScene.StaticCellGrid;
                 var cellY = cell < 0 ? -1 : cell / WorldScene.StaticCellGrid;
                 layouts.Add(new WorldStaticCellLayout(

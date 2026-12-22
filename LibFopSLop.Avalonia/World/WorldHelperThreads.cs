@@ -92,6 +92,7 @@ namespace LibFopSLop.Avalonia.World
             while (true)
             {
                 helper.Signal.Wait();
+                LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
                 var work = helper.Work;
                 var batch = helper.Batch;
                 helper.Work = null;

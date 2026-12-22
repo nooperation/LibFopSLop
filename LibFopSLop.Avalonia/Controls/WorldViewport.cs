@@ -2101,6 +2101,9 @@ namespace LibFopSLop.Avalonia.Controls
             /// <summary>Empty bakes the self overlay; otherwise the avatar must be in the remote overlay.</summary>
             public Guid AvatarId { get; init; }
 
+            /// <summary>Return the avatar's current impostor card texture instead of a fresh diagnostic bake.</summary>
+            public bool Card { get; init; }
+
             public TaskCompletionSource<byte[]?> Completion { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -5084,15 +5087,17 @@ namespace LibFopSLop.Avalonia.Controls
         /// is drawn with the normal world program, avatar VAO and skin palette into a 256x256 FBO, which is the
         /// same render path billboard impostors will use; the presented frame is unchanged. <paramref name="avatarId"/>
         /// selects an avatar in the remote overlay; <see cref="Guid.Empty"/> bakes the self overlay.
-        /// Must be called on the UI thread.
+        /// With <paramref name="card"/> the avatar's current impostor card texture is returned as it is (a lite
+        /// depth card's colour is premultiplied and its alpha is the transmittance). Must be called on the UI thread.
         /// </summary>
         public async Task<byte[]?> BakeAvatarAsync(
             Guid avatarId,
             TimeSpan timeout,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool card = false)
         {
             EnsureUiThread();
-            var request = new ImpostorBakeRequest { AvatarId = avatarId };
+            var request = new ImpostorBakeRequest { AvatarId = avatarId, Card = card };
             var previous = Interlocked.Exchange(ref _pendingImpostorBake, request);
             previous?.Completion.TrySetResult(null);
             RequestNextFrameRendering();
@@ -5272,6 +5277,10 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _cloudsPaused = change.GetNewValue<bool>();
                 DiagnosticsHub.Record("renderer", "Cloud scroll pause changed.", new { paused = _cloudsPaused });
+            }
+            if (change.Property == LiteModeProperty)
+            {
+                ApplyLiteMode(change.GetNewValue<bool>());
             }
             if (change.Property == HudOnlyProperty)
             {
@@ -6223,6 +6232,16 @@ namespace LibFopSLop.Avalonia.Controls
                 pixelHeight = outputHeight;
             }
 
+            if (antiAliased == false && _hdrSceneActive == true)
+            {
+                // No scene target this frame (the Low tier at full resolution): the world draws straight into the
+                // window, so it must encode its own colour. A flag left over from an earlier HDR target would make
+                // it write linear colour with no post pass to encode it (a far too dark picture after switching
+                // down to Low at run time); the target is rebuilt in its own format when one is next needed.
+                _hdrSceneActive = false;
+                _sceneTargetFormatDirty = true;
+            }
+
             var renderFramebuffer = antiAliased == true ? checked((int)_sceneFramebuffer) : framebuffer;
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
@@ -6234,6 +6253,7 @@ namespace LibFopSLop.Avalonia.Controls
             _currentFieldOfView = WorldCamera.FieldOfViewForAspect(
                 Camera?.CaptureFieldOfView() ?? WorldCamera.DefaultFieldOfView,
                 frameAspectRatio);
+            UpdateLiteAvatarSimplify(pixelHeight);
             if (Camera is { } lodCamera)
             {
                 // LLDrawable::sCurPixelAngle uses the raw window height.
@@ -6272,13 +6292,16 @@ namespace LibFopSLop.Avalonia.Controls
             BeginGpuStage(api, GpuStageSky);
             if (_wireframeFrame == false)
             {
-                DrawSky(
-                    api,
-                    renderCameraPosition,
-                    renderCameraFocus,
-                    SecondLifeCoordinates.ToRenderPosition(cameraPose.Up),
-                    frameAspectRatio,
-                    _currentFieldOfView);
+                for (var skyRepeat = 0; skyRepeat < _gpuStressRepeat; skyRepeat++)
+                {
+                    DrawSky(
+                        api,
+                        renderCameraPosition,
+                        renderCameraFocus,
+                        SecondLifeCoordinates.ToRenderPosition(cameraPose.Up),
+                        frameAspectRatio,
+                        _currentFieldOfView);
+                }
             }
 
             EndGpuStage(api, GpuStageSky);
@@ -6615,6 +6638,23 @@ namespace LibFopSLop.Avalonia.Controls
                 mainFramebuffer: renderFramebuffer,
                 mainWidth: pixelWidth,
                 mainHeight: pixelHeight);
+            for (var sceneRepeat = 1; sceneRepeat < _gpuStressRepeat; sceneRepeat++)
+            {
+                // Weak-GPU simulation (GpuStressRepeat): the same pass again over a cleared depth buffer.
+                api.DepthMask(true);
+                api.Clear(OpenGlApi.DepthBufferBit);
+                DrawSceneBatches(
+                    api,
+                    renderCameraPosition,
+                    renderCameraFocus - renderCameraPosition,
+                    viewProjection,
+                    frustum,
+                    mainView: true,
+                    mainFramebuffer: renderFramebuffer,
+                    mainWidth: pixelWidth,
+                    mainHeight: pixelHeight);
+            }
+
             DisableScreenSpaceReflections(api);
             DisableSceneAmbientOcclusion(api);
             EndGpuStage(api, GpuStageScene);
@@ -7311,6 +7351,7 @@ namespace LibFopSLop.Avalonia.Controls
                     frame = scene.CaptureAvatarSkinFrame();
                     AdvanceState(_selfSkin);
                     AdvanceState(_remoteSkin);
+                    UpdateImpostorBodyOffsets(frame);
                     PublishAvatarPickSnapshot(frame);
                 }
             }
@@ -8376,7 +8417,7 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedAvatarCameraPosition.X, _preparedAvatarCameraPosition.Y)) >= 64f;
             var now = Stopwatch.GetTimestamp();
-            var animatedSeconds = SelectAnimatedOverlayRebuildSeconds(
+            var animatedSeconds = LiteCadence * SelectAnimatedOverlayRebuildSeconds(
                 _activeAvatarMesh?.HasAnimatedObjects == true,
                 _activeAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
             var flexibleDue = _activeAvatarMesh?.HasAnimatedObjects == true
@@ -8506,7 +8547,7 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedRemoteAvatarCameraPosition.X, _preparedRemoteAvatarCameraPosition.Y)) >= 16f;
             var now = Stopwatch.GetTimestamp();
-            var animatedSeconds = SelectAnimatedOverlayRebuildSeconds(
+            var animatedSeconds = LiteCadence * SelectAnimatedOverlayRebuildSeconds(
                 _activeRemoteAvatarMesh?.HasAnimatedObjects == true,
                 _activeRemoteAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
             var flexibleDue = _activeRemoteAvatarMesh?.HasAnimatedObjects == true
@@ -8545,7 +8586,9 @@ namespace LibFopSLop.Avalonia.Controls
             // 2 s cap made the build run back-to-back forever, burning a core and drowning the
             // renderer in allocations and GC pauses.
             var buildSeconds = Interlocked.Read(ref _lastRemoteAvatarBuildMilliseconds) / 1000.0;
-            var minimumInterval = Math.Clamp(buildSeconds * 3.0, 0.15, 10.0);
+            // Lite mode stretches the cadence: a worn object that animates its colour or texture then rebuilds
+            // the crowd's overlay a little over once a second instead of several times.
+            var minimumInterval = Math.Clamp(buildSeconds * 3.0 * LiteCadence, _liteMode ? 0.3 * LiteCadence : 0.15, 10.0);
             // Flexible prims in the overlay used to bypass this throttle, so a crowd whose hair and
             // skirts animate rebuilt the entire remote mesh back-to-back forever (1.1M vertices and
             // gigabytes of allocation per build at a busy region). Peers animate at the same paced
@@ -8803,7 +8846,7 @@ namespace LibFopSLop.Avalonia.Controls
             // build cost; palette changes (animeshRevision) may still refresh immediately.
             var flexibleBuildSeconds = Interlocked.Read(ref _lastFlexibleMeshBuildMilliseconds) / 1000.0;
             var minimumRebuildInterval = Math.Clamp(flexibleBuildSeconds * 3.0, 0.1, 2.0);
-            dynamicRebuildSeconds = Math.Max(dynamicRebuildSeconds, minimumRebuildInterval);
+            dynamicRebuildSeconds = Math.Max(dynamicRebuildSeconds, minimumRebuildInterval) * LiteCadence;
             var flexibleDue = _flexibleRebuildAfterFreeze
                 || _flexibleRebuildRequested
                 || (_preparedFlexibleRevision >= 0
@@ -20544,11 +20587,21 @@ namespace LibFopSLop.Avalonia.Controls
                 ? _currentFieldOfView
                 : passFieldOfView > 0f ? passFieldOfView : MathF.PI / 2f;
             var focalPixels = MathF.Max(1f, focalHeight) / (2f * MathF.Tan(focalFieldOfView * 0.5f));
+            if (mainView == true)
+            {
+                _mainViewFocalPixels = focalPixels;
+            }
             // The static mesh is built with a margin beyond the draw distance so camera movement does not
             // trigger rebuilds; the extra ring is culled here, per batch, at draw time.
             var drawDistance = GetDrawDistance();
             // The weak-GPU tier culls more aggressively; the high tiers let small details through.
-            var minimumPixelRadius = SelectQualityMinimumPixelRadius(QualityLevel);
+            var minimumPixelRadius = MathF.Max(SelectQualityMinimumPixelRadius(QualityLevel), _litePixelCull);
+            if (mainView == true)
+            {
+                // Lite detail (weak GPUs): a shorter draw distance and a larger small-object cull. Main view only:
+                // an impostor bake draws one avatar into a small target, where the raised cull would empty it.
+                (drawDistance, minimumPixelRadius) = ApplyLiteDetail(EffectiveLiteDetail, drawDistance, minimumPixelRadius);
+            }
             if (_capturingWaterReflection == true)
             {
                 // Reflected content is wave-distorted and low-contrast; cull small and distant
@@ -21498,6 +21551,14 @@ namespace LibFopSLop.Avalonia.Controls
         /// scaled by focal / reference and a taller window or a zoomed-in FOV asks for sharper levels (R29).
         /// </summary>
         internal const float TextureDemandReferenceFocalPixels = 736f;
+
+        private volatile float _mainViewFocalPixels = TextureDemandReferenceFocalPixels;
+
+        /// <summary>
+        /// The last main pass's focal length in rendered pixels over <see cref="TextureDemandReferenceFocalPixels"/>:
+        /// the factor that puts a radius / distance estimate in the same screen-pixel terms as the drawn sizes.
+        /// </summary>
+        public float TextureDemandFocalScale => _mainViewFocalPixels / TextureDemandReferenceFocalPixels;
 
         private void RecordDrawnTextureProjectedRadius(WorldSurfaceMaterial material, float projectedRadius)
         {
@@ -24584,6 +24645,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (request.Card == true)
+            {
+                ReadImpostorCard(api, request, restoreFramebuffer, restoreWidth, restoreHeight);
+                return;
+            }
+
             WorldMesh? avatarMesh;
             uint vertexArray;
             SkinPaletteBinding skin;
@@ -24703,14 +24770,17 @@ namespace LibFopSLop.Avalonia.Controls
             Vector3 bakeTarget,
             float halfHeight,
             float? fieldOfView = null,
-            Vector4? clearColor = null)
+            Vector4? clearColor = null,
+            float nearPlane = 0f,
+            float farPlane = 0f,
+            bool transmittanceAlpha = false)
         {
             // Bake draws are not part of any avatar's per-frame cost.
             var avatarTiming = _avatarDrawTimingActive;
             _avatarDrawTimingActive = false;
             try
             {
-                RenderAvatarBakeCore(api, avatarMesh, vertexArray, skin, onlyAvatar, eye, bakeTarget, halfHeight, fieldOfView, clearColor);
+                RenderAvatarBakeCore(api, avatarMesh, vertexArray, skin, onlyAvatar, eye, bakeTarget, halfHeight, fieldOfView, clearColor, nearPlane, farPlane, transmittanceAlpha);
             }
             finally
             {
@@ -24728,10 +24798,16 @@ namespace LibFopSLop.Avalonia.Controls
             Vector3 bakeTarget,
             float halfHeight,
             float? fieldOfView,
-            Vector4? clearColor)
+            Vector4? clearColor,
+            float nearPlane,
+            float farPlane,
+            bool transmittanceAlpha)
         {
             api.Viewport(0, 0, ImpostorBakeSize, ImpostorBakeSize);
-            var clear = clearColor ?? Vector4.Zero;
+            // Lite depth cards keep, in alpha, how much of the background the blended surfaces let through: it
+            // starts at 1 and every blended draw multiplies it by (1 - its alpha), while colour accumulates
+            // premultiplied over black. (Opaque draws leave their own alpha there; the card knows them by depth.)
+            var clear = clearColor ?? (transmittanceAlpha == true ? new Vector4(0f, 0f, 0f, 1f) : Vector4.Zero);
             api.ClearColor(clear.X, clear.Y, clear.Z, clear.W);
             api.DepthMask(true);
             api.Enable(OpenGlApi.DepthTest);
@@ -24760,11 +24836,13 @@ namespace LibFopSLop.Avalonia.Controls
                 2f * MathF.Atan(halfHeight / MathF.Max(bakeDistance, 0.5f)),
                 0.01f,
                 MathF.PI / 3f);
+            // Lite depth cards pass planes fitted around the avatar, so the 16-bit depth resolves it.
+            var fitted = farPlane > nearPlane && nearPlane > 0f;
             var bakeViewProjection = bakeView * Matrix4x4.CreatePerspectiveFieldOfView(
                 bakeFieldOfView,
                 1f,
-                0.05f,
-                MathF.Max(64f, bakeDistance + 8f));
+                fitted == true ? nearPlane : 0.05f,
+                fitted == true ? farPlane : MathF.Max(64f, bakeDistance + 8f));
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(bakeViewProjection));
             api.BindVertexArray(vertexArray);
             var layout = skin.State.Layout;
@@ -24823,6 +24901,20 @@ namespace LibFopSLop.Avalonia.Controls
                 // lldrawpoolalpha.cpp: impostor renders raise the blend minimum alpha to
                 // MINIMUM_IMPOSTOR_ALPHA (0.1), so faint fringes do not bake into the card.
                 _blendMinimumAlpha = ImpostorMinimumAlpha;
+                // The in-pass glow blend state is exactly the transmittance one: colour blends by source alpha,
+                // alpha is scaled by (1 - source alpha).
+                var sceneGlowBlend = _sceneGlowBlendActive;
+                var blendDepthWrite = _blendDepthWrite;
+                _sceneGlowBlendActive = sceneGlowBlend || transmittanceAlpha;
+                if (transmittanceAlpha == true)
+                {
+                    // The direct calls above bypassed the blend cache, which may still hold exactly the state the
+                    // draws ask for (the last scene pass's); without this they would keep the plain factors.
+                    InvalidateBlendStateCache();
+                    // The card takes a texel with depth for opaque, so blended draws must not write any (the
+                    // flag is whatever the last scene pass left).
+                    _blendDepthWrite = false;
+                }
                 try
                 {
                     foreach (var batch in blended)
@@ -24833,6 +24925,8 @@ namespace LibFopSLop.Avalonia.Controls
                 finally
                 {
                     _blendMinimumAlpha = BlendMinimumAlpha;
+                    _sceneGlowBlendActive = sceneGlowBlend;
+                    _blendDepthWrite = blendDepthWrite;
                 }
 
                 blended.Clear();

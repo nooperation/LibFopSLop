@@ -125,6 +125,29 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Bake age and count for every cached impostor card.</summary>
         internal readonly record struct ImpostorCardInfo(Guid AvatarId, int Bakes, double AgeMilliseconds);
 
+        /// <summary>
+        /// Diagnostics: one card's baked window (centre above the root and half-size, in metres), the horizontal
+        /// body offset it stands at, its depth planes (null when the card is flat) and the posed skeleton's
+        /// vertical range with its margins; null without a card.
+        /// </summary>
+        internal object? DescribeImpostorCardWindow(Guid avatarId)
+        {
+            if (_impostorCards.TryGetValue(avatarId, out var card) == false)
+            {
+                return null;
+            }
+
+            return new
+            {
+                centerOffset = MathF.Round(card.CenterOffset, 3),
+                halfExtent = MathF.Round(card.HalfExtent, 3),
+                bodyOffset = new[] { MathF.Round(card.BodyOffset.X, 3), MathF.Round(card.BodyOffset.Y, 3), MathF.Round(card.BodyOffset.Z, 3) },
+                depth = card.DepthFar > 0f ? new[] { MathF.Round(card.DepthNear, 3), MathF.Round(card.DepthFar, 3) } : null,
+                forced = _impostorForced.Contains(avatarId),
+                joints = _impostorBodyOffsets.TryGetValue(avatarId, out var body) ? new[] { MathF.Round(body.Low, 3), MathF.Round(body.High, 3) } : null,
+            };
+        }
+
         internal IReadOnlyList<ImpostorCardInfo> DescribeImpostorCards()
         {
             if (_impostorCards.Count == 0)

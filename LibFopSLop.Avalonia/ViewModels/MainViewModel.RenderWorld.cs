@@ -634,6 +634,141 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _animationPrepMilliseconds;
         private long _animationAvatarMilliseconds;
         private int _animationJellySkipped;
+        private int _animationCardSkipped;
+
+        /// <summary>Lite mode: carded avatars are posed on one animation tick in this many.</summary>
+        private const int LiteCardAnimationStride = 8;
+
+        /// <summary>Lite mode poses animesh at this multiple of the usual palette interval.</summary>
+        private const double LiteAnimeshCadence = 2.0;
+
+        private bool _liteAvatarMorphs;
+        private long _animationLiteMorphSkips;
+
+        /// <summary>
+        /// Lite mode skips the cosmetic body morphs unless this is set (diagnostics A/B): avatar physics (the
+        /// spring-driven chest, belly and seat morphs), eye blinks, lip sync and hand-pose fades. Each of them
+        /// re-tessellates the avatar's body and rebuilds its whole overlay fragment, attachments included, several
+        /// times a second for a change of a few pixels. Bodies keep the relaxed hands and open eyes they load with.
+        /// </summary>
+        public bool LiteAvatarMorphs
+        {
+            get => _liteAvatarMorphs;
+            set => _liteAvatarMorphs = value;
+        }
+
+        private bool _liteDeferTextures = Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_DEFER_TEXTURES") != "0";
+        private bool _liteDemandDecode = Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_DEMAND_DECODE") != "0";
+        private long _liteDemandDecodeStarts;
+        private long _liteDemandDecodeUnknown;
+        private long _liteDemandDecodeHeld;
+        private readonly Dictionary<Guid, long> _liteDemandWaiting = [];
+
+        /// <summary>
+        /// The waiting ids that were reloads of a record the scene already held (its payload released after the
+        /// upload) when they were held back, as opposed to first loads of a deferred texture.
+        /// </summary>
+        private readonly HashSet<Guid> _liteDemandWaitingReloads = [];
+        private int _liteDemandWaitingCount;
+        private float _liteTextureDemandScale = ParseLiteTextureDemandScale(
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_TEXTURE_SCALE"));
+        private float _textureDemandObjectScale = 1f;
+        private float _textureDemandDrawnScale = 1f;
+
+        /// <summary>
+        /// Longest a deferred texture waits for the demand scan to size it before it starts at the cap. The scan
+        /// runs in 4 ms slices and needs several seconds per pass while a region loads (88 of 362 starts timed out
+        /// at 2.5 s in a cold session); the decoders are saturated then anyway, so the wait costs nothing.
+        /// </summary>
+        private const double LiteDemandWaitSeconds = 5.0;
+
+        /// <summary>
+        /// Lite mode asks for half the texture resolution per screen pixel. The demand buckets give a surface
+        /// 2.2 to 8.7 texels per rendered pixel across its projected diameter (512 px from a 118 px diameter,
+        /// 256 px from 29 px, at the 736 px reference focal length); at 0.5 that is 1.1 to 4.3. In lite Bonifacio
+        /// the on-screen textures asking for 512 px fell from 147 to 116 and the demanded pixels by 13%, with
+        /// cold-cache captures at 0.5 and 1 indistinguishable.
+        /// </summary>
+        public const float DefaultLiteTextureDemandScale = 0.5f;
+
+        /// <summary>The main view's focal length over the demand reference (<c>WorldViewport.TextureDemandFocalScale</c>).</summary>
+        internal Func<float>? TextureDemandFocalScaleProvider { get; set; }
+
+        /// <summary>
+        /// Lite mode's factor on the projected size a texture's demand bucket is chosen from (0.125 to 1; 1 = the
+        /// usual buckets). <c>LIBFOPSLOP_LITE_TEXTURE_SCALE</c>, <c>liteMode textureScale=</c>.
+        /// </summary>
+        public float LiteTextureDemandScale
+        {
+            get => _liteTextureDemandScale;
+            set => _liteTextureDemandScale = float.IsFinite(value) ? Math.Clamp(value, 0.125f, 1f) : DefaultLiteTextureDemandScale;
+        }
+
+        internal static float ParseLiteTextureDemandScale(string? value)
+        {
+            return float.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var scale) == true
+                && float.IsFinite(scale) == true
+                ? Math.Clamp(scale, 0.125f, 1f)
+                : DefaultLiteTextureDemandScale;
+        }
+
+        /// <summary>
+        /// Factors on the projected radius (radius / distance) before it picks a demand bucket: one for the
+        /// object-level estimate and one for the size the viewport drew. Outside lite both are 1. In lite both
+        /// carry <paramref name="liteScale"/>, and the object-level estimate, which is all a texture has before
+        /// its first draw, is also put in rendered pixels (<paramref name="focalScale"/>, the main view's focal
+        /// length over the reference); the drawn size already is.
+        /// </summary>
+        internal static (float Object, float Drawn) SelectTextureDemandScales(bool lite, float liteScale, float focalScale)
+        {
+            if (lite == false)
+            {
+                return (1f, 1f);
+            }
+
+            var focal = float.IsFinite(focalScale) && focalScale > 0f ? Math.Clamp(focalScale, 0.25f, 4f) : 1f;
+            return (liteScale * focal, liteScale);
+        }
+
+        // Texture load requests by the path that queued them (loadTimeline.textureLoadSources): which requester
+        // keeps the texture service busy is otherwise invisible, since every path ends in the same call.
+        private long _textureQueuedFacePrioritized;
+        private long _textureQueuedFace;
+        private long _textureQueuedParticleLight;
+        private long _textureQueuedLegacyMaps;
+        private long _textureQueuedTerrain;
+        private long _textureQueuedRepair;
+        private long _textureQueuedReload;
+
+        /// <summary>
+        /// Lite mode starts a deferred texture's load at its demand bucket (<see cref="LiteFirstDecodePriority"/>),
+        /// so the first decode has the size the surface needs. Without it a load that finds a free slot starts at
+        /// priority 0 and decodes at the tier cap, and deferral leaves the queue short enough that nearly every
+        /// load does. Cleared for A/B (<c>LIBFOPSLOP_LITE_DEMAND_DECODE=0</c>, <c>liteMode demandDecode=</c>).
+        /// </summary>
+        public bool LiteDemandDecode
+        {
+            get => _liteDemandDecode;
+            set => _liteDemandDecode = value;
+        }
+
+        /// <summary>
+        /// Lite mode loads a face texture only once a built mesh references it
+        /// (<see cref="WorldScene.DeferTextureUntilReferenced"/>), unless this is cleared (diagnostics A/B). Clearing
+        /// it, or leaving lite mode, queues everything that was held back.
+        /// </summary>
+        public bool LiteDeferTextures
+        {
+            get => _liteDeferTextures;
+            set
+            {
+                _liteDeferTextures = value;
+                if (value == false)
+                {
+                    RenderScene.ReleaseDeferredTextures();
+                }
+            }
+        }
         private long _animationPublishMilliseconds;
         private long _animationPrepAllocatedBytes;
         private long _animationAvatarAllocatedBytes;
@@ -990,6 +1125,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         Monitor.Wait(_avatarParallelGate);
                     }
+
+                    FrameThreadPolicy.ApplyToFrameFeedThread();
 
                     if (_avatarParallelStop == true)
                     {
@@ -1980,6 +2117,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             textureRepeatedLoads = _worldTextureAssets.DescribeRepeatedLoads(12),
             textureInactiveLoadsSkipped = Interlocked.Read(ref _inactiveTextureLoadsSkipped),
             textureInactiveReactivated = RenderScene.InactiveEvictedTexturesReactivated,
+            textureLiteDeferred = RenderScene.TexturesDeferred,
+            textureLiteDeferredActivated = RenderScene.DeferredTexturesActivated,
+            textureLiteDeferredWaiting = RenderScene.DeferredTextureCount,
+            textureLiteDemandStarts = Interlocked.Read(ref _liteDemandDecodeStarts),
+            textureLiteDemandUnknown = Interlocked.Read(ref _liteDemandDecodeUnknown),
+            textureLiteDemandHeld = Interlocked.Read(ref _liteDemandDecodeHeld),
+            textureLiteDemandWaiting = Volatile.Read(ref _liteDemandWaitingCount),
+            textureLiteDemandScale = _settings.WorldLiteMode == true ? _liteTextureDemandScale : 1f,
+            textureLoadSources = new
+            {
+                facePrioritized = Interlocked.Read(ref _textureQueuedFacePrioritized),
+                face = Interlocked.Read(ref _textureQueuedFace),
+                particleLight = Interlocked.Read(ref _textureQueuedParticleLight),
+                legacyMaps = Interlocked.Read(ref _textureQueuedLegacyMaps),
+                terrain = Interlocked.Read(ref _textureQueuedTerrain),
+                repair = Interlocked.Read(ref _textureQueuedRepair),
+                reload = Interlocked.Read(ref _textureQueuedReload),
+            },
             texturePreviewCacheHits = _worldTextureAssets.PreviewCacheHits,
             textureFailedDownloads = _worldTextureAssets.FailedDownloads,
             textureRefusedDownloads = _worldTextureAssets.RefusedDownloads,
@@ -6043,6 +6198,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                FrameThreadPolicy.ApplyToFrameFeedThread();
+
                 try
                 {
                     lock (_avatarStateLock)
@@ -6073,6 +6230,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         {
                             Interlocked.Exchange(ref _lastAnimationTickAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
                             Interlocked.Exchange(ref _lastAnimationTickMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                            Interlocked.Add(ref _animationTickTotalTicks, Stopwatch.GetTimestamp() - started);
                             Interlocked.Increment(ref _animationTickCount);
                         }
                     }
@@ -6197,8 +6355,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _animationSampleBufferUsed = 0;
+            // Lite mode: avatars the renderer shows as impostor cards (null outside lite mode).
+            var cardAvatars = RenderScene.CardAvatars;
+            var liteNoMorphs = _settings.WorldLiteMode == true && _liteAvatarMorphs == false;
             var jellyAvatars = JellyAvatarColors;
             var jellySkipped = 0;
+            var cardSkipped = 0;
 
             // Parallel prepass: sampling/blending and the base skeleton pose are pure functions of
             // per-avatar inputs (playback, appearance parameters, physics/wearable weights, joint
@@ -6243,6 +6405,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                                 : candidateDistanceSquared > 8f * 8f
                                     ? 2
                                     : 1;
+                        if (cardAvatars is not null && cardAvatars.Contains(candidate.Id))
+                        {
+                            // Same gate as the serial loop below.
+                            candidateStride = Math.Max(candidateStride, LiteCardAnimationStride);
+                        }
+
                         if (candidateStride > 1 && (animationTick + (candidate.Id.GetHashCode() & 0x7FFFFFFF)) % candidateStride != 0)
                         {
                             continue;
@@ -6426,8 +6594,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                             : distanceSquared > 8f * 8f
                                 ? 2
                                 : 1;
+                    var carded = cardAvatars is not null && cardAvatars.Contains(avatar.Id);
+                    if (carded == true)
+                    {
+                        // A card is a picture re-baked every 0.2-1.5 s; a fresh pose on every tick is never seen.
+                        stride = Math.Max(stride, LiteCardAnimationStride);
+                    }
+
                     if (stride > 1 && (animationTick + (avatar.Id.GetHashCode() & 0x7FFFFFFF)) % stride != 0)
                     {
+                        if (carded == true)
+                        {
+                            cardSkipped++;
+                        }
+
                         MergeAvatarAttachmentFrame(avatar.Id, attachmentTransforms, attachmentLocalTransforms, attachmentSkins);
                         continue;
                     }
@@ -6454,6 +6634,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var showsClassicBody = _avatarAppearanceGeometry.ContainsKey(avatar.Id)
                     && AvatarShowsClassicBodyCached(avatar.Id, avatarWorn);
                 var updatesMorphGeometry = showsClassicBody
+                    && liteNoMorphs == false
                     && (isSelfForStride || distanceSquared <= MorphGeometryUpdateDistanceSquared);
                 if (_avatarLocomotion.ContainsKey(avatar.Id) == true
                     && (_avatarMotionSamples.TryGetValue(avatar.Id, out var motionSample) == false
@@ -6904,7 +7085,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // parameters are transmitted in the appearance; the driven morph values are not.
                 var physicsChanged = false;
                 var physicsAllocStart = GC.GetAllocatedBytesForCurrentThread();
-                if (pose is not null && hasAppearance == true)
+                if (liteNoMorphs == true)
+                {
+                    // Lite mode: no spring simulation and no physics-driven body rebuilds.
+                    _animationLiteMorphSkips++;
+                }
+                else if (pose is not null && hasAppearance == true)
                 {
                     if (_avatarPhysics.TryGetValue(avatar.Id, out var physics) == false)
                     {
@@ -7052,6 +7238,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Interlocked.Exchange(ref _animationAvatarMilliseconds, (long)Stopwatch.GetElapsedTime(stageStarted).TotalMilliseconds);
             Interlocked.Exchange(ref _animationJellySkipped, jellySkipped);
+            Interlocked.Exchange(ref _animationCardSkipped, cardSkipped);
             var avatarAllocatedEnd = GC.GetAllocatedBytesForCurrentThread();
             Interlocked.Exchange(ref _animationAvatarAllocatedBytes, avatarAllocatedEnd - prepAllocatedEnd);
             Interlocked.Exchange(ref _animationSamplesAllocatedBytes, avatarSamplesAllocated);
@@ -7095,7 +7282,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             var animeshUpdateDue = _animeshPlaybacks.Count == 0
                 || animeshRevision != _lastAnimeshPaletteUpdateRevision
                 || _lastAnimeshPaletteUpdateTimestamp == 0
-                || Stopwatch.GetElapsedTime(_lastAnimeshPaletteUpdateTimestamp, now).TotalSeconds >= AnimeshPaletteUpdateSeconds;
+                || Stopwatch.GetElapsedTime(_lastAnimeshPaletteUpdateTimestamp, now).TotalSeconds
+                    >= AnimeshPaletteUpdateSeconds * (_settings.WorldLiteMode == true ? LiteAnimeshCadence : 1.0);
             if (animeshUpdateDue == true)
             {
                 var animeshAllocStart = GC.GetAllocatedBytesForCurrentThread();
@@ -9316,10 +9504,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             if (worldObject.Particles is { TextureId: var particleTextureId } && particleTextureId != Guid.Empty)
             {
+                Interlocked.Increment(ref _textureQueuedParticleLight);
                 QueueRenderTexture(client, particleTextureId);
             }
             if (worldObject.LightImage is { TextureId: var lightImageTextureId } && lightImageTextureId != Guid.Empty)
             {
+                Interlocked.Increment(ref _textureQueuedParticleLight);
                 QueueRenderTexture(client, lightImageTextureId);
             }
 
@@ -9574,7 +9764,47 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (prioritize == false && TryDeferLiteTexture(textureId) == true)
+            {
+                // Lite mode: nothing draws this texture yet. The scene queues the load when a mesh references it.
+                return;
+            }
+
+            Interlocked.Increment(ref prioritize ? ref _textureQueuedFacePrioritized : ref _textureQueuedFace);
             QueueRenderTexture(client, textureId, prioritize);
+        }
+
+        /// <summary>
+        /// Lite mode: true when the texture's first load was left for the scene to queue once a built mesh
+        /// references it. Never for ids that are not fetched by id (standard bump codes, the alpha ramps, the
+        /// default avatar image): the deferred load goes straight to the texture service.
+        /// </summary>
+        private bool TryDeferLiteTexture(Guid textureId)
+        {
+            return _liteDeferTextures == true
+                && _settings.WorldLiteMode == true
+                && WorldStandardBumpMaps.TryGetCode(textureId, out _) == false
+                && IsAlphaRampTexture(textureId) == false
+                && textureId != SecondLifeAvatarTextureIds.DefaultAvatar
+                && RenderScene.DeferTextureUntilReferenced(textureId) == true;
+        }
+
+        /// <summary>
+        /// Queues a legacy material's normal or specular map. Materials resolve for every object in the region
+        /// over the first minutes, drawn or not, and each used to queue both maps at once: 1,400 requests and
+        /// 120-140 new decodes every 30 s, long after the visible scene had settled.
+        /// </summary>
+        private void QueueLegacyMaterialMap(SecondLifeClient client, Guid textureId)
+        {
+            if (textureId == Guid.Empty
+                || RenderScene.TryGetTexture(textureId, out _) == true
+                || TryDeferLiteTexture(textureId) == true)
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref _textureQueuedLegacyMaps);
+            QueueRenderTexture(client, textureId);
         }
 
         private void QueueRenderGeometry(SecondLifeClient client, WorldSceneObject worldObject)
@@ -9756,6 +9986,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var hasCameraForward = _renderObjectLodScanHasCameraForward;
             var drawnTextureRadii = DrawnTextureRadiiProvider?.Invoke();
             _textureDemandDrawn = drawnTextureRadii?.Count ?? 0;
+            (_textureDemandObjectScale, _textureDemandDrawnScale) = SelectTextureDemandScales(
+                _settings.WorldLiteMode,
+                _liteTextureDemandScale,
+                TextureDemandFocalScaleProvider?.Invoke() ?? 1f);
             var budgetTicks = Stopwatch.Frequency / 250; // 4 ms
             var sliceStarted = Stopwatch.GetTimestamp();
             // One pass over the object list does both the mesh-LOD check and the texture demand; the
@@ -9986,7 +10220,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var demand = _textureDemandBuilding;
             var distance = MathF.Max(0.1f, Vector3.Distance(cameraPosition, position));
-            var projected = radius / distance;
+            var projected = radius / distance * _textureDemandObjectScale;
+            var drawnScale = _textureDemandDrawnScale;
             var offScreen = false;
             if (hasCameraForward == true)
             {
@@ -10022,7 +10257,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     && drawnTextureRadii.TryGetValue(textureId, out var drawnProjected) == true
                     && drawnProjected > 0)
                 {
-                    return WorldTextureAssetService.DemandPriority(drawnProjected * factor, offScreen: false);
+                    return WorldTextureAssetService.DemandPriority(drawnProjected * factor * drawnScale, offScreen: false);
                 }
 
                 return factor == 1f ? priority : WorldTextureAssetService.DemandPriority(projected * factor, offScreen);
@@ -10129,7 +10364,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            return WorldMeshBuilder.SelectMeshLod(worldObject with { Position = position }, cameraPosition);
+            // The position overload: a copy of the object per mesh per scan pass was 0.8 MB/s of garbage.
+            return WorldMeshBuilder.SelectMeshLod(worldObject, cameraPosition, position, WorldMeshBuilder.RenderVolumeLodFactor);
         }
 
         private WorldSceneObject? TryFindAvatarAncestorInScene(WorldSceneObject worldObject)
@@ -10289,10 +10525,94 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _textureReloadScratch.Clear();
             RenderScene.DrainTextureReloadRequests(_textureReloadScratch);
+            var liteDemand = _liteDemandDecode == true && _settings.WorldLiteMode == true;
+            var now = Stopwatch.GetTimestamp();
+            if (_liteDemandWaiting.Count > 0)
+            {
+                // Textures held back on an earlier drain because the demand scan had not sized them yet.
+                foreach (var waiting in _liteDemandWaiting.Keys)
+                {
+                    if (_textureReloadScratch.Contains(waiting) == false)
+                    {
+                        _textureReloadScratch.Add(waiting);
+                    }
+                }
+            }
+
             foreach (var textureId in _textureReloadScratch)
             {
-                _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize: false, reload: true);
+                int? demandPriority = null;
+                var held = _liteDemandWaiting.TryGetValue(textureId, out var heldSince);
+                if (liteDemand == true)
+                {
+                    // Runs on the UI thread, like the scan that publishes _textureDemand.
+                    if (_textureDemand.TryGetValue(textureId, out var bucket) == true && bucket >= 0)
+                    {
+                        demandPriority = LiteFirstDecodePriority(bucket);
+                        _liteDemandDecodeStarts++;
+                    }
+                    else if (held == false)
+                    {
+                        // The mesh that uses it was built since the last scan. A load started now would decode at
+                        // the tier cap; the scan sizes it within a second or two, so wait for that.
+                        _liteDemandWaiting[textureId] = now;
+                        if (RenderScene.TryGetTexture(textureId, out _) == true)
+                        {
+                            _liteDemandWaitingReloads.Add(textureId);
+                        }
+
+                        _liteDemandDecodeHeld++;
+                        continue;
+                    }
+                    else if (Stopwatch.GetElapsedTime(heldSince, now).TotalSeconds < LiteDemandWaitSeconds)
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        _liteDemandDecodeUnknown++;
+                    }
+                }
+
+                if (held == true)
+                {
+                    _liteDemandWaiting.Remove(textureId);
+                    var heldAsReload = _liteDemandWaitingReloads.Remove(textureId);
+                    if (ShouldSkipHeldTextureLoad(
+                            RenderScene.TryGetTexture(textureId, out _),
+                            RenderScene.IsTextureUploaded(textureId),
+                            heldAsReload) == true)
+                    {
+                        continue;
+                    }
+                }
+
+                Interlocked.Increment(ref _textureQueuedReload);
+                _ = LoadRenderTextureAsync(client, textureId, _sessionLifetime.Token, prioritize: false, reload: true, demandPriority);
             }
+
+            Volatile.Write(ref _liteDemandWaitingCount, _liteDemandWaiting.Count);
+        }
+
+        /// <summary>
+        /// Whether a texture load that waited for its demand bucket is no longer needed. A first load is not needed
+        /// once the scene holds the texture: it arrived through another request. A reload the renderer asked for
+        /// (GPU eviction, a lower dimension limit, a new GL context) is for a record the scene held all along with
+        /// its payload released, so the record being there says nothing; only a payload that is back does.
+        /// </summary>
+        internal static bool ShouldSkipHeldTextureLoad(bool present, bool payloadReleased, bool heldAsReload)
+        {
+            return present == true && (heldAsReload == false || payloadReleased == false);
+        }
+
+        /// <summary>
+        /// Lite mode's bucket for a texture's first decode. A surface outside the view cone (bucket 4) would
+        /// decode at 128 px and wait for an upgrade when the camera turns; it starts as a medium surface (256 px)
+        /// instead, so a turn shows something usable before the upgrades arrive.
+        /// </summary>
+        internal static int LiteFirstDecodePriority(int demandBucket)
+        {
+            return demandBucket >= 4 ? 2 : Math.Max(0, demandBucket);
         }
 
         private async Task LoadRenderTextureAsync(
@@ -10300,7 +10620,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             Guid textureId,
             CancellationToken cancellationToken,
             bool prioritize = false,
-            bool reload = false)
+            bool reload = false,
+            int? demandPriority = null)
         {
             if (reload == false && RenderScene.IsTextureUploaded(textureId) == true)
             {
@@ -10325,7 +10646,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The scene only uploads world textures and drops the RGBA of compressed ones at apply, so the load is
             // upload-only unless the scene keeps the pixels (terrain PBR).
             var texture = await _worldTextureAssets
-                .GetAsync(client, textureId, cancellationToken, prioritize, pixelsRequired: RenderScene.NeedsTexturePixels(textureId))
+                .GetAsync(client, textureId, cancellationToken, prioritize, pixelsRequired: RenderScene.NeedsTexturePixels(textureId), demandPriority)
                 .ConfigureAwait(false);
             if (texture is not null && cancellationToken.IsCancellationRequested == false)
             {
@@ -10366,8 +10687,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .ToArray();
             if (changed == true && RenderScene.ApplyFaceMaterials(objectId, current.FaceMaterials, materials) == true)
             {
-                QueueRenderTexture(client, legacy.NormalMap);
-                QueueRenderTexture(client, legacy.SpecularMap);
+                QueueLegacyMaterialMap(client, legacy.NormalMap);
+                QueueLegacyMaterialMap(client, legacy.SpecularMap);
             }
         }
 
@@ -11586,6 +11907,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (textureId != Guid.Empty && snapshot.Textures.ContainsKey(textureId) == false)
                 {
+                    Interlocked.Increment(ref _textureQueuedTerrain);
                     QueueRenderTexture(client, textureId, prioritize: true);
                 }
             }
@@ -11715,6 +12037,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _textureRetryTimestamps[textureId] = now;
+                Interlocked.Increment(ref _textureQueuedRepair);
                 QueueRenderTexture(client, textureId);
             }
         }

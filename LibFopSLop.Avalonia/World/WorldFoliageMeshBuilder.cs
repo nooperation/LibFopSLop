@@ -87,6 +87,68 @@ namespace LibFopSLop.Avalonia.World
             set => Volatile.Write(ref s_renderTreeLodFactor, float.IsFinite(value) ? Math.Clamp(value, 0f, 4f) : DefaultTreeLodFactor);
         }
 
+        /// <summary>Bits of a tree LOD value that hold the official trunk level (0-3); the rest is the leaf thinning level.</summary>
+        public const int TreeTrunkLodMask = 3;
+
+        /// <summary>Highest leaf thinning level: one leaf card set in four is kept.</summary>
+        public const int MaximumLeafThinning = 3;
+
+        /// <summary>Diagnostics only: trunk and branches without any leaves, to bound what leaves cost.</summary>
+        public const int NoLeaves = 7;
+
+        private static int s_liteLeafThinning = -1;
+
+        /// <summary>
+        /// Lite mode (not an official behaviour): leaf card sets are thinned out, every card that stays keeping its
+        /// official size and place. Tree leaves are alpha-masked cards stacked tens of layers deep, none of them in
+        /// the depth pre-pass, so their cost is fill, not triangles. -1 (default) is off; <c>liteMode leafThinning=</c>
+        /// sets 0 for the choice by size on screen (<see cref="SelectLeafThinning"/>), a pinned level (1 keeps one
+        /// set in two, 2 one in three, 3 one in four) or <see cref="NoLeaves"/>.
+        /// </summary>
+        public static int LiteLeafThinning
+        {
+            get => Volatile.Read(ref s_liteLeafThinning);
+            set => Volatile.Write(ref s_liteLeafThinning, value);
+        }
+
+        /// <summary>A tree LOD value carrying the trunk level and a leaf thinning level, as the cell cache keys it.</summary>
+        public static int PackTreeLod(int trunkLod, int thinning)
+        {
+            return Math.Clamp(trunkLod, 0, TreeTrunkLodMask) | (Math.Max(0, thinning) << 2);
+        }
+
+        /// <summary>Apparent size (height over distance) above which a lite tree is thinned least.</summary>
+        public const float LeafThinningNear = 1.0f;
+
+        /// <summary>Apparent size below which a lite tree is thinned most.</summary>
+        public const float LeafThinningFar = 0.3f;
+
+        /// <summary>
+        /// The lite thinning level for a tree <paramref name="height"/> metres tall at <paramref name="distance"/>:
+        /// 1 while it fills the view, 2 at middle sizes, 3 when small.
+        /// </summary>
+        public static int SelectLeafThinning(float height, float distance)
+        {
+            var setting = LiteLeafThinning;
+            if (setting < 0)
+            {
+                return 0;
+            }
+
+            if (setting > 0)
+            {
+                return setting == NoLeaves ? NoLeaves : Math.Min(setting, MaximumLeafThinning);
+            }
+
+            if (float.IsFinite(distance) == false || distance <= 1e-3f || height <= 0f)
+            {
+                return 1;
+            }
+
+            var apparent = height / distance;
+            return apparent > LeafThinningNear ? 1 : apparent > LeafThinningFar ? 2 : 3;
+        }
+
         /// <summary>featuretable.txt RenderTreeLODFactor for our quality levels: Low 0, Balanced and High 0.5, Ultra 1.0.</summary>
         public static float QualityTreeLodFactor(int qualityLevel)
         {
@@ -178,7 +240,9 @@ namespace LibFopSLop.Avalonia.World
             // branch radius (getScale().magVec() * 0.05); the object rotation and position come from the
             // drawable transform, with the geometry rotated 90 degrees about local Z.
             var species = WorldFoliageSpecies.GetTree(worldObject.Variant);
-            var slices = s_treeLodSlices[Math.Clamp(treeLod, 0, s_treeLodSlices.Length - 1)];
+            var slices = s_treeLodSlices[Math.Max(0, treeLod) & TreeTrunkLodMask];
+            var thinning = Math.Max(0, treeLod) >> 2;
+            var leafCounter = 0;
             var scaleLength = worldObject.Scale.Length();
             if (scaleLength <= 1e-4f)
             {
@@ -204,7 +268,9 @@ namespace LibFopSLop.Avalonia.World
                 depth: species.Depth,
                 trunkDepth: species.TrunkDepth,
                 scale: 1f,
-                droop: species.Droop + 25f);
+                droop: species.Droop + 25f,
+                thinning: thinning,
+                leafCounter: ref leafCounter);
         }
 
         /// <summary>
@@ -220,13 +286,25 @@ namespace LibFopSLop.Avalonia.World
             int depth,
             int trunkDepth,
             float scale,
-            float droop)
+            float droop,
+            int thinning,
+            ref int leafCounter)
         {
             var length = trunkDepth != 0 || scale == 1f ? species.TrunkLength : species.BranchLength;
             var aspect = trunkDepth != 0 || scale == 1f ? species.TrunkAspect : species.BranchAspect;
             if (depth <= 0)
             {
-                AddLeaves(vertices, indices, Matrix4x4.CreateScale(scale * species.LeafScale) * matrix);
+                // Lite leaf thinning: every (thinning + 1)-th leaf card set of the tree is kept, at its official
+                // size and place. The counter runs over the whole tree and skips one per branch tip (below), so
+                // the sets that stay are not the same child of every tip.
+                var keep = thinning <= 0
+                    || (thinning != NoLeaves && leafCounter % (thinning + 1) == 0);
+                leafCounter++;
+                if (keep == true)
+                {
+                    AddLeaves(vertices, indices, Matrix4x4.CreateScale(scale * species.LeafScale) * matrix);
+                }
+
                 return;
             }
 
@@ -253,7 +331,14 @@ namespace LibFopSLop.Avalonia.World
                     depth - 1,
                     trunkDepth: 0,
                     scale * species.ScaleStep,
-                    droop);
+                    droop,
+                    thinning,
+                    ref leafCounter);
+            }
+
+            if (depth == 1)
+            {
+                leafCounter++;
             }
 
             if (trunkDepth > 0)
@@ -267,7 +352,9 @@ namespace LibFopSLop.Avalonia.World
                     depth,
                     trunkDepth - 1,
                     scale * species.ScaleStep,
-                    droop);
+                    droop,
+                    thinning,
+                    ref leafCounter);
             }
         }
 

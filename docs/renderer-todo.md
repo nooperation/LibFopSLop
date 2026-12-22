@@ -9,6 +9,104 @@ Live numbers on the development laptop swing 3–4x with package throttling (che
 `% Processor Performance`); compare builds back to back or on the offline fixture
 (`tools/start-world-fixture.ps1`, `tools/render-regression.ps1`).
 
+## Lite mode (2026-12-22; deliberately not official, see `viewer.md` "Lite mode is not the official viewer")
+
+Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode"). Open:
+
+- **LM1. The lite frame is at this laptop's measurable floor.** Bonifacio in lite holds 60 FPS with the GPU at
+  58-68% and 2.5-3 ms of render CPU; the frame's own GPU time by stage queries (`gpuTiming`) is Scene 6.8-7.5 ms,
+  Sky 0.7, HUD 0.1 at a 1770 x 1140 px client. The scene figure does not move with anything but pixels (numbers
+  in the archive, "Lite mode, second round"): not lighting, not 37% fewer triangles, not draw distance 32, not
+  water, not a 12 px small-object cull, not volume LOD bias 0.5; a 29% smaller window takes 16% off. With head-room
+  under vsync the GPU most likely clocks down, so stage times stretch to the same share, and the dynamic
+  resolution (budget 14.2 ms) correctly stays at scale 1. Further GPU work in lite cannot be judged on this
+  machine at 60 FPS: it needs a capture on a genuinely weak GPU, or a load that pushes this one past vsync.
+  `gpuStress` is that load (archive, fifth round): at full clock the lite scene pass costs about 5 ms a repeat
+  in Bonifacio, roughly half of it proportional to pixels (render scale 0.5 / 0.75 / 1.0: 18.6 / ~26 / 35.3 ms
+  at repeat 5) and half of it the static opaque geometry (16.8 ms without it). The earlier "nothing but pixels"
+  readings were taken with the GPU clocked down and should not be trusted; the small-object cull re-measured at
+  most -15% at 48 px (not resolved), the depth pre-pass is worth keeping (28.4 against 24.2 ms without).
+  CPU is the measurable part: UI/render thread ~18% of a core, Avalonia's compositor thread ~16-19%
+  (`SurfaceRenderTarget.Blit`, `GlSkiaImportedImage.TakeSnapshot`, `WrapDirect3D11Texture` plus native
+  composition work every frame; it is half of the fixture's 39%), one native thread ~11%, workers ~20%.
+- **LM3. Texture decode cost of the drawn textures.** Lite loads a texture only when a built mesh uses it, legacy
+  normal and specular maps included, starts the first decode at the demand bucket, waits for the scan when the
+  bucket is not known yet, and halves the demanded texels per pixel (archive, third to fifth rounds). A cold lite
+  Bonifacio session then decodes ~460 textures into 44 Mpx against 41 Mpx demanded, and is quiet afterwards.
+  Still open:
+  - Off-screen textures of built meshes (demand bucket 4) are 182-226 of 404-524 resident textures, each decoded
+    at 256 px so a camera turn has something to show. Decoding them at 128 px, or only when the camera has been
+    still for a while, would cut the decode count of a session's first minute by up to 45%; measure what a
+    turn then looks like.
+  - Prioritized near/own-attachment loads (84-103 a session, `textureLoadSources.facePrioritized`) and particle
+    and light textures (56-67) still start at the cap.
+  - No decode time saving has been shown for any of the sizing changes: JPEG2000 time follows the machine's
+    thermal state (36 to 140 s for the same ~460-570 decodes). Compare `textureDecodeAllocatedBytes` per decode
+    (0.45 MB now, 0.70 before the scan wait and the half scale) and upgrade counts, not seconds.
+  Demanding normal/specular/occlusion maps at a quarter resolution was tried and removed (archive).
+- **LM3b. Draw-driven texture loading outside lite.** The same deferral would apply in every mode (London City:
+  10,538 textures demanded, 1,286 drawn; here 3,281 decoded with 427 in the active set). It is lite-only because surfaces
+  entering the draw distance then show plain colour until their texture arrives, where the official viewer
+  pre-fetches by priority. Try it with a wider trigger (cells built one ring beyond the draw distance).
+- **LM4. Tier changes while walking.** Each avatar re-clusters its attachments when the camera distance moves
+  it to another cell tier (1.5x apart). The cache makes returning to a tier free, but a first visit costs a
+  fragment rebuild; watch `renderer.liteMode.simplify.milliseconds` while flying through a crowd.
+- **LM5. Preferences entry.** The switch is in the View menu and Debug settings only.
+- **LM6. Flexible and animated attachments are not clustered** and count against the avatar budgets at full
+  detail.
+- **LM7. A colour-animated attachment rebuilds its avatar's whole fragment.** With morphs off the remaining
+  remote overlay builds in Bonifacio (0.5-1.3 a second, capped by the stretched cadence) come from one worn
+  prim whose script fades a face's alpha (`scene.updates.LastAvatarGeometryUpdateDetail`: `faceMaterials ...
+  Color`). A colour-only change could patch the fragment's vertex colours, or, in lite, be dropped for carded
+  avatars until their next bake.
+- **LM8. Memory in lite.** Working set 2.7 GB, GC heap 0.85 GB live (1.2-1.4 GB before a gen2), in a lite session
+  at 64 m. `tools/heapwalk` owners: pooled overlay build scratch 165 MB (6 `OverlayBuild` of ~330k vertices,
+  sized by the attachments before clustering; `UnitScratchTrimVertices` 262,144), compressed texture payloads
+  kept beside the GPU copy 70 MB, mesh assets on scene objects 50 MB, `WorldMeshSimplifyCache` 45 MB, array
+  pools 55 MB, the region's object disk-cache rows 22 MB. A lite trim threshold for the scratch pool and a
+  smaller simplify cache are the cheap candidates; the rest of the working set is native (driver, ANGLE, Skia)
+  and GC head-room, not attributed.
+  With the budget forced to 1.6 GB (a 4 GB machine would get the 2 GB minimum) the lite process stays at
+  2.3-3.3 GB and the level stays Critical for the whole session: only ~50 MB is trimmable, GC committed is
+  1.1-1.4 GB and `/nativememory` shows 0.5 GB of Win32 heaps plus 0.7-1.1 GB of other private commit, of which
+  ~0.5 GB lies inside the GC's reserved range without counting as GC committed. The futile compactions are
+  backed off now (archive, third round) but the floor itself is unchanged, and this cannot be judged properly
+  on a 16 GB machine with eight GC heaps: measure on a real 4 GB machine (or a VM) before cutting.
+  Workstation GC is not the answer (`DOTNET_gcServer=0`: GC committed 3.0 GB against 2.0 GB, 555 gen0s).
+- **LM9. One processor.** With a single processor the lite fixture runs at 9.6 FPS with the low frame
+  priorities (3.1 without); one thread still spins at 93%. Two processors are fixed (archive, third round).
+  The composition mode is not the lever: `lowlatency` 9.6, `swapchain` 9.7, `redirection` 8.8 FPS (fourth round).
+- **LM12. Trees and cut boxes are the static triangles of a Linden-built region.** `/cells?census=1`, lite
+  Bonifacio at 64 m: 261k tessellated static triangles, of which boxes 133k (2,646 objects, 50 triangles each on
+  average: cut, hollow and twisted ones), trees 93k (171 objects, up to 3,872 each), cylinders 24k, spheres 9k,
+  meshes under 2k. Trees are already at the 3-slice trunk LOD in lite (`RenderTreeLODFactor` 0), so the
+  triangles are leaves: `WorldFoliageMeshBuilder.AddLeaves` emits two crossed quads with separate front and
+  back copies (16 vertices, 8 triangles) once per child branch at every branch tip, so each tip carries
+  `branches` coincident leaf sets that differ only by a rotation, all alpha-masked and none in the depth
+  pre-pass (`DrawStaticDepthPrepass` takes opaque batches only). The cost is fill, not triangles: bare trees
+  (`liteMode leafThinning=7`) took GPU busy from 28.1-28.3 to 19.5 ms under `gpuStress repeat=5`, while
+  replacing side branches by one area-preserving card each took 72% of the tree triangles away for 6-7% and
+  made the trees look wrong (archive, sixth round). **Next: measure and look at leaf thinning**
+  (`WorldFoliageMeshBuilder.LiteLeafThinning`, `liteMode leafThinning=0|1|2|3`, off by default): every
+  second, third or fourth leaf set is kept at its official size and place, chosen per tree by size on screen
+  at 0. It is built and passes the tests but has no measurement and no capture yet; turn it on in
+  `WorldViewport.ApplyLiteMode` only if it pays and the canopies still read as the same trees. Other
+  candidates: masked batches in the depth pre-pass, and for prims a lite volume LOD bias, which the weak-GPU
+  simulation can now judge (the third round could not: GPU time did not respond at 60 FPS).
+- **LM13. Finer cells near a border mean more draws.** With neighbour regions in their own cells (sixth round)
+  the same lite view draws 183-191k triangles instead of 306k but 213-230 opaque draws instead of 140 (static
+  sorted opaque calls 118 against 57). Render callback time is unchanged on eight processors at full clock
+  (2.2-2.6 ms); not measured on two. If it shows there, merge same-material batches of adjacent small cells or
+  use 64 m cells in the neighbour ring.
+- **LM14. The detail level needs the dynamic resolution setting.** `LiteDetailController` is fed from
+  `AdaptDynamicRenderScale`, so with the setting off the level stays at 1. A machine whose GPU has no timer
+  queries only has the render-callback rule (over 90% of the frame), which a GPU-bound frame does not trip:
+  give the fallback the frame interval as well, as the resolution controller's CPU mode does.
+- **LM10. Transparent batches are half of the lite scene's draw CPU.** UI thread samples in lite Bonifacio:
+  `DrawSceneBatches` 18.9% of the thread, `DrawTransparentList` 9.2% for 92 blended batches against 7.5% for all
+  opaque and deferred static draws. Alpha-tested or dithered transparency in lite would let those batches join
+  the merged opaque path.
+
 ## Avatar render time (2026-12-21, user report; do these first)
 
 Done items (AR1-AR8, AR9 parts 1-3, AR10a-c, AR11a-b, AR12) are in `archive/todo/renderer-todo.md` with

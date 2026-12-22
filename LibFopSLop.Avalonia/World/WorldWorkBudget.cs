@@ -290,7 +290,10 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Lowers the current (pool) thread's priority for one background job; dispose to restore it.</summary>
         public static BackgroundScope EnterBackground()
         {
-            return new BackgroundScope(LowPriorityWorkers);
+            var fewProcessors = LibFopSLop.Avalonia.Services.FrameThreadPolicy.FewProcessors;
+            return new BackgroundScope(
+                LowPriorityWorkers || fewProcessors,
+                fewProcessors ? ThreadPriority.Lowest : ThreadPriority.BelowNormal);
         }
 
         public readonly struct BackgroundScope : IDisposable
@@ -298,10 +301,10 @@ namespace LibFopSLop.Avalonia.World
             private readonly Thread? _thread;
             private readonly ThreadPriority _previous;
 
-            internal BackgroundScope(bool lower)
+            internal BackgroundScope(bool lower, ThreadPriority priority = ThreadPriority.BelowNormal)
             {
                 var thread = Thread.CurrentThread;
-                if (lower == false || thread.IsThreadPoolThread == false || thread.Priority == ThreadPriority.BelowNormal)
+                if (lower == false || thread.IsThreadPoolThread == false || thread.Priority <= priority)
                 {
                     _thread = null;
                     _previous = ThreadPriority.Normal;
@@ -310,7 +313,7 @@ namespace LibFopSLop.Avalonia.World
 
                 _thread = thread;
                 _previous = thread.Priority;
-                thread.Priority = ThreadPriority.BelowNormal;
+                thread.Priority = priority;
             }
 
             public void Dispose()

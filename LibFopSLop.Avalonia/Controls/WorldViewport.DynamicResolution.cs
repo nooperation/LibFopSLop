@@ -127,6 +127,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _dynamicRenderScale = 1.0;
                 _dynamicFrameMilliseconds = 0;
                 _dynamicStageMilliseconds = 0;
+                ResetLiteDetail();
                 if (_dynamicResolution.Mode != DynamicResolutionMode.Idle)
                 {
                     _dynamicResolution.Reset();
@@ -174,6 +175,7 @@ namespace LibFopSLop.Avalonia.Controls
                 stageMilliseconds,
                 frameDelta * 1000.0);
             var changed = _dynamicResolution.Update(sample);
+            AdaptLiteDetail(sample.TimeSeconds, targetMilliseconds);
             _dynamicRenderScale = _dynamicResolution.Scale;
             _dynamicFrameMilliseconds = _dynamicResolution.SmoothedFrameMilliseconds;
             _dynamicStageMilliseconds = _dynamicResolution.SmoothedStageMilliseconds;

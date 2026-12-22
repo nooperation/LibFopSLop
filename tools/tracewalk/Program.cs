@@ -3,13 +3,14 @@
 // --profile gc-verbose / cpu-sampling), then:
 //   dotnet run --project tools/tracewalk -c Release -- alloc <file.nettrace> [top]
 //   dotnet run --project tools/tracewalk -c Release -- cpu <file.nettrace> [top] [methodFilter]
+//   dotnet run --project tools/tracewalk -c Release -- threads <file.nettrace> [top]
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Etlx;
 using Microsoft.Diagnostics.Tracing.Parsers.Clr;
 
 if (args.Length < 2)
 {
-    Console.Error.WriteLine("usage: tracewalk alloc|cpu <file.nettrace> [top] [methodFilter]");
+    Console.Error.WriteLine("usage: tracewalk alloc|cpu|threads <file.nettrace> [top] [methodFilter]");
     return 1;
 }
 
@@ -152,6 +153,56 @@ if (mode == "cpu")
     Print("exclusive (leaf frame)", exclusive, "smp", samples);
     Print("inclusive LibFopSLop methods", inclusive, "smp", samples);
     Print("leaf @ innermost LibFopSLop frames", ownerExclusive, "smp", samples);
+    return 0;
+}
+
+if (mode == "threads")
+{
+    // Per OS thread: samples, the outermost frame (what the thread is) and its most frequent leaves. Match the
+    // thread ids against per-thread CPU time (Get-Process .Threads) to see which managed threads really burn
+    // CPU; a busy OS thread that is missing here is native (driver, ANGLE, audio).
+    var perThread = new Dictionary<int, (double Samples, string Root, Dictionary<string, double> Leaves)>();
+    foreach (var data in log.Events)
+    {
+        if (data.ProviderName != "Microsoft-DotNETCore-SampleProfiler" || data.EventName?.Contains("Sample") != true)
+        {
+            continue;
+        }
+
+        var stack = data.CallStack();
+        if (stack is null)
+        {
+            continue;
+        }
+
+        var root = stack;
+        var ours = string.Empty;
+        for (var frame = stack; frame is not null; frame = frame.Caller)
+        {
+            root = frame;
+            var name = Frame(frame);
+            if (Ours(name))
+            {
+                ours = Shorten(name);
+            }
+        }
+
+        if (perThread.TryGetValue(data.ThreadID, out var entry) == false)
+        {
+            entry = (0, ours.Length > 0 ? ours : Shorten(Frame(root)), new Dictionary<string, double>());
+        }
+
+        var leaf = Shorten(Frame(stack));
+        entry.Leaves[leaf] = entry.Leaves.GetValueOrDefault(leaf) + 1;
+        perThread[data.ThreadID] = (entry.Samples + 1, entry.Root, entry.Leaves);
+    }
+
+    foreach (var (thread, entry) in perThread.OrderByDescending(pair => pair.Value.Samples).Take(top))
+    {
+        var leaves = string.Join("; ", entry.Leaves.OrderByDescending(pair => pair.Value).Take(4).Select(pair => $"{pair.Key} {pair.Value / entry.Samples:P0}"));
+        Console.WriteLine($"thread {thread,6}  {entry.Samples,7:N0} smp  outermost LibFopSLop frame: {entry.Root}\n               leaves: {leaves}");
+    }
+
     return 0;
 }
 

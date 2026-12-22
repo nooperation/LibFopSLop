@@ -334,4 +334,71 @@ public sealed class WorldViewportSelectionTests
     {
         Assert.Equal(expected, WorldViewport.ResolveClickAction(objectAction, parentAction));
     }
+
+    // Lives here because every test that constructs a WorldViewport must be in this class: the first thread to
+    // touch Avalonia's dispatcher becomes its UI thread, and a viewport built by another test class on another
+    // thread made the EnsureUiThread checks above fail whenever that class ran first.
+    [Fact]
+    public void RebuildCadencesStretchOnlyInLiteMode()
+    {
+        var viewport = new WorldViewport();
+        Assert.Equal(1.0, viewport.LiteCadence);
+
+        viewport.LiteMode = true;
+        Assert.Equal(2.5, viewport.LiteCadence);
+
+        viewport.LiteCadenceScale = 100;
+        Assert.Equal(8.0, viewport.LiteCadence);
+        viewport.LiteCadenceScale = 0;
+        Assert.Equal(1.0, viewport.LiteCadence);
+        viewport.LiteCadenceScale = double.NaN;
+        Assert.Equal(2.5, viewport.LiteCadence);
+
+        viewport.LiteMode = false;
+        Assert.Equal(1.0, viewport.LiteCadence);
+    }
+
+    [Fact]
+    public void LiteDetailShortensTheDrawDistanceAndRaisesTheSmallObjectCull()
+    {
+        Assert.Equal((64f, 3f), WorldViewport.ApplyLiteDetail(1f, 64f, 3f));
+        Assert.Equal((64f, 3f), WorldViewport.ApplyLiteDetail(float.NaN, 64f, 3f));
+
+        var (halfDistance, halfCull) = WorldViewport.ApplyLiteDetail(0.5f, 64f, 3f);
+        Assert.Equal(48f, halfDistance, 3);
+        Assert.Equal(8f, halfCull, 3);
+
+        var (minimumDistance, minimumCull) = WorldViewport.ApplyLiteDetail(0f, 64f, 3f);
+        Assert.Equal(64f * WorldViewport.LiteDetailMinimumDistanceScale, minimumDistance, 3);
+        Assert.Equal(WorldViewport.LiteDetailMaximumPixelCull, minimumCull, 3);
+
+        // Never below the cull the tier already had.
+        Assert.Equal(20f, WorldViewport.ApplyLiteDetail(0.9f, 64f, 20f).MinimumPixelRadius);
+        Assert.Equal(WorldViewport.ApplyLiteDetail(0f, 64f, 3f), WorldViewport.ApplyLiteDetail(-2f, 64f, 3f));
+    }
+
+    [Fact]
+    public void LiteDetailScalesAvatarBudgetsAndLeavesNoLimitAlone()
+    {
+        Assert.Equal(200_000, WorldViewport.ApplyLiteDetailToBudget(1f, 200_000));
+        Assert.Equal(125_000, WorldViewport.ApplyLiteDetailToBudget(0.5f, 200_000));
+        Assert.Equal(50_000, WorldViewport.ApplyLiteDetailToBudget(0f, 200_000));
+        Assert.Equal(0, WorldViewport.ApplyLiteDetailToBudget(0f, 0));
+        Assert.Equal(1, WorldViewport.ApplyLiteDetailToBudget(0f, 2));
+    }
+
+    [Fact]
+    public void LiteDetailIsFullOutsideLiteModeAndFollowsAnOverrideInIt()
+    {
+        var viewport = new WorldViewport { LiteDetailOverride = 0.25f };
+        Assert.Equal(1f, viewport.EffectiveLiteDetail);
+
+        viewport.LiteMode = true;
+        Assert.Equal(0.25f, viewport.EffectiveLiteDetail);
+
+        viewport.LiteDetailOverride = -1f;
+        Assert.Equal(1f, viewport.EffectiveLiteDetail);
+        viewport.LiteDetailOverride = 7f;
+        Assert.Equal(1f, viewport.EffectiveLiteDetail);
+    }
 }

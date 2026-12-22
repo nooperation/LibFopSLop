@@ -120,6 +120,16 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public bool WorldHudOnly { get; set; }
 
+        /// <summary>
+        /// Lite mode for weak machines and small screens: a deliberately non-official render path (clustered avatar
+        /// attachments, avatar triangle/draw budgets with depth impostor cards, a coarser small-object cull) plus the
+        /// graphics bundle of <see cref="GraphicsPresetStore.LiteValues"/>. See docs/viewer.md, "Lite mode".
+        /// </summary>
+        public bool WorldLiteMode { get; set; }
+
+        /// <summary>The graphics settings lite mode replaced, put back when it is turned off.</summary>
+        public Dictionary<string, System.Text.Json.JsonElement>? WorldLiteRestore { get; set; }
+
         /// <summary>3D render resolution scale (0.5–1.0), upscaled to the window by the post pass.</summary>
         public double WorldRenderScale { get; set; } = 1.0;
 

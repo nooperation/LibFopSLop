@@ -152,6 +152,61 @@ namespace LibFopSLop.Avalonia.Services
 
         internal static PropertyInfo Property(string name) => s_properties[name];
 
+        /// <summary>
+        /// The graphics bundle lite mode applies (not an official preset): the Low tier at three quarters of the
+        /// window resolution, adapted to the frame time, a 64 m draw distance, no post effects, impostors on and
+        /// attachment lights off. Settings it does not name keep their values.
+        /// </summary>
+        public static IReadOnlyDictionary<string, object?> LiteValues { get; } = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [nameof(ViewerSettings.WorldQualityLevel)] = 0,
+            [nameof(ViewerSettings.WorldQualityAuto)] = false,
+            [nameof(ViewerSettings.WorldDrawDistance)] = 64,
+            [nameof(ViewerSettings.WorldRenderScale)] = 0.75,
+            [nameof(ViewerSettings.WorldDynamicRenderResolution)] = true,
+            [nameof(ViewerSettings.WorldTonemap)] = false,
+            [nameof(ViewerSettings.WorldAntiAliasing)] = 0,
+            [nameof(ViewerSettings.WorldDepthOfField)] = false,
+            [nameof(ViewerSettings.WorldScreenSpaceReflections)] = false,
+            [nameof(ViewerSettings.WorldAvatarImpostors)] = true,
+            [nameof(ViewerSettings.WorldRenderAttachedLights)] = false,
+        };
+
+        /// <summary>The current value of every covered setting, in the form a preset file stores.</summary>
+        public static Dictionary<string, JsonElement> Capture(ViewerSettings settings)
+        {
+            var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var (key, property) in s_properties)
+            {
+                values[key] = JsonSerializer.SerializeToElement(property.GetValue(settings), property.PropertyType, ViewerSettings.SerializerOptions);
+            }
+
+            return values;
+        }
+
+        /// <summary>Typed values from <see cref="Capture"/>'s form; unknown names and unreadable values are skipped.</summary>
+        public static IReadOnlyDictionary<string, object?> Restore(IReadOnlyDictionary<string, JsonElement> captured)
+        {
+            var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var (key, element) in captured)
+            {
+                if (s_properties.TryGetValue(key, out var property) == false)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    values[key] = element.Deserialize(property.PropertyType, ViewerSettings.SerializerOptions);
+                }
+                catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+                {
+                }
+            }
+
+            return values;
+        }
+
         private string PathOf(string name) => Path.Combine(Directory, Uri.EscapeDataString(name) + ".json");
     }
 }

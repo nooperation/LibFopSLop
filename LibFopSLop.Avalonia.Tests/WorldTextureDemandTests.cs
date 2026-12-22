@@ -50,6 +50,23 @@ public sealed class WorldTextureDemandTests
     }
 
     [Theory]
+    [InlineData(-1, 512, 512)]
+    [InlineData(0, 512, 512)]
+    [InlineData(1, 1024, 512)]
+    [InlineData(2, 512, 256)]
+    [InlineData(3, 512, 128)]
+    [InlineData(4, 512, 256)]
+    [InlineData(9, 512, 256)]
+    public void LiteFirstDecodeFollowsTheDemandBucketAndKeepsOffScreenTexturesUsable(int bucket, int maximum, int expected)
+    {
+        // Bucket 4 is "referenced by a built mesh but off screen": it starts as a medium surface, not the
+        // smallest, so turning the camera shows something usable before the upgrade arrives.
+        var priority = LibFopSLop.Avalonia.ViewModels.MainViewModel.LiteFirstDecodePriority(bucket);
+        Assert.InRange(priority, 0, 4);
+        Assert.Equal(expected, WorldTextureAssetService.SelectDemandDecodeDimension(priority, maximum));
+    }
+
+    [Theory]
     [InlineData(0, true, false, true)]
     [InlineData(1, true, false, true)]
     [InlineData(2, true, false, false)]
@@ -105,5 +122,66 @@ public sealed class WorldTextureDemandTests
                 totalBytes < 0 ? null : totalBytes,
                 receivedBytes,
                 willRefine));
+    }
+
+    [Fact]
+    public void AHeldReloadIsOnlyDroppedWhenItsPayloadIsBack()
+    {
+        // First load of a deferred texture: anything the scene holds by now arrived through another request.
+        Assert.False(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: false, payloadReleased: false, heldAsReload: false));
+        Assert.True(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: true, payloadReleased: false, heldAsReload: false));
+        Assert.True(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: true, payloadReleased: true, heldAsReload: false));
+
+        // A reload after GPU eviction: the record was there all along with its payload released, and dropping
+        // the load on that account left the surface untextured until the renderer asked again.
+        Assert.False(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: true, payloadReleased: true, heldAsReload: true));
+        Assert.True(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: true, payloadReleased: false, heldAsReload: true));
+        Assert.False(LibFopSLop.Avalonia.ViewModels.MainViewModel.ShouldSkipHeldTextureLoad(present: false, payloadReleased: false, heldAsReload: true));
+    }
+
+    [Fact]
+    public void DemandScalesAreOneOutsideLiteMode()
+    {
+        Assert.Equal((1f, 1f), LibFopSLop.Avalonia.ViewModels.MainViewModel.SelectTextureDemandScales(false, 0.5f, 0.4f));
+    }
+
+    [Theory]
+    [InlineData(0.5f, 1f, 0.5f, 0.5f)]
+    [InlineData(0.5f, 0.5f, 0.25f, 0.5f)]
+    [InlineData(1f, 2f, 2f, 1f)]
+    [InlineData(0.5f, 100f, 2f, 0.5f)]
+    [InlineData(0.5f, 0f, 0.5f, 0.5f)]
+    [InlineData(0.5f, float.NaN, 0.5f, 0.5f)]
+    public void LiteDemandScalesPutTheObjectEstimateInRenderedPixels(float liteScale, float focalScale, float expectedObject, float expectedDrawn)
+    {
+        // The drawn size already carries the focal length; only the object-level estimate needs it.
+        var (objectScale, drawnScale) = LibFopSLop.Avalonia.ViewModels.MainViewModel.SelectTextureDemandScales(true, liteScale, focalScale);
+        Assert.Equal(expectedObject, objectScale, 4);
+        Assert.Equal(expectedDrawn, drawnScale, 4);
+    }
+
+    [Theory]
+    [InlineData(null, 0.5f)]
+    [InlineData("", 0.5f)]
+    [InlineData("1", 1f)]
+    [InlineData("0.35", 0.35f)]
+    [InlineData("0", 0.125f)]
+    [InlineData("7", 1f)]
+    [InlineData("half", 0.5f)]
+    public void LiteTextureScaleOverrideIsClampedAndDefaultsToHalf(string? value, float expected)
+    {
+        Assert.Equal(expected, LibFopSLop.Avalonia.ViewModels.MainViewModel.ParseLiteTextureDemandScale(value), 4);
+    }
+
+    [Fact]
+    public void HalvingTheProjectedSizeMovesASurfaceOneBucketDownAtMost()
+    {
+        // 0.25 / 0.08 / 0.02 are more than a factor of two apart, so a 0.5 demand scale never skips a bucket.
+        foreach (var projected in new[] { 1f, 0.3f, 0.25f, 0.1f, 0.08f, 0.03f, 0.02f, 0.005f })
+        {
+            var full = WorldTextureAssetService.DemandPriority(projected, offScreen: false);
+            var half = WorldTextureAssetService.DemandPriority(projected * 0.5f, offScreen: false);
+            Assert.InRange(half - full, 0, 1);
+        }
     }
 }

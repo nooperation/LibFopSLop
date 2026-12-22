@@ -206,12 +206,141 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        private static volatile float s_simplifyPixelAngle;
+        private static long s_simplifyCulledAttachments;
+
+        /// <summary>Lite mode: an attachment whose largest extent is under this many clustering cells is left out.</summary>
+        private const float SimplifyCullCells = 1f;
+
+        /// <summary>Lite mode: attachments left out for being smaller than a cell, since start.</summary>
+        public static long SimplifyCulledAttachments => Interlocked.Read(ref s_simplifyCulledAttachments);
+
+        /// <summary>
+        /// Lite mode: the clustering cell size in metres per metre of camera distance (about one and a half pixels'
+        /// angle), or 0 to build avatars at full detail. See <see cref="WorldMeshClusterSimplifier"/>.
+        /// </summary>
+        public static float SimplifyPixelAngle
+        {
+            get => s_simplifyPixelAngle;
+            set => s_simplifyPixelAngle = float.IsFinite(value) && value > 0f ? value : 0f;
+        }
+
         private static long s_neverDrawnFacesRemoved;
         private static long s_neverDrawnVerticesRemoved;
 
         /// <summary>Diagnostics: attachment faces and vertices left out of remote fragments since start.</summary>
         public static (long Faces, long Vertices) NeverDrawnRemoved =>
             (Interlocked.Read(ref s_neverDrawnFacesRemoved), Interlocked.Read(ref s_neverDrawnVerticesRemoved));
+
+        /// <summary>Clustered attachments by input; each generation holds up to this many output vertices (~30 MB).</summary>
+        private static readonly WorldMeshSimplifyCache s_simplifyCache = new(250_000);
+
+        /// <summary>Diagnostics: simplify cache hits, misses and entries.</summary>
+        public static (long Hits, long Misses, int Entries) SimplifyCacheTotals =>
+            (s_simplifyCache.Hits, s_simplifyCache.Misses, s_simplifyCache.Count);
+
+        /// <summary>Drops the cached clustered attachments (lite mode turned off).</summary>
+        public static void ClearSimplifyCache() => s_simplifyCache.Clear();
+
+        /// <summary>
+        /// Lite mode: replaces the attachment range just added to <paramref name="build"/> with its clustered form
+        /// (<see cref="WorldMeshClusterSimplifier"/>) at the build's cell size.
+        /// </summary>
+        private static void SimplifyAttachment(OverlayBuild build, int startVertex, int startIndex, int startSkin, int riggedSlotStart)
+        {
+            var vertexCount = build.Vertices.Count - startVertex;
+            if (vertexCount <= 0 || build.Skins.Count - startSkin != vertexCount)
+            {
+                return;
+            }
+
+            // A rigged mesh's vertices are in its bind space, which need not be metres: the joint matrices (inverse
+            // bind times the joint's pose) carry the scale that puts it on the skeleton. Measure the cell in those
+            // units.
+            var unitScale = 1f;
+            if (riggedSlotStart >= 0)
+            {
+                var sum = 0.0;
+                var count = 0;
+                for (var slot = riggedSlotStart; slot < build.Slots.Count; slot++)
+                {
+                    var matrix = build.Slots[slot].Fallback;
+                    var determinant =
+                        (matrix.M11 * ((matrix.M22 * matrix.M33) - (matrix.M23 * matrix.M32)))
+                        - (matrix.M12 * ((matrix.M21 * matrix.M33) - (matrix.M23 * matrix.M31)))
+                        + (matrix.M13 * ((matrix.M21 * matrix.M32) - (matrix.M22 * matrix.M31)));
+                    var scale = MathF.Cbrt(MathF.Abs(determinant));
+                    if (float.IsFinite(scale) && scale > 1e-5f)
+                    {
+                        sum += scale;
+                        count++;
+                    }
+                }
+
+                if (count > 0)
+                {
+                    unitScale = (float)(sum / count);
+                }
+            }
+
+            // Contribution cull: an attachment smaller than one cell (a pixel or two on screen) is not drawn at all.
+            var cell = build.SimplifyCell / unitScale;
+            var minimum = new Vector3(float.MaxValue);
+            var maximum = new Vector3(float.MinValue);
+            foreach (ref readonly var vertex in CollectionsMarshal.AsSpan(build.Vertices)[startVertex..])
+            {
+                minimum = Vector3.Min(minimum, vertex.Position);
+                maximum = Vector3.Max(maximum, vertex.Position);
+            }
+
+            var extent = maximum - minimum;
+            if (MathF.Max(extent.X, MathF.Max(extent.Y, extent.Z)) < cell * SimplifyCullCells)
+            {
+                Interlocked.Increment(ref s_simplifyCulledAttachments);
+                build.Indices.RemoveRange(startIndex, build.Indices.Count - startIndex);
+                build.Vertices.RemoveRange(startVertex, vertexCount);
+                build.Skins.RemoveRange(startSkin, vertexCount);
+                return;
+            }
+
+            var vertices = CollectionsMarshal.AsSpan(build.Vertices)[startVertex..];
+            var skins = CollectionsMarshal.AsSpan(build.Skins)[startSkin..];
+            var indices = CollectionsMarshal.AsSpan(build.Indices)[startIndex..];
+            int keptVertices;
+            int keptIndices;
+            // A fragment is rebuilt whole when any of its parts changes; the unchanged parts take their result
+            // from the cache instead of being clustered again.
+            var key = WorldMeshSimplifyCache.KeyOf(vertices, skins, indices, (uint)startVertex, cell);
+            if (s_simplifyCache.TryGet(key, out var cached))
+            {
+                if (cached.Vertices is null || cached.Skins is null || cached.Indices is null)
+                {
+                    return;
+                }
+
+                keptVertices = cached.Vertices.Length;
+                keptIndices = cached.Indices.Length;
+                cached.Vertices.CopyTo(vertices);
+                cached.Skins.CopyTo(skins);
+                for (var index = 0; index < keptIndices; index++)
+                {
+                    indices[index] = cached.Indices[index] + (uint)startVertex;
+                }
+            }
+            else if (WorldMeshClusterSimplifier.Simplify(vertices, skins, indices, (uint)startVertex, cell, out keptVertices, out keptIndices) == false)
+            {
+                s_simplifyCache.StoreUnchanged(key);
+                return;
+            }
+            else
+            {
+                s_simplifyCache.Store(key, vertices[..keptVertices], skins[..keptVertices], indices[..keptIndices], (uint)startVertex);
+            }
+
+            build.Indices.RemoveRange(startIndex + keptIndices, build.Indices.Count - startIndex - keptIndices);
+            build.Vertices.RemoveRange(startVertex + keptVertices, vertexCount - keptVertices);
+            build.Skins.RemoveRange(startSkin + keptVertices, vertexCount - keptVertices);
+        }
 
         /// <summary>
         /// Drops the vertices, skins and triangles of an attachment's never-drawn faces from the range just added to
@@ -771,6 +900,19 @@ namespace LibFopSLop.Avalonia.World
                 var wornAnimeshKey = 0;
                 wornAnimeshByAvatar?.TryGetValue(avatar.Id, out wornAnimeshKey);
                 var lodBand = SculptLodIndex(cameraPosition, root.Position, FragmentLodRadius);
+                var simplifyAngle = SimplifyPixelAngle;
+                if (simplifyAngle > 0f)
+                {
+                    // Lite mode: the clustering cell follows the avatar's distance in tiers; a tier change
+                    // rebuilds the fragment like a sculpt LOD band change does.
+                    var simplifyDistance = MathF.Max(0.25f, Vector3.Distance(cameraPosition, root.Position) - 0.5f);
+                    var simplifyTier = WorldMeshClusterSimplifier.SelectTier(
+                        simplifyAngle * simplifyDistance,
+                        fragmentCache?.SimplifyTier(avatar.Id) ?? -1);
+                    fragmentCache?.SetSimplifyTier(avatar.Id, simplifyTier);
+                    lodBand |= simplifyTier << 8;
+                }
+
                 var fragmentRevision = HashCode.Combine(
                     revision,
                     lodBand,
@@ -1278,6 +1420,7 @@ namespace LibFopSLop.Avalonia.World
                 {
                     scratch.Reset(scene, objectsByLocalId, flexibleFrame, timeSeconds, cameraPosition);
                     scratch.ExcludeNeverDrawn = unit.ExcludeNeverDrawn;
+                    scratch.SimplifyCell = WorldMeshClusterSimplifier.CellSize(unit.Entry.LodBand >> 8);
                     var capacity = (int)Math.Clamp(unit.EstimatedVertices + (unit.EstimatedVertices / 8), 4096, 262_144);
                     if (scratch.Vertices.Capacity < capacity)
                     {
@@ -2253,6 +2396,12 @@ namespace LibFopSLop.Avalonia.World
                 RemoveNeverDrawnFaces(build, faceMaterials, isRiggedMesh, startVertex, startIndex, startSkin);
             }
 
+            if (build.SimplifyCell > 0f && isAnimated == false)
+            {
+                // Lite mode: cluster detail that is finer than a pixel at this avatar's distance.
+                SimplifyAttachment(build, startVertex, startIndex, startSkin, isRigged ? startSlot : -1);
+            }
+
             if (build.Vertices.Count == startVertex || build.Indices.Count - startIndex < 3)
             {
                 build.Vertices.RemoveRange(startVertex, build.Vertices.Count - startVertex);
@@ -2917,6 +3066,13 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            // Lite mode: each avatar's last clustering tier, for the tier selection's hysteresis band.
+            private readonly Dictionary<Guid, int> _simplifyTiers = [];
+
+            internal int SimplifyTier(Guid avatarId) => _simplifyTiers.TryGetValue(avatarId, out var tier) ? tier : -1;
+
+            internal void SetSimplifyTier(Guid avatarId, int tier) => _simplifyTiers[avatarId] = tier;
+
             internal AvatarFragment? TryGet(Guid avatarId, long revision)
             {
                 _included.Add(avatarId);
@@ -3259,6 +3415,7 @@ namespace LibFopSLop.Avalonia.World
                     foreach (var avatarId in stale)
                     {
                         _lastIncluded.Remove(avatarId);
+                        _simplifyTiers.Remove(avatarId);
                     }
                 }
             }
@@ -3402,9 +3559,12 @@ namespace LibFopSLop.Avalonia.World
             private HeightRangeBox? _heightRange;
 
             /// <summary>
-            /// Render-space vertical extent of every vertex the fragment's groups index (the impostor framing input
-            /// ToMesh used to recompute over the whole overlay's indices every build), computed once. A `with` copy
-            /// (material refresh) shares the geometry and keeps it.
+            /// Vertical extent, above the avatar root, of every vertex the fragment's groups index (the impostor
+            /// framing input ToMesh used to recompute over the whole overlay's indices every build), computed once.
+            /// Each vertex is placed by its strongest slot's fallback matrix: a rigged mesh's bind space has its
+            /// origin wherever its creator put it (commonly at the feet, a metre below the root), and a rigid
+            /// attachment's vertices are relative to its attachment point. A `with` copy (material refresh) shares
+            /// the geometry and keeps it.
             /// </summary>
             internal (float Min, float Max) HeightRange
             {
@@ -3426,9 +3586,7 @@ namespace LibFopSLop.Avalonia.World
                         for (var index = 0; index < group.IndexCount; index++)
                         {
                             var vertex = (int)indexes[index];
-                            var y = compact is not null
-                                ? WorldSkinnedVertexPacking.ReadPosition(compact, vertex).Y
-                                : vertices[vertex].Position.Y;
+                            var y = PlacedHeight(compact, vertices, vertex);
                             min = MathF.Min(min, y);
                             max = MathF.Max(max, y);
                         }
@@ -3437,6 +3595,67 @@ namespace LibFopSLop.Avalonia.World
                     Volatile.Write(ref _heightRange, new HeightRangeBox(min, max));
                     return (min, max);
                 }
+            }
+
+            private float PlacedHeight(byte[]? compact, WorldVertex[] vertices, int vertex)
+            {
+                Vector3 position;
+                WorldVertexSkin skin;
+                if (compact is not null)
+                {
+                    position = WorldSkinnedVertexPacking.ReadPosition(compact, vertex);
+                    skin = WorldSkinnedVertexPacking.UnpackSkin(compact, vertex);
+                }
+                else
+                {
+                    position = vertices[vertex].Position;
+                    if (vertex >= SkinCount)
+                    {
+                        return position.Y;
+                    }
+
+                    skin = Skins[vertex];
+                }
+
+                return PlacedHeight(position, skin, Slots.AsSpan(0, SlotCount));
+            }
+
+            /// <summary>
+            /// Height above the avatar root of a bind-space render position placed by the strongest of its slots'
+            /// fallback matrices (avatar-local, Second Life axes); the raw height without a usable slot.
+            /// </summary>
+            internal static float PlacedHeight(Vector3 position, in WorldVertexSkin skin, ReadOnlySpan<WorldSkinSlot> slots)
+            {
+                var joint = skin.Joints.X;
+                var weight = skin.Weights.X;
+                if (skin.Weights.Y > weight)
+                {
+                    joint = skin.Joints.Y;
+                    weight = skin.Weights.Y;
+                }
+
+                if (skin.Weights.Z > weight)
+                {
+                    joint = skin.Joints.Z;
+                    weight = skin.Weights.Z;
+                }
+
+                if (skin.Weights.W > weight)
+                {
+                    joint = skin.Joints.W;
+                }
+
+                var slot = (int)joint;
+                if ((uint)slot >= (uint)slots.Length)
+                {
+                    return position.Y;
+                }
+
+                // Render (x, y, z) is Second Life (x, -z, y); the placed height is the Second Life z of the row-vector
+                // product with the fallback.
+                var matrix = slots[slot].Fallback;
+                var height = (position.X * matrix.M13) - (position.Z * matrix.M23) + (position.Y * matrix.M33) + matrix.M43;
+                return float.IsFinite(height) == true ? height : position.Y;
             }
 
             private PackedSkinnedVertices? _packed;
@@ -3852,6 +4071,9 @@ namespace LibFopSLop.Avalonia.World
             /// <summary>See <see cref="ExcludeNeverDrawnRemoteFaces"/>; cleared by <see cref="Reset"/>.</summary>
             public bool ExcludeNeverDrawn { get; set; }
 
+            /// <summary>Lite mode clustering cell in metres for the avatar being built, 0 for none; cleared by <see cref="Reset"/>.</summary>
+            public float SimplifyCell { get; set; }
+
             /// <summary>
             /// The output's vertices in order: cached fragment arrays referenced in place, and ranges of the
             /// <see cref="Vertices"/>/<see cref="Skins"/> lists that hold geometry written directly into this build
@@ -3998,6 +4220,7 @@ namespace LibFopSLop.Avalonia.World
                 TimeSeconds = timeSeconds;
                 CameraPosition = cameraPosition;
                 ExcludeNeverDrawn = false;
+                SimplifyCell = 0f;
                 Vertices.Clear();
                 Indices.Clear();
                 Skins.Clear();
@@ -4496,8 +4719,8 @@ namespace LibFopSLop.Avalonia.World
                     // Bind-pose local extents so impostor cards frame the whole body (head to feet,
                     // including worn attachments) instead of a fixed 3 m window.
                     AvatarBounds = parts is null
-                        ? ComputeAvatarBounds(vertices, meshIndices, batches, _fragmentHeights, _listGroupRoots)
-                        : ComputeAvatarBounds(parts, meshIndices, batches, _fragmentHeights, _listGroupRoots),
+                        ? ComputeAvatarBounds(vertices, skins, meshIndices, batches, _fragmentHeights, _listGroupRoots, Slots, Roots.Count)
+                        : ComputeAvatarBounds(parts, meshIndices, batches, _fragmentHeights, _listGroupRoots, Slots, Roots.Count),
                     SkinLayout = new WorldSkinLayout(
                         ToArrayOrReuse(Roots, ref reuseRoots),
                         ToArrayOrReuse(RootFallbacks, ref reuseRootFallbacks),
@@ -4679,33 +4902,49 @@ namespace LibFopSLop.Avalonia.World
             }
 
             /// <summary>
-            /// Vertical (render-space Y) extent of every avatar root's bind-pose vertices. One pass over
-            /// the merged indices; root 0 (geometry already in region space) is skipped.
+            /// Vertical extent above its root of every avatar root's vertices, each placed by its strongest slot's
+            /// fallback matrix (<see cref="AvatarFragment.PlacedHeight(Vector3, in WorldVertexSkin, ReadOnlySpan{WorldSkinSlot})"/>).
+            /// One pass over the merged indices; root 0 (geometry already in region space) is skipped.
             /// </summary>
             private static Dictionary<int, WorldAvatarLocalBounds>? ComputeAvatarBounds(
                 WorldMeshVertexParts parts,
                 uint[] indices,
                 IReadOnlyList<WorldDrawBatch> batches,
                 IReadOnlyDictionary<int, (float Min, float Max)> known,
-                HashSet<int> listRoots)
+                HashSet<int> listRoots,
+                List<WorldSkinSlot> slots,
+                int firstSlot)
             {
                 // A batch's indices stay inside one avatar's slice, so the part hint almost always hits.
                 var hint = -1;
-                return ComputeAvatarBounds(indices, batches, known, listRoots, index =>
+                return ComputeAvatarBounds(indices, batches, known, listRoots, (index, batch) =>
                 {
                     ref readonly var part = ref parts.Locate((int)index, ref hint, out var sourceIndex);
-                    return part.ReadPosition(sourceIndex).Y;
+                    return AvatarFragment.PlacedHeight(part.ReadPosition(sourceIndex), part.ReadSkin(sourceIndex), BatchSlots(slots, firstSlot, batch));
                 });
+            }
+
+            /// <summary>The layout slots a batch's joints index from zero; empty when it has none.</summary>
+            private static ReadOnlySpan<WorldSkinSlot> BatchSlots(List<WorldSkinSlot> slots, int firstSlot, WorldDrawBatch batch)
+            {
+                var start = batch.SkinBase - firstSlot;
+                return start >= 0 && start < slots.Count ? CollectionsMarshal.AsSpan(slots)[start..] : default;
             }
 
             private static Dictionary<int, WorldAvatarLocalBounds>? ComputeAvatarBounds(
                 WorldVertex[] vertices,
+                WorldVertexSkin[]? skins,
                 uint[] indices,
                 IReadOnlyList<WorldDrawBatch> batches,
                 IReadOnlyDictionary<int, (float Min, float Max)> known,
-                HashSet<int> listRoots)
+                HashSet<int> listRoots,
+                List<WorldSkinSlot> slots,
+                int firstSlot)
             {
-                return ComputeAvatarBounds(indices, batches, known, listRoots, index => vertices[index].Position.Y);
+                return ComputeAvatarBounds(indices, batches, known, listRoots, (index, batch) =>
+                    skins is not null && index < skins.Length
+                        ? AvatarFragment.PlacedHeight(vertices[index].Position, skins[index], BatchSlots(slots, firstSlot, batch))
+                        : vertices[index].Position.Y);
             }
 
             private static Dictionary<int, WorldAvatarLocalBounds>? ComputeAvatarBounds(
@@ -4713,7 +4952,7 @@ namespace LibFopSLop.Avalonia.World
                 IReadOnlyList<WorldDrawBatch> batches,
                 IReadOnlyDictionary<int, (float Min, float Max)> known,
                 HashSet<int> listRoots,
-                Func<uint, float> height)
+                Func<uint, WorldDrawBatch, float> height)
             {
                 // Roots made only of cached fragments use the fragments' stored ranges (the same indices, built once);
                 // every index of the overlay was walked per build before (AR9: ~60-90 ms of a ~100 ms build).
@@ -4739,7 +4978,7 @@ namespace LibFopSLop.Avalonia.World
                     var end = Math.Min(indices.Length, batch.StartIndex + batch.IndexCount);
                     for (var index = batch.StartIndex; index < end; index++)
                     {
-                        var y = height(indices[index]);
+                        var y = height(indices[index], batch);
                         if (y < range.Min)
                         {
                             range.Min = y;
