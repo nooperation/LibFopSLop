@@ -130,6 +130,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     // Texture loads that lite mode held back until a mesh referenced them.
                     RenderScene.ReleaseDeferredTextures();
+                    ReleaseLiteDeferredGeometry();
                 }
 
                 ApplyGraphicsValues(values);

@@ -378,6 +378,122 @@ public sealed class WorldViewportSelectionTests
     }
 
     [Fact]
+    public void LiteModeBuildsANarrowerRingAndRecentresItSooner()
+    {
+        Assert.Equal(48f, WorldViewport.SelectStaticBuildMargin(liteMode: false, liteMargin: 16f));
+        Assert.Equal(16f, WorldViewport.SelectStaticBuildMargin(liteMode: true, liteMargin: 16f));
+        Assert.Equal(48f, WorldViewport.SelectStaticRebuildTravel(liteMode: false, margin: 48f));
+        // The camera must not reach unbuilt ground while the rebuild runs.
+        Assert.True(WorldViewport.SelectStaticRebuildTravel(liteMode: true, margin: 16f) < 16f);
+    }
+
+    [Fact]
+    public void LiteModeRefreshesFlexiblePrimsTwentyTimesASecond()
+    {
+        Assert.True(WorldViewport.IsFlexiblePatchDue(liteMode: false, secondsSinceLastPatch: 0.001));
+        Assert.False(WorldViewport.IsFlexiblePatchDue(liteMode: true, secondsSinceLastPatch: 0.017));
+        Assert.False(WorldViewport.IsFlexiblePatchDue(liteMode: true, secondsSinceLastPatch: 0.034));
+        Assert.True(WorldViewport.IsFlexiblePatchDue(liteMode: true, secondsSinceLastPatch: 0.051));
+    }
+
+    [Theory]
+    [InlineData(16.7f, 14.0, true)]   // on time at 60 Hz
+    [InlineData(33.3f, 6.0, true)]    // a 30 frames a second cap: the interval is the cap's wait, the work is short
+    [InlineData(33.3f, 28.0, false)]  // the same interval from a frame that really took that long
+    [InlineData(40f, 0.0, false)]     // no render time known yet
+    [InlineData(0f, 0.0, true)]       // first frame
+    public void OptionalUploadWorkRunsWhenTheFramesOwnWorkLeftRoom(float interval, double render, bool expected)
+    {
+        Assert.Equal(expected, WorldViewport.HasRoomForOptionalUploads(interval, render));
+    }
+
+    [Fact]
+    public void LiteModeHoldsAWorldTextureUntilItIsDrawnOrTheFrameHasRoom()
+    {
+        Assert.True(WorldViewport.IsHeldUploadDue(drawnLately: true, idleAndOnTime: false));
+        Assert.True(WorldViewport.IsHeldUploadDue(drawnLately: false, idleAndOnTime: true));
+        Assert.False(WorldViewport.IsHeldUploadDue(drawnLately: false, idleAndOnTime: false));
+        // One refresh at 60 Hz with some slack is on time; a missed refresh is not.
+        Assert.InRange(WorldViewport.LiteHeldUploadFrameMilliseconds, 16.7f, 33f);
+    }
+
+    [Fact]
+    public void TheGapBetweenTwoRenderCallbacksSplitsIntoPresentBusyAndIdle()
+    {
+        var ms = System.Diagnostics.Stopwatch.Frequency / 1000;
+        // Callback ended at 100 ms, the first job ran at 103, the queue emptied at 108, the next callback began at 120.
+        var (present, busy, idle) = WorldViewport.SplitFrameGap(100 * ms, 103 * ms, 108 * ms, 120 * ms);
+        Assert.Equal(3f, present, 2);
+        Assert.Equal(5f, busy, 2);
+        Assert.Equal(12f, idle, 2);
+
+        // The queue never emptied: busy to the end. No job at all: the toolkit ran straight into the next frame.
+        (present, busy, idle) = WorldViewport.SplitFrameGap(100 * ms, 103 * ms, 0, 120 * ms);
+        Assert.Equal((3f, 17f, 0f), (MathF.Round(present), MathF.Round(busy), MathF.Round(idle)));
+        (present, busy, idle) = WorldViewport.SplitFrameGap(100 * ms, 0, 0, 120 * ms);
+        Assert.Equal((20f, 0f, 0f), (MathF.Round(present), MathF.Round(busy), MathF.Round(idle)));
+
+        // A marker left over from an earlier gap, or no previous callback, is ignored.
+        (present, busy, idle) = WorldViewport.SplitFrameGap(100 * ms, 90 * ms, 95 * ms, 120 * ms);
+        Assert.Equal((20f, 0f, 0f), (MathF.Round(present), MathF.Round(busy), MathF.Round(idle)));
+        Assert.Equal((0f, 0f, 0f), WorldViewport.SplitFrameGap(0, 0, 0, 120 * ms));
+    }
+
+    [Fact]
+    public void LiteModeBuildsRemoteAvatarsOnlyJustPastTheDrawDistance()
+    {
+        // The avatar builds add their own 32 m: 64 m selects out to 96 m, lite out to 72 m.
+        Assert.Equal(64f, WorldViewport.SelectAvatarDrawDistance(liteMode: false, 64f));
+        Assert.Equal(
+            64f + WorldViewport.LiteAvatarMargin,
+            WorldViewport.SelectAvatarDrawDistance(liteMode: true, 64f) + WorldAvatarLodSelector.DrawDistanceMargin);
+        Assert.Equal(0f, WorldViewport.SelectAvatarDrawDistance(liteMode: true, 10f));
+    }
+
+    [Fact]
+    public void LiteModeBuildsWornDynamicAttachmentsOnlyForAvatarsDrawnWithTheirOwnGeometry()
+    {
+        var self = Guid.NewGuid();
+        var full = Guid.NewGuid();
+        var card = Guid.NewGuid();
+        var drawn = new HashSet<Guid>();
+
+        // The built overlay holds a full avatar and a card; avatars beyond it (proxies) are not listed at all.
+        WorldViewport.SelectWornDynamicAvatars(self, [full, card], new HashSet<Guid> { card }, drawn);
+        Assert.Equal(new HashSet<Guid> { self, full }, drawn);
+
+        drawn.Clear();
+        WorldViewport.SelectWornDynamicAvatars(Guid.Empty, null, new HashSet<Guid>(), drawn);
+        Assert.Empty(drawn);
+    }
+
+    [Fact]
+    public void TheDynamicMeshFloorStretchesWithTheLiteCadence()
+    {
+        // The usual floor: three build times, between 0.1 and 2 s.
+        Assert.Equal(0.1, WorldViewport.SelectDynamicRebuildFloor(0.01, 1.0), 6);
+        Assert.Equal(0.3, WorldViewport.SelectDynamicRebuildFloor(0.1, 1.0), 6);
+        Assert.Equal(2.0, WorldViewport.SelectDynamicRebuildFloor(5.0, 1.0), 6);
+        Assert.Equal(0.1, WorldViewport.SelectDynamicRebuildFloor(0.01, double.NaN), 6);
+
+        // Lite: never more than twice a second at the default scale, however quick the build.
+        Assert.Equal(0.5, WorldViewport.SelectDynamicRebuildFloor(0.01, 2.5), 6);
+        Assert.Equal(0.75, WorldViewport.SelectDynamicRebuildFloor(0.1, 2.5), 6);
+        Assert.Equal(5.0, WorldViewport.SelectDynamicRebuildFloor(5.0, 2.5), 6);
+    }
+
+    [Fact]
+    public void OnlyAStreamOfStaticChangesCountsAsChurn()
+    {
+        // Seen while the previous build ran, or inside the usual wait after it.
+        Assert.True(WorldViewport.IsStaticChurn(-0.2, structureChanged: true, stationaryInterval: 1.0));
+        Assert.True(WorldViewport.IsStaticChurn(0.4, structureChanged: true, stationaryInterval: 1.0));
+        // A change after a quiet spell builds at once.
+        Assert.False(WorldViewport.IsStaticChurn(5.0, structureChanged: true, stationaryInterval: 1.0));
+        Assert.False(WorldViewport.IsStaticChurn(0.4, structureChanged: false, stationaryInterval: 1.0));
+    }
+
+    [Fact]
     public void LiteDetailScalesAvatarBudgetsAndLeavesNoLimitAlone()
     {
         Assert.Equal(200_000, WorldViewport.ApplyLiteDetailToBudget(1f, 200_000));

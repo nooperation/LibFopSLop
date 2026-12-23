@@ -45,6 +45,17 @@ namespace LibFopSLop.Avalonia.Controls
         private long _textureArrayUploads;
         private long _textureArrayPageCreateTicks;
         private long _textureArrayLayerWriteTicks;
+        // Time of the first mip level's call within a layer write, by whether the layer had been written before.
+        // The first call is where the driver has to catch up when a write waits for the GPU.
+        private long _textureArrayFreshFirstLevelTicks;
+        private long _textureArrayReusedFirstLevelTicks;
+        // Layer writes of 16 ms or more (a frame lost to one texture): how many, their time, the time of the
+        // single slowest mip-level call inside each, and how often that call was the first level. [0] fresh, [1] reused.
+        private readonly long[] _textureArraySlowWrites = new long[2];
+        private readonly long[] _textureArraySlowWriteTicks = new long[2];
+        private readonly long[] _textureArraySlowCallTicks = new long[2];
+        private readonly long[] _textureArraySlowFirstLevel = new long[2];
+        private long _textureArrayLongestWriteTicks;
         private long _textureArrayDemotions;
         private long _textureArrayBindCalls;
         private long _textureArrayBindSkips;
@@ -104,14 +115,56 @@ namespace LibFopSLop.Avalonia.Controls
             var width = Math.Max(1, compressed.Width >> firstLevel);
             var height = Math.Max(1, compressed.Height >> firstLevel);
             var levels = compressed.Levels.Count - firstLevel;
+            if (_liteMode == true)
+            {
+                levels = LimitMipTail(width, height, levels, LiteMipTailSide);
+            }
+
             if (WorldTextureArrayAllocator.IsEligibleShape(width, height, levels) == false)
             {
                 return false;
             }
 
             shape = new WorldTextureArrayClass(WorldTextureCompressionSupport.GlInternalFormat(compressed.Format), width, height, levels);
-            layerBytes = compressed.GetByteCount(firstLevel);
+            layerBytes = 0;
+            for (var level = firstLevel; level < firstLevel + levels; level++)
+            {
+                layerBytes += compressed.Levels[level].LongLength;
+            }
+
             return true;
+        }
+
+        /// <summary>
+        /// Lite mode: array pages end their mip chains at the level whose longer side is this many texels (0: the
+        /// whole chain). A layer write costs a fixed amount per mip level on ANGLE/D3D11, far more than the bytes of
+        /// the small levels (`textureWriteBench`: 0.26 ms for a 64 px chain of 7 levels against 0.69 ms for a 1024 px
+        /// chain of 11), so a 128 px texture written as 5 levels instead of 8 costs about 5/8 of the time. A surface
+        /// drawn smaller than this side samples the last level kept. <c>LIBFOPSLOP_LITE_MIP_TAIL</c> or the
+        /// <c>liteMode mipTail=</c> action changes it; pages of the other chain length stay until their textures go.
+        /// </summary>
+        public int LiteMipTailSide { get; set; } =
+            int.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_MIP_TAIL"), out var tail) && tail >= 0 ? tail : 8;
+
+        /// <summary>
+        /// Mip levels kept of a chain of <paramref name="levels"/> when it ends at the level whose longer side is
+        /// <paramref name="tailSide"/> texels (0 or less: all of them; never less than one).
+        /// </summary>
+        internal static int LimitMipTail(int width, int height, int levels, int tailSide)
+        {
+            if (tailSide <= 1 || levels <= 1)
+            {
+                return levels;
+            }
+
+            var kept = 1;
+            var side = Math.Max(width, height);
+            while (kept < levels && (side >> kept) >= tailSide)
+            {
+                kept++;
+            }
+
+            return kept;
         }
 
         /// <summary>GPU bytes a new array upload needs: none when it goes into an existing page, else the next page.</summary>
@@ -130,10 +183,23 @@ namespace LibFopSLop.Avalonia.Controls
         /// tried and dropped: freed layers rarely coexist with fresh ones (29–122 reused writes of ~6,800 per 240 s
         /// in London City under either order), so it bought nothing measurable.
         /// </summary>
+        /// <remarks>
+        /// Ahead of both: a page with a freed layer that was written three times or more. Such a write is ~10x cheaper
+        /// than a first one (WorldTextureArrayPage.SeasonedWrites), so the layers that got there stay in use.
+        /// </remarks>
         private WorldTextureArrayPage? ChooseTextureArrayPage(WorldTextureArrayClass shape)
         {
-            return _textureArrays.FindFresh(shape) ?? _textureArrays.FindFree(shape);
+            return _textureArrays.FindSeasoned(shape) ?? _textureArrays.FindFresh(shape) ?? _textureArrays.FindFree(shape);
         }
+
+        // Layer writes by how often the layer was written before (0, 1, 2, 3 or more).
+        private readonly long[] _textureArrayWritesByAge = new long[WorldTextureArrayPage.SeasonedWrites + 1];
+        private readonly long[] _textureArrayWriteTicksByAge = new long[WorldTextureArrayPage.SeasonedWrites + 1];
+        private readonly long[] _textureArraySlowWritesByAge = new long[WorldTextureArrayPage.SeasonedWrites + 1];
+        private readonly long[] _textureArraySlowWriteTicksByAge = new long[WorldTextureArrayPage.SeasonedWrites + 1];
+        // Garbage collection pause time that fell inside slow layer writes. [0] fresh, [1] reused.
+        private readonly long[] _textureArraySlowGcTicks = new long[2];
+
         private long _textureArrayFreshWrites;
         private long _textureArrayFreshWriteTicks;
         private long _textureArrayReusedWrites;
@@ -188,10 +254,16 @@ namespace LibFopSLop.Avalonia.Controls
                 BindBaseArrayForUpload(api, found.Handle);
             }
 
-            found.TryTake(out layer, out var freshLayer);
+            found.TryTakeForWrite(out layer, out var earlierWrites);
+            var freshLayer = earlierWrites == 0;
+            var gcPauseBefore = GC.GetTotalPauseDuration();
             var writeStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            for (var level = firstLevel; level < compressed.Levels.Count; level++)
+            long firstLevelTicks = 0;
+            long slowestCallTicks = 0;
+            var slowestCallIsFirst = false;
+            for (var level = firstLevel; level < firstLevel + shape.Levels; level++)
             {
+                var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 var data = compressed.Levels[level];
                 var pixels = GCHandle.Alloc(data, GCHandleType.Pinned);
                 try
@@ -213,24 +285,461 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     pixels.Free();
                 }
+
+                var callTicks = System.Diagnostics.Stopwatch.GetTimestamp() - callStarted;
+                found.StoreFirstBlock(layer, level - firstLevel, data);
+                if (callTicks > slowestCallTicks)
+                {
+                    slowestCallTicks = callTicks;
+                    slowestCallIsFirst = level == firstLevel;
+                }
+
+                if (level == firstLevel)
+                {
+                    firstLevelTicks = System.Diagnostics.Stopwatch.GetTimestamp() - writeStarted;
+                }
             }
 
             var writeTicks = System.Diagnostics.Stopwatch.GetTimestamp() - writeStarted;
             _textureArrayLayerWriteTicks += writeTicks;
             _textureArrayUploads++;
+            _textureArrayLongestWriteTicks = Math.Max(_textureArrayLongestWriteTicks, writeTicks);
+            _textureArrayWritesByAge[earlierWrites]++;
+            _textureArrayWriteTicksByAge[earlierWrites] += writeTicks;
+            _textureArrayShapeUploads[shape] = _textureArrayShapeUploads.GetValueOrDefault(shape) + 1;
+            if (_textureArrayShapeWritesByAge.TryGetValue(shape, out var shapeAges) == false)
+            {
+                _textureArrayShapeWritesByAge[shape] = shapeAges = new int[WorldTextureArrayPage.SeasonedWrites + 1];
+            }
+
+            shapeAges[earlierWrites]++;
+            if (writeTicks >= System.Diagnostics.Stopwatch.Frequency * 16 / 1000)
+            {
+                var slowKind = freshLayer == true ? 0 : 1;
+                _textureArraySlowWritesByAge[earlierWrites]++;
+                _textureArraySlowWriteTicksByAge[earlierWrites] += writeTicks;
+                _textureArraySlowGcTicks[slowKind] += (long)((GC.GetTotalPauseDuration() - gcPauseBefore).TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+                _textureArraySlowWrites[slowKind]++;
+                _textureArraySlowWriteTicks[slowKind] += writeTicks;
+                _textureArraySlowCallTicks[slowKind] += slowestCallTicks;
+                _textureArraySlowFirstLevel[slowKind] += slowestCallIsFirst ? 1 : 0;
+            }
+
             if (freshLayer == true)
             {
                 _textureArrayFreshWrites++;
                 _textureArrayFreshWriteTicks += writeTicks;
+                _textureArrayFreshFirstLevelTicks += firstLevelTicks;
             }
             else
             {
                 _textureArrayReusedWrites++;
                 _textureArrayReusedWriteTicks += writeTicks;
+                _textureArrayReusedFirstLevelTicks += firstLevelTicks;
             }
             page = found;
             return true;
         }
+
+        // ---- Layer seasoning ----
+        //
+        // On ANGLE's Direct3D 11 back end the cost of writing a mip chain into an array layer depends on how often
+        // the layer was written before (WorldTextureArrayPage.SeasonedWrites): the first write creates a CPU-side
+        // staging copy per level and drops it, the second and third read the level back from GPU storage and wait
+        // for the GPU, and from the fourth on the staging copies stay and a write is a memory copy plus a queued
+        // GPU copy. `textureWriteBench` on the fixture, per 256 px chain: 0.35 / 2.3 / 2.0 / 0.03 ms; live in a busy
+        // city a first write averaged 1.5 ms and a second 6.1 ms, and those were the largest part of the UI thread's
+        // time while the camera moved onto new ground (2.3-3.6 s of a 17 s traverse, with 15-44 single calls of
+        // 16 ms or more). What counts as a write is any sub-image of the level, however small (a write of no area
+        // does not count: ANGLE returns from it at once).
+        //
+        // So free layers are seasoned ahead of use: while no texture waits to be uploaded and frames are on time,
+        // a few one-block writes per frame take free layers through their slow writes, and the allocator hands
+        // seasoned layers out first. The price is memory: the staging copies of a seasoned layer stay in system
+        // memory for as long as its page lives, so seasoning stops at LayerSeasoningByteLimit.
+
+        /// <summary>
+        /// Null: season layers in lite mode only. <c>LIBFOPSLOP_LAYER_SEASONING</c> 0 / 1 or the
+        /// <c>liteMode layerSeasoning=</c> action forces it off or on in every mode.
+        /// </summary>
+        public bool? LayerSeasoning { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_LAYER_SEASONING") switch
+        {
+            "0" => false,
+            "1" => true,
+            _ => null,
+        };
+
+        /// <summary>Milliseconds of seasoning writes per frame at most.</summary>
+        internal const double LayerSeasoningFrameMilliseconds = 3;
+
+        /// <summary>Seasoning leaves the render callback this many milliseconds long at most, and uses this share of what is left.</summary>
+        internal const double LayerSeasoningCallbackMilliseconds = 15;
+        internal const double LayerSeasoningSlackShare = 0.6;
+
+        /// <summary>
+        /// Seasoning time for a frame whose render callback took <paramref name="renderMilliseconds"/> without
+        /// seasoning: a share of the room up to <see cref="LayerSeasoningCallbackMilliseconds"/>, none when the
+        /// callback is that long already.
+        /// </summary>
+        internal static double SelectSeasoningBudgetMilliseconds(double renderMilliseconds)
+        {
+            return Math.Clamp(
+                (LayerSeasoningCallbackMilliseconds - renderMilliseconds) * LayerSeasoningSlackShare,
+                0,
+                LayerSeasoningFrameMilliseconds);
+        }
+
+        /// <summary>A seasoning call this slow means the GPU is behind; the frame's seasoning ends there.</summary>
+        internal const double LayerSeasoningSlowCallMilliseconds = 1.5;
+
+        /// <summary>Seconds without seasoning after a slow call.</summary>
+        internal const double LayerSeasoningBackoffSeconds = 0.1;
+
+        /// <summary>
+        /// Seasoned layers kept ready per shape: as many as the uploads the shape has had, within these bounds. A
+        /// 100 m camera move through a busy city uploads 700-1,200 textures, about half of them of one shape; a
+        /// reserve of 768 a shape took four minutes of seasoning after login, so the bound is half that.
+        /// </summary>
+        internal const int LayerSeasoningMinimumReady = 32;
+        internal const int LayerSeasoningMaximumReady = 384;
+
+        private static readonly byte[] s_seasoningBlock = new byte[16];
+        private readonly Dictionary<WorldTextureArrayClass, int> _textureArrayShapeUploads = [];
+        private readonly Dictionary<WorldTextureArrayClass, int[]> _textureArrayShapeWritesByAge = [];
+
+        /// <summary>Layer writes per page shape by the layer's earlier writes: which shapes run out of seasoned layers.</summary>
+        private object DescribeShapeWritesByAge()
+        {
+            return _textureArrayShapeWritesByAge
+                .OrderByDescending(pair => pair.Value.Sum())
+                .Select(pair => (object)new
+                {
+                    shape = $"0x{pair.Key.InternalFormat:X}:{pair.Key.Width}x{pair.Key.Height}:{pair.Key.Levels}",
+                    writes = pair.Value.Sum(),
+                    byEarlierWrites = string.Join("/", pair.Value),
+                    readyTarget = SelectSeasoningReadyTarget(pair.Value.Sum()),
+                })
+                .ToArray();
+        }
+        private WorldTextureArrayPage? _seasoningPage;
+        private int _seasoningLayer = -1;
+        private int _seasoningLevel;
+        private long _seasoningCalls;
+        private long _seasoningTicks;
+        private long _seasoningSlowCalls;
+        private long _seasoningFirstCallTicks;
+        private long _seasoningPasses;
+        private long _seasoningLayersSeasoned;
+        private long _seasoningFrames;
+        private long _seasoningNextSelect;
+        private long _seasoningResumeAt;
+        private double _seasoningLastFrameMilliseconds;
+        private bool _angleDirect3D11;
+
+        /// <summary>
+        /// Bytes of seasoned layers (their staging copies in system memory) past which no more are seasoned: a
+        /// quarter of the texture budget. Layers larger than <see cref="LayerSeasoningMaximumLayerBytes"/> are left
+        /// alone: the time a seasoned layer saves does not grow with its size, the memory it costs does (a 512 px
+        /// BC1 chain is 174 kB and still included; a 512 px BC3 or any 1024 px chain is not).
+        /// </summary>
+        internal long LayerSeasoningByteLimit => _gpuTextureByteLimit / 4;
+
+        internal const long LayerSeasoningMaximumLayerBytes = 200 * 1024;
+
+        private bool LayerSeasoningActive => (LayerSeasoning ?? _liteMode) == true && _angleDirect3D11 == true;
+
+        /// <summary>Layers of a shape to keep seasoned and free for the uploads it has had so far.</summary>
+        internal static int SelectSeasoningReadyTarget(int shapeUploads)
+        {
+            return Math.Clamp(shapeUploads, LayerSeasoningMinimumReady, LayerSeasoningMaximumReady);
+        }
+
+        /// <summary>
+        /// One frame's worth of seasoning writes. Called from the upload stage when nothing is queued for upload.
+        /// </summary>
+        private void SeasonTextureArrayLayers(OpenGlApi api, long now)
+        {
+            if (LayerSeasoningActive == false
+                || api.CompressedTexSubImage3D is null
+                || IsSettling == true
+                || HasRoomForOptionalUploads(_lastFrameMilliseconds, _dynamicLastRenderMilliseconds) == false)
+            {
+                return;
+            }
+
+            if (_seasoningPage is { } held && (_textureArrays.Contains(held) == false || held.Draining == true))
+            {
+                // The page went away, or is being emptied, under a pass in progress.
+                if (_seasoningInUse == false && _textureArrays.Contains(held) == true)
+                {
+                    held.EndSeasoning(_seasoningLayer, completed: false);
+                }
+
+                _seasoningPage = null;
+            }
+
+            if (now < _seasoningResumeAt || (_seasoningPage is null && now < _seasoningNextSelect))
+            {
+                return;
+            }
+
+            // The last callback's length without the seasoning it did.
+            var budgetMilliseconds = SelectSeasoningBudgetMilliseconds(_dynamicLastRenderMilliseconds - _seasoningLastFrameMilliseconds);
+            _seasoningLastFrameMilliseconds = 0;
+            if (budgetMilliseconds < 0.25)
+            {
+                return;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var budgetTicks = (long)(budgetMilliseconds * Stopwatch.Frequency / 1000);
+            var slowTicks = (long)(LayerSeasoningSlowCallMilliseconds * Stopwatch.Frequency / 1000);
+            var block = GCHandle.Alloc(s_seasoningBlock, GCHandleType.Pinned);
+            var calls = 0;
+            try
+            {
+                while (Stopwatch.GetTimestamp() - started < budgetTicks)
+                {
+                    if (_seasoningPage is null
+                        && SelectSeasoningLayer(out var bytesLeft) == false
+                        && (bytesLeft == false || SelectInUseSeasoningLayer() == false))
+                    {
+                        if (calls == 0)
+                        {
+                            // Nothing to do: look again in a second.
+                            _seasoningNextSelect = now + Stopwatch.Frequency;
+                        }
+
+                        break;
+                    }
+
+                    var page = _seasoningPage!;
+                    var shape = page.Shape;
+                    if (_seasoningInUse == true && page.IsOccupant(_seasoningLayer, _seasoningOccupant) == false)
+                    {
+                        // The texture left the layer between two frames of its pass: these blocks are no longer its.
+                        _seasoningPage = null;
+                        continue;
+                    }
+
+                    // A free layer gets a block of zeros; a layer in use gets its own first block of the level
+                    // again, which leaves it as it is.
+                    var source = _seasoningInUse == true
+                        ? GCHandle.Alloc(page.FirstBlocks, GCHandleType.Pinned)
+                        : block;
+                    long callTicks;
+                    try
+                    {
+                        BindBaseArrayForUpload(api, page.Handle);
+                        var callStarted = Stopwatch.GetTimestamp();
+                        api.CompressedTexSubImage3D(
+                            OpenGlApi.Texture2DArray,
+                            _seasoningLevel,
+                            0,
+                            0,
+                            _seasoningLayer,
+                            Math.Min(4, Math.Max(1, shape.Width >> _seasoningLevel)),
+                            Math.Min(4, Math.Max(1, shape.Height >> _seasoningLevel)),
+                            1,
+                            shape.InternalFormat,
+                            SeasoningBlockBytes(shape.InternalFormat),
+                            source.AddrOfPinnedObject()
+                                + (_seasoningInUse == true ? page.FirstBlockOffset(_seasoningLayer, _seasoningLevel) : 0));
+                        callTicks = Stopwatch.GetTimestamp() - callStarted;
+                    }
+                    finally
+                    {
+                        if (_seasoningInUse == true)
+                        {
+                            source.Free();
+                        }
+                    }
+
+                    calls++;
+                    _seasoningCalls++;
+                    _seasoningTicks += callTicks;
+                    if (++_seasoningLevel >= shape.Levels)
+                    {
+                        var seasonedBefore = page.SeasonedLayers;
+                        if (_seasoningInUse == true)
+                        {
+                            page.CountInUseWrite(_seasoningLayer);
+                            _seasoningInUsePasses++;
+                        }
+                        else
+                        {
+                            page.EndSeasoning(_seasoningLayer, completed: true);
+                        }
+
+                        _seasoningPasses++;
+                        _seasoningLayersSeasoned += page.SeasonedLayers - seasonedBefore;
+                        _seasoningPage = null;
+                    }
+
+                    if (calls == 1)
+                    {
+                        _seasoningFirstCallTicks += callTicks;
+                    }
+
+                    if (callTicks >= slowTicks)
+                    {
+                        _seasoningSlowCalls++;
+                        if (calls > 1)
+                        {
+                            // The first wait of a frame is for what the GPU still had to do; a later one this
+                            // long means it is not keeping up with the copies either. Leave it a while.
+                            _seasoningResumeAt = now + (long)(LayerSeasoningBackoffSeconds * Stopwatch.Frequency);
+                            break;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                block.Free();
+            }
+
+            if (calls > 0)
+            {
+                _seasoningFrames++;
+                _seasoningLastFrameMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            }
+        }
+
+        /// <summary>Bytes of one 4x4 block of an array page's format.</summary>
+        internal static int SeasoningBlockBytes(int internalFormat)
+        {
+            // DXT1 (RGB and RGBA) and RGB8 ETC2 are 8 bytes a block; the formats with a separate alpha block are 16.
+            return internalFormat is 0x83F0 or 0x83F1 or WorldTextureCompressionSupport.GlCompressedRgb8Etc2 ? 8 : 16;
+        }
+
+        /// <summary>
+        /// Picks the next layer to season: of the shapes short of ready seasoned layers, the one shortest of its
+        /// target; within it the fullest page with unseasoned free layers. False when every shape has its reserve
+        /// or the byte limit is reached.
+        /// </summary>
+        private bool SelectSeasoningLayer(out bool bytesLeft)
+        {
+            long seasonedBytes = 0;
+            _seasoningShapeScratch.Clear();
+            foreach (var page in _textureArrays.Pages())
+            {
+                seasonedBytes += page.SeasonedLayers * page.LayerBytes;
+                _seasoningShapeScratch.TryGetValue(page.Shape, out var state);
+                state.Ready += page.ReadySeasoned;
+                if (page.HasUnseasonedFree == true
+                    && page.Draining == false
+                    && page.Handle != 0
+                    && page.LayerBytes <= LayerSeasoningMaximumLayerBytes
+                    && (state.Page is null || page.Used > state.Page.Used))
+                {
+                    state.Page = page;
+                }
+
+                _seasoningShapeScratch[page.Shape] = state;
+            }
+
+            bytesLeft = seasonedBytes < LayerSeasoningByteLimit;
+            if (bytesLeft == false)
+            {
+                return false;
+            }
+
+            WorldTextureArrayPage? best = null;
+            var bestShortfall = 0;
+            foreach (var (shape, state) in _seasoningShapeScratch)
+            {
+                if (state.Page is null)
+                {
+                    continue;
+                }
+
+                _textureArrayShapeUploads.TryGetValue(shape, out var uploads);
+                var shortfall = SelectSeasoningReadyTarget(uploads) - state.Ready;
+                if (shortfall > bestShortfall)
+                {
+                    bestShortfall = shortfall;
+                    best = state.Page;
+                }
+            }
+
+            if (best is null || best.TryBeginSeasoning(out var layer, out _) == false)
+            {
+                return false;
+            }
+
+            _seasoningPage = best;
+            _seasoningLayer = layer;
+            _seasoningLevel = 0;
+            _seasoningInUse = false;
+            return true;
+        }
+
+        private readonly Dictionary<WorldTextureArrayClass, (int Ready, WorldTextureArrayPage? Page)> _seasoningShapeScratch = [];
+
+        private long _seasoningInUsePasses;
+        private bool _seasoningInUse;
+        private int _seasoningOccupant;
+
+        /// <summary>
+        /// Picks a layer in use for a seasoning pass, once the free layers have theirs: the first block of each
+        /// of its mip levels is written again with the bytes kept when the texture was uploaded, so the layer's
+        /// contents do not change. A texture that leaves the scene then frees a seasoned layer, and the next one
+        /// written there costs a fraction (the second write of a layer was the dearest: 5 ms against 1.4 ms for a
+        /// first and 0.3 ms for a seasoned one, and a session of camera moves under a full texture budget made
+        /// 1,016 of them). The pass may take several frames; it stops if the texture leaves the layer meanwhile.
+        /// </summary>
+        private bool SelectInUseSeasoningLayer()
+        {
+            WorldTextureArrayPage? best = null;
+            foreach (var page in _textureArrays.Pages())
+            {
+                if (page.UnseasonedInUse > 0
+                    && page.FirstBlocks is not null
+                    && page.Draining == false
+                    && page.Handle != 0
+                    && page.LayerBytes <= LayerSeasoningMaximumLayerBytes
+                    && (best is null || page.UnseasonedInUse > best.UnseasonedInUse))
+                {
+                    best = page;
+                }
+            }
+
+            if (best is null || best.TryFindInUseUnseasoned(out var layer) == false)
+            {
+                return false;
+            }
+
+            _seasoningPage = best;
+            _seasoningLayer = layer;
+            _seasoningLevel = 0;
+            _seasoningInUse = true;
+            _seasoningOccupant = best.Occupant(layer);
+            return true;
+        }
+
+        private object DescribeLayerSeasoning() => new
+        {
+            active = LayerSeasoningActive,
+            setting = LayerSeasoning?.ToString() ?? "lite",
+            angleDirect3D11 = _angleDirect3D11,
+            byteLimit = LayerSeasoningByteLimit,
+            frames = _seasoningFrames,
+            calls = _seasoningCalls,
+            ms = Math.Round(_seasoningTicks * 1000.0 / Stopwatch.Frequency, 1),
+            msPerCallAverage = _seasoningCalls == 0 ? 0 : Math.Round(_seasoningTicks * 1000.0 / Stopwatch.Frequency / _seasoningCalls, 3),
+            // The first call of each frame, which waits for whatever the GPU was still doing.
+            firstCallMsAverage = _seasoningFrames == 0 ? 0 : Math.Round(_seasoningFirstCallTicks * 1000.0 / Stopwatch.Frequency / _seasoningFrames, 3),
+            laterCallMsAverage = _seasoningCalls <= _seasoningFrames
+                ? 0
+                : Math.Round((_seasoningTicks - _seasoningFirstCallTicks) * 1000.0 / Stopwatch.Frequency / (_seasoningCalls - _seasoningFrames), 3),
+            slowCalls = _seasoningSlowCalls,
+            passes = _seasoningPasses,
+            // Passes over layers in use (their own first blocks written again).
+            inUsePasses = _seasoningInUsePasses,
+            layersSeasoned = _seasoningLayersSeasoned,
+            inProgress = _seasoningPage is not null,
+        };
 
         private void BindBaseArrayForUpload(OpenGlApi api, uint handle)
         {
@@ -558,6 +1067,37 @@ namespace LibFopSLop.Avalonia.Controls
                 .ToArray();
         }
 
+        private object DescribeSlowWrites(int kind) => new
+        {
+            count = _textureArraySlowWrites[kind],
+            ms = Math.Round(_textureArraySlowWriteTicks[kind] * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            slowestCallMs = Math.Round(_textureArraySlowCallTicks[kind] * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            slowestCallWasFirstLevel = _textureArraySlowFirstLevel[kind],
+            // Garbage collection pauses that ended inside these writes (the call returns into a paused runtime).
+            gcPauseMs = Math.Round(_textureArraySlowGcTicks[kind] * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+        };
+
+        private object[] DescribeWritesByAge()
+        {
+            var rows = new object[_textureArrayWritesByAge.Length];
+            for (var age = 0; age < rows.Length; age++)
+            {
+                var ms = _textureArrayWriteTicksByAge[age] * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                rows[age] = new
+                {
+                    earlierWrites = age,
+                    count = _textureArrayWritesByAge[age],
+                    ms = Math.Round(ms, 1),
+                    msAverage = _textureArrayWritesByAge[age] == 0 ? 0 : Math.Round(ms / _textureArrayWritesByAge[age], 3),
+                    // Of those, writes of 16 ms or more.
+                    slow = _textureArraySlowWritesByAge[age],
+                    slowMs = Math.Round(_textureArraySlowWriteTicksByAge[age] * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+                };
+            }
+
+            return rows;
+        }
+
         private object DescribeTextureArrays() => new
         {
             enabled = s_textureArrays,
@@ -570,6 +1110,19 @@ namespace LibFopSLop.Avalonia.Controls
             layerWriteMsAverage = _textureArrayUploads == 0
                 ? 0
                 : Math.Round(_textureArrayLayerWriteTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _textureArrayUploads, 3),
+            // Totals to read twice: layer writes into slots never written and into slots another texture left,
+            // and the share of each spent in the first mip level's call.
+            freshWriteMs = Math.Round(_textureArrayFreshWriteTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            freshFirstLevelMs = Math.Round(_textureArrayFreshFirstLevelTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            reusedWriteMs = Math.Round(_textureArrayReusedWriteTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            reusedFirstLevelMs = Math.Round(_textureArrayReusedFirstLevelTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            slowWrites = new
+            {
+                thresholdMs = 16,
+                longestMs = Math.Round(_textureArrayLongestWriteTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+                fresh = DescribeSlowWrites(0),
+                reused = DescribeSlowWrites(1),
+            },
             freshWrites = _textureArrayFreshWrites,
             freshWriteMsAverage = _textureArrayFreshWrites == 0
                 ? 0
@@ -578,6 +1131,12 @@ namespace LibFopSLop.Avalonia.Controls
             reusedWriteMsAverage = _textureArrayReusedWrites == 0
                 ? 0
                 : Math.Round(_textureArrayReusedWriteTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / _textureArrayReusedWrites, 3),
+            // Layer writes by how often the layer was written before; 3 stands for three or more (seasoned).
+            writesByEarlierWrites = DescribeWritesByAge(),
+            // The same per page shape ("first/second/third/seasoned"), with the seasoned reserve the shape is due.
+            shapeWrites = DescribeShapeWritesByAge(),
+            liteMipTailSide = LiteMipTailSide,
+            seasoning = DescribeLayerSeasoning(),
             demotions = _textureArrayDemotions,
             demotedIds = _demotedArrayTextureIds.Count,
             plainIds = _plainTextureIds.Count,
@@ -681,8 +1240,57 @@ namespace LibFopSLop.Avalonia.Controls
                     var arrayLevel0Finish = FinishMs();
                     var arrayTail = WriteArray(1, levels);
                     var arrayTailFinish = FinishMs();
+                    // Further whole-chain rewrites of the same layers (the fourth to seventh write of each level):
+                    // whether the cost of a rewrite depends on how often the layer was written before.
+                    var arrayLaterRewrites = new double[4];
+                    for (var pass = 0; pass < arrayLaterRewrites.Length; pass++)
+                    {
+                        arrayLaterRewrites[pass] = Math.Round(WriteArray(0, levels), 3);
+                        api.Finish();
+                    }
+
                     api.BindTexture(OpenGlApi.Texture2DArray, 0);
                     api.DeleteTextures(1, ref page);
+
+                    // Seasoning with next to no data: a second page gets one real write per layer, then two passes of
+                    // one-block sub-image calls per level, then a real write again. If the small calls count as writes
+                    // for the driver layer, that last write is as cheap as a "later rewrite" above. (Calls of no area
+                    // do not: ANGLE returns from them at once, 0.002 ms a layer, and the write after costs a second
+                    // write's 3.4 ms.)
+                    api.GenTextures(1, out var seasonPage);
+                    BindBaseArrayForUpload(api, seasonPage);
+                    api.TexStorage3D(OpenGlApi.Texture2DArray, levels, Format, size, size, Layers);
+                    api.Finish();
+                    WriteArray(0, levels);
+                    api.Finish();
+                    for (var index = 0; index < 16 && (api.GetError?.Invoke() ?? 0) != 0; index++) { }
+                    var emptyPasses = new double[2];
+                    var emptyErrors = 0;
+                    for (var pass = 0; pass < emptyPasses.Length; pass++)
+                    {
+                        var started = Stopwatch.GetTimestamp();
+                        for (var layer = 0; layer < Layers; layer++)
+                        {
+                            for (var level = 0; level < levels; level++)
+                            {
+                                var blockSide = Math.Min(4, Math.Max(1, size >> level));
+                                api.CompressedTexSubImage3D!(OpenGlApi.Texture2DArray, level, 0, 0, layer, blockSide, blockSide, 1, Format,
+                                    8, handles[level].AddrOfPinnedObject());
+                            }
+                        }
+
+                        emptyPasses[pass] = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds / Layers, 3);
+                        api.Finish();
+                        for (var index = 0; index < 16 && (api.GetError?.Invoke() ?? 0) != 0; index++)
+                        {
+                            emptyErrors++;
+                        }
+                    }
+
+                    var afterEmpty = Math.Round(WriteArray(0, levels), 3);
+                    api.Finish();
+                    api.BindTexture(OpenGlApi.Texture2DArray, 0);
+                    api.DeleteTextures(1, ref seasonPage);
 
                     var plain = new uint[Layers];
                     var plainStarted = Stopwatch.GetTimestamp();
@@ -734,6 +1342,10 @@ namespace LibFopSLop.Avalonia.Controls
                         arrayLevel0FinishMs = Math.Round(arrayLevel0Finish, 3),
                         arrayTailMs = Math.Round(arrayTail, 3),
                         arrayTailFinishMs = Math.Round(arrayTailFinish, 3),
+                        arrayLaterRewritesMs = arrayLaterRewrites,
+                        blockWritePassesMs = emptyPasses,
+                        blockWriteErrors = emptyErrors,
+                        arrayWriteAfterBlockPassesMs = afterEmpty,
                         plainFirstMs = Math.Round(plainFirst, 3),
                         plainFirstFinishMs = Math.Round(plainFirstFinish, 3),
                         plainRewriteMs = Math.Round(plainRewrite, 3),

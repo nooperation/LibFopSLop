@@ -2411,6 +2411,97 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void LinkedChildrenArePlacedBelowTheirAttachmentRootInOnePassOrOutOfOrder()
+    {
+        // A worn linkset three deep, an object whose parent is unknown and one below a root that was never placed.
+        var root = CreateObject(Guid.NewGuid(), new Vector3(1, 0, 0)) with { LocalId = 10, ParentLocalId = 1 };
+        var child = CreateObject(Guid.NewGuid(), new Vector3(0, 2, 0)) with
+        {
+            LocalId = 11,
+            ParentLocalId = 10,
+            Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f),
+        };
+        var grandchild = CreateObject(Guid.NewGuid(), new Vector3(0, 0, 3)) with { LocalId = 12, ParentLocalId = 11 };
+        var orphan = CreateObject(Guid.NewGuid(), new Vector3(5, 5, 5)) with { LocalId = 13, ParentLocalId = 99 };
+        var unplacedRoot = CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 20, ParentLocalId = 1 };
+        var belowUnplaced = CreateObject(Guid.NewGuid(), Vector3.One) with { LocalId = 21, ParentLocalId = 20 };
+        var rootWorld = Matrix4x4.CreateTranslation(100, 100, 20);
+        var rootLocal = Matrix4x4.CreateTranslation(0, 0, 1);
+        foreach (var objects in new WorldSceneObject[][]
+        {
+            [root, child, grandchild, orphan, unplacedRoot, belowUnplaced],
+            [belowUnplaced, grandchild, orphan, child, unplacedRoot, root],
+        })
+        {
+            var byLocalId = objects.ToDictionary(worldObject => worldObject.LocalId);
+            var world = new Dictionary<Guid, Matrix4x4> { [root.Id] = rootWorld };
+            var local = new Dictionary<Guid, Matrix4x4> { [root.Id] = rootLocal };
+
+            WorldAttachmentTransforms.ResolveChildren(objects, byLocalId, world, local);
+
+            var expectedChild = WorldAttachmentTransforms.ComposeChild(child, rootWorld);
+            Assert.Equal(expectedChild, world[child.Id]);
+            Assert.Equal(WorldAttachmentTransforms.ComposeChild(grandchild, expectedChild), world[grandchild.Id]);
+            Assert.Equal(
+                WorldAttachmentTransforms.ComposeChild(grandchild, WorldAttachmentTransforms.ComposeChild(child, rootLocal)),
+                local[grandchild.Id]);
+            Assert.Equal(3, world.Count);
+            Assert.Equal(3, local.Count);
+        }
+
+        // A placement already present is kept, and the two maps resolve independently.
+        var kept = Matrix4x4.CreateTranslation(7, 7, 7);
+        var mixedObjects = new[] { root, child, grandchild };
+        var mixedWorld = new Dictionary<Guid, Matrix4x4> { [root.Id] = rootWorld, [child.Id] = kept };
+        var mixedLocal = new Dictionary<Guid, Matrix4x4>();
+        WorldAttachmentTransforms.ResolveChildren(mixedObjects, mixedObjects.ToDictionary(worldObject => worldObject.LocalId), mixedWorld, mixedLocal);
+        Assert.Equal(kept, mixedWorld[child.Id]);
+        Assert.Equal(WorldAttachmentTransforms.ComposeChild(grandchild, kept), mixedWorld[grandchild.Id]);
+        Assert.Empty(mixedLocal);
+    }
+
+    [Fact]
+    public void ACachedCellFollowsTheObjectsInsideTheBuildRing()
+    {
+        // Two prims in one 32 m cell, 98 m and 110 m from the first camera position; the ring reaches 100 m.
+        var scene = new WorldScene();
+        var nearId = Guid.NewGuid();
+        var farId = Guid.NewGuid();
+        scene.AddOrUpdate(CreateObject(nearId, new Vector3(98, 10, 0)) with { LocalId = 10 });
+        scene.AddOrUpdate(CreateObject(farId, new Vector3(110, 10, 0)) with { LocalId = 11 });
+        var cache = new WorldStaticCellCache();
+        var snapshot = scene.Capture();
+        WorldMesh BuildFrom(float cameraX) => WorldMeshBuilder.Build(
+            snapshot,
+            new Vector3(cameraX, 10, 0),
+            100,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cache,
+            reuseStaticCells: true);
+
+        var first = BuildFrom(0);
+        Assert.Contains(first.StaticCells, layout => layout.ContainsObject(nearId));
+        Assert.DoesNotContain(first.StaticCells, layout => layout.ContainsObject(farId));
+
+        // Ten metres closer the second prim is in range. The camera's distance to the cell changed by a tenth,
+        // inside the band that replays a cached cell, and the scene did not change.
+        var closer = BuildFrom(10);
+        Assert.Contains(closer.StaticCells, layout => layout.ContainsObject(nearId));
+        Assert.Contains(closer.StaticCells, layout => layout.ContainsObject(farId));
+
+        // With the same objects in range the cell is replayed.
+        var hits = cache.Hits;
+        BuildFrom(11);
+        Assert.Equal(hits + WorldScene.StaticCellCount, cache.Hits);
+
+        // Left behind, the cell goes as soon as nothing of it is in range.
+        var behind = BuildFrom(-12);
+        Assert.DoesNotContain(behind.StaticCells, layout => layout.ContainsObject(nearId));
+        Assert.DoesNotContain(behind.StaticCells, layout => layout.ContainsObject(farId));
+    }
+
+    [Fact]
     public void StaticCellCacheReplaysUnchangedCellsExactly()
     {
         var scene = new WorldScene();
@@ -3429,6 +3520,19 @@ public sealed class WorldSceneTests
         Assert.DoesNotContain(mouselook.Vertices, vertex => vertex.ObjectId == selfAttachmentId);
         Assert.Contains(mouselook.Vertices, vertex => vertex.ObjectId == remoteAttachmentId);
 
+        // Lite mode names the avatars drawn with their own geometry; a card's or a proxy's are left out.
+        var liteDrawn = WorldMeshBuilder.Build(
+            snapshot,
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            flexibleSimulator: simulator,
+            timeSeconds: 0.5f,
+            geometryFilter: WorldGeometryFilter.Flexible,
+            wornDynamicAvatars: new HashSet<Guid> { selfId });
+        Assert.Contains(liteDrawn.Vertices, vertex => vertex.ObjectId == selfAttachmentId);
+        Assert.DoesNotContain(liteDrawn.Vertices, vertex => vertex.ObjectId == remoteAttachmentId);
+
         static WorldSceneObject CreateAvatarObject(Guid id, uint localId, Vector3 position)
         {
             return new WorldSceneObject(
@@ -4196,6 +4300,31 @@ public sealed class WorldSceneTests
         });
         var single = WorldMeshBuilder.Build(singleScene.Capture(), new Vector3(0, 8, 0), 64);
         Assert.Equal(single.Indices.Length, mesh.Indices.Length);
+    }
+
+    [Fact]
+    public void PrimsThatShareAPositionButDifferAreAllBuilt()
+    {
+        // Duplicate counting compares positions first; a shared position alone must not merge two prims, and an
+        // identical prim somewhere else is not a copy.
+        var red = new WorldSurfaceMaterial { Color = new Vector4(1, 0, 0, 0.5f), AlphaMode = WorldAlphaMode.Blend };
+        var blue = new WorldSurfaceMaterial { Color = new Vector4(0, 0, 1, 0.5f), AlphaMode = WorldAlphaMode.Blend };
+        var scene = new WorldScene();
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 2, FaceMaterials = [red] });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 3, FaceMaterials = [red] });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 4, FaceMaterials = [blue] });
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(4, 0, 0)) with { LocalId = 5, FaceMaterials = [red] });
+
+        var mesh = WorldMeshBuilder.Build(scene.Capture(), new Vector3(0, 8, 0), 64);
+
+        var singleScene = new WorldScene();
+        singleScene.AddOrUpdate(CreateObject(Guid.NewGuid(), Vector3.Zero) with { LocalId = 2, FaceMaterials = [red] });
+        var single = WorldMeshBuilder.Build(singleScene.Capture(), new Vector3(0, 8, 0), 64);
+        Assert.Equal(single.Indices.Length * 3, mesh.Indices.Length);
+        var colors = mesh.Batches.Select(batch => batch.Material.Color).OrderBy(color => color.X).ThenBy(color => color.W).ToArray();
+        Assert.Equal(
+            [new Vector4(0, 0, 1, 0.5f), new Vector4(1, 0, 0, 0.5f), new Vector4(1, 0, 0, 0.75f)],
+            colors);
     }
 
     [Fact]

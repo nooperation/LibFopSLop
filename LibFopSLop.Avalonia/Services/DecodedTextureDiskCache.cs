@@ -50,11 +50,10 @@ namespace LibFopSLop.Avalonia.Services
         private static ReadOnlySpan<byte> MagicV4 => "LFTEX004"u8;
         private static ReadOnlySpan<byte> MagicV5 => "LFTEX005"u8;
 
-        private readonly Lock _trimGate = new();
+        private readonly DiskCacheTrimSchedule _trimSchedule = new();
         private readonly string _directory;
         // Set once the cache directory exists; cleared when a write finds it gone.
         private volatile bool _directoryReady;
-        private DateTime _nextTrimUtc = DateTime.MinValue;
 
         public DecodedTextureDiskCache(string rootDirectory)
         {
@@ -69,6 +68,9 @@ namespace LibFopSLop.Avalonia.Services
         // costs a cache-lane load that falls through to the network. Each value is a bitmask of the cached entries
         // (IndexBit: dimension 128-4096, whole or preview), so reads skip files that are not there: a warm London City
         // login otherwise opened ~67k missing files in 150 s probing dimensions.
+        /// <summary>How stale an entry's file time may get before a read refreshes it (the trim order's precision).</summary>
+        internal static readonly TimeSpan TouchInterval = TimeSpan.FromHours(12);
+
         private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _index = new();
         private volatile bool _indexReady;
 
@@ -152,6 +154,30 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        private static FileStream OpenTimed(string path)
+        {
+            var start = LibFopSLop.Client.CacheFileOpenStats.Start();
+            try
+            {
+                return new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read | FileShare.Delete,
+                    // Small: the header and length prefixes are tiny reads/writes, the pixel blocks bypass the
+                    // buffer, and a 64 KB buffer per file was 133 MB of churn in 21 s of streaming.
+                    4096,
+                    // A synchronous handle: these reads run on pool threads, and an overlapped read of a file the
+                    // system has cached costs a completion-port round trip and a continuation for each block
+                    // (five to ten a texture) where a plain read copies and returns.
+                    FileOptions.SequentialScan);
+            }
+            finally
+            {
+                LibFopSLop.Client.CacheFileOpenStats.Opened(start, LibFopSLop.Client.CacheFileKind.DecodedTexture);
+            }
+        }
+
         /// <summary>The asset id of a world entry file name (<c>{id:N}-{dimension}[-preview].rgba</c>); bakes excluded.</summary>
         internal static bool TryParseIndexName(ReadOnlySpan<char> fileName, out Guid assetId) => TryParseIndexName(fileName, out assetId, out _);
 
@@ -214,15 +240,8 @@ namespace LibFopSLop.Avalonia.Services
             {
                 WorldTextureAsset? texture;
                 var legacyCompressed = false;
-                using (var stream = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read | FileShare.Delete,
-                    // Small: the header and length prefixes are tiny reads/writes, the pixel blocks bypass the
-                    // buffer, and a 64 KB buffer per file was 133 MB of churn in 21 s of streaming.
-                    4096,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan))
+                DateTime lastWriteUtc;
+                using (var stream = OpenTimed(path))
                 {
                     if (stream.Length < HeaderSizeV1)
                     {
@@ -230,7 +249,7 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     var magic = new byte[8];
-                    await stream.ReadExactlyAsync(magic, cancellationToken).ConfigureAwait(false);
+                    stream.ReadExactly(magic);
                     if (magic.AsSpan().SequenceEqual(MagicV5))
                     {
                         // Slim entries have no pixels: a caller that needs them decodes the asset instead.
@@ -241,25 +260,29 @@ namespace LibFopSLop.Avalonia.Services
 
                         texture = pixelsRequired == true
                             ? null
-                            : await ReadSlimAsync(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false);
+                            : ReadSlim(stream, assetId, maximumDimension, cancellationToken);
                     }
                     else if (magic.AsSpan().SequenceEqual(MagicV4))
                     {
-                        texture = await ReadLayeredAsync(stream, assetId, maximumDimension, legacyV3: false, cancellationToken, pixelsRequired).ConfigureAwait(false);
+                        texture = ReadLayered(stream, assetId, maximumDimension, legacyV3: false, cancellationToken, pixelsRequired);
                     }
                     else if (magic.AsSpan().SequenceEqual(MagicV3))
                     {
-                        texture = await ReadLayeredAsync(stream, assetId, maximumDimension, legacyV3: true, cancellationToken).ConfigureAwait(false);
+                        texture = ReadLayered(stream, assetId, maximumDimension, legacyV3: true, cancellationToken);
                         legacyCompressed = texture?.Compressed is not null;
                     }
                     else if (magic.AsSpan().SequenceEqual(MagicV1))
                     {
-                        texture = await ReadV1Async(stream, assetId, maximumDimension, cancellationToken).ConfigureAwait(false);
+                        texture = ReadV1(stream, assetId, maximumDimension, cancellationToken);
                     }
                     else
                     {
                         texture = null;
                     }
+
+                    // From the handle that is open anyway, after the reads (handing the handle out makes the
+                    // stream re-check its position).
+                    lastWriteUtc = texture is null ? default : File.GetLastWriteTimeUtc(stream.SafeFileHandle);
                 }
 
                 if (texture is null)
@@ -276,13 +299,19 @@ namespace LibFopSLop.Avalonia.Services
                     return texture;
                 }
 
-                try
+                // Keep the trim order roughly least-recently-used. The time is rewritten only when it is older
+                // than TouchInterval: rewriting it on every read was a second open, a metadata write and a close
+                // per texture, the largest single cost of a warm read. Failures only cost recency accuracy.
+                var now = DateTime.UtcNow;
+                if (now - lastWriteUtc >= TouchInterval)
                 {
-                    // Keep the trim order roughly LRU; failures only cost recency accuracy.
-                    File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
-                }
-                catch (Exception exception) when (IsStorageFailure(exception))
-                {
+                    try
+                    {
+                        File.SetLastWriteTimeUtc(path, now);
+                    }
+                    catch (Exception exception) when (IsStorageFailure(exception))
+                    {
+                    }
                 }
 
                 Interlocked.Increment(ref _readHits);
@@ -334,14 +363,14 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private static async Task<WorldTextureAsset?> ReadV1Async(
+        private static WorldTextureAsset? ReadV1(
             FileStream stream,
             Guid assetId,
             int maximumDimension,
             CancellationToken cancellationToken)
         {
             var header = new byte[HeaderSizeV1 - 8];
-            await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(header);
             var width = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0));
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
             var hasAlpha = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(8)) != 0;
@@ -360,7 +389,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var rgba = new byte[payloadLength];
-            await stream.ReadExactlyAsync(rgba, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(rgba);
             return new WorldTextureAsset(assetId, width, height, rgba, hasAlpha);
         }
 
@@ -369,7 +398,7 @@ namespace LibFopSLop.Avalonia.Services
         /// always ran one level past the RGBA mip chain. Version 4 records the count, because a compressed
         /// entry stores no RGBA mips at all.
         /// </summary>
-        private static async Task<WorldTextureAsset?> ReadLayeredAsync(
+        private static WorldTextureAsset? ReadLayered(
             FileStream stream,
             Guid assetId,
             int maximumDimension,
@@ -378,7 +407,7 @@ namespace LibFopSLop.Avalonia.Services
             bool pixelsRequired = true)
         {
             var header = new byte[(legacyV3 == true ? HeaderSizeV3 : HeaderSizeV4) - 8];
-            await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(header);
             var width = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0));
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
             var hasAlpha = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(8)) != 0;
@@ -412,11 +441,11 @@ namespace LibFopSLop.Avalonia.Services
                 && compression != (int)WorldTextureCompression.None
                 && WorldTextureCompressionSupport.CanUpload((WorldTextureCompression)compression) == true)
             {
-                return await ReadUploadOnlyAsync(stream, assetId, width, height, hasAlpha, rgbaLength, compression, compressedLevelCount, cancellationToken).ConfigureAwait(false);
+                return ReadUploadOnly(stream, assetId, width, height, hasAlpha, rgbaLength, compression, compressedLevelCount, cancellationToken);
             }
 
             var rgba = new byte[rgbaLength];
-            await stream.ReadExactlyAsync(rgba, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(rgba);
 
             List<byte[]>? mipLevels = null;
             if (mipCount > 0)
@@ -424,7 +453,7 @@ namespace LibFopSLop.Avalonia.Services
                 mipLevels = new List<byte[]>(mipCount);
                 for (var index = 0; index < mipCount; index++)
                 {
-                    var level = await ReadBlockAsync(stream, rgbaLength, cancellationToken).ConfigureAwait(false);
+                    var level = ReadBlock(stream, rgbaLength, cancellationToken);
                     if (level is null)
                     {
                         return null;
@@ -440,7 +469,7 @@ namespace LibFopSLop.Avalonia.Services
                 var levels = new List<byte[]>(compressedLevelCount);
                 for (var index = 0; index < compressedLevelCount; index++)
                 {
-                    var level = await ReadBlockAsync(stream, rgbaLength, cancellationToken).ConfigureAwait(false);
+                    var level = ReadBlock(stream, rgbaLength, cancellationToken);
                     if (level is null)
                     {
                         return null;
@@ -472,7 +501,7 @@ namespace LibFopSLop.Avalonia.Services
         /// Reads a compressed version-4 entry for an upload-only caller: the RGBA passes through a pooled buffer
         /// for the alpha-mask verdict and the pick mask and is not kept (see <see cref="TryReadAsync"/>).
         /// </summary>
-        private static async Task<WorldTextureAsset?> ReadUploadOnlyAsync(
+        private static WorldTextureAsset? ReadUploadOnly(
             FileStream stream,
             Guid assetId,
             int width,
@@ -490,7 +519,7 @@ namespace LibFopSLop.Avalonia.Services
                 var pixels = System.Buffers.ArrayPool<byte>.Shared.Rent(rgbaLength);
                 try
                 {
-                    await stream.ReadExactlyAsync(pixels.AsMemory(0, rgbaLength), cancellationToken).ConfigureAwait(false);
+                    stream.ReadExactly(pixels.AsSpan(0, rgbaLength));
                     isAlphaMask = WorldPixelAlpha.IsAlphaMask(pixels.AsSpan(0, rgbaLength), width, height);
                     pickAlphaMask = WorldTextureAsset.BuildPickAlphaMask(width, height, pixels);
                 }
@@ -508,7 +537,7 @@ namespace LibFopSLop.Avalonia.Services
             var levels = new List<byte[]>(compressedLevelCount);
             for (var index = 0; index < compressedLevelCount; index++)
             {
-                var level = await ReadBlockAsync(stream, rgbaLength, cancellationToken).ConfigureAwait(false);
+                var level = ReadBlock(stream, rgbaLength, cancellationToken);
                 if (level is null)
                 {
                     return null;
@@ -535,14 +564,14 @@ namespace LibFopSLop.Avalonia.Services
         /// pick-mask length), the packed pick mask, then the length-prefixed compressed levels. Null when the
         /// entry is malformed or this context cannot upload its format.
         /// </summary>
-        private static async Task<WorldTextureAsset?> ReadSlimAsync(
+        private static WorldTextureAsset? ReadSlim(
             FileStream stream,
             Guid assetId,
             int maximumDimension,
             CancellationToken cancellationToken)
         {
             var header = new byte[HeaderSizeV5 - 8];
-            await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(header);
             var width = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0));
             var height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4));
             var hasAlpha = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(8)) != 0;
@@ -568,13 +597,13 @@ namespace LibFopSLop.Avalonia.Services
             if (maskLength > 0)
             {
                 pickAlphaMask = new byte[maskLength];
-                await stream.ReadExactlyAsync(pickAlphaMask, cancellationToken).ConfigureAwait(false);
+                stream.ReadExactly(pickAlphaMask);
             }
 
             var levels = new List<byte[]>(levelCount);
             for (var index = 0; index < levelCount; index++)
             {
-                var level = await ReadBlockAsync(stream, width * height * 4, cancellationToken).ConfigureAwait(false);
+                var level = ReadBlock(stream, width * height * 4, cancellationToken);
                 if (level is null)
                 {
                     return null;
@@ -596,10 +625,11 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
-        private static async Task<byte[]?> ReadBlockAsync(FileStream stream, int maximumLength, CancellationToken cancellationToken)
+        private static byte[]? ReadBlock(FileStream stream, int maximumLength, CancellationToken cancellationToken)
         {
-            var lengthHeader = new byte[4];
-            await stream.ReadExactlyAsync(lengthHeader, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            Span<byte> lengthHeader = stackalloc byte[4];
+            stream.ReadExactly(lengthHeader);
             var length = BinaryPrimitives.ReadInt32LittleEndian(lengthHeader);
             if (length <= 0
                 || length > maximumLength
@@ -609,7 +639,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var block = new byte[length];
-            await stream.ReadExactlyAsync(block, cancellationToken).ConfigureAwait(false);
+            stream.ReadExactly(block);
             return block;
         }
 
@@ -636,7 +666,9 @@ namespace LibFopSLop.Avalonia.Services
 
             // A compressed payload makes the RGBA mips redundant: BC uploads never read them, and a context
             // without BC rebuilds them from the base level after the read.
-            var compressed = ValidCompressed(texture);
+            // The chain is read once: the scene drops it in place after the upload or an idle eviction, and a
+            // second read here would then write empty levels under a header that promises full ones.
+            var compressed = ValidCompressed(texture, out var compressedLevels);
             var slim = keepPixels == false
                 && compressed is not null
                 && WorldTextureCompressionSupport.CanUpload(compressed.Format);
@@ -649,6 +681,7 @@ namespace LibFopSLop.Avalonia.Services
             // once, and a successful rename skips the temporary-file cleanup check.
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             var moved = false;
+            long writtenBytes = 0;
             try
             {
                 if (_directoryReady == false)
@@ -666,7 +699,7 @@ namespace LibFopSLop.Avalonia.Services
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), texture.HasAlpha ? 1 : 0);
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(20), texture.IsAlphaMask ? 1 : 0);
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(24), (int)compressed!.Format);
-                    BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), compressed.Levels.Count);
+                    BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), compressedLevels!.Count);
                     BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(32), pickAlphaMask?.Length ?? 0);
                 }
                 else
@@ -680,7 +713,7 @@ namespace LibFopSLop.Avalonia.Services
                     BinaryPrimitives.WriteInt32LittleEndian(
                         header.AsSpan(28),
                         compressed is null ? (int)WorldTextureCompression.None : (int)compressed.Format);
-                    BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(32), compressed?.Levels.Count ?? 0);
+                    BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(32), compressedLevels?.Count ?? 0);
                 }
                 using (var stream = new FileStream(
                     temporary,
@@ -712,15 +745,16 @@ namespace LibFopSLop.Avalonia.Services
                         }
                     }
 
-                    if (compressed is not null)
+                    if (compressedLevels is not null)
                     {
-                        foreach (var level in compressed.Levels)
+                        foreach (var level in compressedLevels)
                         {
                             await WriteBlockAsync(stream, level, cancellationToken).ConfigureAwait(false);
                         }
                     }
 
                     await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    writtenBytes = stream.Position;
                 }
 
                 File.Move(temporary, path, overwrite: true);
@@ -751,7 +785,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
-            TrimIfDue();
+            TrimIfDue(writtenBytes);
         }
 
         private static List<byte[]>? ValidMipLevels(WorldTextureAsset texture)
@@ -772,8 +806,9 @@ namespace LibFopSLop.Avalonia.Services
             return [.. mips];
         }
 
-        private static WorldCompressedTexture? ValidCompressed(WorldTextureAsset texture)
+        private static WorldCompressedTexture? ValidCompressed(WorldTextureAsset texture, out IReadOnlyList<byte[]>? levels)
         {
+            levels = null;
             if (texture.Compressed is not { } compressed
                 || compressed.Width != texture.Width
                 || compressed.Height != texture.Height
@@ -781,12 +816,12 @@ namespace LibFopSLop.Avalonia.Services
                     or WorldTextureCompression.Bc3
                     or WorldTextureCompression.Etc2Rgb
                     or WorldTextureCompression.Etc2RgbaEac)
-                || compressed.Levels.Count is < 1 or > MaximumMipCount + 1)
+                || compressed.Levels is not { Count: >= 1 and <= MaximumMipCount + 1 } chain)
             {
                 return null;
             }
 
-            foreach (var level in compressed.Levels)
+            foreach (var level in chain)
             {
                 if (level.Length <= 0 || level.Length > texture.Rgba.Length)
                 {
@@ -794,6 +829,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
+            levels = chain;
             return compressed;
         }
 
@@ -805,19 +841,17 @@ namespace LibFopSLop.Avalonia.Services
             await stream.WriteAsync(block, cancellationToken).ConfigureAwait(false);
         }
 
-        private void TrimIfDue()
-        {
-            var now = DateTime.UtcNow;
-            lock (_trimGate)
-            {
-                if (now < _nextTrimUtc)
-                {
-                    return;
-                }
+        /// <summary>Directory listings made to check the cache's size (<see cref="DiskCacheTrimSchedule"/>).</summary>
+        public long TrimScans => _trimSchedule.Scans;
 
-                _nextTrimUtc = now.AddMinutes(1);
+        private void TrimIfDue(long writtenBytes)
+        {
+            if (_trimSchedule.ShouldScan(writtenBytes, DateTime.UtcNow) == false)
+            {
+                return;
             }
 
+            long bytes = 0;
             try
             {
                 if (Directory.Exists(_directory) == false)
@@ -826,7 +860,6 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var files = new DirectoryInfo(_directory).EnumerateFiles("*.rgba").ToArray();
-                long bytes = 0;
                 foreach (var file in files)
                 {
                     bytes += file.Length;
@@ -836,6 +869,7 @@ namespace LibFopSLop.Avalonia.Services
                     return;
                 }
 
+                var target = DiskCacheTrimSchedule.TrimTarget(MaximumBytes);
                 foreach (var file in files.OrderBy(candidate => candidate.LastWriteTimeUtc))
                 {
                     bytes -= file.Length;
@@ -851,7 +885,7 @@ namespace LibFopSLop.Avalonia.Services
                     {
                     }
 
-                    if (bytes <= MaximumBytes)
+                    if (bytes <= target)
                     {
                         break;
                     }
@@ -859,6 +893,10 @@ namespace LibFopSLop.Avalonia.Services
             }
             catch (Exception exception) when (IsStorageFailure(exception))
             {
+            }
+            finally
+            {
+                _trimSchedule.Scanned(bytes, MaximumBytes);
             }
         }
 

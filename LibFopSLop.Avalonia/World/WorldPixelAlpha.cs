@@ -96,6 +96,35 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// The share of RGBA8 texels whose alpha is neither clear nor solid (48 to 207 of 255), with the mean
+        /// alpha in 0-1: how much of a texture a hard cutoff would misrepresent.
+        /// </summary>
+        public static float SoftAlphaShare(ReadOnlySpan<byte> rgba, out float meanAlpha)
+        {
+            var pixels = rgba.Length / 4;
+            if (pixels == 0)
+            {
+                meanAlpha = 0f;
+                return 0f;
+            }
+
+            long soft = 0;
+            long total = 0;
+            for (var offset = 3; offset < rgba.Length; offset += 4)
+            {
+                int alpha = rgba[offset];
+                total += alpha;
+                if (alpha >= 48 && alpha < 208)
+                {
+                    soft++;
+                }
+            }
+
+            meanAlpha = total / (255f * pixels);
+            return soft / (float)pixels;
+        }
+
+        /// <summary>
         /// LLImageGL::analyzeAlphaData for RGBA8: true when the alpha channel is effectively a 1-bit mask,
         /// so faces using the texture may render in the alpha-mask (alpha-tested opaque) pass instead of
         /// the sorted blend pass (LLFace::canRenderAsMask). The histogram of quantized alpha also counts a

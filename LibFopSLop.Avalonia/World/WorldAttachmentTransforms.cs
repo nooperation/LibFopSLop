@@ -103,5 +103,118 @@ namespace LibFopSLop.Avalonia.World
                 * Matrix4x4.CreateTranslation(child.Position)
                 * parentTransform;
         }
+
+        [ThreadStatic]
+        private static List<WorldSceneObject>? t_unresolvedChildren;
+
+        /// <summary>
+        /// Places every linked child whose parent already has a placement, in <paramref name="transforms"/> and,
+        /// when given, independently in <paramref name="localTransforms"/>. One pass is enough when parents come
+        /// before their children, as <see cref="WorldScene.CaptureAvatarForest"/> lists them; children met before
+        /// their parent are retried until nothing more resolves.
+        /// </summary>
+        public static void ResolveChildren(
+            IReadOnlyList<WorldSceneObject> objects,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            Dictionary<Guid, Matrix4x4> transforms,
+            Dictionary<Guid, Matrix4x4>? localTransforms = null)
+        {
+            ArgumentNullException.ThrowIfNull(objects);
+            ArgumentNullException.ThrowIfNull(objectsByLocalId);
+            ArgumentNullException.ThrowIfNull(transforms);
+            List<WorldSceneObject>? unresolved = null;
+            for (var index = 0; index < objects.Count; index++)
+            {
+                var worldObject = objects[index];
+                if (worldObject.ParentLocalId != 0
+                    && ResolveChild(worldObject, objectsByLocalId, transforms, localTransforms) == false)
+                {
+                    if (unresolved is null)
+                    {
+                        unresolved = t_unresolvedChildren ??= [];
+                        unresolved.Clear();
+                    }
+
+                    unresolved.Add(worldObject);
+                }
+            }
+
+            if (unresolved is null)
+            {
+                return;
+            }
+
+            // Out-of-order input: each round places the children whose parent the previous one placed.
+            var remaining = unresolved.Count;
+            while (remaining > 0)
+            {
+                var kept = 0;
+                for (var index = 0; index < remaining; index++)
+                {
+                    var worldObject = unresolved[index];
+                    if (ResolveChild(worldObject, objectsByLocalId, transforms, localTransforms) == false)
+                    {
+                        unresolved[kept++] = worldObject;
+                    }
+                }
+
+                if (kept == remaining)
+                {
+                    break;
+                }
+
+                remaining = kept;
+            }
+
+            unresolved.Clear();
+        }
+
+        /// <summary>False while a placement the child can still get is missing because its parent has none yet.</summary>
+        private static bool ResolveChild(
+            WorldSceneObject child,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId,
+            Dictionary<Guid, Matrix4x4> transforms,
+            Dictionary<Guid, Matrix4x4>? localTransforms)
+        {
+            var needsWorld = transforms.ContainsKey(child.Id) == false;
+            var needsLocal = localTransforms is not null && localTransforms.ContainsKey(child.Id) == false;
+            if (needsWorld == false && needsLocal == false)
+            {
+                return true;
+            }
+
+            if (objectsByLocalId.TryGetValue(child.ParentLocalId, out var parent) == false)
+            {
+                return true;
+            }
+
+            var own = Matrix4x4.CreateFromQuaternion(child.Rotation) * Matrix4x4.CreateTranslation(child.Position);
+            var complete = true;
+            if (needsWorld == true)
+            {
+                if (transforms.TryGetValue(parent.Id, out var parentTransform) == true)
+                {
+                    transforms[child.Id] = own * parentTransform;
+                }
+                else
+                {
+                    complete = false;
+                }
+            }
+
+            if (needsLocal == true)
+            {
+                if (localTransforms!.TryGetValue(parent.Id, out var parentTransform) == true)
+                {
+                    localTransforms[child.Id] = own * parentTransform;
+                }
+                else
+                {
+                    complete = false;
+                }
+            }
+
+            return complete;
+        }
     }
 }

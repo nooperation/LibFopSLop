@@ -65,6 +65,41 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(LiteModeProperty, value);
         }
 
+        /// <summary>
+        /// Lite mode's ring of static geometry built beyond the draw distance (not official behaviour). The usual
+        /// 48 m ring makes the built area three times the drawn one at lite's 64 m draw distance (112 m against
+        /// 64 m radius), and every built face loads its textures: in London City 7,356 of 16,022 static batches sat
+        /// in cells entirely beyond the draw distance. LIBFOPSLOP_LITE_BUILD_MARGIN overrides it (metres) for A/B runs.
+        /// </summary>
+        internal const float DefaultLiteStaticBuildMargin = 16f;
+
+        private static readonly float s_liteStaticBuildMargin =
+            float.TryParse(
+                Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_BUILD_MARGIN"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var liteBuildMargin) && liteBuildMargin >= 4f && liteBuildMargin <= 256f
+                ? liteBuildMargin
+                : DefaultLiteStaticBuildMargin;
+
+        /// <summary>How far beyond the draw distance the static build reaches.</summary>
+        private float StaticBuildMargin => SelectStaticBuildMargin(_liteMode, s_liteStaticBuildMargin);
+
+        internal static float SelectStaticBuildMargin(bool liteMode, float liteMargin)
+        {
+            return liteMode ? liteMargin : StaticRebuildMargin;
+        }
+
+        /// <summary>
+        /// Camera travel that re-centres the static build. The full margin outside lite mode; three quarters of it
+        /// in lite mode, where the ring is narrow and the build is slow enough on a weak machine that the camera
+        /// would otherwise reach unbuilt ground before the rebuild lands.
+        /// </summary>
+        internal static float SelectStaticRebuildTravel(bool liteMode, float margin)
+        {
+            return liteMode ? margin * 0.75f : margin;
+        }
+
         private void ApplyLiteMode(bool value)
         {
             if (_liteMode == value)
@@ -73,6 +108,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _liteMode = value;
+            // The build ring changes with the mode: re-centre the static build. The dynamic mesh changes its proxy
+            // dolls, and the remote avatar build its range.
+            _preparedCameraPosition = new System.Numerics.Vector3(float.NaN);
+            _flexibleRebuildRequested = true;
+            _preparedRemoteAvatarGeometryVersion = -1;
             LiteAvatarPixels = value ? DefaultLiteAvatarPixels : 0f;
             _liteAvatarTriangleBudget = value ? DefaultLiteAvatarTriangles : 0;
             _liteAvatarDrawBudget = value ? DefaultLiteAvatarDraws : 0;
@@ -218,6 +258,263 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         internal double LiteCadence => _liteMode ? _liteCadenceScale : 1.0;
+
+        /// <summary>
+        /// Shortest time between two builds of the dynamic mesh (flexible prims, moving prims, proxy avatars).
+        /// Any scene change asks for a rebuild, and a busy region changes all the time, so this floor is the
+        /// cadence there: three build times, at least 0.1 s. A stretched cadence (lite mode) scales it and raises
+        /// the floor to 0.2 s times the scale: in London City on two processors the build ran 4-5 times a second
+        /// at 42-47 ms each, a fifth of a processor, to move far avatars' stand-ins.
+        /// </summary>
+        internal static double SelectDynamicRebuildFloor(double buildSeconds, double cadence)
+        {
+            var scale = double.IsFinite(cadence) ? Math.Max(1.0, cadence) : 1.0;
+            var floor = scale > 1.0 ? 0.2 * scale : 0.1;
+            return Math.Clamp(buildSeconds * 3.0 * scale, floor, 2.0 * scale);
+        }
+
+        /// <summary>
+        /// True when a static change belongs to a stream of changes rather than standing alone: it was first seen
+        /// before the usual wait after the previous build had passed. A change after a quiet spell (a door opened
+        /// in a still room) is not churn and builds at once in every mode; only churn waits the stretched cadence.
+        /// </summary>
+        private readonly HashSet<Guid> _liteWornDynamicScratch = [];
+        private HashSet<Guid>? _liteWornDynamicAvatars;
+        private long _liteWornDynamicRevision;
+        private long _preparedFlexibleWornDynamicRevision;
+
+        /// <summary>
+        /// Lite mode: the avatars whose worn flexible, script-animated and glTF-animated attachments the dynamic
+        /// mesh builds: the agent's own and those of the built overlay that are not cards. A card is a picture
+        /// baked from the overlay alone and a proxy is a doll, so neither shows that geometry, yet in a crowd it
+        /// was most of the dynamic vertex buffer, re-sent whole whenever a flexible prim swayed. Null outside lite
+        /// mode (every avatar). The set is replaced, and its revision advanced, only when its members change.
+        /// </summary>
+        private IReadOnlySet<Guid>? LiteWornDynamicAvatars(Guid selfAvatarId)
+        {
+            if (_liteMode == false)
+            {
+                if (_liteWornDynamicAvatars is not null)
+                {
+                    _liteWornDynamicAvatars = null;
+                    _liteWornDynamicRevision++;
+                }
+
+                return null;
+            }
+
+            var drawn = _liteWornDynamicScratch;
+            drawn.Clear();
+            SelectWornDynamicAvatars(selfAvatarId, _remoteSkin.State.Layout?.Roots, _impostorActive, drawn);
+            if (_liteWornDynamicAvatars is { } current && current.SetEquals(drawn))
+            {
+                return current;
+            }
+
+            _liteWornDynamicAvatars = new HashSet<Guid>(drawn);
+            _liteWornDynamicRevision++;
+            return _liteWornDynamicAvatars;
+        }
+
+        internal static void SelectWornDynamicAvatars(
+            Guid selfAvatarId,
+            IReadOnlyList<Guid>? builtAvatars,
+            IReadOnlySet<Guid> cardAvatars,
+            HashSet<Guid> destination)
+        {
+            if (selfAvatarId != Guid.Empty)
+            {
+                destination.Add(selfAvatarId);
+            }
+
+            if (builtAvatars is null)
+            {
+                return;
+            }
+
+            for (var index = 0; index < builtAvatars.Count; index++)
+            {
+                if (cardAvatars.Contains(builtAvatars[index]) == false)
+                {
+                    destination.Add(builtAvatars[index]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Lite mode uploads a texture at 256 px unless its demand bucket is one of the two nearest
+        /// (<see cref="SelectLiteUploadCap"/>). <c>LIBFOPSLOP_LITE_DEMAND_UPLOADS=0</c> or <c>liteMode
+        /// demandUploads=false</c> turns it off.
+        /// </summary>
+        public bool LiteDemandUploads { get; set; } =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_DEMAND_UPLOADS") != "0";
+
+        private long _liteDemandUploadsReduced;
+        private long _liteDemandUploadsRaised;
+
+        /// <summary>
+        /// Lite mode: a world texture is uploaded when a drawn batch uses it, not when its mesh is built. The build
+        /// ring holds everything within 80 m of the camera, most of it behind the camera, outside the frustum or
+        /// under the small-object cull, and every upload is several driver calls of which any one can block the
+        /// frame for tens of milliseconds on a weak machine (measured: single calls of 50-170 ms while the camera
+        /// moves into ground that is not loaded). Textures of static and dynamic world geometry that no batch
+        /// submitted in the last one to two seconds uses are held back; they are promoted as soon as a drawn
+        /// batch asks for them, and otherwise trickle in one per frame while frames are on time. Avatar, HUD,
+        /// environment and data textures load as in every mode. <c>LIBFOPSLOP_LITE_VISIBLE_UPLOADS=0</c> or the
+        /// <c>liteMode visibleUploads=false</c> action turns it off.
+        /// </summary>
+        public bool LiteVisibleUploads { get; set; } =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_VISIBLE_UPLOADS") != "0";
+
+        /// <summary>Held and main-queue entries examined per frame at most.</summary>
+        private const int MaximumHeldUploadScan = 256;
+
+        /// <summary>A frame interval up to this counts as on time for the trickle of held uploads.</summary>
+        internal const float LiteHeldUploadFrameMilliseconds = 20f;
+
+        /// <summary>A frame whose own work took at most this has room whatever its interval was.</summary>
+        internal const double LiteHeldUploadRenderMilliseconds = 12.0;
+
+        /// <summary>
+        /// Whether the last frame left room for optional upload work (the held trickle, layer seasoning): it
+        /// arrived on time, or its own work was short. The interval alone is not enough: it includes the wait
+        /// of a frame cap or a slow display, so at a 30 frames a second cap it never read as on time and both
+        /// features were off for good.
+        /// </summary>
+        internal static bool HasRoomForOptionalUploads(float frameIntervalMilliseconds, double renderMilliseconds)
+        {
+            return frameIntervalMilliseconds <= LiteHeldUploadFrameMilliseconds
+                || (renderMilliseconds > 0 && renderMilliseconds <= LiteHeldUploadRenderMilliseconds);
+        }
+
+        private readonly Queue<WorldTextureAsset> _textureUploadsHeld = new();
+        private readonly Queue<WorldTextureAsset> _textureUploadsPromoted = new();
+        private long _liteUploadsHeld;
+        private long _liteUploadsPromoted;
+        private long _liteUploadsTrickled;
+
+        /// <summary>
+        /// Whether a held texture may upload now: a batch drew with it, or nothing else is waiting and the frame
+        /// has room (<paramref name="idleAndOnTime"/>).
+        /// </summary>
+        internal static bool IsHeldUploadDue(bool drawnLately, bool idleAndOnTime) => drawnLately || idleAndOnTime;
+
+        /// <summary>True for a texture only world geometry uses that no batch drawn lately asked for.</summary>
+        private bool IsUnseenWorldTexture(Guid textureId)
+        {
+            var published = _publishedDrawnTextureProjectedRadii;
+            if (published is null
+                || published.ContainsKey(textureId) == true
+                || _drawnTextureProjectedRadii.ContainsKey(textureId) == true)
+            {
+                return false;
+            }
+
+            return IsWorldOnlyTexture(textureId);
+        }
+
+        /// <summary>True for a texture that only static or dynamic world geometry uses: no data, HUD, avatar or environment use.</summary>
+        private bool IsWorldOnlyTexture(Guid textureId)
+        {
+            // Terrain detail, particle and light projector textures (and PBR emissive maps) are plain 2D
+            // textures that no drawn batch reports, so holding them for "drawn lately" would hold them for good.
+            return _dataTextureIds.Contains(textureId) == false
+                && _plainTextureIds.Contains(textureId) == false
+                && _activeHudTextureIds.Contains(textureId) == false
+                && _activeAvatarTextureIds.Contains(textureId) == false
+                && _activeRemoteAvatarTextureIds.Contains(textureId) == false
+                && _activeEnvironmentTextureIds.Contains(textureId) == false;
+        }
+
+        /// <summary>
+        /// Before a frame's uploads: moves held textures that a batch has drawn with since (or, when nothing else
+        /// waits and the last frame was on time, the oldest one) to the front of this frame's uploads. Returns
+        /// whether new entries are to be held. Outside lite mode everything held goes back to the queue.
+        /// </summary>
+        private bool PrepareHeldTextureUploads()
+        {
+            var hold = _liteMode == true && LiteVisibleUploads == true;
+            if (hold == false)
+            {
+                while (_textureUploadsHeld.Count > 0)
+                {
+                    _textureUploads.Enqueue(_textureUploadsHeld.Dequeue());
+                }
+
+                return false;
+            }
+
+            var active = ActiveTextureIds();
+            var scan = Math.Min(_textureUploadsHeld.Count, MaximumHeldUploadScan);
+            for (var index = 0; index < scan; index++)
+            {
+                var texture = _textureUploadsHeld.Dequeue();
+                if (active.Contains(texture.Id) == false)
+                {
+                    // Its mesh left the build ring while it waited.
+                    _queuedTextureUploads.Remove(texture.Id);
+                }
+                else if (IsHeldUploadDue(IsUnseenWorldTexture(texture.Id) == false, idleAndOnTime: false) == true)
+                {
+                    _textureUploadsPromoted.Enqueue(texture);
+                    _liteUploadsPromoted++;
+                }
+                else
+                {
+                    _textureUploadsHeld.Enqueue(texture);
+                }
+            }
+
+            var idleAndOnTime = _textureUploadsPromoted.Count == 0
+                && _textureUploads.Count == 0
+                && _lastFrameMilliseconds > 0f
+                && HasRoomForOptionalUploads(_lastFrameMilliseconds, _dynamicLastRenderMilliseconds) == true;
+            if (_textureUploadsHeld.Count > 0 && IsHeldUploadDue(drawnLately: false, idleAndOnTime) == true)
+            {
+                _textureUploadsPromoted.Enqueue(_textureUploadsHeld.Dequeue());
+                _liteUploadsTrickled++;
+            }
+
+            return true;
+        }
+
+        private void ClearHeldTextureUploads()
+        {
+            _textureUploadsHeld.Clear();
+            _textureUploadsPromoted.Clear();
+        }
+
+        /// <summary>Lite mode: how far beyond the draw distance a remote avatar is still built.</summary>
+        internal const float LiteAvatarMargin = 8f;
+
+        /// <summary>
+        /// The draw distance handed to the remote avatar and proxy doll builds. Both add 32 m to it
+        /// (<see cref="WorldAvatarLodSelector.DrawDistanceMargin"/>), so at lite mode's 64 m the nearest avatars out
+        /// to 96 m were built, posed, baked into cards and given dolls while the world stops at 64 m: in a busy
+        /// city 8 of the 12 built avatars stood beyond the drawn world, and cards are not culled by distance. Lite
+        /// keeps 8 m, more than an avatar or the camera covers between two avatar builds. The self avatar is not
+        /// limited by distance.
+        /// </summary>
+        internal static float SelectAvatarDrawDistance(bool liteMode, float drawDistance) =>
+            liteMode
+                ? MathF.Max(0f, drawDistance - (WorldAvatarLodSelector.DrawDistanceMargin - LiteAvatarMargin))
+                : drawDistance;
+
+        /// <summary>
+        /// Lite mode: the least time between two flexible-prim refreshes. Each refresh sends the whole dynamic vertex
+        /// buffer (megabytes in a crowd: every flexible and moving prim and the proxy dolls) for the few kilobytes
+        /// that moved, so flexible prims sway at 20 Hz instead of once a frame and the send happens a third as often.
+        /// </summary>
+        internal const double LiteFlexiblePatchSeconds = 0.05;
+
+        /// <summary>Whether this frame may refresh flexible prims: always outside lite mode.</summary>
+        internal static bool IsFlexiblePatchDue(bool liteMode, double secondsSinceLastPatch) =>
+            liteMode == false || secondsSinceLastPatch >= LiteFlexiblePatchSeconds;
+
+        internal static bool IsStaticChurn(double secondsFromLastBuildToChange, bool structureChanged, double stationaryInterval)
+        {
+            return structureChanged == true && secondsFromLastBuildToChange < stationaryInterval;
+        }
 
         /// <summary>A/B switch: carded avatars are posed at the card cadence (default) instead of every tick.</summary>
         public bool LiteCardPoseThrottle
@@ -823,6 +1120,23 @@ namespace LibFopSLop.Avalonia.Controls
                 detailOverride = _liteDetailOverride >= 0f ? _liteDetailOverride : (float?)null,
                 detailReason = _liteDetailController.Reason,
                 detailAdjustments = _liteDetailController.Adjustments,
+                staticBuildMargin = StaticBuildMargin,
+                wornDynamicAvatars = _liteWornDynamicAvatars?.Count ?? -1,
+                // Uploads held to 256 px by their demand bucket, and uploads that replaced a smaller resident copy.
+                demandUploads = new
+                {
+                    enabled = LiteDemandUploads,
+                    reduced = _liteDemandUploadsReduced,
+                    raised = _liteDemandUploadsRaised,
+                },
+                visibleUploads = new
+                {
+                    enabled = LiteVisibleUploads,
+                    waiting = _textureUploadsHeld.Count,
+                    held = _liteUploadsHeld,
+                    promoted = _liteUploadsPromoted,
+                    trickled = _liteUploadsTrickled,
+                },
                 leafThinning = _liteLeafThinning,
                 leafThinningActive = WorldFoliageMeshBuilder.LiteLeafThinning,
                 leafThinningChanges = _liteLeafGovernor.Changes,

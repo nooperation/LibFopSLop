@@ -22,6 +22,21 @@ public sealed class WorldAvatarParityTests
         Assert.Equal(expected, WorldAvatarLodSelector.SelectRiggedAttachmentLod(distance, diagonal, 1f));
     }
 
+    [Theory]
+    // The local avatar's outfit: full detail to 24 m, then the same per-avatar curve a peer has. It used to
+    // fall through to the per-object choice there, which put a worn mesh at its lowest LOD from 24 m.
+    [InlineData(8f, true, 3)]
+    [InlineData(20f, true, 3)]
+    [InlineData(20f, false, 2)]
+    [InlineData(30f, true, 2)]
+    [InlineData(30f, false, 2)]
+    [InlineData(60f, true, 1)]
+    public void TheLocalAvatarsWornMeshesFollowThePeerCurveBeyondTheirFullDetailRange(float distance, bool self, int expected)
+    {
+        var diagonal = WorldAvatarLodSelector.EstimateAvatarExtentDiagonal(WorldAvatarLodSelector.DefaultAvatarHeight);
+        Assert.Equal(expected, WorldAvatarLodSelector.SelectWornMeshLod(distance, diagonal, 1f, currentLod: -1, self));
+    }
+
     [Fact]
     public void HigherLodFactorKeepsDetailFarther()
     {

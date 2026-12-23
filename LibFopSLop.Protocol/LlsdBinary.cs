@@ -51,8 +51,31 @@ namespace LibFopSLop.Protocol
             return value;
         }
 
+        /// <summary>
+        /// As <see cref="Read(ReadOnlySpan{byte})"/>, but every binary value in the result is a slice of
+        /// <paramref name="payload"/> instead of a copy. The caller keeps the payload's memory alive and unchanged
+        /// for as long as it reads those values: a decoder that parses a rented buffer, reads the binaries and
+        /// then returns the buffer copies nothing.
+        /// </summary>
+        public static LlsdXml.Value ReadShared(ReadOnlyMemory<byte> payload)
+        {
+            var value = ReadPrefix(payload.Span, out var bytesRead, payload);
+            if (bytesRead != payload.Length)
+            {
+                throw new ParseException("TrailingBytes");
+            }
+
+            return value;
+        }
+
         /// <summary>Parses the first binary LLSD value and reports its byte length for container formats with trailing blocks.</summary>
         public static LlsdXml.Value ReadPrefix(ReadOnlySpan<byte> payload, out int bytesRead)
+        {
+            return ReadPrefix(payload, out bytesRead, default);
+        }
+
+        // With a non-empty shared memory (the same bytes as payload), binary values are slices of it.
+        private static LlsdXml.Value ReadPrefix(ReadOnlySpan<byte> payload, out int bytesRead, ReadOnlyMemory<byte> shared)
         {
             var offset = 0;
             if (payload.Length > 0 && payload[0] == (byte)'<')
@@ -72,12 +95,12 @@ namespace LibFopSLop.Protocol
                 offset = newline + 1;
             }
 
-            var value = ReadValue(payload, ref offset, 0);
+            var value = ReadValue(payload, ref offset, 0, shared);
             bytesRead = offset;
             return value;
         }
 
-        private static LlsdXml.Value ReadValue(ReadOnlySpan<byte> payload, ref int offset, int depth)
+        private static LlsdXml.Value ReadValue(ReadOnlySpan<byte> payload, ref int offset, int depth, ReadOnlyMemory<byte> shared)
         {
             if (depth > MaxDepth)
             {
@@ -87,8 +110,8 @@ namespace LibFopSLop.Protocol
             var tag = Take(payload, ref offset, 1)[0];
             return tag switch
             {
-                (byte)'{' => ReadMap(payload, ref offset, depth),
-                (byte)'[' => ReadArray(payload, ref offset, depth),
+                (byte)'{' => ReadMap(payload, ref offset, depth, shared),
+                (byte)'[' => ReadArray(payload, ref offset, depth, shared),
                 (byte)'!' => new LlsdXml.Undefined(),
                 (byte)'1' => new LlsdXml.Scalar<bool>(true),
                 (byte)'0' => new LlsdXml.Scalar<bool>(false),
@@ -98,9 +121,17 @@ namespace LibFopSLop.Protocol
                 (byte)'u' => new LlsdXml.Scalar<Guid>(new Guid(Take(payload, ref offset, 16), bigEndian: true)),
                 (byte)'s' => new LlsdXml.Scalar<string>(ReadString(payload, ref offset)),
                 (byte)'l' => new LlsdXml.Scalar<Uri>(new Uri(ReadString(payload, ref offset), UriKind.RelativeOrAbsolute)),
-                (byte)'b' => new LlsdXml.Scalar<ReadOnlyMemory<byte>>(Take(payload, ref offset, (int)BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4))).ToArray()),
+                (byte)'b' => ReadBinary(payload, ref offset, shared),
                 _ => throw new ParseException("UnknownTag"),
             };
+        }
+
+        private static LlsdXml.Scalar<ReadOnlyMemory<byte>> ReadBinary(ReadOnlySpan<byte> payload, ref int offset, ReadOnlyMemory<byte> shared)
+        {
+            var length = (int)BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4));
+            var start = offset;
+            var bytes = Take(payload, ref offset, length);
+            return new LlsdXml.Scalar<ReadOnlyMemory<byte>>(shared.IsEmpty == true ? bytes.ToArray() : shared.Slice(start, length));
         }
 
         private static LlsdXml.Scalar<DateTimeOffset> ReadDate(ReadOnlySpan<byte> payload, ref int offset)
@@ -116,7 +147,7 @@ namespace LibFopSLop.Protocol
             return new LlsdXml.Scalar<DateTimeOffset>(DateTimeOffset.UnixEpoch.AddSeconds(seconds));
         }
 
-        private static LlsdXml.Map ReadMap(ReadOnlySpan<byte> payload, ref int offset, int depth)
+        private static LlsdXml.Map ReadMap(ReadOnlySpan<byte> payload, ref int offset, int depth, ReadOnlyMemory<byte> shared)
         {
             var count = BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4));
             if (count > 1_000_000)
@@ -133,7 +164,7 @@ namespace LibFopSLop.Protocol
                 }
 
                 var key = ReadString(payload, ref offset);
-                entries[key] = ReadValue(payload, ref offset, depth + 1);
+                entries[key] = ReadValue(payload, ref offset, depth + 1, shared);
             }
 
             if (Take(payload, ref offset, 1)[0] != (byte)'}')
@@ -144,7 +175,7 @@ namespace LibFopSLop.Protocol
             return new LlsdXml.Map(entries);
         }
 
-        private static LlsdXml.Array ReadArray(ReadOnlySpan<byte> payload, ref int offset, int depth)
+        private static LlsdXml.Array ReadArray(ReadOnlySpan<byte> payload, ref int offset, int depth, ReadOnlyMemory<byte> shared)
         {
             var count = BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4));
             if (count > 1_000_000)
@@ -155,7 +186,7 @@ namespace LibFopSLop.Protocol
             var items = new List<LlsdXml.Value>((int)count);
             for (var index = 0; index < count; index++)
             {
-                items.Add(ReadValue(payload, ref offset, depth + 1));
+                items.Add(ReadValue(payload, ref offset, depth + 1, shared));
             }
 
             if (Take(payload, ref offset, 1)[0] != (byte)']')

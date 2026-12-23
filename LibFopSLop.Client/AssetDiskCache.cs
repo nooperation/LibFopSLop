@@ -6,6 +6,17 @@ namespace LibFopSLop.Client
     internal sealed class AssetDiskCache
     {
         private const int HeaderSize = 8 + SHA256.HashSizeInBytes;
+
+        /// <summary>How stale an entry's file time may get before a read refreshes it (the trim order's precision).</summary>
+        internal static readonly TimeSpan TouchInterval = TimeSpan.FromHours(12);
+
+        /// <summary>
+        /// How often the directory is listed again. This process's own writes and removals are tracked as they
+        /// happen; the listing only picks up what another process sharing the directory did, and it holds the
+        /// gate while it enumerates every file (once a minute before, while assets streamed).
+        /// </summary>
+        internal static readonly TimeSpan ScanInterval = TimeSpan.FromMinutes(10);
+
         private readonly SemaphoreSlim _diskGate = new(1, 1);
         // Fixed stripes bound coordination memory without retaining every requested UUID.
         private readonly SemaphoreSlim[] _requests = Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
@@ -63,62 +74,58 @@ namespace LibFopSLop.Client
         {
             // Scan and bookkeeping are serialized, but the file read runs outside the lock so a warm
             // cache can service many asset loads in parallel.
+            bool known;
+            Entry entry;
             await _diskGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 await ScanAsync(token).ConfigureAwait(false);
+                known = _entries!.TryGetValue(key, out entry);
             }
             finally
             {
                 _diskGate.Release();
             }
 
+            if (known == false)
+            {
+                // The scan lists every entry and writes add theirs, so a key that is not listed is a miss
+                // without asking the file system. Opening the file to find out threw and caught a
+                // FileNotFoundException for every uncached asset (most meshes: the viewer keeps those in its
+                // own block cache). An entry another process wrote since the scan is fetched again.
+                return null;
+            }
+
             var path = Path.Combine(_directory, key);
             try
             {
-                // Unbuffered: the header and the body are each read once into exact arrays, so a 64 KB stream buffer
-                // per read only added allocation (63 MB in 21 s of streaming).
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (stream.Length <= HeaderSize || stream.Length - HeaderSize > Options.MaximumAssetBytes || stream.Length > Options.MaximumBytes)
+                var bytes = ReadFile(path, out var length);
+                // Recency: the trim order comes from the in-memory entry within a session and from the file's
+                // time across sessions, so the time is rewritten only when it is older than TouchInterval
+                // (every first read of an entry in a session rewrote it: a second open, a metadata write and a
+                // close per asset, done inside the gate).
+                var now = DateTime.UtcNow;
+                var lastTouch = entry.LastTouch;
+                if (now - lastTouch >= TouchInterval)
                 {
-                    throw new InvalidDataException("Cached asset size is invalid.");
-                }
+                    try
+                    {
+                        File.SetLastWriteTimeUtc(path, now);
+                    }
+                    catch (Exception exception) when (IsStorageFailure(exception))
+                    {
+                        _report(new AssetCacheDiagnosticEvent("touch", exception.Message));
+                    }
 
-                var header = new byte[HeaderSize];
-                await stream.ReadExactlyAsync(header, token).ConfigureAwait(false);
-                var bytes = new byte[(int)(stream.Length - HeaderSize)];
-                await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-                // The checksum is written for diagnostics, but a warm read no longer hashes the whole asset
-                // (SHA-256 over every cache hit cost 65–84 ms on large textures). Writes are atomic
-                // (temporary file + move) and the length bounds were validated above, so a corrupt or
-                // truncated file still fails deserialization later; the magic check catches foreign files.
-                if (!header.AsSpan(0, 8).SequenceEqual("LFASSET1"u8))
-                {
-                    throw new InvalidDataException("Cached asset checksum is invalid.");
+                    lastTouch = now;
                 }
 
                 await _diskGate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    var now = DateTime.UtcNow;
-                    var lastTouch = _entries is not null && _entries.TryGetValue(key, out var previous)
-                        ? previous.LastTouch
-                        : DateTime.MinValue;
-                    if (now - lastTouch >= TimeSpan.FromMinutes(1))
-                    {
-                        try
-                        {
-                            File.SetLastWriteTimeUtc(path, now);
-                        }
-                        catch (Exception exception) when (IsStorageFailure(exception))
-                        {
-                            _report(new AssetCacheDiagnosticEvent("touch", exception.Message));
-                        }
-                        lastTouch = now;
-                    }
                     if (_entries is not null)
                     {
-                        SetEntry(key, new Entry(stream.Length, now, lastTouch));
+                        SetEntry(key, new Entry(length, now, lastTouch));
                     }
                 }
                 finally
@@ -149,6 +156,64 @@ namespace LibFopSLop.Client
                     await RemoveEntryAsync(key).ConfigureAwait(false);
                 }
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads one entry through a synchronous handle: the header and the body are each read once into exact
+        /// arrays, and an overlapped read of a file the system has cached costs a completion-port round trip
+        /// and a continuation where a plain read copies and returns.
+        /// </summary>
+        private byte[] ReadFile(string path, out long length)
+        {
+            using var handle = OpenTimed(path);
+            length = RandomAccess.GetLength(handle);
+            if (length <= HeaderSize || length - HeaderSize > Options.MaximumAssetBytes || length > Options.MaximumBytes)
+            {
+                throw new InvalidDataException("Cached asset size is invalid.");
+            }
+
+            Span<byte> header = stackalloc byte[HeaderSize];
+            ReadExactly(handle, header, 0);
+            var bytes = new byte[(int)(length - HeaderSize)];
+            ReadExactly(handle, bytes, HeaderSize);
+            // The checksum is written for diagnostics, but a warm read no longer hashes the whole asset
+            // (SHA-256 over every cache hit cost 65–84 ms on large textures). Writes are atomic
+            // (temporary file + move) and the length bounds were validated above, so a corrupt or
+            // truncated file still fails deserialization later; the magic check catches foreign files.
+            if (!header[..8].SequenceEqual("LFASSET1"u8))
+            {
+                throw new InvalidDataException("Cached asset checksum is invalid.");
+            }
+
+            return bytes;
+        }
+
+        private static Microsoft.Win32.SafeHandles.SafeFileHandle OpenTimed(string path)
+        {
+            var start = CacheFileOpenStats.Start();
+            try
+            {
+                return File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+            }
+            finally
+            {
+                CacheFileOpenStats.Opened(start, CacheFileKind.Asset);
+            }
+        }
+
+        private static void ReadExactly(Microsoft.Win32.SafeHandles.SafeFileHandle handle, Span<byte> buffer, long offset)
+        {
+            while (buffer.Length > 0)
+            {
+                var read = RandomAccess.Read(handle, buffer, offset);
+                if (read <= 0)
+                {
+                    throw new EndOfStreamException();
+                }
+
+                buffer = buffer[read..];
+                offset += read;
             }
         }
 
@@ -290,7 +355,7 @@ namespace LibFopSLop.Client
 
             _entries = entries;
             _bytes = bytes;
-            _nextScan = now.AddMinutes(1);
+            _nextScan = now.Add(ScanInterval);
             Trim();
         }
 
@@ -301,6 +366,8 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            // Down to a tenth under the limit: a cache at its limit otherwise sorts every entry on each write.
+            var target = Options.MaximumBytes - (Options.MaximumBytes / 10);
             foreach (var pair in _entries!.OrderBy(pair => pair.Value.LastAccess).ToArray())
             {
                 try
@@ -312,7 +379,7 @@ namespace LibFopSLop.Client
                 {
                     _report(new AssetCacheDiagnosticEvent("evict", exception.Message));
                 }
-                if (_bytes <= Options.MaximumBytes)
+                if (_bytes <= target)
                 {
                     break;
                 }

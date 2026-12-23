@@ -27,6 +27,8 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly List<uint> _flexiblePatchIndices = new(4096);
         private readonly Dictionary<Guid, (Matrix4x4 Root, Matrix4x4 Inverse)> _flexiblePatchRoots = new();
         private int _flexiblePatchCursor;
+        private long _flexiblePatchLastTimestamp;
+        private long _flexiblePatchSkippedCadence;
 
         /// <summary>
         /// How refreshed ranges reach the GPU; an A/B diagnostic (<c>flexiblePatch</c> <c>uploadMode</c>). Live Ahern (54 worn
@@ -253,6 +255,23 @@ namespace LibFopSLop.Avalonia.Controls
             _flexiblePackedMirror = null;
         }
 
+        private int CountFlexiblePatchVertices(bool wornOnly)
+        {
+            var total = 0;
+            if (_activeFlexibleMesh is { } mesh)
+            {
+                foreach (var patch in mesh.FlexiblePatches)
+                {
+                    if (wornOnly == false || patch.OwnerAvatarId != Guid.Empty)
+                    {
+                        total += patch.VertexCount;
+                    }
+                }
+            }
+
+            return total;
+        }
+
         private object CaptureFlexiblePatchStatus() => new
         {
             enabled = _flexiblePatchEnabled,
@@ -264,10 +283,18 @@ namespace LibFopSLop.Avalonia.Controls
             uploadCalls = Interlocked.Read(ref _flexiblePatchUploadCalls),
             uploadedBytes = Interlocked.Read(ref _flexiblePatchUploadedBytes),
             patches = _activeFlexibleMesh?.FlexiblePatches.Count ?? 0,
+            // What the whole-buffer refill carries: vertices of the dynamic prim mesh and of the avatar proxies, and of
+            // those the vertices the flexie refresh can change (all patches, and the worn ones among them).
+            dynamicVertices = _flexiblePrimaryVertices?.Length ?? 0,
+            proxyVertices = _flexibleProxyVertices?.Length ?? 0,
+            patchVertices = CountFlexiblePatchVertices(wornOnly: false),
+            wornPatchVertices = CountFlexiblePatchVertices(wornOnly: true),
             uploads = Interlocked.Read(ref _flexiblePatchUploads),
             uploadedVertices = Interlocked.Read(ref _flexiblePatchUploadedVertices),
             mismatches = Interlocked.Read(ref _flexiblePatchMismatches),
             skippedBusy = Interlocked.Read(ref _flexiblePatchSkippedBusy),
+            // Frames lite mode's 20 Hz refresh cadence passed over (LiteFlexiblePatchSeconds).
+            skippedCadence = Interlocked.Read(ref _flexiblePatchSkippedCadence),
             lastFrameCount = _flexiblePatchLastFrameCount,
             notDue = Interlocked.Read(ref _flexiblePatchNotDue),
             failed = Interlocked.Read(ref _flexiblePatchFailed),
@@ -315,6 +342,13 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var started = Stopwatch.GetTimestamp();
+            if (IsFlexiblePatchDue(_liteMode, Stopwatch.GetElapsedTime(_flexiblePatchLastTimestamp, started).TotalSeconds) == false)
+            {
+                _flexiblePatchSkippedCadence++;
+                return;
+            }
+
+            _flexiblePatchLastTimestamp = started;
             var budgetTicks = (long)(FlexiblePatchBudgetMilliseconds * Stopwatch.Frequency / 1000.0);
             var frame = new WorldFlexibleFrame(
                 _flexibleSimulator,

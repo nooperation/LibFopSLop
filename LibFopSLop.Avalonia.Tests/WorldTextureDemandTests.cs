@@ -140,6 +140,50 @@ public sealed class WorldTextureDemandTests
     }
 
     [Fact]
+    public void DecodedFaceMaterialsAreSharedByTheBytesTheyCameFrom()
+    {
+        var color = new System.Numerics.Vector4(0.62f, 0.58f, 0.52f, 1f);
+        byte[] entry = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        var animation = new byte[16];
+        animation[0] = 1;
+        var key = new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, null, 0, color);
+
+        // Another array with the same bytes (a cached row restored again, or a copied prim) is the same key.
+        var same = new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey((byte[])entry.Clone(), null, 0, color);
+        Assert.Equal(key, same);
+        Assert.Equal(key.GetHashCode(), same.GetHashCode());
+        // A block that is not a 16-byte animation decodes like none.
+        Assert.Equal(key, new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, new byte[3], 0, color));
+
+        byte[] changed = [1, 2, 3, 4, 5, 6, 7, 8, 10];
+        Assert.NotEqual(key, new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(changed, null, 0, color));
+        Assert.NotEqual(key, new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, animation, 0, color));
+        Assert.NotEqual(key, new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, null, 6, color));
+        Assert.NotEqual(key, new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, null, 0, color with { X = 0.5f }));
+        Assert.Equal(
+            new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, animation, 0, color),
+            new LibFopSLop.Avalonia.ViewModels.MainViewModel.FaceMaterialContentKey(entry, (byte[])animation.Clone(), 0, color));
+    }
+
+    [Theory]
+    // 64 m draw distance plus the 32 m margin: an object's nearest point decides.
+    [InlineData(90f, 0f, 64f, false)]
+    [InlineData(96f, 0f, 64f, false)]
+    [InlineData(97f, 0f, 64f, true)]
+    [InlineData(120f, 30f, 64f, false)]
+    [InlineData(140f, 30f, 64f, true)]
+    [InlineData(200f, 0f, 256f, false)]
+    // A position that is not known is never out of range, and a bad radius or distance does not widen it.
+    [InlineData(float.NaN, 0f, 64f, false)]
+    [InlineData(float.PositiveInfinity, 0f, 64f, false)]
+    [InlineData(97f, -5f, 64f, true)]
+    [InlineData(40f, 0f, -1f, true)]
+    public void LiteGeometryLoadsWithinTheDrawDistancePlusAMargin(float distance, float radius, float drawDistance, bool beyond)
+    {
+        Assert.Equal(beyond, LibFopSLop.Avalonia.ViewModels.MainViewModel.IsBeyondLiteGeometryRange(distance, radius, drawDistance));
+    }
+
+    [Fact]
     public void DemandScalesAreOneOutsideLiteMode()
     {
         Assert.Equal((1f, 1f), LibFopSLop.Avalonia.ViewModels.MainViewModel.SelectTextureDemandScales(false, 0.5f, 0.4f));

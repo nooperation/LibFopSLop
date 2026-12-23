@@ -9,14 +9,38 @@ namespace LibFopSLop.Avalonia.Controls
     /// </summary>
     internal sealed class WorldTextureArrayPage
     {
+        /// <summary>
+        /// A layer written this often is "seasoned": ANGLE/D3D11 keeps the CPU-side staging copy of each of its mip
+        /// levels from then on, and a write is a copy into that plus a GPU copy. Before that every write creates the
+        /// staging copies anew, and the second and third also read the old contents back from GPU storage and wait
+        /// for the GPU to deliver them. `textureWriteBench`, a 1024 BC1 chain per write on the fixture: first 0.69 ms,
+        /// second 3.7 ms, third 2.9 ms, fourth and later 0.07 ms (256: 0.35 / 2.3 / 2.0 / 0.03; 64: 0.26 / 1.5 /
+        /// 1.4 / 0.02).
+        /// </summary>
+        internal const int SeasonedWrites = 3;
+
+        // Freed layers written once or twice, and freed seasoned layers; each oldest first.
         private readonly Queue<int> _free = new();
+        private readonly Queue<int> _freeSeasoned = new();
+        private readonly byte[] _writes;
+        private readonly bool[] _inUse;
+        private readonly ushort[] _occupant;
+        private int _inUseSeasoned;
+        private int _inUseScan;
+        private byte[]? _firstBlocks;
         private int _next;
+
+        /// <summary>Bytes kept per mip level of a layer: room for one 4x4 block of any page format.</summary>
+        internal const int FirstBlockBytes = 16;
 
         public WorldTextureArrayPage(WorldTextureArrayClass shape, int capacity, long layerBytes)
         {
             Shape = shape;
             Capacity = capacity;
             LayerBytes = layerBytes;
+            _writes = new byte[Math.Max(0, capacity)];
+            _inUse = new bool[Math.Max(0, capacity)];
+            _occupant = new ushort[Math.Max(0, capacity)];
         }
 
         /// <summary>The GL texture name; assigned by the renderer once the storage exists.</summary>
@@ -35,12 +59,69 @@ namespace LibFopSLop.Avalonia.Controls
 
         public int Free => Capacity - Used;
 
-        public bool HasFree => _free.Count > 0 || _next < Capacity;
+        public bool HasFree => _free.Count > 0 || _freeSeasoned.Count > 0 || _next < Capacity;
+
+        /// <summary>Has freed layers that were written <see cref="SeasonedWrites"/> times or more: the cheapest to write.</summary>
+        public bool HasSeasoned => _freeSeasoned.Count > 0;
+
+        /// <summary>Layers written <see cref="SeasonedWrites"/> times or more, free or in use.</summary>
+        public int SeasonedLayers { get; private set; }
+
+        /// <summary>Freed seasoned layers: ready for a cheap write.</summary>
+        public int ReadySeasoned => _freeSeasoned.Count;
+
+        /// <summary>Has free layers that are not seasoned yet (never written, or freed after one or two writes).</summary>
+        public bool HasUnseasonedFree => _free.Count > 0 || _next < Capacity;
 
         /// <summary>
-        /// Has layers no texture was ever written to. Rewriting a written layer costs ~4x a first write on ANGLE/D3D11
-        /// (each <c>CompressedTexSubImage3D</c> level first copies the old contents back from GPU storage), so fresh
-        /// layers are handed out before freed ones.
+        /// Takes a free unseasoned layer out of circulation for one seasoning pass (a small write to every mip
+        /// level, see WorldViewport.SeasonTextureArrayLayers): a freed layer first, which needs fewer passes, else a
+        /// never-written one. The layer counts as neither used nor free until <see cref="EndSeasoning"/>.
+        /// </summary>
+        public bool TryBeginSeasoning(out int layer, out int earlierWrites)
+        {
+            if (_free.TryDequeue(out layer) == true)
+            {
+                earlierWrites = _writes[layer];
+                return true;
+            }
+
+            if (_next < Capacity)
+            {
+                layer = _next++;
+                earlierWrites = 0;
+                return true;
+            }
+
+            layer = -1;
+            earlierWrites = 0;
+            return false;
+        }
+
+        /// <summary>Puts a layer back after a seasoning pass; a completed pass counts as one write.</summary>
+        public void EndSeasoning(int layer, bool completed)
+        {
+            if ((uint)layer >= (uint)Capacity)
+            {
+                throw new ArgumentOutOfRangeException(nameof(layer));
+            }
+
+            if (completed == true && _writes[layer] < SeasonedWrites)
+            {
+                _writes[layer]++;
+                if (_writes[layer] == SeasonedWrites)
+                {
+                    SeasonedLayers++;
+                }
+            }
+
+            (_writes[layer] >= SeasonedWrites ? _freeSeasoned : _free).Enqueue(layer);
+        }
+
+        /// <summary>
+        /// Has layers no texture was ever written to. The second and third write of a layer cost ~4x a first write on
+        /// ANGLE/D3D11 (each <c>CompressedTexSubImage3D</c> level first copies the old contents back from GPU storage),
+        /// so fresh layers are handed out before layers freed after one or two writes.
         /// </summary>
         public bool HasFresh => _next < Capacity;
 
@@ -50,20 +131,133 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Stopwatch timestamp the drain started.</summary>
         public long DrainStarted { get; set; }
 
-        public bool TryTake(out int layer) => TryTake(out layer, out _);
+        public bool TryTake(out int layer) => TryTakeForWrite(out layer, out _);
 
-        /// <summary>Takes a never-written layer when one is left, else the oldest freed one.</summary>
+        /// <summary>As <see cref="TryTakeForWrite"/>; <paramref name="fresh"/> is whether the layer was never written.</summary>
         public bool TryTake(out int layer, out bool fresh)
         {
-            fresh = _next < Capacity;
-            if ((fresh == true && (layer = _next++) >= 0) || _free.TryDequeue(out layer) == true)
+            var taken = TryTakeForWrite(out layer, out var earlierWrites);
+            fresh = taken && earlierWrites == 0;
+            return taken;
+        }
+
+        /// <summary>
+        /// Takes a layer for one write, cheapest first: the oldest freed seasoned layer, else a never-written one,
+        /// else the oldest freed layer written once or twice. <paramref name="earlierWrites"/> is how often the
+        /// layer was written before (counted up to <see cref="SeasonedWrites"/>).
+        /// </summary>
+        public bool TryTakeForWrite(out int layer, out int earlierWrites)
+        {
+            if (_freeSeasoned.TryDequeue(out layer) == true)
             {
-                Used++;
-                return true;
+                earlierWrites = SeasonedWrites;
+            }
+            else if (_next < Capacity)
+            {
+                layer = _next++;
+                earlierWrites = 0;
+            }
+            else if (_free.TryDequeue(out layer) == true)
+            {
+                earlierWrites = _writes[layer];
+            }
+            else
+            {
+                layer = -1;
+                earlierWrites = 0;
+                return false;
+            }
+
+            if (earlierWrites < SeasonedWrites)
+            {
+                _writes[layer] = (byte)(earlierWrites + 1);
+                if (earlierWrites + 1 == SeasonedWrites)
+                {
+                    SeasonedLayers++;
+                }
+            }
+
+            _inUse[layer] = true;
+            _occupant[layer]++;
+            if (_writes[layer] >= SeasonedWrites)
+            {
+                _inUseSeasoned++;
+            }
+
+            Used++;
+            return true;
+        }
+
+        /// <summary>A number that changes each time a layer is taken for a texture.</summary>
+        public int Occupant(int layer) => (uint)layer < (uint)Capacity ? _occupant[layer] : -1;
+
+        /// <summary>Whether the layer still holds the texture it held when <see cref="Occupant"/> returned this number.</summary>
+        public bool IsOccupant(int layer, int occupant)
+        {
+            return (uint)layer < (uint)Capacity && _inUse[layer] == true && _occupant[layer] == occupant;
+        }
+
+        /// <summary>Layers in use that are not seasoned yet.</summary>
+        public int UnseasonedInUse => Used - _inUseSeasoned;
+
+        /// <summary>
+        /// Remembers the first block of one mip level of the texture just written into <paramref name="layer"/>.
+        /// Writing that block again later changes nothing in the layer but counts as a write, which is how a layer
+        /// is seasoned while it is in use (<see cref="TryFindInUseUnseasoned"/>).
+        /// </summary>
+        public void StoreFirstBlock(int layer, int level, ReadOnlySpan<byte> block)
+        {
+            if ((uint)layer >= (uint)Capacity || (uint)level >= (uint)Shape.Levels)
+            {
+                return;
+            }
+
+            _firstBlocks ??= new byte[Capacity * Shape.Levels * FirstBlockBytes];
+            var target = _firstBlocks.AsSpan(((layer * Shape.Levels) + level) * FirstBlockBytes, FirstBlockBytes);
+            target.Clear();
+            block.Slice(0, Math.Min(block.Length, FirstBlockBytes)).CopyTo(target);
+        }
+
+        /// <summary>The stored first blocks (null before any) and where one level of a layer starts in them.</summary>
+        public byte[]? FirstBlocks => _firstBlocks;
+
+        public int FirstBlockOffset(int layer, int level) => ((layer * Shape.Levels) + level) * FirstBlockBytes;
+
+        /// <summary>A layer in use that is not seasoned yet, taking turns through the page.</summary>
+        public bool TryFindInUseUnseasoned(out int layer)
+        {
+            if (UnseasonedInUse > 0 && _firstBlocks is not null)
+            {
+                for (var step = 0; step < _next; step++)
+                {
+                    var candidate = (_inUseScan + step) % _next;
+                    if (_inUse[candidate] == true && _writes[candidate] < SeasonedWrites)
+                    {
+                        _inUseScan = candidate + 1;
+                        layer = candidate;
+                        return true;
+                    }
+                }
             }
 
             layer = -1;
             return false;
+        }
+
+        /// <summary>Counts one write of every mip level of a layer in use (its own first blocks written again).</summary>
+        public void CountInUseWrite(int layer)
+        {
+            if ((uint)layer >= (uint)Capacity || _inUse[layer] == false || _writes[layer] >= SeasonedWrites)
+            {
+                return;
+            }
+
+            _writes[layer]++;
+            if (_writes[layer] == SeasonedWrites)
+            {
+                SeasonedLayers++;
+                _inUseSeasoned++;
+            }
         }
 
         public void Return(int layer)
@@ -73,7 +267,16 @@ namespace LibFopSLop.Avalonia.Controls
                 throw new ArgumentOutOfRangeException(nameof(layer));
             }
 
-            _free.Enqueue(layer);
+            if (_inUse[layer] == true)
+            {
+                _inUse[layer] = false;
+                if (_writes[layer] >= SeasonedWrites)
+                {
+                    _inUseSeasoned--;
+                }
+            }
+
+            (_writes[layer] >= SeasonedWrites ? _freeSeasoned : _free).Enqueue(layer);
             Used--;
         }
     }
@@ -132,6 +335,26 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Rare shapes start this small (bytes and layers) and double per page.</summary>
         internal const long RareFirstPageBytes = 1L * 1024 * 1024;
         internal const int RareFirstPageLayers = 32;
+
+        /// <summary>The fullest non-draining page of the shape that has freed seasoned layers.</summary>
+        public WorldTextureArrayPage? FindSeasoned(WorldTextureArrayClass shape)
+        {
+            if (_pages.TryGetValue(shape, out var pages) == false)
+            {
+                return null;
+            }
+
+            WorldTextureArrayPage? best = null;
+            foreach (var page in pages)
+            {
+                if (page.HasSeasoned == true && page.Draining == false && (best is null || page.Used > best.Used))
+                {
+                    best = page;
+                }
+            }
+
+            return best;
+        }
 
         /// <summary>The fullest non-draining page of the shape that still has never-written layers.</summary>
         public WorldTextureArrayPage? FindFresh(WorldTextureArrayClass shape)
@@ -308,16 +531,28 @@ namespace LibFopSLop.Avalonia.Controls
             var used = 0L;
             var capacity = 0L;
             var usedBytes = 0L;
+            var seasoned = 0L;
+            var seasonedBytes = 0L;
+            var ready = 0L;
             var shapes = new List<object>();
             foreach (var (shape, pages) in _pages)
             {
                 var shapeUsed = 0;
                 var shapeCapacity = 0;
+                var shapeSeasoned = 0;
+                var shapeReady = 0;
+                var shapeDraining = 0;
                 foreach (var page in pages)
                 {
                     shapeUsed += page.Used;
                     shapeCapacity += page.Capacity;
+                    shapeSeasoned += page.SeasonedLayers;
+                    shapeReady += page.Draining == true ? 0 : page.ReadySeasoned;
+                    shapeDraining += page.Draining == true ? 1 : 0;
                     usedBytes += page.Used * page.LayerBytes;
+                    seasoned += page.SeasonedLayers;
+                    ready += page.ReadySeasoned;
+                    seasonedBytes += page.SeasonedLayers * page.LayerBytes;
                 }
 
                 used += shapeUsed;
@@ -328,6 +563,10 @@ namespace LibFopSLop.Avalonia.Controls
                     pages = pages.Count,
                     layers = shapeUsed,
                     capacity = shapeCapacity,
+                    // Seasoned layers, and those of them an upload of this shape could take now.
+                    seasoned = shapeSeasoned,
+                    readySeasoned = shapeReady,
+                    drainingPages = shapeDraining,
                     unusedBytes = (shapeCapacity - shapeUsed) * (pages.Count > 0 ? pages[0].LayerBytes : 0),
                     pageUse = string.Join(",", pages.Select(page => $"{page.Used}/{page.Capacity}")),
                 });
@@ -340,6 +579,11 @@ namespace LibFopSLop.Avalonia.Controls
                 unusedBytes = PageBytes - usedBytes,
                 layers = used,
                 capacity,
+                // Layers written three times or more, for which the driver layer keeps a second copy in system memory.
+                seasonedLayers = seasoned,
+                seasonedBytes,
+                // Of those, free: the next uploads of their shapes take them.
+                readySeasonedLayers = ready,
                 pagesCreated = PagesCreated,
                 pagesDeleted = PagesDeleted,
                 drainsStarted = DrainsStarted,

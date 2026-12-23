@@ -42,6 +42,36 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void ASharedReadHandsOutBinariesAsSlicesOfThePayload()
+        {
+            var payload = EncodeMap(("first", Binary([1, 2, 3])), ("second", EncodeMap(("inner", Binary([9, 8])))));
+
+            var copied = Assert.IsType<LlsdXml.Map>(LlsdBinary.Read(payload));
+            var shared = Assert.IsType<LlsdXml.Map>(LlsdBinary.ReadShared(payload));
+            var first = Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(shared.Entries["first"]).Data;
+            var inner = Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(
+                Assert.IsType<LlsdXml.Map>(shared.Entries["second"]).Entries["inner"]).Data;
+            Assert.Equal(new byte[] { 1, 2, 3 }, first.ToArray());
+            Assert.Equal(new byte[] { 9, 8 }, inner.ToArray());
+
+            // The shared read looks at the payload itself; the ordinary read took its own copy.
+            Array.Fill(payload, (byte)0x55);
+            Assert.Equal(new byte[] { 0x55, 0x55, 0x55 }, first.ToArray());
+            Assert.Equal(new byte[] { 0x55, 0x55 }, inner.ToArray());
+            Assert.Equal(
+                new byte[] { 1, 2, 3 },
+                Assert.IsType<LlsdXml.Scalar<ReadOnlyMemory<byte>>>(copied.Entries["first"]).Data.ToArray());
+        }
+
+        [Fact]
+        public void ASharedReadRejectsTrailingBytesLikeTheOrdinaryOne()
+        {
+            byte[] payload = [.. EncodeMap(("a", Binary([1]))), 0];
+
+            Assert.ThrowsAny<Exception>(() => LlsdBinary.ReadShared(payload));
+        }
+
+        [Fact]
         public void BinaryLlsdParsesMapsBinaryStringsAndScalars()
         {
             var payload = EncodeMap(("files", EncodeMap(("builtins.txt", Binary("hi"u8.ToArray())))),

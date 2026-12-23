@@ -864,6 +864,618 @@ What still hitches is in `renderer-todo.md` LM18.
 
 Checks: 2,681 + 49 + 1,409 + 1,051 tests pass.
 
+### Lite mode, twelfth round (done 2026-12-23): a busy city on two processors
+
+Bonifacio no longer shows what a weak machine is short of (54-56 FPS in its first minute after the eleventh
+round), so this round moved to London City (128, 128, 25): 56-69 avatars, 22,700 objects, lite saved in the
+settings, `DOTNET_PROCESSOR_COUNT=2` plus a two-processor affinity. Settled, the committed build ran 50-53 FPS at
+137-157% of a processor with 6-7 s of hitches in 34 s, nearly all "outsideRender"; `tools/thread-cpu.ps1` put
+thread-pool workers at 52% of a processor in one 15 s window although nothing was loading.
+
+*Correction (thirteenth round):* the scratch script that started these sessions sent `perfTune drawDistance=128`
+about 14 s after `selectWorld`, so every London City number in this section, both columns of the load table
+included, is lite mode at a 128 m draw distance, not at the 64 m the lite preset applies. The comparisons hold
+(both sides ran the same way); the absolute numbers are for a scene about three times as large as a lite
+user's. The eleventh round's "lite saved" Bonifacio starts ran through the same script. Numbers at 64 m are in
+the thirteenth round below.
+
+**Background mesh rebuilds were the largest avoidable cost.** A CPU trace of the settled scene
+(`tracewalk -- cpu`, `-- stacks <trace> 26 BuildCore`) had more samples in `WorldMeshBuilder.Build` than in
+`OnOpenGlRender` (1,528 against 1,593 of 5,795 a thread). New counters (`renderer.meshBuilds.buildTimeMs`, wall
+time per builder since start) put it at 42-45% of a processor: the static build 223-251 ms each, once a second;
+the dynamic build (flexible prims, moving prims, proxy bodies) 42-47 ms each, 4.2-5.4 times a second; the
+remote avatar overlay 20-25 ms, 1.2 times a second.
+
+- *Duplicate-prim counting compared positions last (fixed, every mode).* `CountDuplicatePrimitives` built a
+  full key for every root prim on every static build: geometry, transform, parameters and every face material
+  hashed (`DuplicatePrimKey.GetHashCode`, `WorldSurfaceMaterial.GetHashCode`), 386 of the static build's 832
+  samples, nearly always to find no coincident copy. Copies share an exact position by definition, so positions
+  are counted first and keys are built only for prims that share one (`DuplicatePrimCounts`); lookups test the
+  position before building a key. Static build 223 and 251 ms > 87 and 82 ms each (interleaved, two processors,
+  a temporary switch restoring the old scan); all builds 42.2 and 45.1% > 34.0 and 34.0% of a processor.
+  Test: `PrimsThatShareAPositionButDifferAreAllBuilt` next to the existing stacked-alpha test.
+- *The sizing pass ran for builds that take nothing from it (fixed, every mode).* Before its object loop every
+  build walked all objects resolving `IsWorn` (a parent-chain walk each). The static cell build uses none of
+  its results and now skips it; the dynamic build runs the cheap self-animation tests first. Not measurable
+  on its own (dynamic build 42 > 42-49 ms).
+- *Lite stretches the two cadences that follow scene changes.* Any scene revision asks for a dynamic rebuild,
+  and in a crowd the revision moves all the time, so the floor (three build times, at least 0.1 s) was the
+  cadence: five builds a second to move far avatars' stand-ins. `SelectDynamicRebuildFloor` scales the floor by
+  the lite cadence and raises it to 0.2 s times the scale (0.5 s). The static build likewise ran every second
+  for as long as scripted objects kept changing; a change first seen before the usual wait after the previous
+  build had passed is now churn (`IsStaticChurn`) and waits 2.5 times as long, while a change after a quiet
+  spell still builds at once and camera-triggered rebuilds are not stretched. Runtime A/B in one session
+  (`liteMode cadence=1` against `2.5`, twice each, 30 s): all builds 35.9 and 37.6% > 15.3 and 16.1% of a
+  processor (static 1.0-1.1 > 0.5 a second, dynamic 5.1 > 1.8-1.9, remote avatars 2.8-2.9 > 1.3); process CPU
+  141 and 151% > 132 and 134%. Proxy bodies now move in half-second steps.
+  Tests: `TheDynamicMeshFloorStretchesWithTheLiteCadence`, `OnlyAStreamOfStaticChangesCountsAsChurn`.
+
+**The build ring (lite: 16 m beyond the draw distance instead of 48 m).** `renderer.textureCache
+.activeTextureSources` showed 6,992-7,068 of 7,400-7,500 active textures held by static cells while 620-1,300
+of 16,000 static batches were drawn: everything built loads its textures, and at lite's 64 m draw distance the
+48 m ring makes the built area three times the drawn one (112 against 64 m radius). `renderer.meshBuilds
+.buildRing` counted 16,970 objects inside the ring and 5,700 beyond it, 433 kept only because their size
+reaches in (measured at the 128 m of the correction above, a 144 m ring; at 64 m the 80 m ring holds 5,554
+objects with 16,059 beyond). 48 m > 16 m at rest: cells 87 > 77, batches 16,005-16,059 > 14,086-14,143, static cell textures
+7,014-7,068 > 6,219-6,381, GPU textures 7,492-7,617 > 6,768-6,910. The build re-centres after three quarters of
+the margin (12 m) so the camera does not reach unbuilt ground while a build runs. Moving the camera 100 m at
+8 m/s and back (`agent-temp` script over `cameraPose`, two processors): 48 m ring 38.8 and 37.6 FPS with 6.9
+and 7.7 s of hitches in 16 s, 8 and 9 static builds; 16 m ring 48.7, 41.6, 36.5 and 41.3 FPS with 3.9, 5.8, 7.9
+and 6.6 s, 10-15 builds. More builds, no worse to move through. `LIBFOPSLOP_LITE_BUILD_MARGIN` overrides.
+Test: `LiteModeBuildsANarrowerRingAndRecentresItSooner`.
+
+**A cached cell is reused only while the same objects are in range (fixed, every mode).** The cell cache
+replayed a cell whenever the scene had not changed it and the camera's distance to it had changed by less than
+a quarter. The ring moves with the camera though: objects that had come into range since the cell was built
+stayed out of it until that band was left, and a cell the camera had left kept its geometry and textures as
+long. With the 48 m ring the band never reached inside the draw distance; with 16 m an object could be missing
+a few metres inside it. The ids of the in-range objects of each cell are now summed into the cell's cache
+serial (`StaticCellMembershipTerm`), so exactly the cells whose membership changed rebuild, from the per-object
+cache. Test: `ACachedCellFollowsTheObjectsInsideTheBuildRing`.
+
+**Transparent batches (LM10) looked at, nothing changed.** A census of the static blended draws
+(`drawStats.transparentOrder.staticKeys`: faces, triangles, why each material is blended, the texture, its share
+of soft-alpha texels from `WorldPixelAlpha.SoftAlphaShare`) in three lite Bonifacio views: 58, 100 and 132
+static blended draws over 12-13 material keys, nearly all `textureSoftAlpha` with face alpha 1 on two visually
+identical 512 px translucent pane textures of the pavilion's glass roof. Real translucency: an alpha test or a
+dither would change the look. `transparentOrder faceSort=false` against the default over four `perf-ab` rounds:
+render 2.70 against 2.76 ms, 580 against 586 draws; the sorted runs already equal the unsorted batch count.
+The remaining idea (merging blended runs across textures) is in `renderer-todo.md` LM10.
+
+**Tooling.** `/status` gained `renderer.textureCache.activeTextureSources`, `renderer.meshBuilds.buildRing`,
+`renderer.meshBuilds.buildTimeMs`, `renderer.liteMode.staticBuildMargin` and
+`drawStats.transparentOrder.staticKeys`; `/texture?id=` loads a texture again when the scene released its
+pixels after the upload (every array texture, so the endpoint had stopped returning scene textures).
+
+**A load is only comparable at the same texture-cache state.** The first London City run of the session was a
+first visit: 28.9 FPS over 96 s, 58.8 s of hitches, 182% CPU, 16.6 s of UI-thread texture uploads (3,645 at
+4.55 ms each; 0.75-1.2 ms each when the processors are not saturated), thread-pool workers 52 s. The next start
+of the same code ran 53 FPS: its 7,000 textures came from the decoded cache. The before/after below therefore
+alternates this tree with the committed one built in a worktree (`git worktree add --detach`, started with
+`tools/start-live-viewer.ps1 -ExePath`), all with a warm cache. One baseline run that spent 20.8 s in ANGLE's
+shader compile threads (the first start of that executable) is left out.
+
+First 90 s after `selectWorld`, London City, lite saved, two processors, warm texture cache, alternating (the
+last two runs of this round with the cell membership rule in, the first two without):
+
+| | committed tree | this round |
+| --- | --- | --- |
+| FPS | 45.2, 46.2, 42.6 | 50.4, 55.9, 51.1, 52.5 |
+| hitch time (frames over 33 ms) | 28.9, 26.6, 34.0 s | 18.8, 7.9, 16.9, 14.9 s |
+| frames over 100 ms | 58, 83, 115 | 71, 8, 55, 45 |
+| process CPU (of 200%) | 159, 149, 160% | 128, 112, 128, 123% |
+| render callback per frame | 10.6, 9.7, 11.8 ms | 8.8, 7.3, 8.6, 8.2 ms |
+| texture upload per frame | 2.97, 2.59, 3.41 ms | 1.76, 0.82, 1.64, 1.51 ms |
+| thread-pool worker CPU | 24.8, 29.9, 37.5 s | 29.7, 15.6, 22.6, 14.5 s |
+
+The render callback and the uploads are shorter only because the UI thread is preempted less: the same calls,
+on processors that are no longer saturated. Settled afterwards (the last of these runs): 53.0 FPS at 135% with
+4.6 s of hitches in 33 s, mesh builds 16.4% of a processor (static 0.5 a second, dynamic 1.7, remote avatars
+0.3); the camera traverse 48.0 and 46.1 FPS with 4.0 and 4.6 s of hitches in 17 s, 10 and 11 static builds.
+With the membership rule the build at the far end of the traverse held 49 cells and 9,588 batches (4,461
+static cell textures active) and was back at 77 cells and 14,128 batches on return.
+
+What is left is in `renderer-todo.md` LM19.
+
+Checks: 2,686 + 49 + 1,409 + 1,051 tests pass; fixture render regression passes (six views).
+
+### Lite mode, thirteenth round (done 2026-12-23): the animation tick, the dynamic buffer, the real draw distance
+
+Same scene as the twelfth round (London City 128, 128, 25, lite saved, two processors). The first two parts
+were measured at the 128 m draw distance the scratch script had set by mistake (see the correction in the
+twelfth round); the script is fixed and the last part is at lite's own 64 m.
+
+**Attachment children are composed once per posed avatar (every mode).** The avatar animation tick (24 a
+second, its own thread) poses about two avatars a tick and reuses every other avatar's last attachment frame,
+but then placed all 5,800 worn child prims below their roots again in one pass over the whole avatar forest
+(`ResolveAttachmentChildren`, 384 of 990 tick samples in a trace). The children of an avatar's attachments only
+move when their root does, so they are now composed when the avatar is posed and kept in its
+`AvatarAttachmentFrame` (`ComposeAttachmentFrameChildren`); an avatar whose worn list changed between poses
+keeps its roots' last placements and recomposes just its own children (`MergeAvatarAttachmentFrame`,
+`timers.animationAttachmentChildRefreshes`). `WorldAttachmentTransforms.ResolveChildren` is the shared one-pass
+placement (out-of-order parents retried). Interleaved in one session behind a temporary switch, 30 s each: old
+11.81 and 11.66 ms a tick (publish stage 7.8), then 6.33 and 7.21 (publish 3.8-4.2); new 4.52, 4.17, 4.63 and
+4.37 ms (publish 0.81-1.08); animation thread CPU per 15 s 1,938 and 1,516 ms > 844 and 1,047 ms. New
+cumulative counters: `timers.animationStageTotalMs` (prep, avatars, publish), `timers.animationPosedAvatars`.
+Test: `LinkedChildrenArePlacedBelowTheirAttachmentRootInOnePassOrOutOfOrder`.
+
+**The flexible refresh re-sends the whole dynamic vertex buffer, so its size is the cost.** A frame dump
+(1,764 frames) had mesh upload at 1.79 ms a frame, 1.53 of it the dynamic mesh: FX2 re-tessellates the due
+flexible prims and then sends the complete buffer again (the "Orphan" mode; a partial `glBufferSubData` into a
+buffer in use costs an ANGLE staging copy). New `meshBuilds.flexiblePatch` fields showed what was in it:
+2.45-2.68 MB, 22,128 dynamic vertices plus 33,516 proxy doll vertices, of which 4,159 actually change (3,505 of
+them on worn flexible attachments), sent on every frame at 0.58-0.81 ms, worst 75 ms. Three lite changes:
+- *Coarse proxy doll*: 10 ellipsoids at 3x5 to 4x6 segments instead of 14 at 6x8 (no neck, no hands): 297
+  vertices and 384 triangles against 882 and 1,344 (`WorldAvatarMeshBuilder.Add(coarse:)`), same height and
+  centre.
+- *Refresh at 20 Hz* (`LiteFlexiblePatchSeconds`, `IsFlexiblePatchDue`): flexible prims swing slowly; 7,080 of
+  10,200 frames skipped the refresh (`flexiblePatch.skippedCadence`).
+- *Worn dynamic attachments only for avatars drawn with their own geometry*: flexible, script-animated and
+  glTF-animated attachments were built for every avatar in range, cards and dolls included, where they are
+  never drawn (`IsImpostorBatch` skips them; cards are baked from the avatar arena). `LiteWornDynamicAvatars`
+  is the self avatar plus the built avatars that are not cards (`liteMode.wornDynamicAvatars`, 5 here); a
+  change of that set rebuilds the dynamic mesh.
+Same scene after: buffer 1.25 MB, 14,060-14,600 dynamic and 14,256 proxy vertices, 654-1,194 changing; mesh
+upload 1.79 > 0.40 ms a frame; dynamic build 58.5 > 28.2 ms each; the detail governor rose from 0.125-0.25 to
+0.5-1.0 with the time. Tests: `LiteModeRefreshesFlexiblePrimsTwentyTimesASecond`,
+`LiteModeBuildsWornDynamicAttachmentsOnlyForAvatarsDrawnWithTheirOwnGeometry`, the proxy builder and
+`DynamicBuildCanExcludeOneAvatarsWornObjectsForMouselook` extensions.
+
+**Remote avatars are built 8 m beyond the draw distance, not 32 m (lite).** The avatar and doll builds add 32 m
+to the draw distance, and cards are not culled by distance: at 64 m the nearest twelve avatars out to 96 m were
+built, posed and baked, 8 of the 12 standing beyond the drawn world, and every other avatar out to 96 m got a
+doll that the batch distance cull then dropped. `SelectAvatarDrawDistance` hands both builds the draw distance
+less 24 m in lite (`LiteAvatarMargin` 8 m); toggling lite rebuilds the remote avatars. At 64 m: cards 12 > 8
+(the farthest at 71.6 m), dolls none, textures held by remote avatars 283 > 202; frame times unchanged (the
+scene is at the frame cap either way). Test: `LiteModeBuildsRemoteAvatarsOnlyJustPastTheDrawDistance`.
+
+**At lite's real 64 m the city holds the frame cap on two processors.** Settled, 34 s windows: 58.6 FPS at
+83-88% of a processor (of 200%), render callback 5.1-5.3 ms (draw 2.3, submit 1.5, cull 0.6, mesh upload 0.3,
+HUD 0.5), detail 1 "full", 19-28 frames over 33 ms (0.9-1.2 s, all "outsideRender"). Threads over 15 s: UI
+35-38% of a processor, the Intel driver 18-20%, composition 10-14%, avatar animation 5-7% (2.6-2.8 ms a tick),
+thread-pool workers up to 10%; mesh builds 6.7% (static 24-27 ms each at 0.6 a second, dynamic 13-15 ms at 2.0,
+remote avatars 18-23 ms at 1.1-1.3); 2,530 textures held by static cells (6,200-6,400 at 128 m). First 90 s
+after `selectWorld`, warm texture cache: 57.9 FPS, 4.6 s of hitches (2.7 s of them in the first 15 s), 79% CPU.
+(The "outsideRender" label in these lines is the old attribution of `tools/frame-hitches.ps1`, corrected
+below.)
+
+**What is still slow there: moving into ground that is not loaded.** The camera moved 100 m at 8 m/s
+(`agent-temp` script over `cameraPose`): along a street whose textures are resident 56 FPS, 1.5 s of hitches in
+17 s, 84% CPU; along one not visited in the session 24-36 FPS, 8-12 s of hitches, 167-192% CPU; a street left
+half a minute earlier 36-44 FPS with 6-10 s.
+
+**The hitch tool charged the wrong frame (fixed).** A timeline row's interval runs from the previous
+callback's start to its own, so it holds the previous frame's render time; `tools/frame-hitches.ps1` compared
+it with the row's own render time and so reported a slow frame as "outsideRender" of the next one. That label
+in the eleventh to thirteenth rounds is therefore mostly render time of the frame before. The tool now charges
+the previous row's stages, and the gap between two callbacks is split by two dispatcher markers posted when a
+callback returns (`WorldViewport.FrameGap.cs`; `/frames` `gapPresentMs`, `gapBusyMs`, `gapIdleMs`): the toolkit
+finishing the frame, other UI-thread work until the queue is empty, and the UI thread idle until the next frame
+is requested. `/frames` also carries `gcPause` (`GC.GetTotalPauseDuration` per frame). A first-visit traverse
+with it: 9.4 s of hitches in 17 s = render callback 4.3 s (the texture upload stage, single frames of 80-113
+ms), other UI-thread work 2.7 s, idle 1.8 s, the toolkit 0.6 s; 1.0 s of it inside garbage-collection pauses
+(33 of 112 hitches had one). Settled, the few hitches are `gapPresentMs` (3 of 4, 196 ms in 23 s). Test:
+`TheGapBetweenTwoRenderCallbacksSplitsIntoPresentBusyAndIdle`.
+
+**What a texture upload costs there.** New `textureCache.textureArrays` counters (`freshWriteMs`,
+`reusedWriteMs`, the share of the first mip level's call, `slowWrites`): a compressed array-layer write (one
+`glCompressedTexSubImage3D` per mip level, 8 for 128 px) takes 1.3-2.0 ms on processors that are not saturated
+(2,300-2,400 writes in 2.8-3.6 s over a load), 3.4-5.8 ms during a first-visit traverse, and 6-20 ms into a
+layer another texture left (ANGLE reads an already written level back from the storage before it writes; the
+allocator already prefers never-written layers, but with the 512 MB budget full after a few streets 300-700 of
+a traverse's writes are reused ones). Writes of 16 ms or more: one single mip-level call holds nearly all of
+the time (1,182 of 1,219 ms over 23 writes, 53 ms each, the longest 170 ms) and it is the first level in only
+half of them, so any upload call can block the frame for several refreshes. Sessions of a load and the same
+four traverses each (hitch seconds per traverse):
+- texture arrays off (`LIBFOPSLOP_TEXTURE_ARRAYS=0`): 3.7, 9.4, 7.1, 1.8 against 1.4, 7.9, 7.0, 3.8 and 1.5,
+  8.5, 8.1, 3.2 with them: plain textures stall the same, the array pages are not the cause.
+- workstation GC (`DOTNET_gcServer=0`): 2.5, 9.3, 11.4, 3.1: no better than server GC.
+- thread priority boost off for the process (set from outside, alternating traverses): no consistent change.
+- GPU stage profiling off (`perfTune profiling=false`; the sessions above ran with its timer queries around
+  every stage): 1.8, 7.8, 6.1, 2.7: a little better, the upload hitches remain (38 hitches with 2.8 s of
+  upload stage in the return traverse).
+In return traverses the upload stage sums more than the layer writes inside it (3.1 s against 1.0 s, 2.8 s
+against 1.5 s): the rest of that stage (plain compressed uploads, eviction, the queue scan) is not split yet.
+
+**Lite uploads a world texture when a drawn batch uses it.** The build ring holds every object within 80 m,
+most of it behind the camera, outside the frustum or under the small-object cull, and all of its textures
+were uploaded in arrival order. In lite, textures only static or dynamic world geometry uses that no batch
+submitted in the last one to two seconds asks for (`_publishedDrawnTextureProjectedRadii`) are held back
+(`PrepareHeldTextureUploads`, `IsUnseenWorldTexture`): promoted ahead of the queue as soon as a drawn batch
+uses them, otherwise one per frame while nothing else waits and the last frame was on time (20 ms). Avatar,
+HUD, environment and data textures are not held. Same four traverses, one session each: layer writes 1,089,
+716, 203, 1,245 > 880, 595, 222, 778 (3,253 > 2,475); hitch time 2.9, 9.3, 10.0, 5.9 s > 1.5, 8.5, 8.1, 3.2 s
+(28.1 > 21.3 s); FPS 51.9, 30.3, 37.5, 42.7 > 55.9, 32.8, 41.5, 51.6. A first-visit traverse gains little: the
+frustum sweeps through most of what the ring holds. `LIBFOPSLOP_LITE_VISIBLE_UPLOADS=0` or `liteMode
+visibleUploads=false` turns it off; `liteMode.visibleUploads` and `textureCache.heldUploads` report it. Test:
+`LiteModeHoldsAWorldTextureUntilItIsDrawnOrTheFrameHasRoom`. Open as LM19.
+
+**Looked at, not changed.**
+- *Draw merging*: `LIBFOPSLOP_MERGE_CENSUS=1` at detail 0.125: 843 draws, 720 mergeable, 458 merged groups
+  where 416 material groups exist; the gaps are 50 runs broken by another texture shape, 34 by the same shape
+  in another page, 7 other. Perfect merging would save about 200 of 843 draws, and relaxing the material
+  scalars gains almost nothing: the splits are by cell and by array page.
+- *The census flag itself* allocates about 60 MB/s (1.2 of 1.65 GB sampled in 20 s, one material copy per
+  batch per frame): do not read frame times or allocation with it on. Without it the settled scene allocates
+  about 22 MB/s.
+- *Name tags* as the cause of the 0.8 ms HUD stage: `perf-ab` with them on and off is noise.
+- *Buffer zeroing in the pose code* (`Array.Clear` leaves in the sampled trace): small arrays, sampling bias.
+
+**Tooling.** `tools/frame-hitches.ps1` (corrected attribution, gap split, GC pauses, see above). `/status`:
+`timers.animationStageTotalMs`, `timers.animationPosedAvatars`,
+`timers.animationAttachmentChildRefreshes`; `meshBuilds.flexiblePatch.dynamicVertices`, `proxyVertices`,
+`patchVertices`, `wornPatchVertices`, `skippedCadence`; `meshBuilds.dynamicCensus` (objects and vertices of the
+last dynamic build by reason: flexible, moving, animesh, worn animated; at 64 m here 7 flexible prims with 364
+vertices, 5 moving with 343, 3 animesh members with 11,942); `liteMode.wornDynamicAvatars`.
+
+Checks: 2,692 + 49 + 1,409 + 1,051 tests pass; fixture render regression passes (six views).
+
+### Lite mode, fourteenth round (done 2026-12-23): background work pacing, texture layer write ages, geometry in range
+
+Same case as the two rounds before: London City (128, 128, 25), lite saved (64 m), two processors, the camera
+at 8 m/s over 100 m four times (a resident street, a first visit, back, another). One session per row unless
+noted; sessions differ by several seconds of hitch time with the laptop's thermal state, so only large or
+repeated differences count. Open rest: LM19.
+
+**What the UI thread does in a late frame** (`tools/thread-states.ps1`, new: scheduler state of every thread,
+100-200 samples a second). In a first-visit traverse the UI thread is mostly running or blocked in a driver
+call, not starved: ready-without-a-processor time is 1-3 s of 16. Of the pool's time at normal priority
+(9.5 s) the largest part was not computation but the disk caches.
+
+**Disk cache reads.** Every hit of the decoded-texture cache, the mesh block cache and the library's asset
+cache rewrote the file's last-access time, and a miss opened a file that was not there. Now: the mesh block
+cache and the asset cache answer a miss from an index of present files, reads are synchronous (`RandomAccess`
+or one `ReadFile`, no async state machines for files of a few kB), a time is refreshed only when older than
+12 hours and outside the cache's gate, the asset cache scans its directory every 10 minutes and trims to 90%.
+Pool time at normal priority over the measured window: 9.5 > about 4.9 s. Tests: `AReadOpensOnlyIndexedFilesAndRefreshesOnlyAStaleTime`.
+
+**Not garbage collection, not shader compiles.** `tracewalk -- gc` (new): a traverse stops the managed threads
+for 987 ms in all, of which 76 ms is suspension, spread over many short gen0 collections. The four traverses
+compile no shader variant, or one (`shaderVariants.group.compiled`, "Shader variant compiled." event).
+
+**Continuous background work costs frames at any priority; work in pieces does not.** `cpuStress` (new action:
+synthetic compute threads at a chosen priority, duty and pacing, reporting the work done) on the settled scene,
+11 s windows:
+
+| load | FPS | hitch time | work done (k rounds/s) |
+|---|---|---|---|
+| none | 56.9-60.0 | | |
+| 1 thread, lowest | 53.2 | 1.6 s | 1,308 |
+| 1 thread, lowest, sleep-paced 4/4 ms | 58.7 | 0.3 s | 307 |
+| 1 thread, lowest, frame-paced | 57.7-57.9 | 0.5 s | 599-890 |
+| 2 threads, lowest | 35.2 | 5.1 s | 1,788 |
+| 2 threads, lowest, sleep-paced | 58.1 | 0.5 s | 468 |
+| 2 threads, lowest, frame-paced | 58.3 | 0.3 s | 1,019 |
+
+`Thread.Yield` every millisecond changes nothing (41.1 against 36.6 FPS for one thread, 18.7 against 19.4-20.3
+for two, on a hot machine), and raising the render callback above the workers gained nothing in two tries
+(41.6 against 53.2 FPS with one lowest thread, 42.0 against 43.7 with one normal one): that switch is removed.
+So budgeted jobs on one or two processors are paced (`WorldWorkBudget.Checkpoint`, `WorldWorkPacingMode`):
+checkpoints per scene object in the static and dynamic builds, per static cell item, per mesh face decode, per
+1,024 triangles of the vertex-cache reorder and per JPEG2000 code block (`Jpeg2000Decoder.CodeBlockCheckpoint`),
+and the two direct `AcquireAsync` users in the texture service now enter the background scope too. *Frame*
+mode (default) lets a job run from the moment the UI thread goes idle until 2 ms before the next frame is due
+(median of the last nine intervals) and wakes it through an event; *sleep* mode runs 4 ms and sleeps, which on
+Windows is a 15.6 ms sleep and half the throughput. In a traced paced traverse the budgeted threads spend 53%
+of their samples waiting for a window; what is left outside the budget is the compositor (about 450 of 1,165
+samples) and cache file I/O (250). Four traverses, FPS each, hitch time, UI ready after login:
+
+| | FPS | hitch time | UI ready |
+|---|---|---|---|
+| before | 54.8 / 39.7 / 44.7 / 50.0 | 19.0 s | 5.7 s |
+| pacing off, same build | 55.6 / 38.3 / 44.4 / 48.1 | 20.8 s | 4.5 s |
+| sleep-paced 4/4 | 52.1 / 42.6 / 53.2 / 55.5 | 12.6 s | 4.5 s |
+| sleep-paced 8/4 (hot) | 49.1 / 37.9 / 43.8 / 46.6 | 22.6 s | |
+| frame-paced | 50.6 / 36.8 / 47.3 / 54.6 | 16.5 s | 6.3 s |
+
+The price is latency: at the end of the first-visit traverse 4,000-8,900 jobs wait for the budget (26 unpaced)
+with about the same textures resident (2,000-2,450 of 3,300); the queue drains within minutes of standing still.
+
+**A texture layer's write cost is its age** (`textureWriteBench`, fixture, ms per whole chain):
+
+| chain | 1st write | 2nd | 3rd | 4th and later |
+|---|---|---|---|---|
+| 1024 px BC1 | 0.69 | 3.7 | 2.9 | 0.07 |
+| 256 px | 0.35 | 2.3 | 2.0 | 0.03 |
+| 64 px | 0.26 | 1.5 | 1.4 | 0.02 |
+
+ANGLE's Direct3D 11 back end drops the CPU-side staging image of a (level, layer) after its first use and keeps
+it only after recovering it from GPU storage twice: writes 2 and 3 copy the level back and block in `Map` until
+the GPU delivers it, write 4 and later are a memory copy plus a queued GPU copy. Any sub-image write counts,
+one 4x4 block included; a zero-area write returns early in ANGLE and does not (a write after such passes still
+took 3.4 ms, after one-block passes 0.03-0.09 ms, no GL errors). Live the same ages cost 1.4-1.6, 5-6.8, 4 and
+0.3-0.6 ms. This is the "reused layers cost several times more" of the rounds before. Three changes, lite only
+for the second and third:
+- *Seasoned first*: `WorldTextureArrayPage` counts writes per layer and hands out layers written three times
+  before never-written ones before freed younger ones (`TryTakeForWrite`, `FindSeasoned`).
+- *Seasoning in idle frames* (`SeasonTextureArrayLayers`): with no upload waiting, 60% of a frame's slack to
+  15 ms (at most 3 ms) writes one block into each level of a free layer until it has three writes; a pass over
+  a layer costs about 10 ms of UI-thread time spread over slack (first call of a frame 1.0-1.3 ms, later ones
+  0.5-0.6 ms), 6-12 layers a second. When no free layer is left to do, layers in use get the same passes with
+  their own first block of each level (16 bytes a level kept at upload; an occupancy counter ends a pass whose
+  texture left meanwhile), so a texture that leaves frees a seasoned layer. Reserve per shape: its uploads so
+  far, 32 to 384 (768 took four minutes to build); stop at a quarter of the texture budget and skip layers
+  over 200 kB, because the staging copies stay in system memory (84 MB for 1,943 layers).
+- *Mip tail*: lite array pages end at 8 px (128 px: 5 levels of 8), three fewer calls per write and per pass.
+  No change in the first-write average was measurable (1.08 against 1.18 ms).
+
+| session | FPS | hitch time | layer writes: first / second / seasoned (count x ms) | write time |
+|---|---|---|---|---|
+| seasoned-first + mip tail | 56.6 / 47.8 / 54.0 / 52.6 | 10.7 s | | |
+| + seasoning (4 ms a frame), 50 s rest | 56.0 / 46.3 / 53.8 / 53.4 | 10.5 s | | 9.8 s |
+| + seasoning (3 ms a frame), 50 s rest | 55.8 / 45.6 / 51.1 / 52.4 | 11.8 s | 4,673 x 1.37 / 1,016 x 5.08 / 855 x 0.30 | 11.9 s |
+| seasoning off, same day | 55.3 / 39.5 / 50.3 / 57.0 | 12.3 s | | 11.4 s |
+| off, 4 min rest | 52.2 / 41.3 / 48.9 / 46.9 | 16.8 s | 4,414 x 1.45 / 885 x 6.76 / 0 | 12.4 s |
+| on, 4 min rest, reserve 768 | 50.6 / 40.5 / 46.2 / 51.9 | 17.8 s | 3,317 x 1.42 / 436 x 6.10 / 1,731 x 1.06 | 9.3 s |
+| on, 4 min rest, reserve 384, in-use passes | 55.4 / 36.7 / 42.9 / 50.4 | 18.9 s | 2,979 x 1.61 / 362 x 5.29 / 2,261 x 0.63 | 8.2 s |
+
+Seasoning takes a quarter to a third off the layer-write time and more than halves the dear second writes; the
+hitch time does not follow it within what sessions differ by (compare rows of the same rest only; the 4 min
+rows were run later and back to back). Settled, seasoning costs nothing measurable (58.6 / 57.9 FPS on, 59.4 / 57.8 off). The
+writes of 16 ms or more (46-76 a session, 2.8-3.5 s, 45-70 ms in a single call) are neither garbage collection
+(0-180 ms of pause inside them, `slowWrites.*.gcPauseMs`) nor preemption; they hit every age: 27 first writes
+for 1.8 s, 8 second for 0.3 s, 11 seasoned for 0.7 s in the last row (`writesByEarlierWrites.slow`).
+
+**Tooling.** `tools/thread-states.ps1`; `tracewalk -- gc` and the `"!A|B"` filter; `frame-hitches.ps1 -FromNow`;
+actions `cpuStress`, `workBudget pacing=`, `liteMode mipTail=`/`layerSeasoning=`/`demandUploads=`/
+`deferGeometry=`; `/status` `workBudget.origins`, `loadTimeline.geometryLoads`/`geometryRepeatLoads`/
+`geometryLiveReuses`/`geometryLite*`/`meshLodRaises`/`meshLodDrops`, `textureArrays.shapeWrites`,
+`workBudget.pacing`, `textureCache.uploadParts`, `textureArrays.writesByEarlierWrites`, `seasoning`,
+`slowWrites.*.gcPauseMs`, `shaderVariants.group.compiled`. Scratch-script trap that invalidated one run:
+in PowerShell `$x = if (..) { @('a=b') }` unrolls to a string, splatting it passes single characters, and
+`| Out-Null` hid the error; type such variables `[string[]]`.
+
+**Upload size by demand.** Texture-size knobs did nothing on a warm cache (`textureScale` 0.5 > 0.25: 512 px
+BC1 uploads 1,192 > 1,076 a session; a demand floor at 256 px: 1,261): `DownloadProgressivePreviewAsync` answers
+any load with the tier-cap decode when the decoded-texture cache has it, so `/textures` showed 512 px residents
+in buckets 2-4 (of 2,654 textures, 12 in the two nearest buckets). Lite now sizes the upload instead
+(`LiteDemandUploads`, `SelectLiteUploadCap`): bucket 2 or more, or unsized and used only by world geometry,
+uploads from the 256 px mip level; a resident texture is not shrunk, a near one is uploaded again from the
+cache. 512 px BC1 uploads 1,192 > 417 a session, BC3 296 > 81; a first-visit traverse adds 1,318 textures for
+32 MB (2,689 > 4,007 textures, 204 > 236 MB) where a texture used to cost 178 kB. Layer write time and hitch
+time did not change with it (a write's cost hardly depends on its size); the gain is texture memory and the
+budget no longer filling after four streets. Per-shape counts (`textureArrays.shapeWrites`) also showed where
+the seasoned reserve goes: the three popular shapes spend their 384 in the first traverse and are not
+replenished while uploads wait, and the layers left ready sit in some fifty rare shapes.
+
+**Geometry of out-of-range objects.** `workBudget.origins` (new: requests by calling code line) said what the
+4,000-8,900 jobs waiting after a first-visit traverse were: all geometry decodes
+(`WorldGeometryAssetService.DecodeAsync`). A login plus one 100 m move ran 12,996 of them with 5,240 still
+queued, 21,494 thirty seconds later, against 73-126 texture decodes; texture decodes waited 1.6 s on average
+and up to 9 s for the slot, static builds up to 9 and 22 s. Every mesh and sculpt of the region and its
+neighbours was loaded on arrival and re-decoded at each LOD step, drawn or not, and the 256-entry session
+cache made repeats of one asset along a street decode again. Two changes:
+- *Lite defers geometry out of range* (`LiteDeferGeometry`): world objects further than the draw distance plus
+  32 m are noted (7,534 after a city login, 35,196 over a session of which 7,220 came into range) and loaded by
+  the LOD scan when they come in; no LOD requests outside the range.
+- *Evicted meshes are reused while alive* (every mode): the service keeps weak references to meshes that left
+  its cache; a request for one a scene object still holds gets that instance (6,702 of 18,200 requests in the
+  session; 930 loads were true repeats).
+Decodes after a 60 s login 4,095; a whole four-traverse session 11,491. The budget is empty at the end of the
+first-visit traverse (1 waiting). Session: 55.5 / 45.7 / 54.7 / 55.1 FPS, hitch time 10.1 s (sessions of the
+same day before: 10.9-13.8 s); single first-visit traverses afterwards 47.0 FPS with 4.5 s and 54.7 FPS with
+2.1 s (9.4 s in the thirteenth round).
+
+*Tried and removed:* keeping a finer mesh LOD instead of dropping it for world objects. LOD drop requests
+9,433 > 2,990 a session, but loads 11,491 > 10,962 (drops were live reuses already), static builds 454 > 449
+and hitch time 10.1 > 11.7 s: no gain for the extra triangles.
+
+**What a first-visit traverse's hitches are now** (4.5 s case): render callback 1.5 s (upload stage 0.66 s),
+UI thread idle until the next frame request 1.7 s, other UI-thread work 0.9 s, toolkit 0.4 s. The UI thread
+was runnable without a processor for 1.2 s of stretches, with the runtime's background-collection thread
+(normal priority, above the UI thread's below-normal) running 95% of that time, and stopped for collections
+for about 1 s. A traced 22 s traverse: 9 stops, 255 ms (four gen0 at 20-44 ms, one gen1 at 64 ms, two
+background collections with a 35-40 ms stop each). Session totals after five minutes: 102 gen0, 53 gen1, 36
+gen2; managed heap 1.55 GB of which large-object heap 991 MB (324 MB fragmented); working set 3.76 GB. Pool
+threads at normal priority ran 4.5 s of 19. Open as LM19.
+
+**Allocation and normal-priority pool work in a first-visit traverse.** `tracewalk -- alloc` now ends with
+the large-object share (`GCAllocationTick` kind Large) by type and owner. One 20 s first-visit traverse
+allocated 2.9 GB, 1.1 GB of it large objects: static cell assembly 377 MB, decoded-texture cache reads 100 MB,
+mesh decode 93 MB plus 50 MB inflating, mesh block cache reads 90 MB. Thread states of the same traverse: pool
+threads at normal priority 4.8-8.0 s against 2.8-3.7 s at the budget's lowest priority, above the interface
+thread (below normal on two processors). Changes:
+- *Mesh blocks decode in place* (`SecondLifeAssetMeshDecoder.DecodeMesh(layout, header, blocks, lod)`,
+  `DecodeMeshFaces`, `DecodeSkin`): the block path copied the header and the wanted blocks into a zeroed array
+  as long as the asset up to the block's end (the whole asset for the finest LOD) and decoded that; both
+  paths then copied the compressed block and inflated it through a growing stream plus an exact copy. Blocks
+  are now inflated where they are into arrays rented from the shared pool (`DecompressPooled`; the LLSD reader
+  copies binary values out).
+- *A block cache read takes one LOD* (`MeshBlockDiskCache.TryReadAsync(assetId, meshLod, token)`): a file
+  gathers the block of every LOD an object was seen at and all were read for each decode; now the LOD's block
+  and the skin are read and the rest is stepped over. The read that precedes a write of the set stays whole.
+- *The resident size is recorded after a load* (`WorldTextureAssetService.CompleteDownloadAsync`): a request
+  for 128 px answered by the cached 512 px decode kept `RequestedDimension` 128, so the first demand step up
+  read the same file again and republished the same texture.
+- *Geometry cache trim once in 64 requests* (`WorldGeometryAssetService.TrimCompletedEntries`): it walked the
+  whole cache, thousands of entries while loads are queued, for every request, on the interface thread
+  (0.27 s of the traverse).
+- *Cache-miss table evicts an eighth at a time* (`ObjectController.EvictCachedRequestsLocked`): with the
+  4,096-entry table full and nothing older than 5 s it walked the table for each new miss to drop one entry,
+  under the object gate on the packet path (0.3 s of the traverse).
+- *Load prefixes run at background priority* (`WorldTextureAssetService.StartLoad`,
+  `WorldGeometryAssetService.GetAsync`, sound decodes in `WorldAudioEngine`): the part of a texture or
+  geometry load before its first wait, which for a cached asset is all the file work, and Vorbis decodes ran
+  on pool threads at normal priority.
+- *Decoded face materials are shared by content* (`MainViewModel._sharedFaceMaterials`,
+  `FaceMaterialContentKey`): a texture entry without object properties decodes to 45 faces on the interface
+  thread, the per-object cache only answers the same array instance, and face materials were a fifth of all
+  allocation in the traverse (`SimTextureEntries.Decode`, `ObjectSurfaceFace`, `WorldSurfaceMaterial`: 440 MB
+  of 2.3 GB; 63,000 decodes for a login and one traverse). Decodes that depend on nothing but the entry
+  bytes, the animation block, the face count and the fallback colour (no PBR render material, no override,
+  no legacy material still loading) are kept by those; a session then decodes 35,900 entries and answers
+  36,900 from another object's or an earlier arrival's equal bytes, and allocates 11.7 GB instead of 12.7.
+
+Large-object allocation of the traverse 1,118 > 772 MB, all allocation 2.9 > 2.3 GB, gen2 collections 6 > 4.
+Pool time at normal priority in the first-visit traverse of a session 8.0 and 5.9 s > 3.4 s (lowest priority
+3.7 and 4.7 > 5.8 s), interface thread runnable without a processor 3.4 and 2.2 > 1.7 s. Sessions (FPS of
+the four traverses, hitch total): before the priority change 54.5 / 37.3 / 54.9 / 57.3, 12.5 s and 58.2 /
+44.8 / 55.0 / 57.6, 8.3 s; with it 55.1 / 47.7 / 56.1 / 56.0, 9.0 s. The fourteenth round began at 15-19 s.
+
+*Tried and removed:* reading a cached texture chain without the levels above 256 px (the top level of a 512
+px chain is three quarters of the entry and a large object), with the service's demand upgrade reading the
+full chain when a surface comes near. 1,441 of 10,500 cache reads in a session were reduced (192 MB not
+read, allocation -5%, working set -180 MB), upgrades 559 > 1,330, and the three sessions had 27.8, 26.7 and
+13.3 s of hitches against 12.5 and 8.3 s without: no gain that survives the variance, and a second read and
+upload for every near texture. Most cache answers are previews at the requested size already.
+
+**Review item fixed.** `WorldWorkBudgetCore.Release` handed a slot on even when the capacity had been lowered
+below the slots in use, so `workBudget capacity=` did nothing while work was queued (RV10 of the code review
+in `docs/viewer-todos.md`). Test: `ALoweredCapacityHoldsWhileWorkIsQueued`.
+
+Checks: 2,765 + 49 + 1,409 + 1,051 tests pass; fixture render regression passes (six views); lite fixture
+seasons its page (32 of 32 layers, in-use passes included) and renders as before.
+
+### Lite mode, fifteenth round (done 2026-12-23): what the collector costs in a traverse, an outfit drawn in shreds
+
+Same case: London City (128, 128, 25), lite saved (64 m), two processors, a first-visit traverse of 100 m at
+8 m/s (17 s of frames, 21.5 s of trace). Tools: `agent-temp`-style session script (restart, two traverses,
+each under a `Microsoft-Windows-DotNETRuntime:0x1:4` trace) and the new `tracewalk` modes `survive`,
+`gcphases`, `events` and the longer `gc` report (`docs/viewer.md`, "Measuring performance"). Open rest: LM19.
+
+**Where a traverse's late time is** (frame rows classified by the largest stage; 2.0-4.0 s over a frame
+period in 17 s): a collection inside the frame 0.5-1.2 s, the toolkit's present 0.4-0.7 s, texture upload
+0.35-0.9 s, scene draw 0.25-0.45 s, a frame whose work fits a period and is late anyway 0.07-0.4 s. The
+slow presents (11-17 a traverse over 12 ms) follow neither an upload, a cell replacement nor a collection
+in the frame before.
+
+**What the collector does there.** 10-31 stops in 21.5 s, 190-800 ms stopped (gen0 16-32 ms each, gen1
+55-72 ms promoting 40-84 MB, a background collection's two stops 25-55 ms).
+- 38% of the small-object bytes allocated outlive their first collection (793 of 2,108 MB sampled; 576 MB
+  outlive the second): decoded texture blocks 121 MB, static object geometry 82 MB, mesh block files 53 MB,
+  decoded mesh arrays about 105 MB. They are marked from older generations (cards), not from stacks.
+- The stop is not proportional to what is promoted: mark is about 30% of it, relocate 25-30%, compact 15%,
+  plan 12%. Halving the promoted bytes (below) left the stopped time where it was. It follows the number of
+  surviving objects that hold references and the cards dirtied since the last collection, which is the
+  application's own activity however the bytes are sliced.
+- *Every* background gen2 collection in a traverse is started by large-object allocation (`AllocLarge`):
+  6-8 in 21.5 s, running about 1.1 s of it. Large-object allocation under the verbose trace: 1,579 MB in
+  21.5 s, of which static cell assembly 438 MB (28%), mesh decode temporaries about 458 MB (29%), decoded
+  texture blocks 136, decoded mesh finals 125, mesh block files 53, asset cache files 52, scene snapshot
+  arrays about 65, shader source strings 14-41.
+
+**Tried and removed** (no code left):
+- *Young collections in slices at frame end* (`GC.Collect(0/1)` every 48 MB): 83 stops and 935 ms against
+  10 and 364 ms, 48.5 FPS, 4.2 s of hitches. A forced collection costs its fixed part every time.
+- *Kept arrays on the pinned object heap* (packed vertices, static geometry bytes, decoded mesh and texture
+  blocks): survivors 793 > 367 MB out of gen0 and 576 > 259 MB out of gen1, collections 17 > 11, stopped
+  time unchanged (794 > 817 ms and 293 > 240 ms), 46.7/55.1 FPS against 50.0/55.4.
+- *Mesh block file read in the decode slot instead of ahead of it*: 127 late misses a session had to take
+  the slow path, no change in stops.
+- *`DOTNET_GCLOHThreshold` 1 MB*: 957 ms stopped against 794, promoted bytes doubled, working set 4.0 GB
+  against 3.65; the background collections then start from small-object allocation.
+
+**Kept.**
+- *Mesh decode temporaries.* A LOD block's face lists (positions, normals, coordinates, indices, joints)
+  are filled into kept lists rented per decode (`SecondLifeAssetMeshDecoder.FaceScratch`, at most four,
+  a list over 131,072 elements is let go), the LLSD binaries are read as slices of the inflated buffer
+  (`LlsdBinary.ReadShared`) and missing normals are only generated when a normal is missing. Session
+  allocation 8.35 > 7.79 GB, background collections in the first traverse 8 > 6; frame times within the
+  session variance (52.5/57.8 FPS and 3.1/0.9 s of hitches without, 50.7/56.2 and 3.2/1.4 s with).
+  `loadTimeline.meshDecodeScratchRents/Reuses`; `LIBFOPSLOP_MESH_DECODE_SCRATCH=0` for the old path.
+- *Disk cache trims by need.* The decoded texture cache and the mesh block cache listed their directory
+  once a minute (11.4 MB and 4.7 MB of strings promoted in one traverse, plus the listing's disk time).
+  `DiskCacheTrimSchedule` lists once, then again only when the bytes written since reach the room that
+  listing left (never more than once a minute, at least every 30 minutes), and a trim cuts to 95% of the
+  limit so a full cache is not listed on every write.
+
+**The own avatar's outfit in shreds beyond 24 m (user report: "you do not appear to be wearing a
+shirt").** The outfit was on: 19 links in the outfit folder, and a second account saw it. The traverses of
+these rounds hold the camera 30-100 m from the avatar, and from 24 m the own avatar's worn meshes fell
+through to the per-object LOD choice, where an attachment's prim scale is centimetres: every worn mesh at
+its lowest LOD, which for a fitted jacket and trousers is a few shreds over a bare mesh body. Peers had the
+per-avatar choice since G18 (parity archive); the own avatar now takes the same one beyond its 24 m of
+full detail (`WorldAvatarLodSelector.SelectWornMeshLod`, official `LLVOVolume::calcLOD` rigged branch,
+llvovolume.cpp:1536-1568). Captures in Ahern from 12, 23, 30 and 55 m: dressed at every distance after, bare
+from 30 m before. Not lite-specific. Left: this outfit's own LOD 2 has a gap at the shoulder that shows the
+body from about 10 m on a peer (content; the official shows it from its own LOD 2 distance).
+
+**Who holds the processors when the UI thread cannot run** (`tools/thread-states.ps1` over a traverse; a
+stretch is 30 ms or more without the UI thread running). First-visit traverse: 31-34 stretches, 1.6-1.7 s;
+0.55-0.7 s of it runnable without a processor, 1.0 s waiting. While it waited the collector's stop threads
+ran (78-90% of that time): those are the blocking collections. While it was runnable the background
+collector's threads ran 86% of the time, normal-priority pool threads 37%, the tiering compiler 16%. Two
+experiments on that, both without a gain:
+- *Background-collection threads at the lowest priority* (set from outside the process, scratch script):
+  47.6/54.9 FPS, 3.9/1.9 s of hitches, runnable-without-a-processor 558 and 233 ms against 693 and 241 ms;
+  the late time moved to other threads' names, not away. A ready thread is queued to one processor and waits
+  there for a thread of its own priority or above even while the other processor runs lower-priority work,
+  so the list of who ran is a mix (the driver's threads, the toolkit's frame timer thread at the UI thread's
+  priority, pool threads), not one culprit. No native priority call is worth adding for this.
+- *One collector heap* (`DOTNET_GCHeapCount=1`): 2 background collections a traverse instead of 6, session
+  gen0/gen1/gen2 37/18/10 against 67/35/24, but each blocking stop is twice as long on one thread (gen1
+  153-223 ms, gen0 65-77 ms; 1,001 ms stopped against 612 ms) and one frame took 310 ms. 50.5/56.6 FPS, 3.3/1.2 s.
+- The slow presents (8-15 a traverse, 12-98 ms, 0.3-0.7 s) are not collector stops (no pause inside 34 of 36)
+  and do not follow the frame's own uploads or cell replacements; in one traverse the same frames also had a
+  25 ms scene draw. In a second traverse the UI thread spent 2.4 s in stretches of 30 ms or more *waiting*
+  with nothing of the process running: a wait on the graphics adapter or the system compositor, not on
+  processor time. Open in LM19.
+
+**Cache file opens** (new `loadTimeline.cacheFileOpens`: opens, milliseconds, slow ones, those made at normal
+thread priority, by cache). The first open of a file since the system started is checked by the on-access
+scanner inside the open call: 3.3 ms mean (p90 7.4, worst 20) for a decoded texture entry against 0.15 ms for
+the second open and 0.05 ms for its first read (300 files, from outside the viewer). In the viewer, once the
+scanner knows the files: 12,687 opens in one 17 s traverse costing 1.09 s of thread time (0.09 ms each; 26
+slow ones 320 ms; 118 ms at normal priority), of which mesh block files 5,410, decoded textures 5,141, assets
+1,372. The sample profiler shows the open as 63% of out-of-budget pool time; that is the profiler's own
+suspension charged to threads returning from a system call, not cost (measure syscall-heavy code with a
+stopwatch, not samples). What the count says: a first-visit traverse reads 5,400 mesh block files for 4,800
+objects coming into range, and 5,100 texture entries for 650-1,100 uploads. Geometry requests in three
+traverses: 6,724 / 2,002 / 979 loads started with 3,079 / 1,091 / 931 more answered by a mesh an object still
+held, for 4,813 / 2,464 / 716 objects coming into range: over half of the loads are LOD steps of objects
+already loaded. Open in LM19.
+
+**Found on the way.** London City went offline during the session and the login landed in an infohub
+elsewhere; the session script now refuses a login whose region is not the one asked for, and the
+`teleportRegionByName` failure event carries the simulator's reason (`detail`, `alertId`: `no_host` here).
+
+Checks: 2,778 + 49 + 1,413 + 1,051 tests pass (new: `DiskCacheTrimScheduleTests`, `CacheFileOpenStatsTests`,
+shared LLSD read, mesh decode with and without the kept lists, normal fill, own-avatar worn LOD); fixture
+render regression passes (six views).
+
+### Lite mode, sixteenth round (done 2026-12-23): evicted texture chains that nothing let go of
+
+Live heap census of a two-processor lite London City session after two first-visit traverses
+(`tools/heapwalk <pid> 3 45 --types`, new mode: every live type by bytes): 1,162 MB live in a 2.16 GB heap
+(GC committed 2.3 GB, working set 3.85-4.0 GB). By owner: `Byte[]` 450 MB, of which **262 MB were compressed
+texture chains while the scene counted 63 MB**: 156 MB reachable only through `WorldMesh.Textures` (every
+built mesh keeps the texture map of the snapshot it was built from, and the HUD and avatar meshes live for
+minutes), 41 MB only through the texture service's completed results. `WorldScene.EvictIdleInactiveTextures`
+had removed 3,805 records (223 MB by its own count) and freed almost none of it.
+
+- *The idle eviction drops the compressed chain in place* (`WorldCompressedTexture.ReleaseLevels`, as the
+  post-upload release does) and raises `TexturePayloadReleased` so the service drops its copy. The caller is
+  the render thread, the only uploader, so no upload sees a half-released chain. Same session shape after
+  the change: 3,899 chains / 202 MB released, live `Byte[]` 450 -> 275 MB, compressed chains 262 -> 65 MB,
+  live heap 1,162 -> 1,027 MB, texture service 76 -> 29 MB, GC committed 2.3 -> 2.0 GB. Frames unchanged
+  within noise (52.2/53.8 FPS and 2.8/2.3 s hitch before, 51.5/53.6 and 3.0/2.3 s after).
+  Revisit check: traverse A, traverse B, 30 s, traverse A again: 1,847 textures reactivated through the
+  reload path, 0 upload failures, captures of both visits match (`agent-temp/lowend/shots/return-sheet.png`),
+  revisit 54.9 FPS with 1.8 s hitch. `LIBFOPSLOP_EVICTED_TEXTURE_CHAINS=keep` restores the old behaviour;
+  `/memory` `scene.idleInactiveChainsReleased`/`idleInactiveChainBytesReleased`.
+- *The decoded-texture cache writer reads a chain once.* It validated the levels, then read
+  `compressed.Levels` again for the header count and the blocks; a release between the two would have written
+  empty levels under a header that promised full ones.
+- Not lite-specific: the eviction runs in every mode.
+
+Review of the uncommitted lite work found three defects, fixed the same day:
+
+- *Held uploads never trickled under a frame cap.* The trickle of unseen held textures and the layer
+  seasoning were gated on the frame interval being at most 20 ms, and the interval includes a frame cap's
+  wait: at a 30 frames a second cap (or on a machine pacing above 20 ms, the one lite is for) both were off
+  for good. The gate is now `WorldViewport.HasRoomForOptionalUploads`: on time, or the frame's own work took
+  at most 12 ms. Live, Ahern to Dore at `frameCap value=30`: `held` 21 -> 132 and `trickled` 13 -> 120
+  (stuck at 13 by the old rule), terrain and trees textured.
+- *Terrain detail, particle and projector textures were held as "unseen".* No drawn batch reports them, so
+  only the trickle ever uploaded them, and with the gate above closed the ground stayed untextured. Plain 2D
+  textures (`_plainTextureIds`) are no longer held.
+- *`WorldGeometryAssetService.Forget` left trimmed entries in the live-reuse map*, so an edited local sculpt
+  map whose cache entry had been trimmed came back as the old decode. `Forget` now drops them too (not
+  exercised live).
+
+Checks: 2,785 + 49 + 1,413 + 1,051 tests pass (new: `AnIdleEvictedTexturesCompressedChainIsDroppedForEveryHolder`,
+both settings; `OptionalUploadWorkRunsWhenTheFramesOwnWorkLeftRoom`); fixture render regression passes (six views).
+
 ## Avatar render time, second round (done 2026-12-22)
 
 User request: find exactly why avatars take long to render and reduce it. Live Bonifacio (240, 240, 42), Release,

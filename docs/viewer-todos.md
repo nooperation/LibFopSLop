@@ -258,3 +258,105 @@ Crash reports and crossings (2026-12-22; CR1-CR4 are done, see the archive):
       link; notices auto-loaded and did not open an offer until Receive attachment was chosen;
       script and offer text was selectable rather than editable; About Land exposed the owner link,
       permission-gated media/sound/options sections, and all nine tabs.
+
+## Code review findings (2026-12-23)
+
+Found by reading the code, without a build or a run; each was checked against the code around it and against
+`docs/` (open, archived and deliberate-divergence entries). The ids are `RV` because `CR1`-`CR7` are the crash-report
+items. Line numbers are as of the review and several of these files were being edited then, so the symbol names
+are the stable reference. Ordered by severity. RV10 (a lowered work budget capacity did not hold while work was
+queued) is fixed: `docs/archive/todo/renderer-todo.md`, fourteenth lite round.
+
+- [ ] **RV1. Parcel music opens its stream on the UI thread and accepts any address.** [viewer]
+  `MainWindow.OnPlayParcelMusicClick` (`MainWindow.axaml.cs:3479-3497`) passes `CurrentParcel.MusicUrl` to
+  `SoundPreviewService.PlayStream` (`Services/SoundPreviewService.cs:88-118`), which constructs
+  `MediaFoundationReader(url)` synchronously. Nothing checks the scheme, although web pages are limited to http and
+  https (`MainWindow.OpenWebPageAsync`, `MainWindow.axaml.cs:6411`). Failure: Play on a parcel whose music address
+  names a slow or unreachable host freezes the window and the world view (the UI thread renders) until Media
+  Foundation gives up on the connection; a parcel owner who sets the address to a UNC or `file:` path makes Play open
+  that path, which for UNC is an outbound SMB sign-in attempt to a host the owner chose. The `WaveOutEvent` is also
+  left undisposed when `output.Init` throws (the catch disposes the reader only, and `Stop()` sees null fields).
+  Fix: accept only absolute http/https addresses and open the reader off the UI thread with a cancellable timeout,
+  disposing both objects on failure.
+- [ ] **RV2. Without a token the diagnostics server runs `/input` actions for any local web page.** [viewer]
+  `DiagnosticsServer.RouteAsync` (`Services/DiagnosticsServer.cs:237`) calls `IsTokenAuthorized` only when
+  `LIBFOPSLOP_DIAGNOSTICS_TOKEN` is set, and neither `ReadRequestAsync` nor `HandleInputAsync` looks at `Origin`,
+  `Host` or `Content-Type`. No script in `tools/` sets the token, and the ports are fixed (18766, 18767, default
+  46290). Failure: while a diagnostics-enabled viewer is signed in, a page open in a browser on the same computer
+  sends `fetch('http://127.0.0.1:18767/input', {method: 'POST', mode: 'no-cors', body: '{"action":"sendChat",...}'})`.
+  That is a simple request with no preflight, so the action runs: the avatar speaks, or a local image is uploaded
+  through the thumbnail action's `file` argument. Browsers that ask before a page may reach loopback addresses
+  reduce this; the others do not. Fix: refuse any request that carries an `Origin` header or whose `Host` is not a
+  loopback name, before routing.
+- [ ] **RV3. A failed UI picture or map tile download is kept as "no picture" for the session.** [viewer]
+  `UiImageCache.RunFactoryAsync` (`Services/TextureImageService.cs:577-623`) removes an entry only when the factory
+  throws; a null result is stored as a completed entry of zero bytes. Both factories turn every failure into null:
+  `MapTileService.DownloadTileAsync` (`Services/MapTileService.cs:94-109`, 20 s timeout) and
+  `TextureImageService.DownloadAsync` (`Services/TextureImageService.cs:337-367`, 45 s timeout). Failure: open the
+  world map, a profile, a group insignia or an inventory thumbnail while the connection stalls, or during a teleport
+  (the asset request waits for the new region's capabilities and the 45 s timeout ends it): that tile or picture is
+  blank on every later request until the viewer restarts or the count limit (128 pictures, 512 tiles) pushes the
+  entry out. The world material and animation services forget failures and ask again
+  (`WorldMaterialAssetService.ForgetFailedAsync`, `WorldAnimationAssetService.GetAsync`). Fix: do not retain a
+  null result (drop the entry, or keep it for a short retry delay only).
+- [ ] **RV4. Chat history recall can show another conversation's log.** [viewer]
+  `ChatLogService.ReadRecentHistory` (`Services/ChatLogService.cs:57-58`) takes the ordinal maximum of
+  `EnumerateFiles(folder, "* - <title>.log")`. Files are named `yyyy-MM-dd - <title>.log`, so the pattern also
+  matches every conversation whose title ends in ` - <title>`. Failure: with `2026-12-20 - Bob Resident.log` and
+  `2026-12-20 - Fans - Bob Resident.log` (a group named "Fans - Bob Resident") in the folder, the conversation
+  log's transcript for Bob shows the group's file, since "F" sorts above "B". Where `*` and `?` are legal in file
+  names, `Sanitize` (`:117`) leaves them in the title and they act as wildcards as well. Fix: keep only the matches
+  whose name is exactly a ten-character date, ` - `, the sanitized title and `.log`.
+- [ ] **RV5. One unreadable value resets every preference, and the next save makes it permanent.** [viewer]
+  `ViewerSettings.Load` (`Services/ViewerSettings.cs:621-641`) returns `new ViewerSettings()` on any
+  `JsonException`, and `Save` (`:644-658`, about 70 call sites) then writes over the file. With
+  `JsonStringEnumConverter` an enum name this build does not know is a `JsonException`. Failure: a settings file
+  holding an enum member from another build, or a hand edit with a typo (the serializer options provide for
+  hand-written files), starts the viewer on defaults with no notice; the first `Save()` replaces the user's key
+  bindings, graphics presets, colours and chat-log folder, and no copy is kept. Fix: on a parse failure move the
+  file aside (for example `settings.json.bad`) before anything can save, and say so.
+- [ ] **RV6. An unusable asset cache folder fails every asset fetch instead of bypassing the cache.** [library]
+  `AssetDiskCache.ReadAsync` (`LibFopSLop.Client/AssetDiskCache.cs:73-89`) awaits `ScanAsync` in a try/finally with
+  no catch, and `Scan` (`:306-347`) calls `Directory.CreateDirectory` and lists the folder. `WriteAsync` wraps the
+  same call in `catch ... when (IsStorageFailure(...))` (`:231-250`). Failure: the folder cannot be created or
+  listed (the path is a file, the drive is gone, access is denied, or another process removes the folder during the
+  listing): the `IOException` or `UnauthorizedAccessException` leaves `GetOrDownloadAsync` (`:38-60`) before
+  `download` runs, so every texture, mesh, animation and notecard request fails for as long as the folder is
+  unusable (each request repeats the scan). Fix: catch storage failures around the scan in `ReadAsync`, report them
+  through `_report` and treat the read as a miss.
+- [ ] **RV7. Temporary files of the decoded-texture cache are never removed or counted.** [viewer]
+  `DecodedTextureDiskCache.WriteAsync` writes `<entry>.rgba.<guid>.tmp` (`Services/DecodedTextureDiskCache.cs:668`)
+  and deletes it in a `finally`, which does not run when the process is killed or crashes during the write.
+  `TrimIfDue` (`:846`) and `BuildIndex` (`:140`) list `*.rgba` only, so an orphan is neither deleted nor counted
+  against `MaximumBytes`. Seen on the development computer at review time: 219 orphans, 383 MB, dated 2026-12-09
+  to 2026-12-17, in `decoded-textures-v1`. `AssetDiskCache.Scan` already removes `*.tmp` files older than a day
+  (`LibFopSLop.Client/AssetDiskCache.cs:327-342`); `MeshBlockDiskCache` (`Services/MeshBlockDiskCache.cs:220`) has
+  the same gap. Fix: delete `*.tmp` files older than a day in the trim pass of both caches.
+- [ ] **RV8. Two loads of one mesh asset overwrite each other's block cache entry.** [viewer]
+  `WorldGeometryAssetService.LoadMeshRangeAsync` (`Services/WorldGeometryAssetService.cs:349-377`) reads the cached
+  block set, adds the blocks it fetched and writes the whole set back without waiting (`_ = WriteMeshBlocksAsync`).
+  Loads are keyed by asset and LOD, so two LODs of one asset run at once, and `MeshBlockDiskCache.WriteAsync` uses
+  one temporary name per asset (`Services/MeshBlockDiskCache.cs:220-222`). Failure: LOD 2 and LOD 3 of an uncached
+  mesh load together; each writes a set holding its own LOD only and the later `File.Move` wins, or one write fails
+  on the shared `.tmp` and is only recorded, so the other LOD's block comes from the network again on the next
+  visit. Separately, `ReadFile` reads names with `BinaryReader.ReadString` (`:127`), whose `FormatException` for a
+  damaged length prefix is not in the catch at `:71`, and an entry that fails validation is never deleted. Fix:
+  serialize writes per asset, merge with the entry on disk under that lock, use a unique temporary name, and treat
+  any read failure as a miss that deletes the file.
+- [ ] **RV9. An animation that cannot be fetched pushes good ones out of the animation cache.** [viewer]
+  `WorldAnimationAssetService.GetAsync` (`Services/WorldAnimationAssetService.cs:62-121`) removes a failed entry
+  from `_cache` (`:110`) but leaves its id in `_order`; the retry enqueues the id again (`:77`), and every enqueue
+  past 256 dequeues the oldest id and removes whatever `_cache` holds for it (`:78-88`). Failure: an avatar plays an
+  animation whose asset is gone, and each animation-state update asks for it again; once `_order` is full each
+  retry evicts one good animation, which is downloaded and decoded again at its next request, and a stale duplicate
+  id can evict the fresh entry of the same animation. Fix: take the id out of the order structure when the failed
+  entry is removed (or evict by last use, as `WorldMaterialAssetService.TrimCompletedEntries` does) and give
+  repeated failures a retry delay.
+- [ ] **RV11. Conformance tests pass without running when their external files are missing.** [tests]
+  `OpusVectorTests.TestVectorMatchesReference` and `PacketLossConcealmentAndFecStayInStep`
+  (`LibFopSLop.Opus.Tests/OpusVectorTests.cs:33-36`, `:65-68`) and `EncoderTests.OfficialDecoderAgrees`
+  (`LibFopSLop.Jpeg2000.Tests/EncoderTests.cs:121-124`) `return` when the vector folder or the reference
+  `opj_decompress.exe` is absent. Failure: on a computer or checkout without those `D:\libs` paths, the 29 Opus
+  cases and the encoder cross-check are reported as passed, so a decoder regression still gives a green
+  `dotnet test`. Fix: report them as skipped, naming the missing path (xunit 2.9 has no `Assert.Skip`; a
+  `FactAttribute`/`TheoryAttribute` subclass that sets `Skip` when the path is missing needs no new package).

@@ -31,6 +31,19 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Range mesh loads that failed and fell back to a normal full download.</summary>
         public long MeshRangeFallbacks => Interlocked.Read(ref _meshRangeFallbacks);
 
+        private long _loadsStarted;
+        private long _repeatLoads;
+        private long _liveReuses;
+
+        /// <summary>Geometry loads started (a fetch or cache read plus a decode each).</summary>
+        public long LoadsStarted => Interlocked.Read(ref _loadsStarted);
+
+        /// <summary>Of those, loads of an asset and LOD that had been loaded before and had left the session cache.</summary>
+        public long RepeatLoads => Interlocked.Read(ref _repeatLoads);
+
+        /// <summary>Requests answered with a decoded mesh that had left the session cache but was still in use by an object.</summary>
+        public long LiveReuses => Interlocked.Read(ref _liveReuses);
+
         private const int MaximumCacheEntries = 256;
         // A failed geometry load is retried after this window when something asks for it again.
         private static readonly TimeSpan s_failedRetryDelay = TimeSpan.FromSeconds(15);
@@ -46,6 +59,11 @@ namespace LibFopSLop.Avalonia.Services
         private const int PriorityDownloadConcurrency = 8;
         private readonly Lock _gate = new();
         private readonly Dictionary<AssetKey, CacheEntry> _cache = [];
+        // Meshes that left _cache, held weakly: while a scene object still uses one, the next object with the same
+        // asset and LOD gets that instance instead of a second decode. A city street repeats its lamps, windows
+        // and shop fittings further apart than the 256 entries the session cache holds.
+        private readonly Dictionary<AssetKey, WeakReference<WorldObjectMesh>> _evicted = [];
+        private int _evictedSweepAt = 1024;
         private readonly SemaphoreSlim _priorityDownloads = new(PriorityDownloadConcurrency, PriorityDownloadConcurrency);
         private readonly AdaptiveDownloadGate _downloadGate =
             new(new AdaptiveDownloadConcurrency(InitialDownloadConcurrency, MinimumDownloadConcurrency, MaximumDownloadConcurrency));
@@ -111,6 +129,25 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
+                // A trimmed entry whose mesh a scene object still holds would otherwise answer the next
+                // request with the decode this call is meant to throw away.
+                keys?.Clear();
+                foreach (var key in _evicted.Keys)
+                {
+                    if (key.AssetId == assetId)
+                    {
+                        (keys ??= []).Add(key);
+                    }
+                }
+
+                if (keys is not null)
+                {
+                    foreach (var key in keys)
+                    {
+                        _evicted.Remove(key);
+                    }
+                }
+
                 return removed;
             }
         }
@@ -122,6 +159,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var count = _cache.Count;
                 _cache.Clear();
+                _evicted.Clear();
                 return count;
             }
         }
@@ -160,9 +198,33 @@ namespace LibFopSLop.Avalonia.Services
                     // A failed load stays cached for a short window, then a later request retries it.
                     // Without this, one transient HTTP/decode failure left worn meshes missing for
                     // the entire session because objects only request geometry when they update.
-                    // On the pool: the synchronous prefix (mesh block disk-cache probe and file open) otherwise
-                    // runs on the caller's thread, usually the UI thread, inside this lock.
-                    task = Task.Run(() => DownloadAndDecodeAsync(client, key, prioritize));
+                    WorldObjectMesh? live = null;
+                    if (_evicted.Remove(key, out var weak) == true && weak.TryGetTarget(out live) == false)
+                    {
+                        Interlocked.Increment(ref _repeatLoads);
+                    }
+
+                    if (live is not null)
+                    {
+                        Interlocked.Increment(ref _liveReuses);
+                        task = Task.FromResult<WorldObjectMesh?>(live);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref _loadsStarted);
+                        // On the pool: the synchronous prefix (mesh block disk-cache probe and file open) otherwise
+                        // runs on the caller's thread, usually the UI thread, inside this lock. At background
+                        // priority until the load first waits (for a cached asset: until it queues for its decode
+                        // slot), so that the cache reads of a few thousand loads do not run above the frame's threads.
+                        task = Task.Run(() =>
+                        {
+                            using (WorldWorkBudget.EnterBackground(paced: false))
+                            {
+                                return DownloadAndDecodeAsync(client, key, prioritize);
+                            }
+                        });
+                    }
+
                     _cache[key] = TrackFailure(task, ++_accessSequence);
                     TrimCompletedEntries();
                 }
@@ -275,7 +337,7 @@ namespace LibFopSLop.Avalonia.Services
 
             if (_meshBlocks is not null)
             {
-                var blockSet = await _meshBlocks.TryReadAsync(key.AssetId, token).ConfigureAwait(false);
+                var blockSet = await _meshBlocks.TryReadAsync(key.AssetId, key.MeshLod, token).ConfigureAwait(false);
                 if (blockSet is not null
                     && SecondLifeAssetMeshDecoder.TryReadLayout(blockSet.Header, out var cachedLayout) == true
                     && cachedLayout is not null
@@ -624,33 +686,71 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>Requests between two trims of the cache: the cache may exceed its limit by this many finished entries.</summary>
+        private const int TrimInterval = 64;
+
+        private int _requestsSinceTrim;
+        private readonly List<(long LastAccess, AssetKey Key)> _trimScratch = [];
+
         private void TrimCompletedEntries()
         {
-            // One pass for the least recently used finished entry. This runs on the interface thread for every new
-            // request while the cache is over its limit, which during a scene load is every request (unfinished
-            // loads cannot be evicted): sorting the whole cache and comparing the result with a default pair
-            // (ValueType.Equals by reflection) was 0.4 s of a 30 s load on two processors.
-            while (_cache.Count > MaximumCacheEntries)
+            // Called under the gate for every new request, on the interface thread. Unfinished loads cannot be
+            // evicted, so during a scene load the cache is over its limit at every request; a pass over it for each
+            // one (thousands of entries while loads are queued) was 0.27 s of interface-thread time in a 20 s walk
+            // through a city. One pass every TrimInterval requests evicts everything that is due, oldest first.
+            if (_cache.Count <= MaximumCacheEntries || ++_requestsSinceTrim < TrimInterval)
             {
-                var found = false;
-                AssetKey oldestKey = default;
-                var oldestAccess = long.MaxValue;
-                foreach (var pair in _cache)
+                return;
+            }
+
+            _requestsSinceTrim = 0;
+            _trimScratch.Clear();
+            foreach (var pair in _cache)
+            {
+                if (pair.Value.Task.IsCompleted == true)
                 {
-                    if (pair.Value.Task.IsCompleted == true && pair.Value.LastAccess < oldestAccess)
+                    _trimScratch.Add((pair.Value.LastAccess, pair.Key));
+                }
+            }
+
+            var excess = Math.Min(_cache.Count - MaximumCacheEntries, _trimScratch.Count);
+            if (excess > 0)
+            {
+                _trimScratch.Sort(static (left, right) => left.LastAccess.CompareTo(right.LastAccess));
+                for (var index = 0; index < excess; index++)
+                {
+                    var key = _trimScratch[index].Key;
+                    if (_cache.Remove(key, out var removed) == true
+                        && removed.Task.IsCompletedSuccessfully == true
+                        && removed.Task.Result is { } mesh)
                     {
-                        found = true;
-                        oldestKey = pair.Key;
-                        oldestAccess = pair.Value.LastAccess;
+                        _evicted[key] = new WeakReference<WorldObjectMesh>(mesh);
+                    }
+                }
+            }
+
+            _trimScratch.Clear();
+            if (_evicted.Count >= _evictedSweepAt)
+            {
+                // Drop the entries whose mesh nothing uses any more; they would only be repeat loads.
+                List<AssetKey>? dead = null;
+                foreach (var pair in _evicted)
+                {
+                    if (pair.Value.TryGetTarget(out _) == false)
+                    {
+                        (dead ??= []).Add(pair.Key);
                     }
                 }
 
-                if (found == false)
+                if (dead is not null)
                 {
-                    return;
+                    foreach (var key in dead)
+                    {
+                        _evicted.Remove(key);
+                    }
                 }
 
-                _cache.Remove(oldestKey);
+                _evictedSweepAt = Math.Max(1024, _evicted.Count * 2);
             }
         }
 

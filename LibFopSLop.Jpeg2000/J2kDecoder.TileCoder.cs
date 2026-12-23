@@ -442,8 +442,10 @@ internal sealed unsafe partial class J2kDecoder
             if (_maxThreads <= 1 || jobCount < ParallelMinimumBlocks || (long)tileW * (lowest.Y1 - lowest.Y0) < ParallelMinimumSamples)
             {
                 var t1 = _t1;
+                var checkpoint = Jpeg2000Decoder.CodeBlockCheckpoint;
                 for (var i = 0; i < jobCount; i++)
                 {
+                    checkpoint?.Invoke();
                     ref var job = ref _jobs[i];
                     t1.DecodeCodeBlock(job.Block, job.Orient, (uint)roiShift, cblkSty, tileData, checkPterm);
                     t1.WriteToTile(roiShift, qmfbId, job.StepSize, tileSamples + job.Offset, tileW);

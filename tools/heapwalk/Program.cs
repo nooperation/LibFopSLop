@@ -1,6 +1,7 @@
 using Microsoft.Diagnostics.Runtime;
 
 // Usage: heapwalk <pid> [depth=3] [top=50] [type substrings...]
+//        heapwalk <pid> <depth> <top> --types    every live type by bytes (count, bytes), no owner chains
 // Marks live objects from GC roots (first-discovered parent kept) and sums the retained-by-parent-chain
 // size of the target array types.
 var pid = int.Parse(args[0]);
@@ -41,6 +42,29 @@ while (stack.Count > 0)
 }
 
 Console.WriteLine($"live objects {parent.Count:N0}");
+if (targets.Contains("--types"))
+{
+    var byType = new Dictionary<string, (long Bytes, int Count)>();
+    long liveBytes = 0;
+    foreach (var (address, _) in parent)
+    {
+        var obj = heap.GetObject(address);
+        var name = obj.Type?.Name ?? "?";
+        var size = (long)obj.Size;
+        liveBytes += size;
+        var entry = byType.GetValueOrDefault(name);
+        byType[name] = (entry.Bytes + size, entry.Count + 1);
+    }
+
+    Console.WriteLine($"live bytes {liveBytes / 1048576.0:F1} MB");
+    foreach (var pair in byType.OrderByDescending(pair => pair.Value.Bytes).Take(top))
+    {
+        Console.WriteLine($"{pair.Value.Bytes / 1048576.0,9:F1} MB {pair.Value.Count,9:N0}  {pair.Key}");
+    }
+
+    return;
+}
+
 var totals = new Dictionary<string, (long Bytes, int Count)>();
 var typeTotals = new Dictionary<string, long>();
 foreach (var (address, _) in parent)

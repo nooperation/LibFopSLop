@@ -770,6 +770,8 @@ namespace LibFopSLop.Avalonia.Controls
             EnsureCapacity(ref _staticBlendFaceOrder, faceTotal);
             EnsureCapacity(ref _staticBlendFaceRun, faceTotal);
             _staticBlendKeyMaterials.Clear();
+            Array.Clear(_staticBlendKeyFaces);
+            Array.Clear(_staticBlendKeyIndices);
             var faces = _staticBlendFaces;
             var count = 0;
             var indexTotal = 0;
@@ -795,6 +797,10 @@ namespace LibFopSLop.Avalonia.Controls
                     _staticBlendFaceOrder[count] = count;
                     indexTotal += table.FaceIndexCount[face];
                     count++;
+                    EnsureCapacity(ref _staticBlendKeyFaces, key + 1);
+                    EnsureCapacity(ref _staticBlendKeyIndices, key + 1);
+                    _staticBlendKeyFaces[key]++;
+                    _staticBlendKeyIndices[key] += table.FaceIndexCount[face];
                 }
             }
 
@@ -882,6 +888,59 @@ namespace LibFopSLop.Avalonia.Controls
 
                 _staticBlendRunCursor[runIndex] += source.Length;
             }
+        }
+
+        private int[] _staticBlendKeyFaces = [];
+        private int[] _staticBlendKeyIndices = [];
+
+        /// <summary>
+        /// Diagnostics: the materials of the sorted static blend faces in view, with why each is blended and not
+        /// alpha-tested (face alpha below 1, glow, a material that asks for blending, or a texture whose alpha
+        /// is not a 1-bit mask), largest first. Read on the UI thread, which also sorts.
+        /// </summary>
+        private object[] StaticBlendKeyCensus()
+        {
+            var keys = _staticBlendKeyMaterials;
+            var rows = new List<(int Indices, object Row)>(keys.Count);
+            for (var index = 0; index < keys.Count && index < _staticBlendKeyFaces.Length; index++)
+            {
+                var material = keys[index];
+                WorldTextureAsset? texture = null;
+                if (Scene is { } scene && scene.TryGetTexture(material.TextureId, out var resident) == true)
+                {
+                    texture = resident;
+                }
+
+                var reason = material.Color.W < 1f ? "faceAlpha"
+                    : material.Glow > 0f ? "glow"
+                    : material.AutoDetectAlpha == false ? "materialBlend"
+                    : material.PbrMaterialId != Guid.Empty || material.LegacyMaterialId != Guid.Empty ? "materialGate"
+                    : texture is null ? "textureMissing"
+                    : texture.IsAlphaMask ? "maskButBlended"
+                    : "textureSoftAlpha";
+                rows.Add((_staticBlendKeyIndices[index], new
+                {
+                    faces = _staticBlendKeyFaces[index],
+                    triangles = _staticBlendKeyIndices[index] / 3,
+                    reason,
+                    faceAlpha = MathF.Round(material.Color.W, 3),
+                    glow = material.Glow,
+                    autoDetect = material.AutoDetectAlpha,
+                    textureAlpha = texture is null ? "missing" : texture.HasAlpha == false ? "opaque" : texture.IsAlphaMask ? "mask" : "soft",
+                    textureSize = texture is null ? null : $"{texture.Width}x{texture.Height}",
+                    // Share of the texels that are neither clear nor solid: what a 0.5 cutoff would get wrong.
+                    softShare = texture is { HasAlpha: true, Rgba.Length: > 0 }
+                        ? MathF.Round(WorldPixelAlpha.SoftAlphaShare(texture.Rgba, out var meanAlpha), 3)
+                        : (float?)null,
+                    meanAlpha = texture is { HasAlpha: true, Rgba.Length: > 0 }
+                        ? MathF.Round(WorldPixelAlpha.SoftAlphaShare(texture.Rgba, out meanAlpha) >= 0f ? meanAlpha : 0f, 3)
+                        : (float?)null,
+                    texture = material.TextureId,
+                }));
+            }
+
+            rows.Sort(static (left, right) => right.Indices.CompareTo(left.Indices));
+            return rows.Select(static row => row.Row).ToArray();
         }
 
         private int FindStaticBlendKey(WorldSurfaceMaterial material)
@@ -1427,6 +1486,7 @@ namespace LibFopSLop.Avalonia.Controls
                 staticIndices = _staticBlendIndexCount,
                 staticRuns = _staticBlendRuns.Count,
                 staticMaterialKeys = _staticBlendMaterialKeys,
+                staticKeys = StaticBlendKeyCensus(),
                 staticPulledForward = _staticBlendPulledForward,
                 staticCappedJoins = _staticBlendCappedJoins,
                 staticResorts = _staticBlendResorts,

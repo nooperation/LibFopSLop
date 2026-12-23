@@ -4740,6 +4740,13 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Released-payload records dropped after the GPU evicted their texture.</summary>
         public long ReleasedTextureRecordsDropped => Interlocked.Read(ref _releasedTextureRecordsDropped);
 
+        /// <summary>
+        /// False keeps an idle-evicted texture's compressed chain alive for whoever else holds the asset
+        /// (env <c>LIBFOPSLOP_EVICTED_TEXTURE_CHAINS=keep</c>, for A/B runs).
+        /// </summary>
+        public bool ReleaseEvictedTextureChains { get; set; } =
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_EVICTED_TEXTURE_CHAINS") != "keep";
+
         // Idle inactive eviction: when each held, reloadable, undrawn texture was first seen undrawn (Stopwatch ticks).
         private readonly Dictionary<Guid, long> _textureInactiveSince = new();
         private readonly List<Guid> _idleInactiveScratch = [];
@@ -4763,10 +4770,45 @@ namespace LibFopSLop.Avalonia.World
         /// queues a reload from the disk cache. The alpha revision is not advanced: no assembled cell draws an
         /// inactive texture, and its return re-applies the alpha verdict. Called every few seconds; returns the
         /// bytes released.
+        /// <para>
+        /// The compressed chain is dropped in place as well. Removing the record alone released nothing while
+        /// anything else still held the asset: every built mesh keeps the texture map of the snapshot it was
+        /// built from, and the texture service keeps its completed result (London City lite, two traverses:
+        /// 262 MB of compressed chains alive against the 63 MB the scene counted, 156 MB of it reachable only
+        /// through meshes' old maps). The caller is the render thread, the only reader that uploads a chain,
+        /// so no upload sees it half released; <see cref="TexturePayloadReleased"/> lets the service drop its copy.
+        /// </para>
         /// </summary>
         public long EvictIdleInactiveTextures(long timestamp, double idleSeconds)
         {
+            List<Guid>? chainsReleased = null;
+            long result;
             lock (_gate)
+            {
+                result = EvictIdleInactiveTexturesLocked(timestamp, idleSeconds, ref chainsReleased);
+            }
+
+            if (chainsReleased is not null)
+            {
+                var handler = TexturePayloadReleased;
+                foreach (var textureId in chainsReleased)
+                {
+                    handler?.Invoke(textureId);
+                }
+            }
+
+            return result;
+        }
+
+        private long _idleInactiveChainsReleased;
+        private long _idleInactiveChainBytesReleased;
+
+        /// <summary>Compressed chains <see cref="EvictIdleInactiveTextures"/> dropped in place, and their bytes.</summary>
+        public (long Count, long Bytes) IdleInactiveChainsReleased =>
+            (Interlocked.Read(ref _idleInactiveChainsReleased), Interlocked.Read(ref _idleInactiveChainBytesReleased));
+
+        private long EvictIdleInactiveTexturesLocked(long timestamp, double idleSeconds, ref List<Guid>? chainsReleased)
+        {
             {
                 var active = _activeTextureIds;
                 if (active is null || idleSeconds <= 0)
@@ -4828,6 +4870,12 @@ namespace LibFopSLop.Avalonia.World
 
                     _textureBytes -= texture.RetainedByteCount;
                     released += texture.RetainedByteCount;
+                    if (ReleaseEvictedTextureChains == true && texture.Compressed is { IsReleased: false } compressed)
+                    {
+                        _idleInactiveChainBytesReleased += compressed.ReleaseLevels();
+                        _idleInactiveChainsReleased++;
+                        (chainsReleased ??= []).Add(textureId);
+                    }
                 }
 
                 if (scratch.Count > 0)

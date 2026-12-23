@@ -1187,7 +1187,7 @@ namespace LibFopSLop.Avalonia.Services
                 _activeCacheLoads++;
                 _cacheLaneStarts++;
                 TextureLoadTrace.Started(cached.TraceId);
-                _ = Task.Run(() => CompleteDownloadAsync(cached, cacheLane: true));
+                _ = Task.Run(() => StartLoad(cached, cacheLane: true));
             }
 
             while (_activeDownloads < _downloadConcurrency.Limit
@@ -1205,7 +1205,7 @@ namespace LibFopSLop.Avalonia.Services
                 // The download's synchronous prefix (decoded and asset disk-cache probes, file opens) used to
                 // run on the caller: the UI thread when a render object queued the texture, 7% of its time in
                 // a crowded region, and inside _gate when a completion started the next download.
-                _ = Task.Run(() => CompleteDownloadAsync(entry, cacheLane: false));
+                _ = Task.Run(() => StartLoad(entry, cacheLane: false));
             }
         }
 
@@ -1267,6 +1267,21 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Starts a load with the pool thread at background priority for the part that runs before the first real
+        /// wait. For a texture the decoded cache holds that is the whole load: the file opens and reads are
+        /// synchronous, and at normal priority they ran above the frame's threads on one or two processors (a walk
+        /// through a city reads several hundred cache entries a second). The scope ends on this thread when the
+        /// load first waits; what follows the wait starts at the pool's own priority.
+        /// </summary>
+        private Task StartLoad(CacheEntry entry, bool cacheLane)
+        {
+            using (WorldWorkBudget.EnterBackground(paced: false))
+            {
+                return CompleteDownloadAsync(entry, cacheLane);
+            }
+        }
+
         private async Task CompleteDownloadAsync(CacheEntry entry, bool cacheLane)
         {
             var started = Stopwatch.GetTimestamp();
@@ -1290,6 +1305,12 @@ namespace LibFopSLop.Avalonia.Services
                 if (result is not null)
                 {
                     TextureLoadTrace.Completed(entry.TraceId);
+                    if (entry.FixedDimension is null && result.Preview == false)
+                    {
+                        // A cached decode larger than the request answered it: record what is resident, or the
+                        // first demand step up reads the same file again and republishes the same texture.
+                        entry.RequestedDimension = Math.Max(dimension, Math.Max(result.Width, result.Height));
+                    }
                 }
 
                 entry.Completion.SetResult(result);
@@ -1388,6 +1409,8 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 using var mipLease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
+                // Budgeted work runs at background priority like the jobs started through RunAsync.
+                using var mipScope = WorldWorkBudget.EnterBackground();
                 var rebuildStarted = Stopwatch.GetTimestamp();
                 var rebuiltMips = BuildMipLevels(cached.Width, cached.Height, cached.Rgba);
                 Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - rebuildStarted);
@@ -1402,6 +1425,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             using var lease = await WorldWorkBudget.AcquireAsync(WorldWorkPriority.Normal, cancellationToken).ConfigureAwait(false);
+            using var compressScope = WorldWorkBudget.EnterBackground();
             var cachedMips = cached.MipLevels;
             var cachedCompressed = CompressForGpu(
                 cached.Width,

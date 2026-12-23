@@ -117,6 +117,9 @@ namespace LibFopSLop.Avalonia.Controls
         // Static geometry is built beyond the draw distance so small camera moves do not need a rebuild;
         // draw-time distance culling hides the extra ring. A rebuild re-centres only after this much movement.
         private const float StaticRebuildMargin = 48f;
+
+        // When the static build first saw the change it has not built yet (0 = none pending); see IsStaticChurn.
+        private long _staticChangeFirstSeenTimestamp;
         private const double FlexibleRebuildSeconds = 0.2;
 
         /// <summary>Safety cadence of the dynamic build when per-flexie refreshes cover all of its animation (FX2).</summary>
@@ -372,6 +375,12 @@ namespace LibFopSLop.Avalonia.Controls
         private long _lastFlexibleMeshRebuildTimestamp;
         private long _lastFlexibleMeshBuildCompletedTimestamp;
         private long _lastFlexibleMeshBuildMilliseconds;
+        // Worker time spent in each mesh builder since start (Stopwatch ticks), for the share of a processor the
+        // rebuild cadence costs: read /status twice and divide the difference by the time between.
+        private long _staticBuildTicksTotal;
+        private long _avatarBuildTicksTotal;
+        private long _remoteAvatarBuildTicksTotal;
+        private long _flexibleBuildTicksTotal;
         private long _flexibleMeshBuilds;
         private uint _flexibleVertexArray;
         private uint _flexibleVertexBuffer;
@@ -442,15 +451,62 @@ namespace LibFopSLop.Avalonia.Controls
             return Math.Max(Math.Min(limit, MinimumGpuTextureDimension), limit >> shift);
         }
 
-        private int GpuTextureCap(Guid textureId)
+        private int GpuTextureCap(Guid textureId) => GpuTextureCap(textureId, out _);
+
+        private int GpuTextureCap(Guid textureId, out bool liteReduced)
         {
-            if (_gpuTextureBias == 0)
+            liteReduced = false;
+            var lite = _liteMode == true && LiteDemandUploads == true;
+            if (_gpuTextureBias == 0 && lite == false)
             {
                 return _gpuTextureDimensionLimit;
             }
 
             int? bucket = TextureDemandBuckets?.TryGetValue(textureId, out var value) == true ? value : null;
-            return SelectGpuTextureCap(_gpuTextureDimensionLimit, _gpuTextureBias, bucket);
+            var cap = SelectGpuTextureCap(_gpuTextureDimensionLimit, _gpuTextureBias, bucket);
+            // A sized texture of anything but a HUD; one the scan has not sized only if nothing but world geometry
+            // uses it (avatar bakes have no bucket and keep their size).
+            if (lite == true
+                && cap > LiteDemandUploadDimension
+                && (bucket is > 1
+                    ? _activeHudTextureIds.Contains(textureId) == false
+                        && _dataTextureIds.Contains(textureId) == false
+                        && _activeEnvironmentTextureIds.Contains(textureId) == false
+                    : bucket is null && IsWorldOnlyTexture(textureId) == true))
+            {
+                var resident = _gpuTextures.TryGetValue(textureId, out var gpuTexture) == true ? gpuTexture.UploadedDimension : 0;
+                var liteCap = SelectLiteUploadCap(cap, bucket ?? LiteUnknownDemandBucket, resident);
+                liteReduced = liteCap < cap;
+                cap = liteCap;
+            }
+
+            return cap;
+        }
+
+        /// <summary>Side a lite upload is held to while its texture's demand bucket is not one of the two nearest.</summary>
+        internal const int LiteDemandUploadDimension = 256;
+
+        /// <summary>The bucket a world texture counts as until the demand scan has sized it: a small surface.</summary>
+        internal const int LiteUnknownDemandBucket = 3;
+
+        /// <summary>
+        /// Lite mode's upload size for a texture (HUD, environment and data textures keep <paramref name="cap"/>):
+        /// <paramref name="cap"/> for the two nearest demand buckets, 256 px for the others, and for one the demand
+        /// scan has not sized yet when only world geometry uses it (an avatar bake has no bucket and keeps its
+        /// size), and never less than what is resident, so a texture is not written again because the camera
+        /// turned away. The decoded-texture cache hands out the tier-cap decode (512 px) of any texture it has,
+        /// whatever size was asked for; of 2,654 textures in a settled city view 12 were in the nearest buckets and
+        /// 512 px layers held over half of the texture memory. The smaller size is the same asset's mip chain from
+        /// a later level, so it costs no decode, and a texture that comes close is uploaded again from the cache.
+        /// </summary>
+        internal static int SelectLiteUploadCap(int cap, int? demandBucket, int residentDimension)
+        {
+            if (demandBucket is null || demandBucket <= 1 || cap <= LiteDemandUploadDimension)
+            {
+                return cap;
+            }
+
+            return Math.Min(cap, Math.Max(LiteDemandUploadDimension, residentDimension));
         }
 
         /// <summary>
@@ -1882,6 +1938,11 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly long[] _frameTimelineFrameNumbers = new long[FrameTimelineCapacity];
         private readonly long[] _frameTimelineAllocated = new long[FrameTimelineCapacity];
         private readonly int[] _frameTimelineGen0 = new int[FrameTimelineCapacity];
+        // The gap before each frame's render callback, split (WorldViewport.FrameGap.cs): present, busy, idle.
+        private readonly float[] _frameTimelineGaps = new float[FrameTimelineCapacity * 3];
+        // Time the runtime held every managed thread for garbage collection since the previous frame's record.
+        private readonly float[] _frameTimelineGcPauses = new float[FrameTimelineCapacity];
+        private double _frameTimelineLastGcPauseMilliseconds = double.NaN;
         private int _frameTimelineNext;
         private int _frameTimelineCount;
         // Throttled hitch logging: one /events entry per second at most, with the GC and upload counters
@@ -3384,6 +3445,15 @@ namespace LibFopSLop.Avalonia.Controls
             lastCellTessellationAllocBytes = WorldMeshBuilder.LastCellTessellationAllocBytes,
             lastCellBatchAllocBytes = WorldMeshBuilder.LastCellBatchAllocBytes,
             lastStaticPartitionMs = WorldMeshBuilder.LastCellPartitionMilliseconds,
+            buildRing = WorldMeshBuilder.LastBuildRingCensus,
+            dynamicCensus = WorldMeshBuilder.LastDynamicCensus,
+            buildTimeMs = new
+            {
+                staticCells = Math.Round(Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _staticBuildTicksTotal)).TotalMilliseconds),
+                dynamic = Math.Round(Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _flexibleBuildTicksTotal)).TotalMilliseconds),
+                remoteAvatars = Math.Round(Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _remoteAvatarBuildTicksTotal)).TotalMilliseconds),
+                selfAvatar = Math.Round(Stopwatch.GetElapsedTime(0, Interlocked.Read(ref _avatarBuildTicksTotal)).TotalMilliseconds),
+            },
             lastStaticCellLoopMs = WorldMeshBuilder.LastCellLoopMilliseconds,
             staticCellsReusedLastBuild = WorldMeshBuilder.LastCellsReused,
             staticArena = DescribeStaticArena(),
@@ -3829,6 +3899,16 @@ namespace LibFopSLop.Avalonia.Controls
             deferredUploads = _textureUploadRetryAfter.Keys.Count(ActiveTextureIds().Contains),
             activeTextures = ActiveTextureIds().Count,
             activeTexturesResident = ActiveTextureIds().Count(_gpuTextures.ContainsKey),
+            // Which built meshes keep textures active (and so loaded): the sets overlap, so the sum can exceed the total.
+            activeTextureSources = new
+            {
+                staticCells = _activeStaticTextureIds.Count,
+                remoteAvatars = _activeRemoteAvatarTextureIds.Count,
+                selfAvatar = _activeAvatarTextureIds.Count,
+                flexible = _activeFlexibleTextureIds.Count,
+                hud = _activeHudTextureIds.Count,
+                environment = _activeEnvironmentTextureIds.Count,
+            },
             compressedTextures = _gpuTextures.Values.Count(texture => texture.Compressed),
             textureArrays = DescribeTextureArrays(),
             compressedTextureBytes = _gpuTextures.Values.Where(texture => texture.Compressed).Sum(texture => texture.ByteCount),
@@ -3837,6 +3917,8 @@ namespace LibFopSLop.Avalonia.Controls
             anisotropyLevel = _anisotropicFilteringSupported ? AnisotropyLevel : 0,
             discardDivisor = _maximumGpuTextureDimension / _gpuTextureDimensionLimit,
             queuedUploads = _textureUploads.Count,
+            heldUploads = _textureUploadsHeld.Count,
+            uploadParts = DescribeTextureUploadParts(),
             sceneTextures = _activeMesh?.Textures.Count ?? 0,
             hudTextures = _activeHudTextureIds.Count,
             hudTexturesResident = _activeHudTextureIds.Count(id => _gpuTextures.ContainsKey(id)),
@@ -6053,6 +6135,9 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     _rendererName = Marshal.PtrToStringAnsi(rendererPointer) ?? string.Empty;
                 }
+
+                _angleDirect3D11 = _rendererName.Contains("ANGLE", StringComparison.Ordinal)
+                    && _rendererName.Contains("Direct3D11", StringComparison.Ordinal);
                 _graphicsMemory = GraphicsMemoryQuery.Query(_rendererName);
                 if (AutoQuality == true)
                 {
@@ -6151,6 +6236,8 @@ namespace LibFopSLop.Avalonia.Controls
 
             var renderAllocationStart = GC.GetAllocatedBytesForCurrentThread();
             var frameTimestamp = Stopwatch.GetTimestamp();
+            ResolveFrameGap(frameTimestamp);
+            WorldWorkBudget.NoteFrameStart(frameTimestamp);
             if (_lastRenderEndTimestamp != 0)
             {
                 var renderGapSeconds = Stopwatch.GetElapsedTime(_lastRenderEndTimestamp, frameTimestamp).TotalSeconds;
@@ -7000,6 +7087,7 @@ namespace LibFopSLop.Avalonia.Controls
             // All render-callback exit paths funnel through here, including the no-geometry and
             // settling frames, so the gap diagnostic never spans skipped frames.
             _lastRenderEndTimestamp = Stopwatch.GetTimestamp();
+            ArmFrameGapMarkers();
         }
 
         /// <summary>
@@ -7153,6 +7241,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _frameTimelineLastTextureEvictions = textureEvictionsNow;
                 _frameTimelineAllocated[slot] = allocatedBytes;
                 _frameTimelineGen0[slot] = GC.CollectionCount(0);
+                var gcPauseMilliseconds = GC.GetTotalPauseDuration().TotalMilliseconds;
+                _frameTimelineGcPauses[slot] = double.IsNaN(_frameTimelineLastGcPauseMilliseconds)
+                    ? 0f
+                    : (float)(gcPauseMilliseconds - _frameTimelineLastGcPauseMilliseconds);
+                _frameTimelineLastGcPauseMilliseconds = gcPauseMilliseconds;
+                _frameTimelineGaps[slot * 3] = _frameGapPresentMilliseconds;
+                _frameTimelineGaps[(slot * 3) + 1] = _frameGapBusyMilliseconds;
+                _frameTimelineGaps[(slot * 3) + 2] = _frameGapIdleMilliseconds;
                 _frameTimelineNext = (slot + 1) % FrameTimelineCapacity;
                 _frameTimelineCount = Math.Min(_frameTimelineCount + 1, FrameTimelineCapacity);
             }
@@ -7239,6 +7335,15 @@ namespace LibFopSLop.Avalonia.Controls
                         textureUploads = _frameTimelineTextureUploadCounts[slot],
                         textureEvictions = _frameTimelineTextureEvictions[slot],
                         gen0 = _frameTimelineGen0[slot],
+                        // The time between the previous render callback and this one (intervalMs - the previous
+                        // frame's renderMs), split: the toolkit finishing the previous frame, other UI-thread
+                        // work, and the UI thread idle until this frame was requested.
+                        // Garbage-collection pause time since the previous frame's record (all managed threads held).
+                        // Not a stage: it lies inside whichever stage or gap part was running.
+                        gcPause = Math.Round(_frameTimelineGcPauses[slot], 2),
+                        gapPresentMs = Math.Round(_frameTimelineGaps[slot * 3], 2),
+                        gapBusyMs = Math.Round(_frameTimelineGaps[(slot * 3) + 1], 2),
+                        gapIdleMs = Math.Round(_frameTimelineGaps[(slot * 3) + 2], 2),
                     };
                 }
 
@@ -7880,6 +7985,7 @@ namespace LibFopSLop.Avalonia.Controls
             _boundBaseArrayHandle = 0;
             _gpuTextures.Clear();
             _textureUploads.Clear();
+            ClearHeldTextureUploads();
             _queuedTextureUploads.Clear();
             _gpuTextureBytes = 0;
             DeleteAllGpuStaticCells(api);
@@ -8248,10 +8354,12 @@ namespace LibFopSLop.Avalonia.Controls
 
             var cameraPosition = camera.CapturePose().Eye;
             var volumeLodFactor = (float)VolumeLodFactor;
+            var staticBuildMargin = StaticBuildMargin;
+            var rebuildTravel = SelectStaticRebuildTravel(_liteMode, staticBuildMargin);
             var cameraMoved = float.IsFinite(_preparedCameraPosition.X) == false
                 || Vector2.DistanceSquared(
                     new Vector2(cameraPosition.X, cameraPosition.Y),
-                    new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= StaticRebuildMargin * StaticRebuildMargin;
+                    new Vector2(_preparedCameraPosition.X, _preparedCameraPosition.Y)) >= rebuildTravel * rebuildTravel;
             var now = Stopwatch.GetTimestamp();
             var flexibleDue = _activeMesh?.HasAnimatedObjects == true
                 && Stopwatch.GetElapsedTime(_lastFlexibleRebuildTimestamp, now).TotalSeconds >= FlexibleRebuildSeconds;
@@ -8271,6 +8379,15 @@ namespace LibFopSLop.Avalonia.Controls
             var animeshChanged = animeshRevision != _preparedStaticAnimeshRevision;
             structureChanged |= animeshChanged;
             var textureChanged = version.TextureRevision != _preparedTextureRevision;
+            if (structureChanged == false)
+            {
+                _staticChangeFirstSeenTimestamp = 0;
+            }
+            else if (_staticChangeFirstSeenTimestamp == 0)
+            {
+                _staticChangeFirstSeenTimestamp = now;
+            }
+
             if (structureChanged == false
                 && textureChanged == false
                 && cameraMoved == false
@@ -8284,6 +8401,17 @@ namespace LibFopSLop.Avalonia.Controls
                 lastBuildSeconds * 3.0,
                 MinimumStationaryRebuildSeconds,
                 10.0);
+            if (cameraMoved == false
+                && _lastMeshBuildCompletedTimestamp != 0
+                && IsStaticChurn(
+                    Stopwatch.GetElapsedTime(_lastMeshBuildCompletedTimestamp, _staticChangeFirstSeenTimestamp).TotalSeconds,
+                    structureChanged,
+                    stationaryInterval) == true)
+            {
+                // Lite mode only (the scale is 1 otherwise): a region whose static objects keep changing rebuilt
+                // every interval for as long as it was watched.
+                stationaryInterval *= LiteCadence;
+            }
             var rebuildInterval = animeshChanged
                 ? 0.0
                 : structureChanged || flexibleDue || cameraMoved
@@ -8319,6 +8447,7 @@ namespace LibFopSLop.Avalonia.Controls
             var flexibleTime = FlexibleAnimationTime(now);
             var flexibleSimulator = _flexibleSimulator;
             _meshBuildRevision = snapshot.Revision;
+            _staticChangeFirstSeenTimestamp = 0;
             _preparedStaticAnimeshRevision = animeshRevision;
             _lastMeshBuildReason = cameraMoved ? "camera" : flexibleDue ? "flexible" : structureChanged ? "revision" : "texture";
 
@@ -8338,7 +8467,7 @@ namespace LibFopSLop.Avalonia.Controls
                             flexibleTime,
                             _terrainCache,
                             WorldGeometryFilter.Static,
-                            drawDistance + StaticRebuildMargin,
+                            drawDistance + staticBuildMargin,
                             staticCellCache: _staticCellCache,
                             // Camera-triggered rebuilds reuse cells whose projected LOD is unchanged;
                             // quality/draw-distance changes reset the cache instead. Animesh
@@ -8365,6 +8494,7 @@ namespace LibFopSLop.Avalonia.Controls
                             PlainTextureIds = plainTextureIds,
                         };
                         Interlocked.Exchange(ref _lastMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                        Interlocked.Add(ref _staticBuildTicksTotal, Stopwatch.GetTimestamp() - started);
                         var staticBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                         Interlocked.Exchange(ref _lastMeshBuildAllocationBytes, staticBuildAllocated);
                         Interlocked.Add(ref _staticMeshBuildAllocatedBytes, staticBuildAllocated);
@@ -8499,6 +8629,7 @@ namespace LibFopSLop.Avalonia.Controls
                         reuseBuffers: reuseBuffers,
                         cancellationToken: token));
                     Interlocked.Exchange(ref _lastAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Add(ref _avatarBuildTicksTotal, Stopwatch.GetTimestamp() - started);
                     var avatarBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastAvatarBuildAllocationBytes, avatarBuildAllocated);
                     Interlocked.Add(ref _avatarMeshBuildAllocatedBytes, avatarBuildAllocated);
@@ -8632,6 +8763,8 @@ namespace LibFopSLop.Avalonia.Controls
             var geometries = scene.CaptureAvatarGeometry();
             var token = _meshLifetime.Token;
             var drawDistance = GetDrawDistance();
+            // Lite mode builds remote avatars only a little beyond the draw distance.
+            var avatarDrawDistance = SelectAvatarDrawDistance(_liteMode, drawDistance);
             var flexibleTime = FlexibleAnimationTime(now);
             var flexibleSimulator = _flexibleSimulator;
             _lastRemoteAvatarFlexibleRebuildTimestamp = now;
@@ -8662,7 +8795,7 @@ namespace LibFopSLop.Avalonia.Controls
                         snapshot,
                         geometries,
                         cameraPosition,
-                        drawDistance,
+                        avatarDrawDistance,
                         flexibleSimulator,
                         flexibleTime,
                         selfAvatarId,
@@ -8684,6 +8817,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Interlocked.Exchange(ref _lastRemoteAvatarPackAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore - overlayAllocated);
                     _remoteAvatarFragments.PruneNotIncluded();
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Add(ref _remoteAvatarBuildTicksTotal, Stopwatch.GetTimestamp() - started);
                     var remoteBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastRemoteAvatarBuildAllocationBytes, remoteBuildAllocated);
                     Interlocked.Add(ref _remoteAvatarMeshBuildAllocatedBytes, remoteBuildAllocated);
@@ -8845,11 +8979,14 @@ namespace LibFopSLop.Avalonia.Controls
             var hiddenAvatars = HiddenAvatars;
             var hiddenObjects = HiddenObjects;
             var excludeWornAvatarId = _mouselookMode ? selfAvatarId : Guid.Empty;
+            var wornDynamicAvatars = LiteWornDynamicAvatars(selfAvatarId);
+            var wornDynamicRevision = _liteWornDynamicRevision;
             var structureChanged = version.Revision != _preparedFlexibleRevision
                 || version.Generation != _preparedFlexibleGeneration
                 || jellyRevision != _preparedFlexibleJellyRevision
                 || animeshRevision != _preparedAnimeshRevision
-                || excludeWornAvatarId != _preparedFlexibleExcludeWornAvatarId;
+                || excludeWornAvatarId != _preparedFlexibleExcludeWornAvatarId
+                || wornDynamicRevision != _preparedFlexibleWornDynamicRevision;
             var dynamicRebuildSeconds = animeshPalettes.Count > 0
                 ? AvatarFlexibleRebuildSeconds
                 : hasMovingOnlyDynamic == true && hasProxyAvatars == false
@@ -8870,7 +9007,7 @@ namespace LibFopSLop.Avalonia.Controls
             // every rebuild (camera, structure or animation) to the completion time and the last
             // build cost; palette changes (animeshRevision) may still refresh immediately.
             var flexibleBuildSeconds = Interlocked.Read(ref _lastFlexibleMeshBuildMilliseconds) / 1000.0;
-            var minimumRebuildInterval = Math.Clamp(flexibleBuildSeconds * 3.0, 0.1, 2.0);
+            var minimumRebuildInterval = SelectDynamicRebuildFloor(flexibleBuildSeconds, LiteCadence);
             dynamicRebuildSeconds = Math.Max(dynamicRebuildSeconds, minimumRebuildInterval) * LiteCadence;
             var flexibleDue = _flexibleRebuildAfterFreeze
                 || _flexibleRebuildRequested
@@ -8906,6 +9043,9 @@ namespace LibFopSLop.Avalonia.Controls
             var reuseIndices = _flexiblePrimaryIndices;
             var reuseProxyVertices = _flexibleProxyVertices;
             var reuseProxyIndices = _flexibleProxyIndices;
+            // Lite mode: the stand-in doll of avatars beyond the built set is the coarse one.
+            var coarseProxies = _liteMode;
+            var proxyDrawDistance = SelectAvatarDrawDistance(_liteMode, drawDistance);
             var reuseMergedVertices = _mergedFlexibleVertices;
             var reuseMergedIndices = _mergedFlexibleIndices;
             var build = WorldWorkBudget.RunAsync(
@@ -8933,19 +9073,21 @@ namespace LibFopSLop.Avalonia.Controls
                             excludeWornAvatarId: excludeWornAvatarId,
                             hiddenObjects: hiddenObjects,
                             reuseVertices: reuseVertices,
-                            reuseIndices: reuseIndices)
+                            reuseIndices: reuseIndices,
+                            wornDynamicAvatars: wornDynamicAvatars)
                         : null;
                     Interlocked.Exchange(ref _lastFlexibleWorldBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     var proxyMesh = hasProxyAvatars
                         ? WorldAvatarProxyBuilder.Build(
                             snapshot,
                             cameraPosition,
-                            drawDistance,
+                            proxyDrawDistance,
                             selfAvatarId,
                             MaximumBuiltRemoteAvatars,
                             hiddenAvatars,
                             reuseProxyVertices,
-                            reuseProxyIndices)
+                            reuseProxyIndices,
+                            coarse: coarseProxies)
                         : null;
                     Interlocked.Exchange(ref _lastFlexibleProxyBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     var mergedVertices = reuseMergedVertices;
@@ -8958,6 +9100,7 @@ namespace LibFopSLop.Avalonia.Controls
                         ref mergedVertices,
                         ref mergedIndices) with { TextureAlphaRevision = snapshot.TextureAlphaRevision });
                     Interlocked.Exchange(ref _lastFlexibleMeshBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    Interlocked.Add(ref _flexibleBuildTicksTotal, Stopwatch.GetTimestamp() - started);
                     var flexibleBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Exchange(ref _lastFlexibleMeshBuildAllocationBytes, flexibleBuildAllocated);
                     Interlocked.Add(ref _flexibleMeshBuildAllocatedBytes, flexibleBuildAllocated);
@@ -8992,6 +9135,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedFlexibleJellyRevision = jellyRevision;
                     _preparedAnimeshRevision = animeshRevision;
                     _preparedFlexibleExcludeWornAvatarId = excludeWornAvatarId;
+                    _preparedFlexibleWornDynamicRevision = wornDynamicRevision;
                     _preparedFlexibleCameraPosition = cameraPosition;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
                 },
@@ -9478,6 +9622,7 @@ namespace LibFopSLop.Avalonia.Controls
             _lastAvatarFlexibleRebuildTimestamp = 0;
             _flexibleSimulator.Clear();
             _textureUploads.Clear();
+            ClearHeldTextureUploads();
             _queuedTextureUploads.Clear();
             _gpuTextures.Clear();
             _textureArrays.Clear();
@@ -20096,6 +20241,14 @@ namespace LibFopSLop.Avalonia.Controls
                 RefillTextureUploads();
                 splitMark = Stopwatch.GetTimestamp();
                 _textureUploadSplitTicks[_textureRefillSweeps != sweepsBefore ? 2 : 3] += splitMark - refillStart;
+                if (_textureUploads.Count == 0 && _textureUploadsHeld.Count == 0)
+                {
+                    // Nothing to upload this frame: use the time to make later uploads cheap.
+                    SeasonTextureArrayLayers(api, splitMark);
+                    var seasoned = Stopwatch.GetTimestamp();
+                    _textureUploadSplitTicks[3] += seasoned - splitMark;
+                    splitMark = seasoned;
+                }
             }
             try
             {
@@ -20109,13 +20262,40 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UploadQueuedTextures(OpenGlApi api)
         {
-            var maximumUploads = _textureUploads.Count >= 128 ? 16 : _textureUploads.Count >= 24 ? 8 : 2;
+            // Lite mode: world textures that no drawn batch uses wait (WorldViewport.LiteMode.cs).
+            var holdUnseen = PrepareHeldTextureUploads();
+            var backlog = _textureUploads.Count + _textureUploadsPromoted.Count;
+            var maximumUploads = backlog >= 128 ? 16 : backlog >= 24 ? 8 : 2;
 
             var uploadStarted = Stopwatch.GetTimestamp();
             long uploadedBytes = 0;
-            for (var upload = 0; upload < maximumUploads && _textureUploads.Count > 0; upload++)
+            var examined = 0;
+            for (var upload = 0; upload < maximumUploads && (_textureUploadsPromoted.Count > 0 || _textureUploads.Count > 0); upload++)
             {
-                var texture = _textureUploads.Dequeue();
+                WorldTextureAsset texture;
+                if (_textureUploadsPromoted.Count > 0)
+                {
+                    texture = _textureUploadsPromoted.Dequeue();
+                }
+                else
+                {
+                    texture = _textureUploads.Dequeue();
+                    if (holdUnseen == true && IsUnseenWorldTexture(texture.Id) == true)
+                    {
+                        // Stays in _queuedTextureUploads, so the refill does not queue it again.
+                        _textureUploadsHeld.Enqueue(texture);
+                        _liteUploadsHeld++;
+                        upload--;
+                        if (++examined >= MaximumHeldUploadScan)
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+
+                var itemStarted = Stopwatch.GetTimestamp();
                 _queuedTextureUploads.Remove(texture.Id);
                 if (!ActiveTextureIds().Contains(texture.Id))
                 {
@@ -20131,8 +20311,16 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var compressed = SelectUploadCompression(texture, CanUploadCompressed(texture), _dataTextureIds.Contains(texture.Id));
-                var dimensionCap = GpuTextureCap(texture.Id);
+                var dimensionCap = GpuTextureCap(texture.Id, out var liteReduced);
                 var firstCompressedLevel = compressed?.SelectFirstLevel(dimensionCap) ?? 0;
+                if (_liteMode == true && LiteDemandUploads == true)
+                {
+                    var longestAssetSide = Math.Max(texture.Width, texture.Height);
+                    _liteDemandUploadsReduced += liteReduced == true && longestAssetSide > dimensionCap ? 1 : 0;
+                    _liteDemandUploadsRaised +=
+                        resident is not null && resident.UploadedDimension < Math.Min(dimensionCap, longestAssetSide) ? 1 : 0;
+                }
+
                 WorldTextureArrayClass arrayShape = default;
                 long arrayLayerBytes = 0;
                 var arrayed = compressed is not null
@@ -20167,7 +20355,12 @@ namespace LibFopSLop.Avalonia.Controls
                 // An array layer costs nothing new while a page of its shape has room; a new page costs its full size.
                 var requiredBytes = (arrayed ? TextureArrayRequiredBytes(arrayShape, arrayLayerBytes) : gpuBytes)
                     - (resident?.BudgetBytes ?? 0);
-                if (requiredBytes > 0 && !TrimInactiveGpuTextures(api, requiredBytes))
+                var trimStarted = Stopwatch.GetTimestamp();
+                var trimmed = requiredBytes <= 0 || TrimInactiveGpuTextures(api, requiredBytes);
+                var writeStarted = Stopwatch.GetTimestamp();
+                AccountTextureUploadPart(0, trimStarted - itemStarted);
+                AccountTextureUploadPart(1, writeStarted - trimStarted);
+                if (trimmed == false)
                 {
                     // An optional upgrade must not force every other texture down a mip level; a new texture
                     // raises the discard bias (off-screen textures shrink first) once the last step has landed.
@@ -20249,6 +20442,8 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var error = getError?.Invoke() ?? 0;
+                var writeEnded = Stopwatch.GetTimestamp();
+                AccountTextureUploadPart(arrayPage is not null ? 2 : compressed is not null ? 3 : 4, writeEnded - writeStarted);
                 if (handle == 0 || error != 0)
                 {
                     _gpuTextureUploadFailures++;
@@ -20314,7 +20509,44 @@ namespace LibFopSLop.Avalonia.Controls
                 _gpuTextureBytes += arrayPage is null ? gpuBytes : 0;
                 uploadedBytes += gpuBytes;
                 Scene?.NoteTextureUpload();
+                AccountTextureUploadPart(5, Stopwatch.GetTimestamp() - writeEnded);
             }
+        }
+
+        // One upload by part: [0] selection (active check, compression choice, array class), [1] making room
+        // (eviction), [2] array-layer write, [3] plain compressed write, [4] uncompressed write (with its mip
+        // generation), [5] after the write (resident record, old copy released, the scene told to drop pixels).
+        // Slow counts parts of 16 ms or more: which part of an upload it is that loses a frame.
+        private readonly long[] _textureUploadPartTicks = new long[6];
+        private readonly long[] _textureUploadPartSlow = new long[6];
+        private readonly long[] _textureUploadPartSlowTicks = new long[6];
+
+        private void AccountTextureUploadPart(int part, long ticks)
+        {
+            _textureUploadPartTicks[part] += ticks;
+            if (ticks >= Stopwatch.Frequency * 16 / 1000)
+            {
+                _textureUploadPartSlow[part]++;
+                _textureUploadPartSlowTicks[part] += ticks;
+            }
+        }
+
+        private object DescribeTextureUploadParts()
+        {
+            string[] names = ["select", "makeRoom", "arrayWrite", "plainCompressedWrite", "uncompressedWrite", "afterWrite"];
+            var parts = new object[names.Length];
+            for (var part = 0; part < names.Length; part++)
+            {
+                parts[part] = new
+                {
+                    part = names[part],
+                    ms = Math.Round(_textureUploadPartTicks[part] * 1000.0 / Stopwatch.Frequency, 1),
+                    slow = _textureUploadPartSlow[part],
+                    slowMs = Math.Round(_textureUploadPartSlowTicks[part] * 1000.0 / Stopwatch.Frequency, 1),
+                };
+            }
+
+            return parts;
         }
 
         private void DeferTextureUpload(Guid id)
@@ -23665,6 +23897,7 @@ namespace LibFopSLop.Avalonia.Controls
             // Reclaim space before trying new uploads at this dimension. The refill picks up
             // discarded queue entries once these replacements have been processed.
             _textureUploads.Clear();
+            ClearHeldTextureUploads();
             _queuedTextureUploads.Clear();
             foreach (var id in ActiveTextureIds())
             {

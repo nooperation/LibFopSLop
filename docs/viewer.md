@@ -113,8 +113,9 @@ Keep these unless the user changes them.
   - A local sky or water applied from inventory leaves the other half live (the shared or local day keeps
     animating it); the official freezes the current water or sky into the local layer
     (`LLEnvironment::setEnvironment`, llenvironment.cpp:1142-1240). The status line names the last item applied.
-  - Performance structure, not visible behaviour: peer rigged-mesh LODs switch with a 10% distance band
-    (upstream swaps resident LODs with none; ours refetches and re-uploads), and a worn unrigged prim that
+  - Performance structure, not visible behaviour: rigged-mesh LODs switch with a 10% distance band
+    (upstream swaps resident LODs with none; ours refetches and re-uploads; one value per avatar, and the own
+    avatar keeps the highest LOD while the camera is within 24 m, then follows the same curve), and a worn unrigged prim that
     scripts change four times within 10 s (colour, glow, cut, particles, light) draws from the dynamic prim mesh
     for the rest of its life (`VolatileAttachment`) instead of the owner's baked overlay.
 - **Known limits:** voice has no echo cancellation yet (`voice-todo.md` V13); lip sync moves only the classic head
@@ -147,7 +148,25 @@ Keep these unless the user changes them.
   fixture and live, at any frame cap or UI priority. Below normal, the driver's threads preempt them: 57-60 FPS at
   15-20% each. Process priority class makes no difference. `LIBFOPSLOP_FRAME_PRIORITY=low|default` and the
   `framePriority` action override the choice; `DOTNET_PROCESSOR_COUNT=2` plus a two-processor affinity reproduces
-  the case on a larger machine. The same machines start, on Windows, with the low-latency DXGI swap chain as the
+  the case on a larger machine. Budgeted background jobs (`WorldWorkBudget`: texture and mesh decode, the
+  vertex-cache reorder, static cell builds) are also *paced* there, because one lowest-priority thread computing
+  without a break still costs frames (settled London City 57-60 FPS, 53 with one such thread, 35 with two) and
+  yielding does not help. The jobs call `WorldWorkBudget.Checkpoint()` between pieces of work (per object,
+  per mesh face, per 1,024 reordered triangles, per JPEG2000 code block) and stop there until the frame has
+  slack: the UI thread's idle job opens a window that ends 2 ms before the next frame is due (`NoteFrameStart`,
+  `NoteFrameIdle`; a job that waited 33 ms runs a burst anyway). Two such threads then leave 58 FPS at 57% of
+  their unpaced throughput. `LIBFOPSLOP_WORK_PACING=off|sleep|frame[,burstMs[,restMs]]` or `workBudget pacing=`
+  selects the mode (`sleep`: burst, then `Thread.Sleep`, which is 15.6 ms on Windows and gives half the
+  throughput of `frame`); `renderer.workBudget.pacing` reports `mode`, `active`, `framePeriodMs`, `windows`,
+  `windowMsAverage`, `rests`, `restedMs` and `timeouts`. `renderer.workBudget.origins` lists the budget's
+  requests by the code line that made them (`origin` as file:line, `waiting`, `granted`, `canceled`,
+  `waitMsAverage`, `waitMsLongest`): it says what a backlog consists of without a profiler. Work a load does
+  before it queues for the budget runs at that background priority too, unpaced
+  (`WorldWorkBudget.EnterBackground(paced: false)` around the synchronous start of a texture or geometry load,
+  which for a cached asset is every file open and read, and around sound decodes): pool threads at normal
+  priority run above the UI thread on these machines, and `tools/thread-states.ps1` shows them as
+  `.NET TP Worker p8` against `p6` for background work. Raising the render callback's priority above the
+  workers was tried twice and gained nothing. The same machines start, on Windows, with the low-latency DXGI swap chain as the
   window composition mode (`FrameThreadPolicy.SelectComposition`, applied in `Program.ApplyCompositionOverride`
   with the framework's own modes behind it as fallback, since the swap chain needs Direct3D feature level 11_3):
   live lite Bonifacio on two processors ran 52-58 FPS with 13-32 hitches per timing sample through the default
@@ -197,7 +216,80 @@ Keep these unless the user changes them.
   - *Stretched rebuild cadences* (`WorldViewport.LiteCadenceScale`, 2.5): the animated self and remote overlay
     cadences, the remote overlay's minimum rebuild interval (0.75 s floor) and the flexible mesh rebuild interval
     are multiplied, so flexible prims and colour-animated attachments move in coarser steps. Animesh is posed at
-    half its usual 15 Hz (`LiteAnimeshCadence`).
+    half its usual 15 Hz (`LiteAnimeshCadence`). The dynamic mesh (flexible prims, moving prims, proxy bodies of
+    far avatars) is rebuilt at most twice a second however often the scene changes
+    (`SelectDynamicRebuildFloor`: 0.2 s times the scale, against 0.1 s outside lite), so proxy bodies move in
+    half-second steps. A static change that belongs to a stream of changes (first seen before the usual wait
+    after the previous build had passed, `IsStaticChurn`) waits 2.5 times that wait; a change after a quiet
+    spell, such as a door opened in a still room, builds at once as in every mode. Camera-triggered rebuilds
+    are not stretched.
+  - *A narrow build ring* (`WorldViewport.StaticBuildMargin`, `DefaultLiteStaticBuildMargin` 16 m against 48 m):
+    static geometry is built 16 m beyond the draw distance and the build re-centres after 12 m of camera
+    travel (`SelectStaticRebuildTravel`). Everything built loads its textures, and at the 64 m lite draw
+    distance the 48 m ring made the built area three times the drawn one. `LIBFOPSLOP_LITE_BUILD_MARGIN=<metres>`
+    overrides it for an A/B; `renderer.liteMode.staticBuildMargin` reports the ring in use.
+  - *Remote avatars are built 8 m beyond the draw distance* (`SelectAvatarDrawDistance`, `LiteAvatarMargin`)
+    instead of 32 m: cards are not culled by distance, so the nearest avatars out to 96 m were built, posed and
+    baked while the world stops at 64 m, and the rest out to 96 m got dolls that the distance cull dropped.
+  - *A coarse proxy doll* (`WorldAvatarMeshBuilder.Add(coarse:)`): 10 ellipsoids with 297 vertices and 384
+    triangles against 14 with 882 and 1,344 (no neck, no hands, fewer segments), same height and centre.
+  - *Flexible prims refresh 20 times a second* (`LiteFlexiblePatchSeconds`, `IsFlexiblePatchDue`) instead of on
+    every frame: each refresh re-sends the whole dynamic vertex buffer.
+  - *Worn flexible, script-animated and glTF-animated attachments are built only for avatars drawn with their
+    own geometry* (`LiteWornDynamicAvatars`: the self avatar and the built avatars that are not cards;
+    `renderer.liteMode.wornDynamicAvatars`). Cards are baked from the avatar arena and dolls carry nothing, so
+    the dynamic attachments of those avatars were built, refreshed and uploaded without being drawn.
+  - *A world texture is uploaded when a drawn batch uses it* (`LiteVisibleUploads`, `PrepareHeldTextureUploads`):
+    textures that only static or dynamic world geometry uses and that no batch submitted in the last one to
+    two seconds asks for wait in a held queue; they are promoted ahead of the upload queue once a drawn batch
+    uses them, and otherwise trickle in one per frame while nothing else waits and the last frame took at most
+    20 ms. Turning the camera can therefore show a surface without its texture for a moment. Avatar, HUD,
+    environment and data textures load as in every mode. `LIBFOPSLOP_LITE_VISIBLE_UPLOADS=0` or `liteMode
+    visibleUploads=false` turns it off; `renderer.liteMode.visibleUploads` (`waiting`, `held`, `promoted`,
+    `trickled`) and `renderer.textureCache.heldUploads` report it.
+  - *Geometry loads when its object is in range* (`MainViewModel.LiteDeferGeometry`, `ShouldDeferLiteGeometry`,
+    `IsBeyondLiteGeometryRange`): outside lite the mesh or sculpt asset of every object of the region and its
+    neighbours is fetched and decoded when the object arrives, and a mesh again at every LOD step the moving
+    camera causes, drawn or not. In lite a world object (no avatar, attachment or HUD in its parent chain) whose
+    nearest point is further than the draw distance plus 32 m (`LiteGeometryMargin`, twice the static build
+    margin) is only noted; the LOD and demand scan loads it when it comes into range and asks for no LOD change
+    outside it. Geometry stays once loaded. `scene.meshObjectsWithoutGeometry` is therefore large in lite (7,500
+    after a city login). `LIBFOPSLOP_LITE_DEFER_GEOMETRY=0` or `liteMode deferGeometry=false` turns it off and
+    queues what was held, as leaving lite does; `loadTimeline.geometryLiteDeferred`, `geometryLiteActivated`,
+    `geometryLiteWaiting` and `geometryLiteScanSkips` report it.
+  - *A texture uploads at 256 px unless its surface is near* (`LiteDemandUploads`, `SelectLiteUploadCap`):
+    the decoded-texture cache answers a load of any size with the tier-cap decode (512 px at Low) when it has
+    one, so on a warm cache nearly every texture arrived and was uploaded at 512 px whatever its demand bucket
+    (and `textureScale` changed nothing there): of 2,654 textures in a settled city view 12 were in the two
+    nearest buckets, and 512 px layers held over half of the texture memory. In lite a texture whose demand
+    bucket is 2 or more is uploaded from the mip level that makes it 256 px (not HUD, environment or data
+    textures), and so is one the scan has not sized yet if only world geometry uses it (an avatar bake has no
+    bucket and keeps its size). A resident texture is never shrunk for this (no rewrite when the camera turns
+    away); one whose surface comes near is uploaded again from the cache within a second (the once-a-second
+    refill sweep, `NeedsTextureUpload`). No decode is involved either way.
+    `LIBFOPSLOP_LITE_DEMAND_UPLOADS=0` or `liteMode demandUploads=false` turns it off;
+    `renderer.liteMode.demandUploads` reports `reduced` (uploads held to 256 px) and `raised` (uploads that
+    replaced a smaller resident copy). `/textures?limit=6000` (`gpuWidth` against `demandBucket`) shows what a
+    texture-size change really did.
+  - *Array pages end their mip chains at 8 px* (`LiteMipTailSide`, `LimitMipTail`): a 128 px page has 5 levels
+    instead of 8, a 512 px page 7 instead of 10, so a layer write is three driver calls shorter and a seasoning
+    pass (next item) likewise; the levels under 8 px do not show at lite's draw distance. No drop in the
+    write average was measured for it. `LIBFOPSLOP_LITE_MIP_TAIL=<px>` or `liteMode mipTail=<px>` (0: whole
+    chains, for pages created afterwards); `textureCache.textureArrays.liteMipTailSide`.
+  - *Array layers are seasoned in idle frames* (`LayerSeasoning`, `SeasonTextureArrayLayers`; only on ANGLE
+    over Direct3D 11): ANGLE keeps the CPU-side copy of a layer's image only once it has had to fetch it back
+    from the GPU twice, so the first write of a layer costs about 1.4 ms, the second and third 4-7 ms (each
+    blocks until the GPU returns the level) and every later one 0.3-0.6 ms (`textureWriteBench`; a 4x4 block
+    counts as a write, a zero-area one does not). Uploads therefore take layers in the order written three
+    times or more, never written, freed (`ChooseTextureArrayPage`), and while no upload waits a frame's slack
+    (60% of what is left to 15 ms, at most 3 ms; none after a frame over 20 ms or while the world settles)
+    goes to one-block writes: a block of zeros into every level of a free layer, then, when the free ones are
+    done, each in-use layer's own first blocks (16 bytes a level kept at upload), which leaves the texture as
+    it is and makes the layer cheap for whatever replaces it. Each shape keeps as many seasoned free layers
+    ready as it has had uploads (32 to 384); seasoning stops at a quarter of the texture budget (the copies
+    stay in system memory: 84 MB for 1,943 layers) and skips layers over 200 kB. `LIBFOPSLOP_LAYER_SEASONING=0|1`
+    or `liteMode layerSeasoning=true|false|lite`; `textureCache.textureArrays.seasoning`,
+    `writesByEarlierWrites` and the allocator's `seasonedLayers`, `seasonedBytes`, `readySeasonedLayers`.
   - *Textures load when a mesh uses them* (`MainViewModel.LiteDeferTextures`, `WorldScene.DeferTextureUntilReferenced`):
     outside lite every object update queues all six texture slots of every face, drawn or not. In lite a face
     texture's first load waits until the renderer's active set lists it, that is until a mesh that uses it has
@@ -374,7 +466,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
 | `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
-| `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture; sculpt position map; one-avatar 256² impostor bake (`&card=1` returns the avatar's current card texture instead; a lite depth card's colour is premultiplied and its alpha is the transmittance). |
+| `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture (loaded again through the texture service when the scene has released its pixels after the GPU upload); sculpt position map; one-avatar 256² impostor bake (`&card=1` returns the avatar's current card texture instead; a lite depth card's colour is premultiplied and its alpha is the transmittance). |
 | `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
 | `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen` and each item's base/owner/group/everyone/next-owner masks; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
 | `/memory`, `/allocations?seconds=&top=`, `/config` | Heap/working set; sampled allocation types/threads over a window; server config. |
@@ -470,7 +562,9 @@ their value. Main groups:
   `flexiblePatch` (`enabled`: per-flexie refresh between dynamic builds; optional `uploadMode` `orphan` (default),
   `union` or `range`; status `renderer.meshBuilds.flexiblePatch`: patches, refreshes, upload calls/bytes, not-due,
   mismatches, busy skips, `coversAnimation` (timed rebuild slowed to 2 s), split ms; `ring` 1-4 sets how many
-  buffer sets flexible uploads rotate through, default 3, status `bufferRing`/`bufferRotations`),
+  buffer sets flexible uploads rotate through, default 3, status `bufferRing`/`bufferRotations`; `dynamicVertices`
+  and `proxyVertices` are what the dynamic buffer holds, `patchVertices`/`wornPatchVertices` the part a refresh
+  changes, `skippedCadence` the frames lite's 20 Hz refresh skipped),
   `recaptureProbes`, `water*`
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
   `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
@@ -495,7 +589,9 @@ their value. Main groups:
   (next frame, reads every arena cell back with `glMapBufferRange` and compares vertices and indices with the CPU
   copy; forces a GPU sync; `staticArena.verify` and the event log), `textureWriteBench` (next frame, times
   synthetic BC1 chains of 1024/256/64 a side: array first write, rewrite, level 0 alone, tail levels, plain 2D
-  first write and rewrite, glFinish after each; stalls the frame; `textureCache.textureArrays.writeBench`; the
+  first write and rewrite, the fourth to seventh write of a layer (`arrayLaterRewritesMs`), passes of one-block
+  writes over every level (`blockWritePassesMs`, `blockWriteErrors`) and a whole write after them
+  (`arrayWriteAfterBlockPassesMs`), glFinish after each; stalls the frame; `textureCache.textureArrays.writeBench`; the
   same object also carries `freshWrites`/`freshWriteMsAverage` and `reusedWrites`/`reusedWriteMsAverage` for real
   uploads into never-written versus freed layers, and `plainCensus`: resident textures outside the array pages by
   reason, with bytes and the largest shapes; with `LIBFOPSLOP_PLAIN_DRAW_CENSUS=1`, `plainCensus.drawnReasons` also
@@ -671,7 +767,7 @@ their value. Main groups:
   one scene object's llSetText until its next update, e.g. on the fixture HUD prims), `debugChat` (`object`, `text`, optional `name`, `owner`: one chat-type-6 message through
   the nearby-chat path, owned by the agent or the fixture's self avatar by default; `/status` `renderer.scriptDebug`
   lists Script Debug tabs, live icons and the DIP rectangles drawn last frame, `script-debug` events record each
-  drop/route), `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`, `workBudget` (`capacity`, `lowPriority`),
+  drop/route), `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale`, `workBudget` (`capacity`, `lowPriority`, `pacing` off|sleep|frame with `burst` and `rest` in ms),
   `dynamicResolution`, `frameCap`, `renderPump`, `jpeg2000Decoder`.
 - **Overlays:** `beacon`, `showBeacons`, `beaconCategories`, `skyBeacons`, `banLines` (`displayMode` 0 hide, 1 on
   collision, 2 on proximity sets ShowBanLines and returns; otherwise injects walls), `propertyLines`,
@@ -696,13 +792,20 @@ their value. Main groups:
   `avatarShadowMs`), and `perfTune` events log every change the tuner makes).
 - **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
   the sky and the main scene pass drawn that many times a frame; `ballast` 0-512: that many GPU-only full-screen draws into a private target before each frame; a field left out is reset; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
-  `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`.
+  `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`,
+  `cpuStress` (`threads` 0-16 synthetic compute threads at `priority` lowest..highest, `duty` percent, `yield`
+  ms between `Thread.Yield` calls, `paced` true: they stop at `WorldWorkBudget.Checkpoint` like budgeted jobs;
+  without `threads` it reports the state with `unitsPerSecond`, the work done, in thousands of loop rounds:
+  the dose-response tool for "what does background work of this kind cost the frame", `Services/CpuStress.cs`).
 - **Lite mode:** `liteMode` with `enabled` (the whole persisted mode: graphics bundle plus lite path; off restores
   the stored settings), `renderPath` (only the viewport's lite path, at unchanged graphics settings, for A/B),
   `avatarPixels` (clustering cell in rendered pixels, 0 off, default 1.5), `avatarTriangles` / `avatarDraws`
   (full-detail avatar budgets, 0 no limit, defaults 200000 / 160; 1 / 1 turns all but one avatar into cards),
   `pixelCull` (smallest drawn batch radius in pixels, 0 the tier's own), `depthCards` (false: flat cards),
-  `cardPoseThrottle` (false: cards are posed every tick), `avatarMorphs` (true: physics, blink, lip and hand
+  `cardPoseThrottle` (false: cards are posed every tick), `visibleUploads` (false: world textures upload in arrival
+  order as outside lite), `mipTail` (side in pixels of the last mip level of new array pages, 0 whole chains),
+  `layerSeasoning` (true/false/lite: idle-frame seasoning of array layers), `demandUploads` (false: textures
+  upload at the size they arrive in), `deferGeometry` (false: geometry of out-of-range objects loads on arrival), `avatarMorphs` (true: physics, blink, lip and hand
   morphs run as usual), `cadence` (rebuild cadence multiplier, 1-8, default 2.5), `deferTextures` (false: textures
   load on every object update as outside lite, and everything waiting is queued; start-up A/B
   `LIBFOPSLOP_LITE_DEFER_TEXTURES=0`), `demandDecode` (false: a deferred texture's first decode is at the tier
@@ -718,7 +821,8 @@ their value. Main groups:
   coplanar prims resolve, see the renderer archive's ninth lite round) with `flatFaceSize` (longest prim side
   in metres it applies to, default 64),
   `resetStats`. `/status` `renderer.liteMode` has the switches (`cardPoseThrottle`, `cadenceScale`, `cardAvatars`
-  = size of the published card set), `fullAvatars`, `culledAttachments`, `detail` (the level in use),
+  = size of the published card set), `staticBuildMargin`, `wornDynamicAvatars` (avatars whose worn dynamic attachments
+  are built, -1 outside lite), `fullAvatars`, `culledAttachments`, `detail` (the level in use),
   `detailOverride`, `detailReason` (`full`, `gpu-over-budget`, `cpu-over-budget`, `lowering`, `at-minimum`,
   `holding`, `recovering`, `headroom`), `detailAdjustments`, `leafThinning` (the setting), `leafThinningActive`
   (the level the trees are built with: -1 none, 0 dense trees, 8 every tree), `leafThinningChanges` (times the governor switched), `shading`, `pointLights`, `flatFaces`, `flatFacesActive` and `flatFaceMaximumSize`,
@@ -747,7 +851,8 @@ their value. Main groups:
 - **Benchmarks:** `render-view-benchmark.ps1` (per-view pacing, `-Compare`, `-GpuTiming`),
   `benchmark-world-fixture.ps1`, `benchmark-live.ps1` (one JSON object; `-ColdObjectCache`, `-ColdDiskCache`,
   `-Location`), `interaction-benchmark.ps1`, `frame-hitches.ps1` (hitches of a load, see "Load smoothness"),
-  `thread-cpu.ps1` (CPU by named OS thread), `capture-ab.ps1` (before/after pixel diff around an action), `perf-ab.ps1`
+  `thread-cpu.ps1` (CPU by named OS thread), `thread-states.ps1` (scheduler state of the UI thread while
+  frames are late: running, ready or waiting, and who held the processors), `capture-ab.ps1` (before/after pixel diff around an action), `perf-ab.ps1`
   (interleaved A/B of two diagnostics states with drift-corrected differences and a verdict per metric; see
   "Measuring performance").
 - **Window/UI helpers:** `tools/ui-window.ps1 list|read|invoke|capture|window` (list a process's windows, dump a
@@ -907,7 +1012,9 @@ their value. Main groups:
   caller (for example `DrawBatch` self time is mostly `glDrawElements`). `--profile cpu-sampling` is Linux-only.
 - `renderScale 0.5` barely changing FPS means CPU-submission/upload bound, not raster bound.
 - Crowd/streaming performance is measured in **London City (128,128,25)**: ~60 avatars, 7,500+ objects
-  (`teleportRegionByName {name, positionX, positionY, positionZ}`). A fresh arrival keeps streaming for
+  (`teleportRegionByName {name, positionX, positionY, positionZ}`; a refusal answers 409 with the
+  simulator's reason in `detail`/`alertId`, `no_host` for a region that is offline, and the same in the
+  `input` event. A login to an offline region lands somewhere else: check `session.region` before measuring). A fresh arrival keeps streaming for
   minutes; compare the same seconds-after-arrival window. Check `% Processor Performance` first.
 - Environment switches for A/B: `LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1` (keep CPU texture payloads after upload),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS` (idle GPU texture eviction, 0 off), `LIBFOPSLOP_AUX_PASS_SHARE=1` (no
@@ -925,7 +1032,8 @@ their value. Main groups:
   per-shape `pageUse`), `LIBFOPSLOP_GPU_TEXTURE_MB=<n>` (fixed GPU texture budget for budget, bias and compaction
   tests; `textureCache.gpuTextureBiasHeldForDrain` counts bias steps held while a drain runs), `LIBFOPSLOP_STATIC_TINT_BAKE=0` (static
   face tints stay on the material instead of the vertex colour), `LIBFOPSLOP_MERGE_CENSUS=1`
-  (`meshBuilds.drawStats.mergeCensus`: opaque arena draws and how many would remain if same-page batches that
+  (allocates about 60 MB/s by itself, so no frame times or allocation figures with it on;
+  `meshBuilds.drawStats.mergeCensus`: opaque arena draws and how many would remain if same-page batches that
   differ only in base texture and tint merged; `memberRunDraws`/`groupPages`/`groupShapes`/`groups` count layer-merge
   runs, distinct (group, page), (group, texture shape) and groups; `gapOtherShape`/`gapSameShape`/`gapUnarrayed`/
   `gapOther` say why runs broke at an index gap: a member of another texture shape, the same shape in another page,
@@ -951,7 +1059,10 @@ their value. Main groups:
   fragment; `meshBuilds.staticArena.lastMaskedDepthPrepassBatches`), `LIBFOPSLOP_GPU_SCENE_SPLIT=1` (scene pass
   GPU split on from start-up), `LIBFOPSLOP_LITE_SHADING=0` (lite mode keeps the official shading),
   `LIBFOPSLOP_CRASH_FATAL=1` (an exception that reaches the dispatcher ends the process instead of being reported and survived),
-  `LIBFOPSLOP_LATE_SKY=0` (sky drawn first over the whole target), `LIBFOPSLOP_FLAT_MERGE_LAYER=1` (the world
+  `LIBFOPSLOP_MESH_DECODE_SCRATCH=0` (a mesh LOD decode allocates its face lists and copies the LLSD binaries
+  again instead of filling kept lists from slices of the inflated block),
+  `LIBFOPSLOP_LATE_SKY=0` (sky drawn first over the whole target), `LIBFOPSLOP_LITE_BUILD_MARGIN=<metres>` (lite mode's
+  static build ring beyond the draw distance, default 16), `LIBFOPSLOP_FLAT_MERGE_LAYER=1` (the world
   shader's merge-layer varying `flat` again, which gives every world draw ANGLE's geometry shader: only for
   measuring what that cost), `LIBFOPSLOP_LITE_FLAT_FACES=1` (the flat
   faces experiment on in lite mode),
@@ -960,7 +1071,9 @@ their value. Main groups:
   `LIBFOPSLOP_SHADOW_AVATAR_SMALL_CULL=0` (draw sub-texel remote-avatar shadow casters),
   `LIBFOPSLOP_STATIC_ARENA_VERTICES=<n>` (initial static arena vertex capacity, A/B for arena write cost),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS=<s>` (seconds an undrawn texture keeps its held payload, default 20, 0 keeps
-  them; `/memory` `scene.idleInactiveEvicted`/`idleInactiveBytesEvicted`/`inactiveEvictedReactivated`; the JPEG2000 sample
+  them; `/memory` `scene.idleInactiveEvicted`/`idleInactiveBytesEvicted`/`inactiveEvictedReactivated`, and
+  `idleInactiveChainsReleased`/`idleInactiveChainBytesReleased` for the compressed chains the eviction drops in
+  place for every holder, `LIBFOPSLOP_EVICTED_TEXTURE_CHAINS=keep` to leave them; the JPEG2000 sample
   pool also drops after 15 s without a decode, `scene.decoderPoolIdleTrims`),
   `LIBFOPSLOP_SCENE_GLOW=0` (glow suppression as a separate redraw pass instead of in the alpha blend;
   `meshBuilds.drawStats.transparentOrder.sceneGlowLastFrame`; `sceneGlowPlannedFrames`/`sceneGlowWaterFallbackFrames`
@@ -981,6 +1094,8 @@ their value. Main groups:
   `units`, `append`, `toMesh`, and `prepare` for packing/content hashing) and `overlayStageAllocatedBytes` (overlay-build allocation by
   stage: `setup`, `units`, `append`, `toMesh` on the building thread; `unitSetup`, `unitBody`, `unitAttachments`,
   `unitCapture` on every thread, self-avatar builds included).
+- Live heap by type: `dotnet run -c Release --project tools/heapwalk -- <pid> 3 <top> --types` lists every live
+  type by bytes and count (start here, then ask for owner chains of the types that matter).
 - Heap ownership: `dotnet run -c Release --project tools/heapwalk -- <pid> [depth] [top] [types...]` attaches
   ClrMD (Microsoft.Diagnostics.Runtime) to a live viewer, marks live objects from the GC roots and sums each
   array type by its owner chain; `dotnet-gcdump report` only gives per-type totals. The viewer is suspended
@@ -988,10 +1103,30 @@ their value. Main groups:
 - Allocation and CPU stacks: capture with `dotnet-trace collect -p <pid> --providers
   'Microsoft-DotNETCore-SampleProfiler,Microsoft-Windows-DotNETRuntime:0x1:5' --duration 00:00:00:15 -o x.nettrace`
   (GC allocation ticks with stacks plus CPU samples), then `dotnet run -c Release --project tools/tracewalk --
-  alloc|cpu x.nettrace [top] [frameFilter]`. It charges each allocation or sample to the innermost LibFopSLop
-  frames, so pooled-list growth and the thread pool's anonymous workers show who caused them (`/allocations`
+  alloc|cpu x.nettrace [top] [frameFilter]` (`alloc` ends with the large-object share by type and owner:
+  the large-object heap is only collected with gen2, so what allocates there sets how often that runs). It
+  charges each allocation or sample to the innermost LibFopSLop frames, so pooled-list growth and the thread pool's anonymous workers show who caused them (`/allocations`
   only knows types and named threads). CPU samples include idle waits (`LowLevelLifoSemaphore.Block`,
-  `WaitForMultipleObjects`); read the LibFopSLop inclusive list. `tracewalk -- threads x.nettrace [top]` lists
+  `WaitForMultipleObjects`); read the LibFopSLop inclusive list. A filter of the form `"!A|B"` keeps only stacks
+  with no frame containing A or B and no idle leaf (`cpu x.nettrace 40 "!WorldWorkBudgetCore|Program.Main"` is the
+  work that runs outside the budget and off the UI thread). `tracewalk -- gc x.nettrace` lists every stop of the
+  managed threads with the time to bring them to a safe point, the time stopped and the collection it was for,
+  then what started each collection (`AllocSmall`, `AllocLarge`: a background gen2 collection started by
+  `AllocLarge` is the large-object heap filling), how long background collections ran, and the bytes promoted
+  at each one. `tracewalk -- gcphases x.nettrace` (trace level 5) splits the stops by server-collector phase
+  (mark by root kind, plan, relocate, compact). `tracewalk -- survive x.nettrace [top]` (providers
+  `Microsoft-Windows-DotNETRuntime:0x400001:5`) follows sampled allocations through the collector's move and
+  survival events and lists what is copied out of gen0 and gen1 by type and owner; `tracewalk -- events
+  x.nettrace` counts events by name. The stop is not proportional to promoted bytes (archive, fifteenth lite
+  round): do not judge a change by promoted bytes alone.
+  Samples are wall time, taken at safe points, and each sample suspends the runtime: a thread returning from
+  a system call waits for the suspension to end and the wait is charged to the calling method, so code that
+  makes many short system calls (file opens: 63% of pool samples for 1.1 s of real time) looks several times
+  heavier than it is. Time such code with a stopwatch counter (`loadTimeline.cacheFileOpens`). A cheap method that contains a safe point (a call in a tight
+  loop, such as `WorldWorkBudget.Checkpoint`) collects the samples of the code around it, and the profiler's
+  own thread shows up as CPU in `thread-cpu`. Nothing else may use the machine during a timed session: a
+  second agent searching the repository turned a 10-14 s hitch total into 36.6 s at lower process CPU. Counts
+  (uploads, decodes, `workBudget.origins`) stay usable then; times do not. `tracewalk -- threads x.nettrace [top]` lists
   each OS thread with its outermost LibFopSLop frame and most frequent leaves: join the thread ids with per-thread
   CPU time (`(Get-Process -Id <pid>).Threads`, id and `TotalProcessorTime` before and after) to see which
   threads really burn CPU; a busy thread with no managed samples is native (driver, ANGLE, GC), and
@@ -1040,7 +1175,49 @@ their value. Main groups:
   waiting now), `textureLiteDemandScale`;
   `textureLoadSources` (texture load requests by the path that queued them: `facePrioritized`, `face`,
   `particleLight`, `legacyMaps`, `terrain`, `repair`, `reload`; a counter that keeps climbing after the scene
-  has settled names the requester); `scene.updates.VolatileAttachmentsMarked` and
+  has settled names the requester; in lite `reload` is mostly first loads, which arrive through the reload
+  requests once a built mesh uses the texture, and `particleLight` counts object updates, not loads);
+  `renderer.textureCache.activeTextureSources` (which built meshes keep textures active and so loaded:
+  `staticCells`, `remoteAvatars`, `selfAvatar`, `flexible`, `hud`, `environment`; the sets overlap);
+  `renderer.meshBuilds.buildRing` (last static build: `objects` inside the build ring, `beyond` it, and
+  `reachOnly`, those kept only because their size reaches into it) and `renderer.meshBuilds.buildTimeMs`
+  (worker wall time spent in each mesh builder since start: `staticCells`, `dynamic`, `remoteAvatars`,
+  `selfAvatar`; read it twice and divide the difference by the time between for the share of a processor the
+  rebuild cadences cost, 42-45% in London City on two processors before the twelfth lite round and about 15%
+  after); `renderer.meshBuilds.dynamicCensus` (objects and vertices of the last dynamic build by the reason the
+  object is in it: `flexible`, `moving`, `animesh`, `wornAnimated`); `timers.animationStageTotalMs` (`prep`,
+  `avatars`, `publish` summed since start: read twice for the animation tick's share of a processor and its
+  split), `timers.animationPosedAvatars` and `timers.animationAttachmentChildRefreshes` (avatars posed, and
+  avatars whose attachment children were recomposed because their worn list changed between poses);
+  `renderer.textureCache.textureArrays` `freshWriteMs`/`reusedWriteMs` (array-layer write time into layers never
+  written and into layers another texture left; a reused layer costs several times more),
+  `freshFirstLevelMs`/`reusedFirstLevelMs` (the first mip level's call within them) and `slowWrites` (writes of
+  16 ms or more by kind: `count`, `ms`, `slowestCallMs` = the single slowest mip-level call of each summed,
+  `slowestCallWasFirstLevel`, `longestMs` and `gcPauseMs`, the garbage-collection pause time that fell inside
+  them: next to nothing), `writesByEarlierWrites` (layer writes by how often the layer had been written before,
+  0 to 3 or more: `count`, `ms`, `msAverage`, `slow`, `slowMs`), `shapeWrites` (the same counts per page shape as
+  "first/second/third/seasoned", with the seasoned reserve the shape is due, `readyTarget`; the allocator's
+  `shapes` rows carry `seasoned`, `readySeasoned` and `drainingPages`) and `seasoning` (`active`, `frames`, `calls`,
+  `msPerCallAverage`, `firstCallMsAverage`/`laterCallMsAverage`, `slowCalls`, `passes`, `inUsePasses`,
+  `layersSeasoned`, `byteLimit`); `loadTimeline.materialDecodes`, `materialCacheHits` and `materialSharedHits` (texture entries decoded
+  to face materials; answered by the object's own cached decode; answered by equal entry bytes decoded for
+  another object or an earlier arrival); `loadTimeline.geometryLoads`, `geometryRepeatLoads` and
+  `geometryLiveReuses` (geometry loads
+  started; those of an asset and LOD loaded before that had left the 256-entry session cache; requests answered
+  with an evicted mesh an object still used, `WorldGeometryAssetService._evicted`), `meshLodRaises` and
+  `meshLodDrops` (LOD changes the scan asked for, counted at every scan pass until the load lands),
+  `cacheFileOpens` (`CacheFileOpenStats`: opens of asset, mesh block and decoded texture cache files with
+  their milliseconds, those of 8 ms or more, those made at normal thread priority or above, and the split by
+  cache; a file's first open since the system started is checked by the on-access scanner inside the call,
+  about 3 ms against 0.1 ms afterwards, so compare runs only after the same files were opened before),
+  `meshDecodeScratchRents` and `meshDecodeScratchReuses`
+  (mesh LOD decodes, and those that filled face lists kept from an earlier decode); `renderer.textureCache.uploadParts` (the upload stage by part: `select`,
+  `makeRoom`, `arrayWrite`, `plainCompressedWrite`, `uncompressedWrite`, `afterWrite`, each with `ms`, `slow`
+  and `slowMs` for parts of 16 ms or more); `renderer.frameLoop.shaderVariants.group.compiled` (variants
+  compiled since start; each also records a "Shader variant compiled." event with its time); `drawStats.transparentOrder.staticKeys` (the materials of the static blended draws: faces,
+  triangles, the reason each is blended - `faceAlpha`, `glow`, `materialBlend`, `materialGate`,
+  `textureMissing`, `maskButBlended`, `textureSoftAlpha` - the texture id, its share of soft-alpha texels and
+  mean alpha); `scene.updates.VolatileAttachmentsMarked` and
   `DynamicWornUpdates` (worn prims moved to the dynamic mesh, and the changes that then refreshed only it). `timers.animationStatesDeferred` counts UI-thread work on avatar animation state (animation sets, look-at effects, animation asset results, name-tag flushes) parked because the animation worker held `_avatarStateLock` for its tick; the pump applies it once the worker is idle. `LIBFOPSLOP_BIND_CENSUS=1` adds `drawStats.baseTextureCensus`:
   the distinct base-colour textures of the last main pass grouped by upload shape (format, width × height).
 - Base-colour textures that upload compressed with power-of-two sides of 4–1024 texels live in
@@ -1090,13 +1267,32 @@ their value. Main groups:
   after start; `agent-temp/lowend/restart.ps1 -Cores n`, `cores.ps1` for the fixture) and the memory budget
   override. `tracewalk -- threads` joined with per-thread CPU from `(Get-Process).Threads` shows which threads
   spin; `tools/thread-cpu.ps1` does the join for native threads.
-- Load smoothness: `tools/frame-hitches.ps1 [-Seconds 60] [-ThreadCpu] [-Json file]` records every frame of a
+- Load smoothness: `tools/frame-hitches.ps1 [-Seconds 60] [-FromNow] [-ThreadCpu] [-Json file]` records every frame of a
   window from `/frames` and prints frames, FPS over the time they span, hitches (interval over 33 ms) with
-  their summed time, each hitch's largest stage or "outsideRender" (the render callback took under half the
-  interval: the UI thread was busy, blocked or not scheduled elsewhere), and frames/hitches/hitch time per
-  15 s. Start it right after `selectWorld` for a cold start; compare interleaved runs, a single pair moves by
+  their summed time, what each hitch is charged to, and frames/hitches/hitch time per 15 s. A timeline row's
+  interval is the previous frame's render callback plus the gap before its own, so a hitch is charged to the
+  largest stage of the previous row or, when the gap is larger, to the gap's largest part: `gapPresentMs` (the
+  toolkit finishing the previous frame: context restore, hand-over to the compositor), `gapBusyMs` (other
+  UI-thread work until its queue was empty) or `gapIdleMs` (the UI thread idle until the frame was requested);
+  the hitch time is also summed by those parts and the garbage-collection pause time inside the hitches is
+  given (`/frames` `gcPause`, part of whichever stage it fell in). Until the thirteenth lite round the tool
+  compared the interval with the row's own render time and reported a slow frame as "outsideRender" of the
+  next one; numbers under that label in older notes are mostly render time. Start it right after `selectWorld` for a cold start
+  (the first poll brings up to 240 earlier frames; `-FromNow` drops them, which a window in the middle of a
+  session needs). `tools/thread-states.ps1 [-Seconds 15]` says what the UI thread did in the late frames:
+  running, ready (no processor) or waiting, with the other threads' processor time by name and priority (the
+  priority is read at sample time, so the split of pool time between priorities is unreliable for short jobs); compare interleaved runs, a single pair moves by
   several seconds with the thermal state. A mean frame rate does not show this: 52 FPS over 95 s was 14 s of
-  stalls with one of 3.1 s.
+  stalls with one of 3.1 s. A load is only comparable with another at the same decoded-texture-cache state: the
+  first visit to London City ran 28.9 FPS with 58.8 s of hitches, the next start of the same build 53 FPS with
+  13.7 s, because its 7,000 textures no longer needed a download and a JPEG2000 decode. For a before/after,
+  build the committed tree elsewhere (`git worktree add --detach <dir> HEAD`, `dotnet build` there) and
+  alternate the two with `tools/start-live-viewer.ps1 -ExePath`. Check `renderer.autoTune.drawDistance` before
+  reading a lite number: a `perfTune drawDistance=...` left in a start script overrides the 64 m the lite preset
+  applies (the twelfth lite round measured at 128 m that way). A settled scene and a load say nothing about
+  movement: London City at the frame cap on two processors falls to 24-30 FPS while the camera crosses ground
+  whose textures are not resident, so move the camera (`cameraPose` in steps) along a street not visited in
+  that session when streaming cost is the question.
 - Pitfalls: the status-line FPS is a 600-frame mean; `drawStats` covers the last main-view pass only;
   `renderer.stages` is the last frame, `stagesAverage` the window; shadow stats describe the last capture.
 
@@ -1140,7 +1336,7 @@ their value. Main groups:
   pick tags, no `WorldVertex` array retained); cells share one arena VBO/IBO/VAO; opaque draws are texture-sorted
   across cells; legacy texture transforms are baked into UV0 (authored ST in UV1 for picking). The static
   revision advances only for content the static mesh consumes; builds are completion-anchored (3× last build,
-  1–10 s; ≥1 s builds hold off 20 s while content still streams). Cell reuse uses a 25% camera-distance band.
+  1–10 s; ≥1 s builds hold off 20 s while content still streams). Cell reuse uses a 25% camera-distance band, and only while the same objects of the cell are inside the build ring (their ids are summed into the cell's cache serial): a cell rebuilds from its per-object cache when an object comes into range, and is dropped when none is left.
 - **Region crossings translate the scene, not reload it.** `WorldScene.TranslateAll` shifts roots and terrain into
   the new region's frame and sums the shift in `FrameOrigin`. Static cells built before it are re-based on the GPU
   (`RebaseStaticCell`: bounds, batch centres, `WorldDrawBatch.RenderShift` as `uModel`) and drawn beside the new
@@ -1193,7 +1389,7 @@ their value. Main groups:
 ## Caches and networking
 
 - Asset disk cache: `%LOCALAPPDATA%\LibFopSLop\assets\v1` (2 GiB LRU) for textures, bakes, meshes, glTF,
-  animations, sounds. Decoded-texture cache `decoded-textures-v1` (1 GiB, trimmed LRU once a minute; v3
+  animations, sounds. Decoded-texture cache `decoded-textures-v1` (1 GiB, trimmed LRU to 95% when the bytes written since the last directory listing reach the room that listing left, `DiskCacheTrimSchedule`, as the mesh block cache; v3
   entries migrate on read; v2 rejected because a Skia `InstallPixels` experiment wrote zero RGBA). Upload-only
   loads write slim `LFTEX005` entries (BC chain, alpha-mask verdict, 1-bit pick mask, no RGBA; ~5× smaller);
   pixel loads write `LFTEX004` entries with the RGBA base level, and a pixel reader treats a v5 entry as a miss.

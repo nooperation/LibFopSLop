@@ -116,6 +116,12 @@ namespace LibFopSLop.Avalonia.World
                 var output = 0;
                 while (current >= 0)
                 {
+                    if ((output & 0x3FF) == 0)
+                    {
+                        // Every 1,024 triangles' worth of output (output advances by three, so every third hit).
+                        WorldWorkBudget.Checkpoint();
+                    }
+
                     var a = indices[current * 3];
                     var b = indices[(current * 3) + 1];
                     var c = indices[(current * 3) + 2];

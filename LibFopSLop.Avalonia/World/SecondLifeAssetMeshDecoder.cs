@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
@@ -137,31 +138,28 @@ namespace LibFopSLop.Avalonia.World
                 throw new FormatException("MeshSkinMissing");
             }
 
-            var payloadEnd = lodBlock.Offset + lodBlock.Size;
-            if (hasSkin == true)
-            {
-                payloadEnd = Math.Max(payloadEnd, skinBlock.Offset + skinBlock.Size);
-            }
-
-            var buffer = new byte[checked(layout.HeaderSize + payloadEnd)];
-            headerBytes[..layout.HeaderSize].CopyTo(buffer);
-            CopyBlock(buffer, layout.HeaderSize, lodBlock, blocks[lodName]);
-            if (hasSkin == true)
-            {
-                CopyBlock(buffer, layout.HeaderSize, skinBlock, blocks["skin"]);
-            }
-
-            return DecodeMesh(buffer, requestedLod);
-        }
-
-        private static void CopyBlock(byte[] buffer, int headerSize, SecondLifeMeshBlock block, byte[] data)
-        {
-            if (data.Length < block.Size)
+            // The blocks are decoded where they are. The version before laid them out in a zeroed copy of the
+            // asset up to the end of the block (the whole asset for the finest LOD, which is stored last) and
+            // decoded that: a quarter of the large-object allocation of a walk through a city.
+            var lodData = blocks[lodName];
+            if (lodData.Length < lodBlock.Size)
             {
                 throw new FormatException("MeshBlockTruncated");
             }
 
-            data.AsSpan(0, block.Size).CopyTo(buffer.AsSpan(headerSize + block.Offset, block.Size));
+            WorldMeshSkin? skin = null;
+            if (hasSkin == true)
+            {
+                var skinData = blocks["skin"];
+                if (skinData.Length < skinBlock.Size)
+                {
+                    throw new FormatException("MeshBlockTruncated");
+                }
+
+                skin = skinBlock.Size > 0 ? DecodeSkin(skinData.AsSpan(0, skinBlock.Size)) : null;
+            }
+
+            return DecodeMeshFaces(lodData.AsSpan(0, lodBlock.Size), skin);
         }
 
         public static WorldObjectMesh DecodeMesh(ReadOnlySpan<byte> asset)
@@ -179,17 +177,126 @@ namespace LibFopSLop.Avalonia.World
             var header = RequireMap(LlsdBinary.ReadPrefix(asset, out var headerSize));
             var payload = asset[headerSize..];
             var block = FindLodBlock(header, payload.Length, requestedLod);
-            var compressed = payload.Slice(block.Offset, block.Size).ToArray();
-            var decoded = Decompress(compressed);
-            var faces = RequireArray(LlsdBinary.Read(decoded));
-            var skin = ReadSkin(header, payload);
-            var positions = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var textureCoordinates = new List<Vector2>();
-            var materialSlots = new List<int>();
-            var indices = new List<uint>();
-            var jointIndices = new List<byte>();
-            var weights = new List<Vector4>();
+            return DecodeMeshFaces(payload.Slice(block.Offset, block.Size), ReadSkin(header, payload));
+        }
+
+        /// <summary>Decodes one compressed LOD block (the face array) into a mesh carrying <paramref name="skin"/>.</summary>
+        /// <summary>
+        /// The lists one mesh decode fills before it copies out arrays of the exact size, kept for the next decode.
+        /// <para>
+        /// A decode used to start seven empty lists and let them grow by doubling, so every mesh allocated about
+        /// twice what it kept, and the grown-out arrays of a mesh of any size are large objects. Together with the
+        /// copy the LLSD reader made of every packed block, that was 30% of all large-object allocation while
+        /// moving through a part of a city not yet seen (460 MB in 21 s), and large-object allocation is what
+        /// starts every background collection there. <c>LIBFOPSLOP_MESH_DECODE_SCRATCH=0</c> restores it for a
+        /// comparison.
+        /// </para>
+        /// </summary>
+        internal sealed class FaceScratch
+        {
+            /// <summary>A list that grew past this many elements is let go after its decode.</summary>
+            internal const int MaximumRetainedElements = 1 << 17;
+
+            private static readonly Stack<FaceScratch> s_free = new();
+            private static readonly int s_maximumFree = Math.Clamp(Environment.ProcessorCount, 1, 4);
+            private static long s_rents;
+            private static long s_reuses;
+
+            public readonly List<Vector3> Positions = [];
+            public readonly List<Vector3> Normals = [];
+            public readonly List<Vector2> TextureCoordinates = [];
+            public readonly List<int> MaterialSlots = [];
+            public readonly List<uint> Indices = [];
+            public readonly List<byte> JointIndices = [];
+            public readonly List<Vector4> Weights = [];
+
+            public static bool Enabled { get; set; } =
+                Environment.GetEnvironmentVariable("LIBFOPSLOP_MESH_DECODE_SCRATCH") != "0";
+
+            /// <summary>Decodes that asked for scratch lists, and those that got a set used before.</summary>
+            public static (long Rents, long Reuses) Totals => (Interlocked.Read(ref s_rents), Interlocked.Read(ref s_reuses));
+
+            public static FaceScratch Rent()
+            {
+                Interlocked.Increment(ref s_rents);
+                if (Enabled == true)
+                {
+                    lock (s_free)
+                    {
+                        if (s_free.Count > 0)
+                        {
+                            Interlocked.Increment(ref s_reuses);
+                            return s_free.Pop();
+                        }
+                    }
+                }
+
+                return new FaceScratch();
+            }
+
+            public static void Return(FaceScratch scratch)
+            {
+                if (Enabled == false)
+                {
+                    return;
+                }
+
+                Reset(scratch.Positions, MaximumRetainedElements);
+                Reset(scratch.Normals, MaximumRetainedElements);
+                Reset(scratch.TextureCoordinates, MaximumRetainedElements);
+                Reset(scratch.MaterialSlots, MaximumRetainedElements);
+                // Three indices a triangle, four joints a vertex.
+                Reset(scratch.Indices, MaximumRetainedElements * 4);
+                Reset(scratch.JointIndices, MaximumRetainedElements * 4);
+                Reset(scratch.Weights, MaximumRetainedElements);
+                lock (s_free)
+                {
+                    if (s_free.Count < s_maximumFree)
+                    {
+                        s_free.Push(scratch);
+                    }
+                }
+            }
+
+            private static void Reset<T>(List<T> list, int maximumRetained)
+            {
+                list.Clear();
+                if (list.Capacity > maximumRetained)
+                {
+                    list.Capacity = 0;
+                }
+            }
+        }
+
+        private static WorldObjectMesh DecodeMeshFaces(ReadOnlySpan<byte> compressedLod, WorldMeshSkin? skin)
+        {
+            var decoded = DecompressPooled(compressedLod, out var decodedLength);
+            var scratch = FaceScratch.Rent();
+            try
+            {
+                // With the scratch on, the packed blocks are read in place from the rented buffer, which is held
+                // until the faces are decoded; off, the reader copies each one out as it always did.
+                var faces = RequireArray(FaceScratch.Enabled == true
+                    ? LlsdBinary.ReadShared(decoded.AsMemory(0, decodedLength))
+                    : LlsdBinary.Read(decoded.AsSpan(0, decodedLength)));
+                return DecodeMeshFaces(faces, skin, scratch);
+            }
+            finally
+            {
+                FaceScratch.Return(scratch);
+                ArrayPool<byte>.Shared.Return(decoded);
+            }
+        }
+
+        private static WorldObjectMesh DecodeMeshFaces(LlsdXml.Array faces, WorldMeshSkin? skin, FaceScratch scratch)
+        {
+            var positions = scratch.Positions;
+            var normals = scratch.Normals;
+            var textureCoordinates = scratch.TextureCoordinates;
+            var materialSlots = scratch.MaterialSlots;
+            var indices = scratch.Indices;
+            var jointIndices = scratch.JointIndices;
+            var weights = scratch.Weights;
             var hasWeights = false;
             var materialSlot = 0;
             foreach (var faceValue in faces.Items)
@@ -203,6 +310,7 @@ namespace LibFopSLop.Avalonia.World
 
                 var packedWeights = TryReadBinary(face, "Weights");
                 hasWeights |= packedWeights.Length > 0;
+                WorldWorkBudget.Checkpoint();
                 DecodeMeshFace(
                     face,
                     positions,
@@ -461,6 +569,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                WorldWorkBudget.Checkpoint();
                 DecodeMeshFace(face, positions, normals, textureCoordinates, materialSlots, indices, jointIndices, weights, default, currentSlot);
                 if (positions.Count > MaximumVertices)
                 {
@@ -687,7 +796,30 @@ namespace LibFopSLop.Avalonia.World
                     return null;
                 }
 
-                var skin = RequireMap(LlsdBinary.Read(Decompress(payload.Slice(offset, size).ToArray())));
+                return DecodeSkin(payload.Slice(offset, size));
+            }
+            catch (Exception exception) when (exception is FormatException or InvalidDataException or ArgumentException or IOException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>The skin block's joints and bind matrices; null when it is unreadable or incomplete.</summary>
+        private static WorldMeshSkin? DecodeSkin(ReadOnlySpan<byte> compressedSkin)
+        {
+            try
+            {
+                LlsdXml.Map skin;
+                var decoded = DecompressPooled(compressedSkin, out var decodedLength);
+                try
+                {
+                    skin = RequireMap(LlsdBinary.Read(decoded.AsSpan(0, decodedLength)));
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(decoded);
+                }
+
                 if (skin.Entries.TryGetValue("joint_names", out var namesValue) == false
                     || namesValue is not LlsdXml.Array names
                     || skin.Entries.TryGetValue("inverse_bind_matrix", out var matricesValue) == false
@@ -865,6 +997,59 @@ namespace LibFopSLop.Avalonia.World
             weights.Add(new Vector4(values[0], values[1], values[2], values[3]));
         }
 
+        /// <summary>
+        /// Inflates a block into an array rented from the shared pool (return it there); the first
+        /// <paramref name="length"/> bytes are the data. A block of a detailed mesh inflates to several hundred
+        /// kilobytes, and a stream grown by doubling plus its exact copy put two to three times that on the
+        /// large-object heap for every decode.
+        /// </summary>
+        private static byte[] DecompressPooled(ReadOnlySpan<byte> compressed, out int length)
+        {
+            length = 0;
+            var source = ArrayPool<byte>.Shared.Rent(Math.Max(1, compressed.Length));
+            var buffer = ArrayPool<byte>.Shared.Rent(Math.Clamp(compressed.Length * 4, 16 * 1024, MaximumDecodedBytes));
+            try
+            {
+                compressed.CopyTo(source);
+                using var input = new MemoryStream(source, 0, compressed.Length, writable: false);
+                using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+                while (true)
+                {
+                    if (length == buffer.Length)
+                    {
+                        var larger = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
+                        buffer.AsSpan(0, length).CopyTo(larger);
+                        ArrayPool<byte>.Shared.Return(buffer);
+                        buffer = larger;
+                    }
+
+                    var read = zlib.Read(buffer, length, buffer.Length - length);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    length += read;
+                    if (length > MaximumDecodedBytes)
+                    {
+                        throw new FormatException("MeshBlockTooLarge");
+                    }
+                }
+
+                var result = buffer;
+                buffer = null!;
+                return result;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(source);
+                if (buffer is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
+            }
+        }
+
         private static byte[] Decompress(byte[] compressed)
         {
             using var input = new MemoryStream(compressed, writable: false);
@@ -914,22 +1099,50 @@ namespace LibFopSLop.Avalonia.World
 
         internal static void FillMissingNormals(IReadOnlyList<Vector3> positions, IList<Vector3> normals, IReadOnlyList<uint> indices)
         {
-            var generated = new Vector3[positions.Count];
-            for (var index = 0; index + 2 < indices.Count; index += 3)
-            {
-                var a = indices[index];
-                var b = indices[index + 1];
-                var c = indices[index + 2];
-                var normal = Vector3.Cross(positions[(int)b] - positions[(int)a], positions[(int)c] - positions[(int)a]);
-                generated[(int)a] += normal;
-                generated[(int)b] += normal;
-                generated[(int)c] += normal;
-            }
-
+            // Nearly every mesh carries all its normals: then nothing is generated, they are only normalized.
+            var missing = false;
             for (var index = 0; index < normals.Count; index++)
             {
-                var normal = normals[index].LengthSquared() >= 0.000001f ? normals[index] : generated[index];
-                normals[index] = normal.LengthSquared() >= 0.000001f ? Vector3.Normalize(normal) : Vector3.UnitZ;
+                if (normals[index].LengthSquared() < 0.000001f)
+                {
+                    missing = true;
+                    break;
+                }
+            }
+
+            Vector3[]? rented = null;
+            try
+            {
+                Span<Vector3> generated = default;
+                if (missing == true)
+                {
+                    rented = ArrayPool<Vector3>.Shared.Rent(Math.Max(1, positions.Count));
+                    generated = rented.AsSpan(0, positions.Count);
+                    generated.Clear();
+                    for (var index = 0; index + 2 < indices.Count; index += 3)
+                    {
+                        var a = indices[index];
+                        var b = indices[index + 1];
+                        var c = indices[index + 2];
+                        var normal = Vector3.Cross(positions[(int)b] - positions[(int)a], positions[(int)c] - positions[(int)a]);
+                        generated[(int)a] += normal;
+                        generated[(int)b] += normal;
+                        generated[(int)c] += normal;
+                    }
+                }
+
+                for (var index = 0; index < normals.Count; index++)
+                {
+                    var normal = normals[index].LengthSquared() >= 0.000001f ? normals[index] : generated[index];
+                    normals[index] = normal.LengthSquared() >= 0.000001f ? Vector3.Normalize(normal) : Vector3.UnitZ;
+                }
+            }
+            finally
+            {
+                if (rented is not null)
+                {
+                    ArrayPool<Vector3>.Shared.Return(rented);
+                }
             }
         }
 

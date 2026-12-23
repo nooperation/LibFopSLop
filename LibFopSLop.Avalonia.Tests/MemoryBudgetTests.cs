@@ -615,6 +615,42 @@ public sealed class MemoryBudgetTests
         Assert.Empty(reloads);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnIdleEvictedTexturesCompressedChainIsDroppedForEveryHolder(bool release)
+    {
+        // A built mesh keeps the texture map of its snapshot and the texture service keeps its result: the
+        // record leaving the scene freed nothing while they still held the same chain.
+        var scene = new WorldScene { ReleaseEvictedTextureChains = release };
+        var offscreen = Guid.NewGuid();
+        var drawn = Guid.NewGuid();
+        var chain = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+        var keptChain = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+        var asset = new WorldTextureAsset(offscreen, 8, 8, [], false) { Compressed = chain };
+        scene.ApplyTexture(asset);
+        scene.ApplyTexture(new WorldTextureAsset(drawn, 8, 8, [], false) { Compressed = keptChain });
+        scene.MarkTextureReloadable(offscreen);
+        scene.MarkTextureReloadable(drawn);
+        var heldByAMesh = scene.Capture().Textures;
+        var notified = new List<Guid>();
+        scene.TexturePayloadReleased += notified.Add;
+
+        var second = System.Diagnostics.Stopwatch.Frequency;
+        scene.SetActiveTextureIds(new HashSet<Guid> { drawn });
+        scene.EvictIdleInactiveTextures(0, 20);
+        Assert.True(scene.EvictIdleInactiveTextures(20 * second, 20) > 0);
+
+        Assert.False(scene.TryGetTexture(offscreen, out _));
+        Assert.Same(asset, heldByAMesh[offscreen]);
+        Assert.Equal(release, chain.IsReleased);
+        Assert.Equal(release ? 0 : 40, chain.ByteCount);
+        Assert.Equal(2, chain.Levels.Count);
+        Assert.Equal(release ? [offscreen] : [], notified);
+        Assert.Equal(release ? (1, 40) : (0, 0), scene.IdleInactiveChainsReleased);
+        Assert.False(keptChain.IsReleased);
+    }
+
     [Fact]
     public void IdleInactiveTexturesAreEvictedAfterTheTimeoutAndReloadWhenDrawn()
     {

@@ -166,6 +166,20 @@ namespace LibFopSLop.Avalonia.World
             return MathF.Sqrt((0.6f * 0.6f) + (0.9f * 0.9f) + (bodyHeight * bodyHeight));
         }
 
+        /// <summary>The local avatar's worn meshes stay at the highest LOD while the camera is this close (metres).</summary>
+        internal const float SelfFullDetailDistance = 24f;
+
+        /// <summary>
+        /// The one LOD every worn mesh of an avatar uses: the rigged selection with its band, and for the
+        /// local avatar the highest LOD while the camera is within <see cref="SelfFullDetailDistance"/>.
+        /// </summary>
+        public static int SelectWornMeshLod(float distance, float avatarExtentDiagonal, float lodFactor, int currentLod, bool self)
+        {
+            return self == true && distance <= SelfFullDetailDistance
+                ? 3
+                : SelectRiggedAttachmentLod(distance, avatarExtentDiagonal, lodFactor, currentLod);
+        }
+
         /// <summary>The default avatar's standing height in metres.</summary>
         public const float DefaultAvatarHeight = 1.9f;
 

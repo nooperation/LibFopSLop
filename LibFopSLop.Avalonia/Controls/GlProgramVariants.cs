@@ -276,6 +276,7 @@ namespace LibFopSLop.Avalonia.Controls
             variants = _variants.Count,
             ready = ReadyCount,
             pending = PendingCount,
+            compiled = CompiledVariants,
             failed = Failed,
             sticky = Sticky,
             valueCompare = ValueCompare,
@@ -854,6 +855,9 @@ namespace LibFopSLop.Avalonia.Controls
             return location >= 0 ? BitConverter.SingleToInt32Bits(_values[location * Matrix]) : int.MaxValue;
         }
 
+        /// <summary>Variants compiled from source this session (the binary cache had no entry for them).</summary>
+        public int CompiledVariants { get; private set; }
+
         private Variant? Request(int key)
         {
             if (_variants.Count >= MaximumVariants)
@@ -883,6 +887,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             variant.CacheKey = cacheKey;
+            variant.CompileStarted = started;
+            CompiledVariants++;
             var vertexShader = Compile(OpenGlApi.VertexShader, vertex);
             var fragmentShader = Compile(OpenGlApi.FragmentShader, fragment);
             var program = _api.CreateProgram();
@@ -928,6 +934,16 @@ namespace LibFopSLop.Avalonia.Controls
             if (variant.FromCache == false)
             {
                 GlProgramBinaryCache.Store(_api, variant.Program, variant.CacheKey);
+                // A variant compiled from source costs the graphics layer's compiler thread a few hundred
+                // milliseconds of a processor; which keys those are, and when, says what to warm or merge.
+                DiagnosticsHub.Record("renderer", "Shader variant compiled.", new
+                {
+                    key = variant.Key,
+                    bits = "0x" + variant.Key.ToString("X8"),
+                    cacheKey = variant.CacheKey,
+                    milliseconds = Math.Round(Stopwatch.GetElapsedTime(variant.CompileStarted).TotalMilliseconds, 1),
+                    variants = _variants.Count,
+                });
             }
 
             variant.Active = active;
@@ -1203,6 +1219,8 @@ namespace LibFopSLop.Avalonia.Controls
             public bool FromCache { get; set; }
 
             public string? CacheKey { get; set; }
+
+            public long CompileStarted { get; set; }
 
             public bool[] Active { get; set; } = [];
 

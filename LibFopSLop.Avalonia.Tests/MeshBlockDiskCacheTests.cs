@@ -39,6 +39,48 @@ public sealed class MeshBlockDiskCacheTests
     }
 
     [Fact]
+    public async Task AReadOpensOnlyIndexedFilesAndRefreshesOnlyAStaleTime()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var written = Guid.NewGuid();
+            var blockSet = new SecondLifeMeshBlockSet([1, 2, 3, 4], new Dictionary<string, byte[]> { ["high_lod"] = [5, 6] });
+            await new MeshBlockDiskCache(directory).WriteAsync(written, blockSet, CancellationToken.None);
+            var path = Path.Combine(directory, written.ToString("N") + ".meshblocks");
+
+            // A second cache finds the file through its directory listing.
+            var cache = new MeshBlockDiskCache(directory);
+            var recent = DateTime.UtcNow - TimeSpan.FromHours(1);
+            File.SetLastWriteTimeUtc(path, recent);
+            Assert.NotNull(await cache.TryReadAsync(written, CancellationToken.None));
+            Assert.True((File.GetLastWriteTimeUtc(path) - recent).Duration() < TimeSpan.FromSeconds(5));
+
+            var stale = DateTime.UtcNow - MeshBlockDiskCache.TouchInterval - TimeSpan.FromHours(1);
+            File.SetLastWriteTimeUtc(path, stale);
+            Assert.NotNull(await cache.TryReadAsync(written, CancellationToken.None));
+            Assert.True(DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(5));
+
+            // A file that disappears is a miss, and stays one without another open.
+            File.Delete(path);
+            Assert.Null(await cache.TryReadAsync(written, CancellationToken.None));
+            Assert.Null(await cache.TryReadAsync(written, CancellationToken.None));
+
+            // What this cache writes is readable at once.
+            var later = Guid.NewGuid();
+            await cache.WriteAsync(later, blockSet, CancellationToken.None);
+            Assert.NotNull(await cache.TryReadAsync(later, CancellationToken.None));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task RejectsEmptyHeaderAndForeignFiles()
     {
         var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
@@ -55,6 +97,8 @@ public sealed class MeshBlockDiskCacheTests
             Directory.CreateDirectory(directory);
             await File.WriteAllBytesAsync(Path.Combine(directory, assetId.ToString("N") + ".meshblocks"), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
             Assert.Null(await cache.TryReadAsync(assetId, CancellationToken.None));
+            // A cache that lists the directory afterwards finds the file and rejects its content.
+            Assert.Null(await new MeshBlockDiskCache(directory).TryReadAsync(assetId, CancellationToken.None));
         }
         finally
         {

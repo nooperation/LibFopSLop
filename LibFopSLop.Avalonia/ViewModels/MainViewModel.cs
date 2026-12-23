@@ -333,6 +333,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             animationCardSkipped = Volatile.Read(ref _animationCardSkipped),
             animationLiteMorphSkips = Volatile.Read(ref _animationLiteMorphSkips),
             animationPublishMs = Interlocked.Read(ref _animationPublishMilliseconds),
+            // Cumulative since start: difference two readings for each stage's share and the avatars posed a tick.
+            animationStageTotalMs = new
+            {
+                prep = Math.Round(Interlocked.Read(ref _animationPrepTicksTotal) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+                avatars = Math.Round(Interlocked.Read(ref _animationAvatarTicksTotal) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+                publish = Math.Round(Interlocked.Read(ref _animationPublishTicksTotal) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 1),
+            },
+            animationPosedAvatars = Interlocked.Read(ref _animationPosedAvatarsTotal),
+            animationAttachmentChildRefreshes = Interlocked.Read(ref _attachmentFrameChildRefreshes),
             animationPrepAllocatedBytes = Interlocked.Read(ref _animationPrepAllocatedBytes),
             animationAvatarAllocatedBytes = Interlocked.Read(ref _animationAvatarAllocatedBytes),
             animationPublishAllocatedBytes = Interlocked.Read(ref _animationPublishAllocatedBytes),
@@ -1201,6 +1210,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RenderEnvironmentLighting = null;
             _terrainMaterialsByRegion.Clear();
             _renderMaterialCache.Clear();
+            _sharedFaceMaterials.Clear();
             _peerRiggedLods.Clear();
             _wornGeometryRetries.Clear();
             _hasRenderObjectLodScan = false;

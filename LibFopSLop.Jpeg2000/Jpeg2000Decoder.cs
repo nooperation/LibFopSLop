@@ -42,6 +42,12 @@ public static class Jpeg2000Decoder
     private static J2kDecoder Instance => t_decoder ??= new J2kDecoder();
 
     /// <summary>
+    /// Called between code blocks while a tile is decoded on the calling thread (not from the parallel path).
+    /// A host that runs decodes as background work can yield from here; null by default.
+    /// </summary>
+    public static Action? CodeBlockCheckpoint { get; set; }
+
+    /// <summary>
     /// Largest image component (in samples) the decoder will allocate; larger headers are rejected with
     /// <see cref="Jpeg2000Exception"/>. Bounds the memory a corrupt or hostile codestream can request (upstream
     /// relies on allocation failure). Default 4096 x 4096; Second Life textures are at most 2048 x 2048.

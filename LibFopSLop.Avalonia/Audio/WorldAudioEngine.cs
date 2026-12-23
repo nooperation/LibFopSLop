@@ -599,7 +599,12 @@ namespace LibFopSLop.Avalonia.Audio
                     var bytes = await fetch(soundId, token).ConfigureAwait(false);
                     if (bytes is { Length: > 0 })
                     {
-                        clip = AudioClip.Decode(soundId, bytes);
+                        // A Vorbis decode is tens of milliseconds of processor time: below the frame's threads, like
+                        // the other asset decodes (not paced: a sound should start close to its trigger).
+                        using (World.WorldWorkBudget.EnterBackground(paced: false))
+                        {
+                            clip = AudioClip.Decode(soundId, bytes);
+                        }
                     }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)

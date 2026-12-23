@@ -1082,21 +1082,75 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
-        private static Dictionary<DuplicatePrimKey, int> CountDuplicatePrimitives(WorldSceneSnapshot scene)
+        /// <summary>
+        /// Copy counts of the prims that share an exact position with another prim; every other prim is absent.
+        /// A full key hashes every face material, and building one per root prim cost about half of each static
+        /// build of a busy region (17k prims, one build a second), nearly always to find no duplicate at all.
+        /// Coincident copies have the same position by definition, so positions are compared first and full keys
+        /// are built only for the prims that share one.
+        /// </summary>
+        private sealed class DuplicatePrimCounts(HashSet<Vector3>? positions, Dictionary<DuplicatePrimKey, int>? counts)
         {
+            public static readonly DuplicatePrimCounts None = new(null, null);
+
+            /// <summary>Distinct full keys among the prims that share a position.</summary>
+            public int Count => counts?.Count ?? 0;
+
+            public bool TryGetValue(
+                WorldSceneObject worldObject,
+                [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DuplicatePrimKey? key,
+                out int count)
+            {
+                if (counts is null
+                    || CanDeduplicate(worldObject) == false
+                    || positions!.Contains(worldObject.Position) == false)
+                {
+                    key = null;
+                    count = 0;
+                    return false;
+                }
+
+                key = CreateDuplicateKey(worldObject)!;
+                return counts.TryGetValue(key, out count);
+            }
+        }
+
+        // One retained position set (a region's worth of entries), taken by whichever build is counting: static
+        // builds of one viewport never overlap, and a second concurrent build simply allocates its own.
+        private static HashSet<Vector3>? s_duplicatePositionScratch;
+
+        private static DuplicatePrimCounts CountDuplicatePrimitives(WorldSceneSnapshot scene)
+        {
+            var seen = Interlocked.Exchange(ref s_duplicatePositionScratch, null) ?? [];
+            HashSet<Vector3>? shared = null;
+            foreach (var worldObject in scene.Objects)
+            {
+                if (CanDeduplicate(worldObject) == true && seen.Add(worldObject.Position) == false)
+                {
+                    (shared ??= []).Add(worldObject.Position);
+                }
+            }
+
+            seen.Clear();
+            Volatile.Write(ref s_duplicatePositionScratch, seen);
+            if (shared is null)
+            {
+                return DuplicatePrimCounts.None;
+            }
+
             var counts = new Dictionary<DuplicatePrimKey, int>();
             foreach (var worldObject in scene.Objects)
             {
-                var key = CreateDuplicateKey(worldObject);
-                if (key is null)
+                if (CanDeduplicate(worldObject) == false || shared.Contains(worldObject.Position) == false)
                 {
                     continue;
                 }
 
+                var key = CreateDuplicateKey(worldObject)!;
                 counts[key] = counts.TryGetValue(key, out var count) ? count + 1 : 1;
             }
 
-            return counts;
+            return new DuplicatePrimCounts(shared, counts);
         }
 
         /// <summary>
@@ -1133,7 +1187,6 @@ namespace LibFopSLop.Avalonia.World
             return adjusted ?? materials;
         }
 
-        private static readonly Dictionary<DuplicatePrimKey, int> s_noDuplicatePrimitives = [];
         private const int PooledVertexListLimit = 2;
         private const int PooledVertexCapacityLimit = 2_500_000;
         private const int PooledIndexListLimit = 2;
@@ -1219,6 +1272,11 @@ namespace LibFopSLop.Avalonia.World
         // per-cell reuse/tessellate/batch loop. Alloc bytes alone could not tell whether the 2-3 s
         // Ahern builds were spending their time scanning 17k objects or re-tessellating cells.
         private static long s_lastCellPartitionMilliseconds;
+        // Build-ring census of the last static build: objects kept and dropped by the distance test, and objects
+        // kept only because their size reaches into the ring.
+        private static long s_lastPartitionObjects;
+        private static long s_lastPartitionBeyond;
+        private static long s_lastPartitionReachOnly;
         private static long s_lastCellLoopMilliseconds;
         private static long s_lastCellsReused;
         private static long s_lastCellsRebuilt;
@@ -1326,7 +1384,7 @@ namespace LibFopSLop.Avalonia.World
             public required float TimeSeconds;
             public required float VolumeLodFactor;
             public required WorldLocalIdIndex ObjectsByLocalId;
-            public required Dictionary<DuplicatePrimKey, int> DuplicateCounts;
+            public required DuplicatePrimCounts DuplicateCounts;
             public required List<WorldSceneObject>?[] CellObjects;
             public required bool[] CellUncacheable;
             public required long[] CellSerials;
@@ -1468,6 +1526,8 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
+                // Between two cells: no pool lock is held here.
+                WorldWorkBudget.Checkpoint();
                 lock (s_cellPoolGate)
                 {
                     if (s_cellPoolGeneration != generation
@@ -1548,6 +1608,39 @@ namespace LibFopSLop.Avalonia.World
         public static long LastCellTessellationAllocBytes => Interlocked.Read(ref s_lastCellTessellationAllocBytes);
 
         public static long LastCellBatchAllocBytes => Interlocked.Read(ref s_lastCellBatchAllocBytes);
+
+        private static long[]? s_lastDynamicCensus;
+
+        /// <summary>
+        /// What the last dynamic (flexible-filter) build held, as objects and vertices by the reason each object is
+        /// dynamic: a flexible path, a moving prim, an animesh member, or a worn script- or glTF-animated attachment.
+        /// </summary>
+        public static object? LastDynamicCensus => Volatile.Read(ref s_lastDynamicCensus) is { } counts
+            ? new
+            {
+                flexible = new { objects = counts[0], vertices = counts[4] },
+                moving = new { objects = counts[1], vertices = counts[5] },
+                animesh = new { objects = counts[2], vertices = counts[6] },
+                wornAnimated = new { objects = counts[3], vertices = counts[7] },
+            }
+            : null;
+
+        /// <summary>Build-ring census of the last static build (see the fields).</summary>
+        public static object LastBuildRingCensus => new
+        {
+            objects = Interlocked.Read(ref s_lastPartitionObjects),
+            beyond = Interlocked.Read(ref s_lastPartitionBeyond),
+            reachOnly = Interlocked.Read(ref s_lastPartitionReachOnly),
+        };
+
+        /// <summary>
+        /// One object's term in a cell's membership sum (see <c>cellMembership</c> in the static cell build):
+        /// order-independent, and spread over 64 bits so that two different sets of objects do not add up alike.
+        /// </summary>
+        internal static long StaticCellMembershipTerm(Guid objectId)
+        {
+            return unchecked((long)(((ulong)(uint)objectId.GetHashCode() + 1UL) * 0x9E3779B97F4A7C15UL));
+        }
 
         /// <summary>Wall time spent partitioning scene objects into 32 m cells in the last static build.</summary>
         public static long LastCellPartitionMilliseconds => Interlocked.Read(ref s_lastCellPartitionMilliseconds);
@@ -1838,7 +1931,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlySet<Guid>? hiddenObjects = null,
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IReadOnlySet<Guid>? wornDynamicAvatars = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (geometryFilter != WorldGeometryFilter.Flexible)
@@ -1875,7 +1969,8 @@ namespace LibFopSLop.Avalonia.World
                     hiddenObjects,
                     reuseVertices,
                     reuseIndices,
-                    cancellationToken);
+                    cancellationToken,
+                    wornDynamicAvatars);
             }
             finally
             {
@@ -1907,7 +2002,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlySet<Guid>? hiddenObjects = null,
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IReadOnlySet<Guid>? wornDynamicAvatars = null)
         {
             var buildStarted = Stopwatch.GetTimestamp();
             if (geometryFilter == WorldGeometryFilter.Flexible)
@@ -1951,8 +2047,24 @@ namespace LibFopSLop.Avalonia.World
             // plus 32 MB of indices per static build at the 2M clamp, and ~29 MB per 5 Hz dynamic build (London
             // City, 725 worn flexible prims counted at 384 vertices each against ~35k emitted).
             var presizeForObjects = dynamicOnly == false && useStaticCells == false;
-            foreach (var worldObject in scene.Objects)
+            // The static cell build needs nothing from this pass, and a dynamic build needs it only for the objects
+            // it emits: walking every object's parent chain here (IsWorn) was a second whole-scene pass per build.
+            var sizingObjects = presizeForObjects == true || dynamicOnly == true
+                ? scene.Objects
+                : (IReadOnlyList<WorldSceneObject>)Array.Empty<WorldSceneObject>();
+            foreach (var worldObject in sizingObjects)
             {
+                if (dynamicOnly == true
+                    && WorldVolumeMeshBuilder.IsFlexible(worldObject) == false
+                    && worldObject.IsMoving != true
+                    && worldObject.VolatileAttachment != true
+                    && worldObject.Geometry?.GltfAnimation is null
+                    && (animeshPalettes is null || animeshPalettes.ContainsKey(worldObject.Id) == false))
+                {
+                    // Not self-animated by any of the cheap tests below (IsDynamicAttachment needs one of them).
+                    continue;
+                }
+
                 var worn = WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId);
                 if (WorldSnapshotIndex.IsOrphan(worldObject, objectsByLocalId) == true)
                 {
@@ -2237,11 +2349,11 @@ namespace LibFopSLop.Avalonia.World
             var motionSampleTimestamp = Stopwatch.GetTimestamp();
             // Coincident-alpha compensation is applied only by the static paths; the dynamic build
             // skips dedup, so a region-wide duplicate scan per 20 Hz rebuild is wasted work.
-            Dictionary<DuplicatePrimKey, int> duplicateCounts;
+            DuplicatePrimCounts duplicateCounts;
             HashSet<DuplicatePrimKey>? builtDuplicates;
             if (geometryFilter == WorldGeometryFilter.Flexible)
             {
-                duplicateCounts = s_noDuplicatePrimitives;
+                duplicateCounts = DuplicatePrimCounts.None;
                 builtDuplicates = null;
             }
             else
@@ -2302,11 +2414,23 @@ namespace LibFopSLop.Avalonia.World
             {
             t_movingPrimCount = 0;
             t_dormantMovingPrimCount = 0;
+            // Dynamic builds: objects and vertices by why the object is in this mesh (LastDynamicCensus).
+            var censusCounts = geometryFilter == WorldGeometryFilter.Flexible ? new long[8] : null;
+            var censusKind = -1;
+            var censusMark = 0;
             // Grass blades sample the terrain height (LLVOGrass::plantBlades). The lookup table is
             // built lazily so scenes without grass pay nothing.
             IReadOnlyDictionary<(int X, int Y), WorldTerrainPatch>? grassTerrain = null;
             foreach (var worldObject in scene.Objects)
             {
+                WorldWorkBudget.Checkpoint();
+                if (censusKind >= 0)
+                {
+                    censusCounts![censusKind]++;
+                    censusCounts[censusKind + 4] += vertices.Count - censusMark;
+                    censusKind = -1;
+                }
+
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
                     continue;
@@ -2402,10 +2526,12 @@ namespace LibFopSLop.Avalonia.World
                 if (WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == true
                     && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var attachmentOwner) == true
                     && ((jellyAvatars is { Count: > 0 } && jellyAvatars.ContainsKey(attachmentOwner.Id))
-                        || (hiddenAvatars is { Count: > 0 } && hiddenAvatars.Contains(attachmentOwner.Id))))
+                        || (hiddenAvatars is { Count: > 0 } && hiddenAvatars.Contains(attachmentOwner.Id))
+                        || (wornDynamicAvatars is not null && wornDynamicAvatars.Contains(attachmentOwner.Id) == false)))
                 {
                     // Jelly-dolled and blocked avatars hide their dynamic (flexible/glTF-animated)
-                    // attachments too.
+                    // attachments too. Lite mode names the avatars drawn with their own geometry
+                    // (wornDynamicAvatars): the others are cards or proxy dolls, which show none of it.
                     continue;
                 }
                 if (isFlexibleObject == true && geometryFilter != WorldGeometryFilter.Static)
@@ -2431,9 +2557,7 @@ namespace LibFopSLop.Avalonia.World
                     && isFlexibleObject == false
                     && isMovingObject == false
                     && builtDuplicates is not null
-                    && CanDeduplicate(worldObject)
-                    && CreateDuplicateKey(worldObject) is { } duplicateKey
-                    && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount))
+                    && duplicateCounts.TryGetValue(worldObject, out var duplicateKey, out var duplicateCount))
                 {
                     if (builtDuplicates.Add(duplicateKey) == false)
                     {
@@ -2486,6 +2610,12 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 var firstVertex = vertices.Count;
+                if (censusCounts is not null)
+                {
+                    censusMark = firstVertex;
+                    censusKind = isFlexibleObject ? 0 : isAnimeshObject ? 2 : movingInDynamicBuild ? 1 : 3;
+                }
+
                 var transform = SecondLifeCoordinates.ResolveObjectTransform(worldObject, objectsByLocalId);
                 // A skinned animesh root is placed like LLControlAvatar's skeleton root, without the prim's scale.
                 var animeshTransform = isAnimeshObject ? SecondLifeCoordinates.ResolveAnimeshRootTransform(worldObject, objectsByLocalId) : transform;
@@ -2823,6 +2953,17 @@ namespace LibFopSLop.Avalonia.World
                     BakeLegacyTextureTransform(vertices, slots, firstVertex, firstMaterialSlot, faceMaterials.Count);
                 }
             }
+
+            if (censusCounts is not null)
+            {
+                if (censusKind >= 0)
+                {
+                    censusCounts[censusKind]++;
+                    censusCounts[censusKind + 4] += vertices.Count - censusMark;
+                }
+
+                Volatile.Write(ref s_lastDynamicCensus, censusCounts);
+            }
             }
 
             if (geometryFilter == WorldGeometryFilter.Flexible)
@@ -2924,7 +3065,7 @@ namespace LibFopSLop.Avalonia.World
             bool includeAvatars,
             float maximumDistanceSquared,
             WorldLocalIdIndex objectsByLocalId,
-            Dictionary<DuplicatePrimKey, int> duplicateCounts,
+            DuplicatePrimCounts duplicateCounts,
             List<MaterialSlot> slots,
             List<WorldVertex> vertices,
             List<uint> indices,
@@ -2981,11 +3122,21 @@ namespace LibFopSLop.Avalonia.World
             // cell is rebuilt when an animation starts or stops.
             var cellPaletteSerials = new long[WorldScene.StaticCellCount];
             var partitionAllocStarted = GC.GetAllocatedBytesForCurrentThread();
+            long partitionObjects = 0;
+            long partitionBeyond = 0;
+            long partitionReachOnly = 0;
+            // Which objects of each cell are inside the build ring. A cached cell was replayed whenever the scene
+            // had not changed it, although the ring had moved: objects that had come into range since stayed out
+            // of it until the camera's distance to the cell changed by a quarter, and a cell the camera had left
+            // kept its geometry (and its textures loaded) as long. Folding the membership into the cell's cache
+            // serial rebuilds exactly those cells, from the per-object cache.
+            var cellMembership = new long[WorldScene.StaticCellCount];
 
             // First pass collects scene metadata (which cached cells still need) and partitions the
             // geometry-buildable objects by cell.
             foreach (var worldObject in scene.Objects)
             {
+                WorldWorkBudget.Checkpoint();
                 if (includeAvatars == false && worldObject.Shape == WorldPrimitiveShape.Avatar)
                 {
                     continue;
@@ -3016,6 +3167,7 @@ namespace LibFopSLop.Avalonia.World
                 var worldPosition = ResolveWorldPosition(worldObject, objectsByLocalId);
                 if (IsBeyondDrawDistance(cameraPosition, worldPosition, worldObject.Scale, maximumDistanceSquared) == true)
                 {
+                    partitionBeyond++;
                     continue;
                 }
 
@@ -3141,14 +3293,18 @@ namespace LibFopSLop.Avalonia.World
 
                 var cell = StaticCellOf(worldPosition);
                 (cellObjects[cell] ??= []).Add(worldObject);
+                cellMembership[cell] = unchecked(cellMembership[cell] + StaticCellMembershipTerm(worldObject.Id));
+                partitionObjects++;
+                if (HorizontalDistanceSquared(cameraPosition, worldPosition) > maximumDistanceSquared)
+                {
+                    partitionReachOnly++;
+                }
                 if (worldObject.Shape == WorldPrimitiveShape.Grass)
                 {
                     cellHasGrass[cell] = true;
                 }
                 if (duplicateCounts.Count > 0
-                    && CanDeduplicate(worldObject)
-                    && CreateDuplicateKey(worldObject) is { } duplicateKey
-                    && duplicateCounts.TryGetValue(duplicateKey, out var duplicateCount)
+                    && duplicateCounts.TryGetValue(worldObject, out _, out var duplicateCount)
                     && duplicateCount > 1)
                 {
                     // Duplicate merging picks a representative by traversal order; keep those cells
@@ -3187,6 +3343,9 @@ namespace LibFopSLop.Avalonia.World
             Interlocked.Exchange(
                 ref s_lastCellPartitionMilliseconds,
                 (long)Stopwatch.GetElapsedTime(cellBuildStarted).TotalMilliseconds);
+            Interlocked.Exchange(ref s_lastPartitionObjects, partitionObjects);
+            Interlocked.Exchange(ref s_lastPartitionBeyond, partitionBeyond);
+            Interlocked.Exchange(ref s_lastPartitionReachOnly, partitionReachOnly);
             var cellLoopStarted = Stopwatch.GetTimestamp();
             var cellCount = WorldScene.StaticCellCount;
             var cellSerials = new long[cellCount];
@@ -3220,7 +3379,7 @@ namespace LibFopSLop.Avalonia.World
             // tessellation/assembly runs on the bounded helper set below.
             for (var cell = 0; cell < cellCount; cell++)
             {
-                var cellSerial = HashCode.Combine(scene.StaticCellSerials[cell], cellPaletteSerials[cell]);
+                var cellSerial = HashCode.Combine(scene.StaticCellSerials[cell], cellPaletteSerials[cell], cellMembership[cell]);
                 if (cellHasGrass[cell] == true)
                 {
                     // Grass blade bases follow terrain heights, so a terrain update invalidates any cell
@@ -3507,14 +3666,13 @@ namespace LibFopSLop.Avalonia.World
                 {
                     foreach (var worldObject in cellObjectsForCell)
                     {
+                        WorldWorkBudget.Checkpoint();
                         var faceMaterials = worldObject.FaceMaterials.Count == 0
                             ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
                             : worldObject.FaceMaterials;
                         var duplicateCount = 0;
                         if (builtDuplicates is not null
-                            && CanDeduplicate(worldObject)
-                            && CreateDuplicateKey(worldObject) is { } duplicateKey
-                            && duplicateCounts.TryGetValue(duplicateKey, out duplicateCount))
+                            && duplicateCounts.TryGetValue(worldObject, out var duplicateKey, out duplicateCount))
                         {
                             if (builtDuplicates.Add(duplicateKey) == false)
                             {

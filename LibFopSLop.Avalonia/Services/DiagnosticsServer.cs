@@ -1878,6 +1878,8 @@ namespace LibFopSLop.Avalonia.Services
                     texturesReleased = scene.ReleasedTexturePixels,
                     idleInactiveEvicted = scene.IdleInactiveTexturesEvicted,
                     idleInactiveBytesEvicted = scene.IdleInactiveTextureBytesEvicted,
+                    idleInactiveChainsReleased = scene.IdleInactiveChainsReleased.Count,
+                    idleInactiveChainBytesReleased = scene.IdleInactiveChainsReleased.Bytes,
                     inactiveEvictedReactivated = scene.InactiveEvictedTexturesReactivated,
                     decoderPoolIdleTrims = DecoderBufferTrim.Instance.IdleTrims,
                     decoderPoolPressureTrims = DecoderBufferTrim.Instance.Trims,
@@ -2867,10 +2869,11 @@ namespace LibFopSLop.Avalonia.Services
 
             var scene = _viewModel.RenderScene.Capture();
             WorldTextureAsset? texture = scene.Textures.TryGetValue(textureId, out var sceneTexture) ? sceneTexture : null;
-            if (texture is null)
+            if (texture is null || texture.Rgba.LongLength < (long)texture.Width * texture.Height * 4)
             {
-                // Not a scene texture (environment sky/water assets): fetch it through the same texture
-                // service so diagnostics can inspect arbitrary grid textures by id.
+                // Not a scene texture (environment sky/water assets), or one whose CPU pixels the scene released
+                // after the compressed upload: fetch it through the same texture service so diagnostics can
+                // inspect arbitrary grid textures by id.
                 try
                 {
                     texture = await _viewModel.LoadDiagnosticTextureAsync(textureId, token).ConfigureAwait(false);
@@ -5914,6 +5917,25 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "cpuStress", StringComparison.Ordinal) == true)
+            {
+                // Weak-processor simulation: busy threads standing in for background work (Services/CpuStress.cs).
+                // threads 0-8 (0 stops them), priority lowest / belowNormal / normal / aboveNormal, duty 1-100,
+                // yield milliseconds (0 never), paced true (the threads pace themselves like budgeted jobs).
+                // Without threads: reports the current state and changes nothing.
+                if (root.TryGetProperty("threads", out _) == false)
+                {
+                    return JsonResponse(200, new { ok = true, action = "cpuStress", stress = CpuStress.Snapshot() });
+                }
+
+                var stressThreads = (int)ReadNumber(root, "threads");
+                var stressDuty = root.TryGetProperty("duty", out _) == true ? (int)ReadNumber(root, "duty") : 100;
+                var stressPriority = CpuStress.ParsePriority(root.TryGetProperty("priority", out var stressPriorityElement) == true ? stressPriorityElement.ToString() : null);
+                var stressYield = TryReadNumber(root, "yield", out var stressYieldValue) == true ? stressYieldValue : 0;
+                var stressPaced = root.TryGetProperty("paced", out var stressPacedValue) == true && stressPacedValue.ValueKind == JsonValueKind.True;
+                return JsonResponse(200, new { ok = true, action = "cpuStress", stress = CpuStress.Set(stressThreads, stressPriority, stressDuty, stressYield, stressPaced) });
+            }
+
             if (string.Equals(action, "workBudget", StringComparison.Ordinal) == true)
             {
                 // Perf A/B: background job slots and whether jobs run below normal thread priority.
@@ -5926,6 +5948,26 @@ namespace LibFopSLop.Avalonia.Services
                     && lowPriority.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 {
                     LibFopSLop.Avalonia.World.WorldWorkBudget.LowPriorityWorkers = lowPriority.GetBoolean();
+                }
+
+                // pacing off / sleep / frame, burst and rest in milliseconds: how budgeted work is cut into
+                // pieces under the one-or-two-processor policy (WorldWorkBudget.Checkpoint).
+                if (root.TryGetProperty("pacing", out var pacing) == true
+                    && LibFopSLop.Avalonia.World.WorldWorkBudget.TryParsePacingMode(
+                        pacing.ValueKind == JsonValueKind.String ? pacing.GetString() : pacing.GetRawText(),
+                        out var pacingMode) == true)
+                {
+                    LibFopSLop.Avalonia.World.WorldWorkBudget.PacingMode = pacingMode;
+                }
+
+                if (TryReadNumber(root, "burst", out var paceBurst) == true)
+                {
+                    LibFopSLop.Avalonia.World.WorldWorkBudget.PaceBurstMilliseconds = paceBurst;
+                }
+
+                if (TryReadNumber(root, "rest", out var paceRest) == true)
+                {
+                    LibFopSLop.Avalonia.World.WorldWorkBudget.PaceRestMilliseconds = paceRest;
                 }
 
                 return JsonResponse(200, new { ok = true, action = "workBudget", budget = LibFopSLop.Avalonia.World.WorldWorkBudget.Snapshot() });
@@ -10174,6 +10216,27 @@ namespace LibFopSLop.Avalonia.Services
                             RequireViewport().SetCurrentValue(WorldViewport.LiteModeProperty, ReadFlag(root, "renderPath"));
                         }
 
+                        if (root.TryGetProperty("visibleUploads", out _))
+                        {
+                            RequireViewport().LiteVisibleUploads = ReadFlag(root, "visibleUploads");
+                        }
+
+                        if (root.TryGetProperty("layerSeasoning", out var layerSeasoning) == true)
+                        {
+                            // true / false force it; anything else ("lite") follows lite mode again.
+                            RequireViewport().LayerSeasoning = layerSeasoning.ValueKind switch
+                            {
+                                JsonValueKind.True => true,
+                                JsonValueKind.False => false,
+                                _ => null,
+                            };
+                        }
+
+                        if (TryReadNumber(root, "mipTail", out var liteMipTail) == true)
+                        {
+                            RequireViewport().LiteMipTailSide = Math.Max(0, (int)liteMipTail);
+                        }
+
                         if (root.TryGetProperty("cardPoseThrottle", out _))
                         {
                             RequireViewport().LiteCardPoseThrottle = ReadFlag(root, "cardPoseThrottle");
@@ -10189,6 +10252,11 @@ namespace LibFopSLop.Avalonia.Services
                             _viewModel.LiteDeferTextures = ReadFlag(root, "deferTextures");
                         }
 
+                        if (root.TryGetProperty("deferGeometry", out _))
+                        {
+                            _viewModel.LiteDeferGeometry = ReadFlag(root, "deferGeometry");
+                        }
+
                         if (root.TryGetProperty("demandDecode", out _))
                         {
                             _viewModel.LiteDemandDecode = ReadFlag(root, "demandDecode");
@@ -10197,6 +10265,11 @@ namespace LibFopSLop.Avalonia.Services
                         if (TryReadNumber(root, "textureScale", out var liteTextureScale))
                         {
                             _viewModel.LiteTextureDemandScale = (float)liteTextureScale;
+                        }
+
+                        if (root.TryGetProperty("demandUploads", out _))
+                        {
+                            RequireViewport().LiteDemandUploads = ReadFlag(root, "demandUploads");
                         }
 
                         if (TryReadNumber(root, "cadence", out var liteCadence))
@@ -14591,12 +14664,17 @@ namespace LibFopSLop.Avalonia.Services
             }
             catch (Exception exception) when (exception is RemoteTeleportException or TimeoutException or InvalidOperationException or ArgumentException)
             {
+                // The simulator's own words say why (region full, access denied, banned, offline): keep them.
+                var remoteFailure = exception as RemoteTeleportException;
                 DiagnosticsHub.Record("input", "Cross-region teleport failed.", new
                 {
                     type = exception.GetType().Name,
                     message = exception.Message,
+                    detail = remoteFailure?.Detail,
+                    alertId = remoteFailure?.AlertId,
+                    regionName = remoteFailure?.RegionName,
                 });
-                return JsonResponse(409, new { error = exception.Message });
+                return JsonResponse(409, new { error = exception.Message, detail = remoteFailure?.Detail, alertId = remoteFailure?.AlertId });
             }
         }
 

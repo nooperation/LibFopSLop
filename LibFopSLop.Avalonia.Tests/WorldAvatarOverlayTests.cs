@@ -170,6 +170,30 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.NotEmpty(proxies.Vertices);
             Assert.Contains(proxies.Vertices, vertex => vertex.ObjectId == farId);
             Assert.DoesNotContain(proxies.Vertices, vertex => vertex.ObjectId == nearId);
+
+            // Lite mode's doll: the same avatar in the same place at a third of the geometry.
+            var coarse = WorldAvatarProxyBuilder.Build(
+                scene.Capture(),
+                Vector3.Zero,
+                64,
+                selfAvatarId: Guid.Empty,
+                maximumFullRemoteAvatars: 1,
+                coarse: true);
+            Assert.NotNull(coarse);
+            Assert.Equal(882, proxies.Vertices.Length);
+            Assert.Equal(1344 * 3, proxies.Indices.Length);
+            Assert.Equal(297, coarse.Vertices.Length);
+            Assert.Equal(384 * 3, coarse.Indices.Length);
+            Assert.All(coarse.Vertices, vertex => Assert.Equal(farId, vertex.ObjectId));
+            Assert.Single(coarse.Batches);
+            static (Vector3 Low, Vector3 High) Bounds(WorldMesh mesh) => (
+                mesh.Vertices.Aggregate(new Vector3(float.MaxValue), (low, vertex) => Vector3.Min(low, vertex.Position)),
+                mesh.Vertices.Aggregate(new Vector3(float.MinValue), (high, vertex) => Vector3.Max(high, vertex.Position)));
+            var (fullLow, fullHigh) = Bounds(proxies);
+            var (coarseLow, coarseHigh) = Bounds(coarse);
+            // Same height; the width loses only the hands.
+            Assert.InRange(coarseHigh.Y - coarseLow.Y, (fullHigh.Y - fullLow.Y) - 0.05f, (fullHigh.Y - fullLow.Y) + 0.05f);
+            Assert.InRange(Vector3.Distance((coarseLow + coarseHigh) / 2f, (fullLow + fullHigh) / 2f), 0f, 0.1f);
         }
 
         [Fact]

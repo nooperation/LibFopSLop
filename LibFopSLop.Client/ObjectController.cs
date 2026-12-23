@@ -3842,24 +3842,19 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Makes room in the full cache-miss table: drops every entry old enough to be re-requested, or the single
-        /// oldest entry when none is. Call under <see cref="_gate"/>.
+        /// Makes room in the full cache-miss table: drops every entry old enough to be re-requested, or the oldest
+        /// eighth when none is (one walk of the table for each new miss, which dropping only the oldest entry
+        /// meant during a burst of misses, was 0.3 s of a 20 s move through a busy region, under the gate).
+        /// Call under <see cref="_gate"/>.
         /// </summary>
         private void EvictCachedRequestsLocked(long now)
         {
             List<(ulong Region, uint LocalId)>? expired = null;
-            var oldestKey = default((ulong Region, uint LocalId));
-            var oldest = long.MaxValue;
             foreach (var pair in _cachedRequests)
             {
                 if (time.GetElapsedTime(pair.Value.Requested, now) >= s_cachedRequestRetry)
                 {
                     (expired ??= []).Add(pair.Key);
-                }
-                else if (pair.Value.Requested < oldest)
-                {
-                    oldest = pair.Value.Requested;
-                    oldestKey = pair.Key;
                 }
             }
 
@@ -3873,7 +3868,18 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _cachedRequests.Remove(oldestKey);
+            var oldest = new List<(long Requested, (ulong Region, uint LocalId) Key)>(_cachedRequests.Count);
+            foreach (var pair in _cachedRequests)
+            {
+                oldest.Add((pair.Value.Requested, pair.Key));
+            }
+
+            oldest.Sort(static (left, right) => left.Requested.CompareTo(right.Requested));
+            var drop = Math.Min(oldest.Count, Math.Max(1, MaximumCachedRequests / 8));
+            for (var index = 0; index < drop; index++)
+            {
+                _cachedRequests.Remove(oldest[index].Key);
+            }
         }
 
         /// <summary>

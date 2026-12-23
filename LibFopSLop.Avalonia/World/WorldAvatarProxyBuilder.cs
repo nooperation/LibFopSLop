@@ -79,7 +79,8 @@ namespace LibFopSLop.Avalonia.World
             int maximumFullRemoteAvatars,
             IReadOnlySet<Guid>? hiddenAvatars = null,
             WorldVertex[]? reuseVertices = null,
-            uint[]? reuseIndices = null)
+            uint[]? reuseIndices = null,
+            bool coarse = false)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (maximumFullRemoteAvatars < 0)
@@ -138,7 +139,7 @@ namespace LibFopSLop.Avalonia.World
                     };
                     var startVertex = vertices.Count;
                     var startIndex = indices.Count;
-                    WorldAvatarMeshBuilder.Add(vertices, indices, proxy, transform, firstMaterialSlot: 0, materialCount: 1);
+                    WorldAvatarMeshBuilder.Add(vertices, indices, proxy, transform, firstMaterialSlot: 0, materialCount: 1, coarse);
                     if (vertices.Count == startVertex || indices.Count == startIndex)
                     {
                         continue;

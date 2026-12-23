@@ -79,6 +79,19 @@ public sealed class FrameThreadPolicyTests
         Assert.Equal(expected, FrameThreadPolicy.SelectComposition(overrideValue, fewProcessors: true, liteMode: true));
     }
 
+    [Theory]
+    [InlineData("lowest", ThreadPriority.Lowest)]
+    [InlineData(" BelowNormal ", ThreadPriority.BelowNormal)]
+    [InlineData("below", ThreadPriority.BelowNormal)]
+    [InlineData("above", ThreadPriority.AboveNormal)]
+    [InlineData("normal", ThreadPriority.Normal)]
+    [InlineData("realtime", ThreadPriority.Normal)]
+    [InlineData(null, ThreadPriority.Normal)]
+    public void SyntheticLoadPriorityNamesAreParsed(string? value, ThreadPriority expected)
+    {
+        Assert.Equal(expected, CpuStress.ParsePriority(value));
+    }
+
     [Fact]
     public void UnknownUiPriorityNamesAreRejected()
     {

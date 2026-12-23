@@ -16,9 +16,14 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumBlocks = 32;
         private const int MaximumFileBytes = MaximumHeaderBytes + (MaximumBlocks * MaximumBlockBytes);
         private static readonly byte[] s_magic = "LFMB1\0\0\0"u8.ToArray();
+        /// <summary>How stale a file's time may get before a read refreshes it (the trim order's precision).</summary>
+        internal static readonly TimeSpan TouchInterval = TimeSpan.FromHours(12);
+
         private readonly SemaphoreSlim _trimGate = new(1, 1);
+        private readonly Lock _indexGate = new();
         private readonly string _directory;
-        private long _lastTrimTicks;
+        private HashSet<Guid>? _index;
+        private readonly DiskCacheTrimSchedule _trimSchedule = new();
 
         public MeshBlockDiskCache(string? directory = null)
         {
@@ -29,80 +34,49 @@ namespace LibFopSLop.Avalonia.Services
 
         public long MaximumBytes { get; init; } = DefaultMaximumBytes;
 
-        public async Task<SecondLifeMeshBlockSet?> TryReadAsync(Guid assetId, CancellationToken token)
+        /// <summary>
+        /// Reads an asset's cached blocks, or null. One file open on a hit and none on a miss: the entries
+        /// present are indexed by one directory listing, the file is read through a synchronous handle, and its
+        /// recency is refreshed only when it is older than <see cref="TouchInterval"/> (the handle already open
+        /// gives the time). The version before tested for the file, opened it for overlapped I/O, read its time
+        /// and rewrote it on every read: four file-system round trips a mesh, each through whatever file filter
+        /// the machine runs, on pool threads at normal priority. Moving through a part of a city not yet seen in
+        /// the session, the three disk caches together spent 6 s of processor time in 19 s that way, on the two
+        /// processors the frame needed.
+        /// </summary>
+        public Task<SecondLifeMeshBlockSet?> TryReadAsync(Guid assetId, CancellationToken token) =>
+            TryReadAsync(assetId, meshLod: null, token);
+
+        /// <summary>
+        /// As <see cref="TryReadAsync(Guid, CancellationToken)"/>, but with <paramref name="meshLod"/> given only
+        /// the blocks a decode at that LOD uses are read (the LOD's block and the skin); the others are skipped
+        /// in the file and absent from the result. A file gathers the block of every LOD an object was seen at,
+        /// and reading them all for each decode was 140 MB of arrays in a 20 s walk through a city, most of it
+        /// on the large-object heap. A caller that writes the set back must read it whole.
+        /// </summary>
+        public Task<SecondLifeMeshBlockSet?> TryReadAsync(Guid assetId, int? meshLod, CancellationToken token)
         {
-            if (assetId == Guid.Empty)
+            if (assetId == Guid.Empty || MayContain(assetId) == false)
             {
-                return null;
+                return Task.FromResult<SecondLifeMeshBlockSet?>(null);
             }
 
             var path = GetPath(assetId);
-            // A miss is the common case on a cold visit: test for the file instead of letting the open throw,
-            // since an exception per uncached mesh is slow on the load path.
-            if (File.Exists(path) == false)
-            {
-                return null;
-            }
-
             try
             {
-                using var stream = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read | FileShare.Delete,
-                    65536,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
-                if (stream.Length <= s_magic.Length || stream.Length > MaximumFileBytes)
+                var blockSet = ReadFile(path, meshLod, out var lastWrite);
+                if (blockSet is not null)
                 {
-                    return null;
+                    Touch(path, lastWrite);
                 }
 
-                using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-                if (reader.ReadBytes(s_magic.Length).AsSpan().SequenceEqual(s_magic) == false)
-                {
-                    return null;
-                }
-
-                var headerLength = reader.ReadInt32();
-                if (headerLength <= 0 || headerLength > MaximumHeaderBytes || headerLength > stream.Length)
-                {
-                    return null;
-                }
-
-                var header = reader.ReadBytes(headerLength);
-                if (header.Length != headerLength)
-                {
-                    return null;
-                }
-
-                var count = reader.ReadInt32();
-                if (count < 0 || count > MaximumBlocks)
-                {
-                    return null;
-                }
-
-                var blocks = new Dictionary<string, byte[]>(count, StringComparer.Ordinal);
-                for (var index = 0; index < count; index++)
-                {
-                    var name = reader.ReadString();
-                    var length = reader.ReadInt32();
-                    if (string.IsNullOrEmpty(name) || length < 0 || length > MaximumBlockBytes || length > stream.Length)
-                    {
-                        return null;
-                    }
-
-                    var data = reader.ReadBytes(length);
-                    if (data.Length != length)
-                    {
-                        return null;
-                    }
-
-                    blocks[name] = data;
-                }
-
-                await TouchAsync(path, token).ConfigureAwait(false);
-                return new SecondLifeMeshBlockSet(header, blocks);
+                return Task.FromResult(blockSet);
+            }
+            catch (FileNotFoundException)
+            {
+                // Trimmed since it was indexed (by this process or another one sharing the directory).
+                Forget(assetId);
+                return Task.FromResult<SecondLifeMeshBlockSet?>(null);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -112,8 +86,155 @@ namespace LibFopSLop.Avalonia.Services
                     type = exception.GetType().Name,
                     message = exception.Message,
                 });
+                return Task.FromResult<SecondLifeMeshBlockSet?>(null);
+            }
+        }
+
+        private static FileStream OpenTimed(string path)
+        {
+            var start = LibFopSLop.Client.CacheFileOpenStats.Start();
+            try
+            {
+                return new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read | FileShare.Delete,
+                    4096,
+                    FileOptions.SequentialScan);
+            }
+            finally
+            {
+                LibFopSLop.Client.CacheFileOpenStats.Opened(start, LibFopSLop.Client.CacheFileKind.MeshBlocks);
+            }
+        }
+
+        private static SecondLifeMeshBlockSet? ReadFile(string path, int? meshLod, out DateTime lastWriteUtc)
+        {
+            lastWriteUtc = default;
+            // Small buffer: it only serves the length prefixes and names; a block larger than it is read
+            // straight into its own array.
+            using var stream = OpenTimed(path);
+            if (stream.Length <= s_magic.Length || stream.Length > MaximumFileBytes)
+            {
                 return null;
             }
+
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            if (reader.ReadBytes(s_magic.Length).AsSpan().SequenceEqual(s_magic) == false)
+            {
+                return null;
+            }
+
+            var headerLength = reader.ReadInt32();
+            if (headerLength <= 0 || headerLength > MaximumHeaderBytes || headerLength > stream.Length)
+            {
+                return null;
+            }
+
+            var header = reader.ReadBytes(headerLength);
+            if (header.Length != headerLength)
+            {
+                return null;
+            }
+
+            var count = reader.ReadInt32();
+            if (count < 0 || count > MaximumBlocks)
+            {
+                return null;
+            }
+
+            // With a LOD given: the first of its candidate blocks the asset has, as the decoder chooses it.
+            string? wantedLod = null;
+            if (meshLod is { } lod
+                && SecondLifeAssetMeshDecoder.TryReadLayout(header, out var layout) == true
+                && layout is not null)
+            {
+                foreach (var candidate in SecondLifeAssetMeshDecoder.GetLodBlockNames(lod))
+                {
+                    if (layout.Blocks.ContainsKey(candidate) == true)
+                    {
+                        wantedLod = candidate;
+                        break;
+                    }
+                }
+            }
+
+            var blocks = new Dictionary<string, byte[]>(wantedLod is null ? count : Math.Min(count, 2), StringComparer.Ordinal);
+            for (var index = 0; index < count; index++)
+            {
+                var name = reader.ReadString();
+                var length = reader.ReadInt32();
+                if (string.IsNullOrEmpty(name) || length < 0 || length > MaximumBlockBytes || length > stream.Length)
+                {
+                    return null;
+                }
+
+                if (wantedLod is not null
+                    && string.Equals(name, wantedLod, StringComparison.Ordinal) == false
+                    && string.Equals(name, "skin", StringComparison.Ordinal) == false)
+                {
+                    if (length > stream.Length - stream.Position)
+                    {
+                        return null;
+                    }
+
+                    stream.Seek(length, SeekOrigin.Current);
+                    continue;
+                }
+
+                var data = reader.ReadBytes(length);
+                if (data.Length != length)
+                {
+                    return null;
+                }
+
+                blocks[name] = data;
+            }
+
+            lastWriteUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+            return new SecondLifeMeshBlockSet(header, blocks);
+        }
+
+        /// <summary>True when the directory held this asset's file when it was listed, or it was written since.</summary>
+        private bool MayContain(Guid assetId)
+        {
+            lock (_indexGate)
+            {
+                _index ??= ListDirectory();
+                return _index.Contains(assetId);
+            }
+        }
+
+        private void Forget(Guid assetId)
+        {
+            lock (_indexGate)
+            {
+                _index?.Remove(assetId);
+            }
+        }
+
+        private HashSet<Guid> ListDirectory()
+        {
+            var index = new HashSet<Guid>();
+            try
+            {
+                if (Directory.Exists(_directory) == true)
+                {
+                    foreach (var path in Directory.EnumerateFiles(_directory, "*.meshblocks", SearchOption.TopDirectoryOnly))
+                    {
+                        if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path.AsSpan()), "N", out var assetId) == true)
+                        {
+                            index.Add(assetId);
+                        }
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            return index;
         }
 
         public async Task WriteAsync(Guid assetId, SecondLifeMeshBlockSet blockSet, CancellationToken token)
@@ -151,7 +272,12 @@ namespace LibFopSLop.Avalonia.Services
                 var temporary = GetPath(assetId) + ".tmp";
                 await File.WriteAllBytesAsync(temporary, buffer.ToArray(), token).ConfigureAwait(false);
                 File.Move(temporary, GetPath(assetId), overwrite: true);
-                await TrimAsync(token).ConfigureAwait(false);
+                lock (_indexGate)
+                {
+                    _index?.Add(assetId);
+                }
+
+                await TrimAsync(buffer.Length, token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
             {
@@ -164,49 +290,55 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private async Task TouchAsync(string path, CancellationToken token)
+        /// <summary>
+        /// Keeps the trim order roughly least-recently-used: the file's time is rewritten when it is older than
+        /// <see cref="TouchInterval"/>, which is all a trim of the oldest files needs.
+        /// </summary>
+        private static void Touch(string path, DateTime lastWriteUtc)
         {
+            var now = DateTime.UtcNow;
+            if (now - lastWriteUtc < TouchInterval)
+            {
+                return;
+            }
+
             try
             {
-                var now = DateTime.UtcNow;
-                if (now - File.GetLastWriteTimeUtc(path) >= TimeSpan.FromMinutes(1))
-                {
-                    File.SetLastWriteTimeUtc(path, now);
-                }
+                File.SetLastWriteTimeUtc(path, now);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
             }
         }
 
-        /// <summary>Trims the cache oldest-first, at most once a minute.</summary>
-        private async Task TrimAsync(CancellationToken token)
+        /// <summary>Directory listings made to check the cache's size (<see cref="DiskCacheTrimSchedule"/>).</summary>
+        public long TrimScans => _trimSchedule.Scans;
+
+        /// <summary>
+        /// Trims the cache oldest-first when what was written since the last listing may have filled it
+        /// (<see cref="DiskCacheTrimSchedule"/>), at most once a minute.
+        /// </summary>
+        private async Task TrimAsync(long writtenBytes, CancellationToken token)
         {
-            var now = DateTime.UtcNow.Ticks;
-            if (now - Interlocked.Read(ref _lastTrimTicks) < TimeSpan.TicksPerMinute)
+            if (_trimSchedule.ShouldScan(writtenBytes, DateTime.UtcNow) == false)
             {
                 return;
             }
 
+            long total = 0;
             await _trimGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                now = DateTime.UtcNow.Ticks;
-                if (now - _lastTrimTicks < TimeSpan.TicksPerMinute)
-                {
-                    return;
-                }
-
-                _lastTrimTicks = now;
                 var files = new DirectoryInfo(_directory)
                     .EnumerateFiles("*.meshblocks", SearchOption.TopDirectoryOnly)
                     .Select(file => (File: file, Length: file.Length))
                     .OrderBy(entry => entry.File.LastWriteTimeUtc)
                     .ToArray();
-                var total = files.Sum(entry => entry.Length);
+                total = files.Sum(entry => entry.Length);
+                var target = total > MaximumBytes ? DiskCacheTrimSchedule.TrimTarget(MaximumBytes) : MaximumBytes;
                 foreach (var entry in files)
                 {
-                    if (total <= MaximumBytes)
+                    if (total <= target)
                     {
                         break;
                     }
@@ -215,6 +347,10 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         entry.File.Delete();
                         total -= entry.Length;
+                        if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(entry.File.Name.AsSpan()), "N", out var trimmed) == true)
+                        {
+                            Forget(trimmed);
+                        }
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {
@@ -226,6 +362,7 @@ namespace LibFopSLop.Avalonia.Services
             }
             finally
             {
+                _trimSchedule.Scanned(total, MaximumBytes);
                 _trimGate.Release();
             }
         }
