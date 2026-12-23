@@ -154,6 +154,9 @@ namespace LibFopSLop.Client
         /// <summary>The region-local root id of this avatar, 0 until its first ObjectUpdate arrives.</summary>
         internal uint SelfAvatarLocalId => _avatarLocalId;
 
+        /// <summary>Local id of the object the agent's avatar is seated on, or 0 when it is not parented.</summary>
+        internal uint SelfAvatarParentLocalId => _avatarParentId;
+
         /// <summary>
         /// Name-value pairs tracked for an avatar: FirstName, LastName and Title from the full object
         /// update or a NameValuePair message, plus any script-set pairs. Other viewers read Title here

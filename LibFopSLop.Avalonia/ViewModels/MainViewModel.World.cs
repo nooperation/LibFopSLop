@@ -127,6 +127,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleTeleportMessage(TeleportMessageEvent message)
         {
+            if (HandleRlvTeleportMessage(message) == true)
+            {
+                return;
+            }
+
             switch (message.Kind)
             {
                 case TeleportMessageKind.Offer:

@@ -58,7 +58,9 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(mode));
             }
 
-            return GetConnectedSession().ApplyOutfitFolderAsync(folderId, mode, cancellationToken);
+            var session = GetConnectedSession();
+            var demand = mode == OutfitFolderMode.Replace ? _client.Rlv.DemandReplaceOutfitAsync(cancellationToken) : Task.CompletedTask;
+            return RlvClient.Then(demand, () => session.ApplyOutfitFolderAsync(folderId, mode, cancellationToken));
         }
 
         /// <summary>
@@ -74,14 +76,20 @@ namespace LibFopSLop.Client
             }
 
             var attachmentPoint = (byte)((byte)point | (add ? 0x80 : 0));
-            return GetConnectedSession().AttachInventoryObjectAsync(itemId, attachmentPoint, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandWearAsync([itemId], point, cancellationToken),
+                () => session.AttachInventoryObjectAsync(itemId, attachmentPoint, cancellationToken));
         }
 
         /// <summary>Adds a personal inventory item to the COF; with replace, replaces layers of the same clothing type.</summary>
         public Task<OutfitChangeResult> AddItemAsync(Guid itemId, bool replace = false, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(itemId);
-            return GetConnectedSession().AddOutfitItemAsync(itemId, replace, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandWearAsync([itemId], null, cancellationToken),
+                () => session.AddOutfitItemAsync(itemId, replace, cancellationToken));
         }
 
         /// <summary>Adds several clothing/body-part items in one COF rewrite and one bake request.</summary>
@@ -93,7 +101,10 @@ namespace LibFopSLop.Client
                 ValidateOutfitId(id);
             }
 
-            return GetConnectedSession().AddOutfitItemsAsync(itemIds, replace, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandWearAsync(itemIds, null, cancellationToken),
+                () => session.AddOutfitItemsAsync(itemIds, replace, cancellationToken));
         }
 
         /// <summary>
@@ -103,7 +114,10 @@ namespace LibFopSLop.Client
         public Task<OutfitChangeResult> TakeOffFolderAsync(Guid folderId, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(folderId);
-            return GetConnectedSession().TakeOffOutfitFolderAsync(folderId, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandTakeOffFolderAsync(folderId, cancellationToken),
+                () => session.TakeOffOutfitFolderAsync(folderId, cancellationToken));
         }
 
         /// <summary>Removes the COF links of several target items in one rewrite, never deleting the items.</summary>
@@ -115,14 +129,20 @@ namespace LibFopSLop.Client
                 ValidateOutfitId(id);
             }
 
-            return GetConnectedSession().RemoveOutfitItemsAsync(itemIds, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandRemoveAsync(itemIds, cancellationToken),
+                () => session.RemoveOutfitItemsAsync(itemIds, cancellationToken));
         }
 
         /// <summary>Removes a COF link by its link ID, never deleting the target item.</summary>
         public Task<OutfitChangeResult> RemoveItemAsync(Guid linkId, CancellationToken cancellationToken = default)
         {
             ValidateOutfitId(linkId);
-            return GetConnectedSession().RemoveOutfitItemAsync(linkId, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandRemoveLinkAsync(linkId, cancellationToken),
+                () => session.RemoveOutfitItemAsync(linkId, cancellationToken));
         }
 
         /// <summary>
@@ -139,7 +159,16 @@ namespace LibFopSLop.Client
         {
             ValidateOutfitId(linkId);
             ValidateOutfitId(itemId);
-            return GetConnectedSession().ReplaceOutfitItemAsync(linkId, itemId, cancellationToken);
+            var session = GetConnectedSession();
+            return RlvClient.Then(
+                DemandReplaceAsync(),
+                () => session.ReplaceOutfitItemAsync(linkId, itemId, cancellationToken));
+
+            async Task DemandReplaceAsync()
+            {
+                await _client.Rlv.DemandRemoveLinkAsync(linkId, cancellationToken).ConfigureAwait(false);
+                await _client.Rlv.DemandWearAsync([itemId], null, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         /// <summary>Moves a linked clothing layer to a zero-based index within the same wearable type.</summary>

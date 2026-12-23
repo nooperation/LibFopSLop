@@ -40,6 +40,8 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(lookAt));
             }
+
+            _client.Rlv.DemandLocalTeleport(position);
             return GetConnectedSession().TeleportWithinRegionAsync(position, direction, cancellationToken);
         }
 
@@ -248,16 +250,19 @@ namespace LibFopSLop.Client
 
         public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken = default)
         {
+            _client.Rlv.DemandFly(flying);
             return QueueMotionAsync(MotionCommand.Fly, flying, cancellationToken);
         }
 
         public Task SitOnGroundAsync(CancellationToken cancellationToken = default)
         {
+            _client.Rlv.DemandSitOnGround();
             return QueueMotionAsync(MotionCommand.Sit, false, cancellationToken);
         }
 
         public Task StandAsync(CancellationToken cancellationToken = default)
         {
+            _client.Rlv.DemandStand();
             return QueueMotionAsync(MotionCommand.Stand, false, cancellationToken);
         }
 
@@ -274,6 +279,8 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(offset));
             }
+
+            _client.Rlv.DemandSitOn(objectId);
 
             var session = GetConnectedSession();
             return await session.SitOnObjectAsync(objectId, offset, () => _client.Subscribe<AvatarSitResponseEvent>(),

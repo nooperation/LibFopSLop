@@ -511,6 +511,13 @@
             <TextBox Text="{Binding DoNotDisturbResponse}" TextWrapping="Wrap" AcceptsReturn="False" MaxLength="1023"
                      AutomationProperties.Name="Do Not Disturb response"
                      AutomationProperties.HelpText="Sent once per conversation, and to inventory offers, while Do Not Disturb is on." />
+            <TextBlock Text="RestrainedLove (RLV)" FontWeight="SemiBold" />
+            <CheckBox Content="Let scripts in my objects restrict and control the viewer (RLV)" IsChecked="{Binding RlvEnabled}"
+                      AutomationProperties.Name="Enable RLV"
+                      AutomationProperties.HelpText="Objects you own can then block chat, teleports, standing up and more, and can sit, teleport or dress your avatar. Turning it off removes every restriction." />
+            <CheckBox Content="Show RLV command lines in nearby chat" IsChecked="{Binding RlvShowCommands}"
+                      AutomationProperties.Name="Show RLV command lines"
+                      AutomationProperties.HelpText="Shows the @ commands your objects send instead of hiding them." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />

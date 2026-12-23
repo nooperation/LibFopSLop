@@ -250,6 +250,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             DeactivateOutfitGestureCommand = new AsyncRelayCommand(DeactivateOutfitGestureAsync, () => SelectedOutfitEntry?.IsGesture == true && !IsOutfitBusy, ReportError);
             _owner.InventoryCache.FolderUpdated += OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted += OnCacheSyncCompleted;
+            _owner.RlvOutfitChanged += OnRlvOutfitChanged;
             // Any change to the root set invalidates the folder lookup; it is rebuilt on the next miss.
             Roots.CollectionChanged += (_, _) => _folderIndex.Clear();
         }
@@ -2041,6 +2042,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (node.IsNotecard == true || node.IsScript == true)
             {
+                if (_owner.RlvPermits(node.IsScript == true ? RlvViewerFeature.Script : RlvViewerFeature.Notecard) == false)
+                {
+                    return;
+                }
+
                 var kind = node.IsScript == true ? EditorKind.Script : EditorKind.Notecard;
                 OpenEditorRequested?.Invoke(this, new InventoryEditorRequest(node.TargetId, node.Name, kind, node.Source));
                 return;
@@ -2051,6 +2057,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // LLCallingCardBridgeAction::doIt (llinventorybridge.cpp:8284-8292): the creator's profile.
                 _owner.RequestResidentProfile(resident, node.Name);
                 DiagnosticsHub.Record("inventory-item-action", "Calling card opened.", new { action = "open", itemId = node.TargetId, resident });
+                return;
+            }
+
+            if (node.IsTexture == true && _owner.RlvPermits(RlvViewerFeature.Texture) == false)
+            {
                 return;
             }
 
@@ -4538,6 +4549,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             DisposeFolderView();
             _owner.InventoryCache.FolderUpdated -= OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted -= OnCacheSyncCompleted;
+            _owner.RlvOutfitChanged -= OnRlvOutfitChanged;
+        }
+
+        /// <summary>A script changed what is worn (an RLV force command); show the outfit as it now stands.</summary>
+        private async void OnRlvOutfitChanged(object? sender, OutfitChangeResult result)
+        {
+            try
+            {
+                await RefreshOutfitAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("rlv", "Outfit refresh after an RLV command failed.", new { error = exception.Message });
+            }
         }
     }
 

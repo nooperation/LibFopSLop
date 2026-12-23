@@ -3655,7 +3655,7 @@ public partial class MainWindow : Window
 
     private void OnObjectEditRequested(object? sender, MainViewModel.ObjectEditRequest request)
     {
-        if (_viewModel is null)
+        if (_viewModel is null || _viewModel.RlvPermitsEditing(request.EffectiveRootIds) == false)
         {
             return;
         }
@@ -4903,7 +4903,7 @@ public partial class MainWindow : Window
 
     private void OnInventoryRequested(object? sender, EventArgs e)
     {
-        if (_viewModel is null)
+        if (_viewModel is null || _viewModel.RlvPermits(RlvViewerFeature.Inventory) == false)
         {
             return;
         }
@@ -4921,7 +4921,7 @@ public partial class MainWindow : Window
 
     private void OnMapRequested(object? sender, EventArgs e)
     {
-        if (_viewModel is null)
+        if (_viewModel is null || _viewModel.RlvPermits(RlvViewerFeature.WorldMap) == false)
         {
             return;
         }
@@ -4939,7 +4939,7 @@ public partial class MainWindow : Window
 
     private void OnMapFocusRequested(object? sender, LandmarkTarget target)
     {
-        if (_viewModel is null)
+        if (_viewModel is null || _viewModel.RlvPermits(RlvViewerFeature.WorldMap) == false)
         {
             return;
         }

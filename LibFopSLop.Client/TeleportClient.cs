@@ -67,11 +67,13 @@ namespace LibFopSLop.Client
         public Task<RegionEnteredEvent> ToRegionAsync(ulong regionHandle, System.Numerics.Vector3 position, System.Numerics.Vector3 lookAt, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(regionHandle, 0UL);
+            _client.Rlv.DemandTeleportToLocation();
             return GetConnectedSession().TeleportToRegionAsync(regionHandle, position, lookAt, cancellationToken);
         }
         /// <summary>Teleports by landmark asset; an empty id is the viewer's teleport-home form.</summary>
         public Task<RegionEnteredEvent> ToLandmarkAsync(Guid landmarkId, CancellationToken cancellationToken = default)
         {
+            _client.Rlv.DemandTeleportToLandmark(landmarkId);
             return GetConnectedSession().TeleportToLandmarkAsync(landmarkId, cancellationToken);
         }
 
@@ -90,6 +92,12 @@ namespace LibFopSLop.Client
         public Task<RegionEnteredEvent> ToLureAsync(Guid lureId, uint teleportFlags, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(lureId, Guid.Empty);
+            if ((teleportFlags & TeleportFlags.ViaGodlikeLure) == 0)
+            {
+                // A summons from grid staff is not the user's choice, so no restriction applies to it
+                _client.Rlv.DemandTeleportToLure(lureId);
+            }
+
             return GetConnectedSession().TeleportToLureAsync(lureId, teleportFlags, cancellationToken);
         }
 

@@ -342,6 +342,7 @@ namespace LibFopSLop.Client
                 throw new GroupException("GroupChatNotOpen");
             }
 
+            _client.Rlv.DemandSendGroupChat(groupId, text);
             return _client.Chat.QueueChat(text, NearbyChatKind.Normal, groupId, true, cancellationToken);
         }
 
@@ -409,6 +410,7 @@ namespace LibFopSLop.Client
 
         public Task ActivateAsync(Guid groupId, CancellationToken cancellationToken = default)
         {
+            _client.Rlv.DemandSetGroup();
             return GetConnectedSession().QueueGroupCommandAsync(MessageId.ActivateGroup, groupId, default, cancellationToken);
         }
 

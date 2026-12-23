@@ -67,6 +67,15 @@ namespace LibFopSLop.Avalonia.Services
         public double WindowWidth { get; set; } = 1180;
         public double WindowHeight { get; set; } = 760;
 
+        /// <summary>
+        /// RestrainedLove (RLV): scripts in objects you own may restrict and control the viewer with @commands.
+        /// Off by default, as the official viewer has no such feature.
+        /// </summary>
+        public bool RlvEnabled { get; set; }
+
+        /// <summary>Show the @command lines your objects send in nearby chat instead of hiding them (RLV debugging).</summary>
+        public bool RlvShowCommands { get; set; }
+
         // Accessibility announcements
         public bool AnnounceChat { get; set; } = true;
         public bool AnnounceInstantMessages { get; set; } = true;

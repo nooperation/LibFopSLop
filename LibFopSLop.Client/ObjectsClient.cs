@@ -651,6 +651,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Raycast placement requires an explicit ray start.", nameof(creation));
             }
 
+            _client.Rlv.DemandRez();
             return _client.GetConnectedSession().Objects.CreateAsync(creation, cancellationToken);
         }
 
@@ -675,6 +676,7 @@ namespace LibFopSLop.Client
             {
                 ValidatePosition(start);
             }
+            _client.Rlv.DemandRez();
             return _client.GetConnectedSession().RezInventoryObjectAsync(itemId, placement, cancellationToken);
         }
 
@@ -703,6 +705,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Raycast placement requires a ray start.", nameof(placement));
             }
 
+            _client.Rlv.DemandRez();
             return _client.GetConnectedSession().RezFromNotecardAsync(notecardItemId, objectId, itemId, itemFlags, groupMask, everyoneMask, nextOwnerMask, placement, cancellationToken);
         }
 
@@ -720,6 +723,7 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentException("Raycast placement requires a ray start.", nameof(placement));
             }
+            _client.Rlv.DemandRez();
             return _client.GetConnectedSession().RezTaskInventoryObjectAsync(objectId, itemId, placement, cancellationToken);
         }
 
@@ -1200,6 +1204,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ValidatePosition(destination);
+            _client.Rlv.DemandTouch(objectId);
             return _client.GetConnectedSession().Objects.DragAsync(objectId, destination, cancellationToken, surface);
         }
 
@@ -1212,6 +1217,7 @@ namespace LibFopSLop.Client
         public Task<ObjectGrabSession> BeginGrabAsync(Guid objectId, TouchSurfaceInfo? surface = null, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandTouch(objectId);
             return _client.GetConnectedSession().Objects.BeginGrabAsync(objectId, surface, cancellationToken);
         }
 
@@ -1341,6 +1347,7 @@ namespace LibFopSLop.Client
         public Task<WorldObjectSnapshot> AttachAsync(Guid objectId, AttachmentPoint point, Quaternion? rotation = null, bool addToExisting = true, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandAttachFromWorld(point);
             return _client.GetConnectedSession().AttachObjectAsync(objectId, point, rotation, addToExisting, cancellationToken);
         }
 
@@ -1348,6 +1355,7 @@ namespace LibFopSLop.Client
         public Task<IReadOnlyList<WorldObjectSnapshot>> AttachAsync(IReadOnlyList<Guid> objectIds, AttachmentPoint point, bool addToExisting = true, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
+            _client.Rlv.DemandAttachFromWorld(point);
             return _client.GetConnectedSession().AttachObjectsAsync(objectIds, point, addToExisting, cancellationToken);
         }
 
@@ -1355,21 +1363,30 @@ namespace LibFopSLop.Client
         public Task<WorldObjectSnapshot> DropAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            return _client.GetConnectedSession().DropAttachmentAsync(objectId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandDetachObjectsAsync([objectId], cancellationToken),
+                () => session.DropAttachmentAsync(objectId, cancellationToken));
         }
 
         /// <summary>Drops several attachments in one ObjectDrop per region, using each linkset's root local id.</summary>
         public Task<bool> DropAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
-            return _client.GetConnectedSession().DropAttachmentsAsync(objectIds, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandDetachObjectsAsync(objectIds, cancellationToken),
+                () => session.DropAttachmentsAsync(objectIds, cancellationToken));
         }
 
         /// <summary>Detaches attachment linkset roots with ObjectDetach; the worn object is dropped and its inventory item is unchanged.</summary>
         public Task DetachAttachmentAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            return _client.GetConnectedSession().DetachAttachmentAsync(objectId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandDetachObjectsAsync([objectId], cancellationToken),
+                () => session.DetachAttachmentAsync(objectId, cancellationToken));
         }
 
         /// <summary>
@@ -1380,14 +1397,20 @@ namespace LibFopSLop.Client
         public Task DetachAttachmentIntoInventoryAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
-            return _client.GetConnectedSession().DetachAttachmentIntoInventoryAsync(itemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandRemoveAsync([itemId], cancellationToken),
+                () => session.DetachAttachmentIntoInventoryAsync(itemId, cancellationToken));
         }
 
         /// <summary>Detaches several attachments in one ObjectDetach per region, using each linkset's root local id.</summary>
         public Task DetachAttachmentsAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
-            return _client.GetConnectedSession().DetachAttachmentsAsync(objectIds, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(
+                _client.Rlv.DemandDetachObjectsAsync(objectIds, cancellationToken),
+                () => session.DetachAttachmentsAsync(objectIds, cancellationToken));
         }
         /// <summary>Requests the hover/pay identity document for one object and waits for its matching reply.</summary>
         public Task<ObjectPropertiesFamily> GetPropertiesFamilyAsync(Guid objectId, CancellationToken cancellationToken = default)
@@ -2112,6 +2135,7 @@ namespace LibFopSLop.Client
         public Task RequestTouchAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandTouch(objectId);
             return _client.GetConnectedSession().RequestObjectTouchAsync(objectId, cancellationToken);
         }
 
@@ -2122,6 +2146,7 @@ namespace LibFopSLop.Client
         public Task RequestTouchAsync(Guid objectId, TouchSurfaceInfo surface, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandTouch(objectId);
             return _client.GetConnectedSession().RequestObjectTouchAsync(objectId, surface, cancellationToken);
         }
 

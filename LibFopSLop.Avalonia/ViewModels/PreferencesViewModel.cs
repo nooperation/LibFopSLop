@@ -19,6 +19,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _nameFormatIndex;
         private int _scaleIndex;
         private bool _announceChat;
+        private bool _rlvEnabled;
+        private bool _rlvShowCommands;
         private bool _announceInstantMessages;
         private bool _announceSystemMessages;
         private bool _announceNotifications;
@@ -120,6 +122,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _nameFormatIndex = (int)settings.NameFormat;
             _scaleIndex = IndexOfScale(settings.UiScale);
             _announceChat = settings.AnnounceChat;
+            _rlvEnabled = settings.RlvEnabled;
+            _rlvShowCommands = settings.RlvShowCommands;
             _announceInstantMessages = settings.AnnounceInstantMessages;
             _announceSystemMessages = settings.AnnounceSystemMessages;
             _announceNotifications = settings.AnnounceNotifications;
@@ -443,6 +447,19 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _switchToSharedEnvironment;
             set => SetProperty(ref _switchToSharedEnvironment, value);
+        }
+
+        /// <summary>RestrainedLove (RLV) support for scripts in objects the user owns.</summary>
+        public bool RlvEnabled
+        {
+            get => _rlvEnabled;
+            set => SetProperty(ref _rlvEnabled, value);
+        }
+
+        public bool RlvShowCommands
+        {
+            get => _rlvShowCommands;
+            set => SetProperty(ref _rlvShowCommands, value);
         }
 
         public bool AnnounceChat
@@ -799,6 +816,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldScreenSpaceReflections = ScreenSpaceReflections;
             settings.SwitchToSharedEnvironmentAfterTeleport = SwitchToSharedEnvironment;
             settings.AnnounceChat = AnnounceChat;
+            settings.RlvEnabled = RlvEnabled;
+            settings.RlvShowCommands = RlvShowCommands;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
             settings.AnnounceNotifications = AnnounceNotifications;

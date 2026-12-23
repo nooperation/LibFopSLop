@@ -26,7 +26,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Object-sit parenting or the ground-sit constrained animation, the viewer's two sitting signals.</summary>
-        private bool IsAvatarSitting()
+        internal bool IsAvatarSitting()
         {
             return Volatile.Read(ref _avatarParentId) != 0
                 || GetObservedAnimations()?.Animations.Any(animation => animation.Id == s_sitGroundConstrainedAnimation) == true;

@@ -31,6 +31,21 @@ namespace LibFopSLop.Client
             await QueueObjectPacketAsync(MessageId.AgentAnimation, body, token).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Sends an automatic reply the way a do-not-disturb response goes out, so the other viewer shows it without
+        /// answering it in turn.
+        /// </summary>
+        internal Task SendAutoResponseAsync(Guid recipient, string text, CancellationToken token)
+        {
+            if (_login is not { } login)
+            {
+                throw new InvalidOperationException("An automatic reply requires a ready session.");
+            }
+
+            var reply = new SimInstantMessage(login.Agent, recipient, SimMessages.DirectConversation(login.Agent, recipient), InstantDialog.DoNotDisturb, _accountName, text, false);
+            return QueueObjectPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), token);
+        }
+
         private void SendDoNotDisturbReply(SimInstantMessage message, Guid ownAgent, Guid sessionId, bool oncePerSession)
         {
             if (_doNotDisturb == false

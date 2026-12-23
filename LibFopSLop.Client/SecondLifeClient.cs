@@ -53,6 +53,9 @@ namespace LibFopSLop.Client
         public XferClient Xfers { get; }
         public MarketplaceClient Marketplace { get; }
 
+        /// <summary>RestrainedLove (RLV) command handling; off until <see cref="RlvClient.Enabled"/> is set.</summary>
+        public RlvClient Rlv { get; }
+
         internal bool DisplayNamesEnabled => _services.EnableDisplayNames;
 
         /// <summary>The effective disk-cache configuration, or null when persistent caching is disabled.</summary>
@@ -271,6 +274,7 @@ namespace LibFopSLop.Client
             Experiences = new ExperiencesClient(this);
             Xfers = new XferClient(this);
             Marketplace = new MarketplaceClient(this);
+            Rlv = new RlvClient(this);
         }
 
         private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions)
@@ -399,6 +403,7 @@ namespace LibFopSLop.Client
 
         private async Task DisposeCoreAsync(ClientSession? session)
         {
+            Rlv.Stop();
             if (session is not null)
             {
                 session.RequestDisconnect();

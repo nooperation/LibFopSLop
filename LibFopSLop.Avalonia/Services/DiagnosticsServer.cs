@@ -253,6 +253,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/environment") => await EnvironmentResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/events") or ("GET", "/logs") => JsonResponse(200, BuildEventSnapshot(request.Query)),
                     ("GET", "/chat") => await ChatResponseAsync(request.Query).ConfigureAwait(false),
+                    ("GET", "/rlv") => JsonResponse(200, await Dispatcher.UIThread.InvokeAsync(_viewModel.RlvSnapshot)),
                     ("GET", "/ui") => await UiResponseAsync(request.Query).ConfigureAwait(false),
                     ("GET", "/screenshot") or ("GET", "/screenshot.png") => await CaptureScreenshotAsync(token).ConfigureAwait(false),
                     ("GET", "/snapshot") => await CaptureSnapshotAsync(request.Query, token).ConfigureAwait(false),
@@ -4784,6 +4785,44 @@ namespace LibFopSLop.Avalonia.Services
                 // calling client.Movement.StandAsync directly left the UI state seated forever.
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.StandCommand.Execute(null));
                 return JsonResponse(200, new { ok = true, action = "stand" });
+            }
+
+            if (string.Equals(action, "rlvEnable", StringComparison.Ordinal) == true)
+            {
+                // Turns RLV on or off for the session and saves the preference: {enabled}.
+                var rlvEnabled = ReadOptionalFlag(root, "enabled") ?? true;
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SetRlvEnabled(rlvEnabled));
+                DiagnosticsHub.Record("rlv", rlvEnabled ? "RLV enabled by diagnostics." : "RLV disabled by diagnostics.", new { enabled = rlvEnabled });
+                return JsonResponse(200, new { ok = true, action = "rlvEnable", enabled = rlvEnabled });
+            }
+
+            if (string.Equals(action, "rlvCommand", StringComparison.Ordinal) == true)
+            {
+                // Runs an RLV command line as if an object had sent it with llOwnerSay:
+                // {command, sender? (object id), senderName?}. Restrictions from a sender that is not an object in
+                // the scene expire after about five minutes, as they do for an object that went away.
+                var rlvCommand = ReadString(root, "command");
+                if (string.IsNullOrWhiteSpace(rlvCommand) == true)
+                {
+                    throw new HttpRequestException(400, "rlvCommand needs command.");
+                }
+
+                var rlvSenderText = ReadString(root, "sender", string.Empty);
+                var rlvSender = Guid.TryParse(rlvSenderText, out var parsedSender) == true
+                    ? parsedSender
+                    : new Guid("0d1a6e00-0000-4000-8000-00000000d1a6");
+                var rlvSenderName = ReadString(root, "senderName", "Diagnostics");
+                try
+                {
+                    var succeeded = await _viewModel.RunRlvCommandAsync(rlvCommand, rlvSender, rlvSenderName, token).ConfigureAwait(false);
+                    var rlvState = await Dispatcher.UIThread.InvokeAsync(_viewModel.RlvSnapshot);
+                    DiagnosticsHub.Record("rlv", "RLV command run by diagnostics.", new { command = rlvCommand, sender = rlvSender, succeeded });
+                    return JsonResponse(200, new { ok = true, action = "rlvCommand", succeeded, sender = rlvSender, state = rlvState });
+                }
+                catch (InvalidOperationException exception)
+                {
+                    throw new HttpRequestException(409, exception.Message);
+                }
             }
 
             if (string.Equals(action, "say", StringComparison.Ordinal) == true)

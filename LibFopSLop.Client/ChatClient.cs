@@ -244,6 +244,7 @@ namespace LibFopSLop.Client
         public Task SendDirectAsync(Guid recipient, string text, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
+            _client.Rlv.DemandSendInstantMessage(recipient, text);
             return QueueChat(text, NearbyChatKind.Normal, recipient, false, cancellationToken);
         }
 
@@ -254,6 +255,7 @@ namespace LibFopSLop.Client
         public Task SendDirectAsync(Guid recipient, string text, bool offline, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
+            _client.Rlv.DemandSendInstantMessage(recipient, text);
             return QueueChat(text, NearbyChatKind.Normal, recipient, false, offline, cancellationToken);
         }
 
@@ -370,7 +372,65 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(kind));
             }
 
+            if (_client.Rlv.FilterNearbyChat(text, kind, channel) is { } filtered)
+            {
+                return SendFilteredNearbyAsync(filtered, channel, cancellationToken);
+            }
+
             return QueueChat(text, kind, Guid.Empty, false, channel, cancellationToken);
+        }
+
+        /// <summary>Sends nearby chat as the RLV restrictions left it: rewritten, quieter, redirected to channels, or not at all.</summary>
+        private async Task SendFilteredNearbyAsync(LibFopSLop.Rlv.RlvOutgoingChat chat, int channel, CancellationToken cancellationToken)
+        {
+            foreach (var redirect in chat.RedirectChannels)
+            {
+                await SendChannelReplyAsync(redirect, chat.RedirectText, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (chat.Send == true)
+            {
+                await QueueChat(chat.Text, RlvClient.ToChatKind(chat.Volume), Guid.Empty, false, channel, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Sends a viewer reply to a script on a non-zero channel, the way the RestrainedLove API answers its queries.
+        /// Unlike speech, a reply may be empty (a script still gets its listen event), and one that is too long is cut
+        /// to what the channel carries: 1023 bytes on a positive channel, 255 on a negative one.
+        /// </summary>
+        public Task SendChannelReplyAsync(int channel, string text, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            ArgumentOutOfRangeException.ThrowIfZero(channel);
+            text = text.Replace("\0", string.Empty, StringComparison.Ordinal);
+            text = TruncateUtf8(text, channel > 0 ? MaxChatBytes : 255);
+            cancellationToken.ThrowIfCancellationRequested();
+            return _client.GetActiveSession().SendChatAsync(text, NearbyChatKind.Normal, Guid.Empty, false, channel, false, cancellationToken);
+        }
+
+        internal static string TruncateUtf8(string text, int maximumBytes)
+        {
+            if (Encoding.UTF8.GetByteCount(text) <= maximumBytes)
+            {
+                return text;
+            }
+
+            var bytes = 0;
+            var length = 0;
+            foreach (var rune in text.EnumerateRunes())
+            {
+                var size = rune.Utf8SequenceLength;
+                if (bytes + size > maximumBytes)
+                {
+                    break;
+                }
+
+                bytes += size;
+                length += rune.Utf16SequenceLength;
+            }
+
+            return text[..length];
         }
 
         /// <summary>Sends the viewer's empty CHAT_TYPE_START/STOP row, suppressing a repeated state.</summary>

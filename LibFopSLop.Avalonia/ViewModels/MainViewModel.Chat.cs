@@ -397,10 +397,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                         break;
                 }
 
-                if (text.Length > 0)
+                // Nearby chat is echoed as the RLV restrictions sent it; redirected chat is not echoed at all
+                var echo = conversation.Kind == ConversationKind.Nearby ? RlvEchoForNearbyChat(text, NearbyChatKind.Normal, channel) : text;
+                if (echo is { Length: > 0 })
                 {
-                    AddOwnMessage(conversation, text, kind);
-                    RecordUsedEmojis(text);
+                    AddOwnMessage(conversation, echo, kind);
+                    RecordUsedEmojis(echo);
                 }
 
                 conversation.Draft = string.Empty;
@@ -916,6 +918,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (IsRlvCommandLine(chat) == true)
+            {
+                return;
+            }
+
+            // What follows shows the line as the RLV restrictions let the user read it
+            var shownText = RlvFilterIncomingChat(chat);
+            if (ReferenceEquals(shownText, chat.Text) == false)
+            {
+                chat = chat with { Text = shownText };
+            }
+
             var isSystem = chat.Source is ChatSource.System or ChatSource.Region or ChatSource.Teleport;
             var senderKind = isSystem
                 ? ChatSenderKind.System
@@ -952,6 +966,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (isSystem == false)
             {
                 sender = DisplayNameFor(chat.SourceId, sender);
+                if (chat.Source == ChatSource.Agent)
+                {
+                    sender = RlvNameFor(chat.SourceId, sender);
+                }
             }
 
             var message = AddMessageTo(
@@ -1050,7 +1068,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 conversation,
                 sender,
                 message.SenderId,
-                message.Text,
+                message.IsOffline ? message.Text : RlvFilterIncomingInstantMessage(message.Text, message.SenderId),
                 ChatMessageKind.Direct,
                 markUnread: true,
                 isOwn: false);
@@ -1308,6 +1326,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
+            // An emote is chat, not a command: "/me waves" and "/me's hat" go out as typed
+            if (text.StartsWith("/me ", StringComparison.Ordinal) || text.StartsWith("/me'", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             var space = text.IndexOf(' ');
             var command = (space < 0 ? text[1..] : text[1..space]).ToLowerInvariant();
             var argument = space < 0 ? string.Empty : text[(space + 1)..].Trim();
@@ -1464,14 +1488,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                // The echo shows the line as the RLV restrictions sent it: rewritten, quieter, or not at all
+                var (echo, echoKind) = RlvEchoForNearbyChat(text, kind);
                 await client.Chat.SendNearbyAsync(text, kind, _sessionLifetime.Token).ConfigureAwait(true);
-                var messageKind = kind switch
+                var messageKind = echoKind switch
                 {
                     NearbyChatKind.Shout => ChatMessageKind.Shout,
                     NearbyChatKind.Whisper => ChatMessageKind.Whisper,
                     _ => ChatMessageKind.Nearby,
                 };
-                AddOwnMessage(_nearbyConversation, text, messageKind);
+                if (echo is { Length: > 0 })
+                {
+                    AddOwnMessage(_nearbyConversation, echo, messageKind);
+                }
+
                 InputText = string.Empty;
             }
             catch (Exception exception)

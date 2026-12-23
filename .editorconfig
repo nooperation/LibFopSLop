@@ -35,6 +35,11 @@ dotnet_style_prefer_collection_expression = when_types_loosely_match:suggestion
 [LibFopSLop.Tests/*.cs]
 dotnet_diagnostic.xUnit1051.severity = none
 
+# The RLV tests are the library author's suite, kept as written: they call the service without the
+# per-test token.
+[LibFopSLop.Rlv.Tests/**.cs]
+dotnet_diagnostic.xUnit1051.severity = none
+
 # C# files
 [*.cs]
 # New line preferences

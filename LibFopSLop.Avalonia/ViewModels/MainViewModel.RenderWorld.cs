@@ -3229,7 +3229,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Draw floating display-name/username tags above other residents in the 3D view.</summary>
         public bool WorldShowNameTags
         {
-            get => _settings.WorldShowNameTags;
+            get => _settings.WorldShowNameTags && RlvAllowsNameTags;
             set
             {
                 if (_settings.WorldShowNameTags == value)

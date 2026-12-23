@@ -9,6 +9,8 @@
   <Project Path="LibFopSLop.Opus.Tests/LibFopSLop.Opus.Tests.csproj" />
   <Project Path="LibFopSLop.Opus/LibFopSLop.Opus.csproj" />
   <Project Path="LibFopSLop.Protocol/LibFopSLop.Protocol.csproj" />
+  <Project Path="LibFopSLop.Rlv.Tests/LibFopSLop.Rlv.Tests.csproj" />
+  <Project Path="LibFopSLop.Rlv/LibFopSLop.Rlv.csproj" />
   <Project Path="LibFopSLop.Tests/LibFopSLop.Tests.csproj" />
   <Project Path="LibFopSLop.WebRtc/LibFopSLop.WebRtc.csproj" />
 </Solution>

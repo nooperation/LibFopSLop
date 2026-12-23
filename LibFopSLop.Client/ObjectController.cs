@@ -191,6 +191,29 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>The observed objects parented directly to one local id of a region, without copying the table.</summary>
+        internal List<WorldObjectSnapshot> GetChildrenOf(ulong regionHandle, uint parentLocalId)
+        {
+            var children = new List<WorldObjectSnapshot>();
+            if (parentLocalId == 0)
+            {
+                return children;
+            }
+
+            lock (_gate)
+            {
+                foreach (var candidate in _objects.Values)
+                {
+                    if (candidate.ParentLocalId == parentLocalId && candidate.RegionHandle == regionHandle)
+                    {
+                        children.Add(candidate);
+                    }
+                }
+            }
+
+            return children;
+        }
+
         internal bool TryGetRegionHandle(Guid id, out ulong regionHandle)
         {
             lock (_gate)

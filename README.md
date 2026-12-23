@@ -238,6 +238,7 @@ Feature clients are stable properties on `SecondLifeClient`. They operate on the
 | `Experiences` | Experience lookup, preferences, contributors and administrators, region experiences. |
 | `Directory` | People, places, groups, events, and classifieds search. |
 | `Features` | Simulator features and pathfinding/navmesh data. |
+| `Rlv` | RestrainedLove (RLV): commands from owned objects, restrictions, queries, force commands, and refusal of restricted actions in the other clients. Off until `Rlv.Enabled` is set; see `docs/rlv.md`. |
 | `Capabilities` | Inspect granted capability names and send custom capability requests. |
 
 ## Chat and conversations

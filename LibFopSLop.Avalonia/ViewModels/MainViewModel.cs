@@ -686,7 +686,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string RegionSummary => IsConnected ? RegionName : "No region";
+        public string RegionSummary => IsConnected ? RlvLocationText(RegionName) : "No region";
 
         /// <summary>True while a newly entered region is still streaming in; the world view shows a settling cover.</summary>
         public bool IsWorldSettling
@@ -739,7 +739,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string ParcelSummaryText => string.IsNullOrEmpty(ParcelSummary) ? ParcelName : $"{ParcelName} · {ParcelSummary}";
+        public string ParcelSummaryText => RlvLocationText(string.IsNullOrEmpty(ParcelSummary) ? ParcelName : $"{ParcelName} · {ParcelSummary}");
 
         public string ConnectionStatus
         {
@@ -817,7 +817,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string WindowTitle => State switch
         {
-            SessionState.Connected => $"{SelfName} in {RegionName} — FopSLop Viewer",
+            SessionState.Connected => $"{SelfName} in {RlvLocationText(RegionName)} — FopSLop Viewer",
             SessionState.Connecting => "Connecting — FopSLop Viewer",
             SessionState.Disconnecting => "Signing out — FopSLop Viewer",
             _ => "FopSLop Viewer — Second Life text client",
@@ -1018,6 +1018,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 UpdateSelfName();
                 State = SessionState.Connected;
                 BeginGesturePrefetch();
+                ConfigureRlv();
                 SendInitialDefaultPermissions();
                 _agentEditingSent = false;
                 ResetRenderInfoAccountant();
@@ -1764,6 +1765,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(AutoReplaceEnabled));
             RefreshChatBubbleDirectory();
             ApplyDoNotDisturbResponse();
+            ApplyRlvPreference();
             if (IsConnected && _settings.LogChat != (_conversationLogPath is not null))
             {
                 // Logging was switched on or off: start or stop the conversation log with it.

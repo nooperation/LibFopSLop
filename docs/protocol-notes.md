@@ -1113,6 +1113,24 @@ settings.
 
 Viewer-admin, godlike, obsolete and internal dialogs are not resident actions.
 
+## RestrainedLove (RLV)
+
+Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level facts:
+
+- Commands arrive as `ChatFromSimulator` with chat type 8 (owner say) and source type object, text starting
+  with `@`; several commands are separated by `,`. Only objects owned by the agent can owner-say to it.
+- Replies are `ChatFromViewer` on the positive channel the script named (`ScriptDialogReply` for a negative
+  one). The simulator delivers an empty reply to the script's `listen` (live, Sandbox Island).
+- `@tpto` carries global coordinates in its three-part form; `@getsitid` answers the null UUID when standing.
+- Automatic replies for a hidden IM or a refused teleport offer go out as `ImprovedInstantMessage` with the
+  do-not-disturb auto-response dialog (`ClientSession.SendAutoResponseAsync`), which the receiving viewer shows
+  without replying (peer-observed live). A refused offer is also answered with `TeleportDeclined`, as the
+  official decline button sends it; a peer client did not receive that dialog live (Sandbox Island), so the
+  automatic reply is what tells the sender.
+- A first IM from a scripted agent arrives with a second IM under the same sender: the grid's disclosure
+  notice ("You are chatting with a bot ..."), marked by `metadata.notice.id` (`NoticeId`). It is not a message
+  from the sender and must not be auto-answered.
+
 ## Debugging live failures
 
 - Smoke `--diagnostic-json` emits `kind`, `code`, `stage`, `elapsedMs`, plus HTTP status or socket error category.
