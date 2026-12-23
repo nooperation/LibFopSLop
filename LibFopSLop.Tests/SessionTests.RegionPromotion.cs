@@ -74,6 +74,58 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task CrossedRegionRetriesAFailedSeedRequest()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            // The second seed request is the destination region's.
+            grid.FailSeedRequestNumber = 2;
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Equal(1, grid.SeedRequests);
+                await grid.Polls.Reader.ReadAsync(token);
+                using var failures = client.Subscribe<CapabilityRefreshFailedEvent>();
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var failureReader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
+
+                // One failed request must not leave the region without capabilities (no event queue, so no
+                // neighbours and no way back): the viewer asks again, up to MAX_CAP_REQUEST_ATTEMPTS
+                // (llviewerregion.cpp:99,297-371).
+                var failure = await ExpectEventAsync<CapabilityRefreshFailedEvent>(failureReader, item => item.Code == "HttpFailure");
+                Assert.Equal(500, failure.HttpStatus);
+                Assert.Equal(2, grid.SeedRequests);
+                for (var step = 0; step < 100 && grid.SeedRequests < 3; step++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                    await Task.Delay(20, token);
+                }
+
+                Assert.Equal(3, grid.SeedRequests);
+                var poll = await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal("undef", poll.Ack.Name);
+                Assert.Contains("FutureCapability", client.Capabilities.GetGranted());
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task TeleportCompletedByACrossedRegionResumesMovement()
         {
             using var deadline = Watchdog();

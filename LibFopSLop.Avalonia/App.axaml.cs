@@ -25,6 +25,16 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            CrashReporter.MarkUiThread();
+            // An exception that reaches the dispatcher (a frame callback, an event handler) is written to a crash
+            // report; the viewer then carries on unless the reporter says the state is past saving.
+            Dispatcher.UIThread.UnhandledException += static (_, e) =>
+            {
+                if (CrashReporter.HandleUiThreadException(e.Exception) == true)
+                {
+                    e.Handled = true;
+                }
+            };
             DiagnosticsHub.ConfigureFromEnvironment();
             DiagnosticsTraceListener.Attach();
             UiThreadPriority.ApplyStartup();
@@ -51,6 +61,15 @@ public partial class App : Application
             var viewModel = new MainViewModel(settings, announcer);
             RegisterMemoryBudget(viewModel);
             var window = new MainWindow { DataContext = viewModel };
+            CrashReporter.AddSection("Session", viewModel.DescribeSessionForCrashReport);
+            CrashReporter.AddSection("Renderer", () => window.Viewport?.DescribeForCrashReport());
+            CrashReporter.AddSection("Settings", viewModel.DescribeSettingsForCrashReport);
+            CrashReporter.Reported += (kind, path) => Dispatcher.UIThread.Post(() => viewModel.NoteCrashReport(kind, path));
+            if (CrashReporter.UnseenFatalReportPath is { } unseen)
+            {
+                viewModel.NoteCrashReport("previous", unseen);
+                CrashReporter.MarkSeen();
+            }
             s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
                 viewModel,
                 () => window.Viewport,

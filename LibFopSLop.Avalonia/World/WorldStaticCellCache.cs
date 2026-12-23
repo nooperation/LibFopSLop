@@ -130,7 +130,8 @@ namespace LibFopSLop.Avalonia.World
         byte GeometryType,
         byte SculptType,
         Vector4 Color,
-        long GrassTerrainRevision);
+        long GrassTerrainRevision,
+        float FlatFaceSize = 0f);
 
     /// <summary>
     /// A contiguous run of triangles in an object's raw index array that share one object-local

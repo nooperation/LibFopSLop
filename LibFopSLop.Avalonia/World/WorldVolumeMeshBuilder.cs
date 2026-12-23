@@ -93,6 +93,51 @@ namespace LibFopSLop.Avalonia.World
         // face-slot indices; instances only transform positions/normals and remap material slots.
         private static readonly Lock s_templateGate = new();
         private static readonly Dictionary<PrimitiveTemplateKey, PrimitiveTemplate> s_templates = [];
+        private static int s_liteFlatFaces;
+
+        /// <summary>
+        /// Lite mode (not an official behaviour): a prim swept along a straight, untwisted path with a square or
+        /// triangular profile is built without the profile split. LLVolume::generate cuts every edge of such a
+        /// profile into <c>detail * 0.66 + 1</c> pieces and the path into as many steps, which evens out vertex
+        /// lighting on twisted prims; on an untwisted one every face is a flat parallelogram, so the extra vertices
+        /// change nothing a per-pixel renderer draws: a plain box is 48 triangles at the usual detail 2.5 and 108
+        /// at detail 4 where 12 show the same surface, texture coordinates included (they are linear across the
+        /// face). The official rule already skips the split when the path is tapered. A change needs the static
+        /// cells rebuilt.
+        /// <para>Off by default. One prim alone is drawn pixel for pixel the same, but depth is interpolated per
+        /// triangle, so the rounding differs from the split mesh's, and Second Life builds are full of coplanar
+        /// prims (floors laid over floors, trim on walls) that their builders tuned against the official
+        /// tessellation. In Bonifacio a far wall showed a different surface and a floor grew a dotted line, which
+        /// is what coplanar pairs do (the prims involved were not traced). The
+        /// prims that gain are the 5-10 m ones (smaller ones are at a detail without a split already), which are
+        /// also the ones that show it.</para>
+        /// </summary>
+        public static bool LiteFlatFaces
+        {
+            get => Volatile.Read(ref s_liteFlatFaces) != 0;
+            set => Volatile.Write(ref s_liteFlatFaces, value ? 1 : 0);
+        }
+
+        private static float s_liteFlatFaceMaximumSize = 64f;
+
+        /// <summary>
+        /// Longest side, in metres, of a prim <see cref="LiteFlatFaces"/> applies to (experiment knob; 64 is every
+        /// prim). In Bonifacio at the Low tier a limit of 5 m keeps 14% of the triangles the unlimited setting
+        /// saves and 10 m all of them.
+        /// </summary>
+        public static float LiteFlatFaceMaximumSize
+        {
+            get => Volatile.Read(ref s_liteFlatFaceMaximumSize);
+            set => Volatile.Write(ref s_liteFlatFaceMaximumSize, value);
+        }
+
+        /// <summary>Every face of the swept volume is flat whatever the profile split: see <see cref="LiteFlatFaces"/>.</summary>
+        internal static bool IsFlatSweep(in VolumeParams volume)
+        {
+            return (volume.PathCurve & PathMask) == PathLine
+                && volume.TwistBegin == volume.Twist
+                && (volume.ProfileCurve & ProfileMask) is ProfileSquare or ProfileIsoTri or ProfileEqualTri or ProfileRightTri;
+        }
         private static long s_templateHits;
         private static long s_templateMisses;
         private static long s_flexibleAddTicks;
@@ -154,7 +199,8 @@ namespace LibFopSLop.Avalonia.World
             int firstMaterialSlot,
             int materialCount,
             WorldFlexibleFrame? flexibleFrame = null,
-            float detail = 4f)
+            float detail = 4f,
+            bool? flatFaces = null)
         {
             var parameters = EffectiveParameters(worldObject);
             if (IsFlexiblePath(parameters) == false || flexibleFrame is null)
@@ -169,7 +215,8 @@ namespace LibFopSLop.Avalonia.World
                     objectTransform,
                     firstMaterialSlot,
                     materialCount,
-                    detail);
+                    detail,
+                    flatFaces ?? LiteFlatFaces);
                 return;
             }
 
@@ -189,13 +236,14 @@ namespace LibFopSLop.Avalonia.World
             int firstMaterialSlot,
             int materialCount,
             WorldFlexibleFrame? flexibleFrame,
-            float detail)
+            float detail,
+            bool flatFaces = false)
         {
             var generator = t_generator ??= new VolumeGenerator();
             var volume = VolumeParams.FromParameters(parameters);
             var dynamicPath = IsFlexiblePath(parameters) && flexibleFrame is not null
                 && generator.BuildFlexiblePath(worldObject, volume, objectTransform, flexibleFrame);
-            if (generator.Generate(volume, detail, dynamicPath) == false)
+            if (generator.Generate(volume, detail, dynamicPath, flatFaces && dynamicPath == false) == false)
             {
                 return;
             }
@@ -335,9 +383,13 @@ namespace LibFopSLop.Avalonia.World
             Matrix4x4 objectTransform,
             int firstMaterialSlot,
             int materialCount,
-            float detail)
+            float detail,
+            bool flatFacesWanted)
         {
-            var key = new PrimitiveTemplateKey(parameters, detail);
+            var flatFaces = flatFacesWanted
+                && MathF.Max(worldObject.Scale.X, MathF.Max(worldObject.Scale.Y, worldObject.Scale.Z)) <= LiteFlatFaceMaximumSize
+                && IsFlatSweep(VolumeParams.FromParameters(parameters));
+            var key = new PrimitiveTemplateKey(parameters, detail, flatFaces);
             PrimitiveTemplate? template = null;
             lock (s_templateGate)
             {
@@ -349,7 +401,7 @@ namespace LibFopSLop.Avalonia.World
 
             if (template is null)
             {
-                var built = BuildTemplate(worldObject, parameters, detail);
+                var built = BuildTemplate(worldObject, parameters, detail, flatFaces);
                 lock (s_templateGate)
                 {
                     if (s_templates.TryGetValue(key, out var existing) == true)
@@ -428,7 +480,8 @@ namespace LibFopSLop.Avalonia.World
         private static PrimitiveTemplate BuildTemplate(
             WorldSceneObject worldObject,
             WorldPrimitiveParameters parameters,
-            float detail)
+            float detail,
+            bool flatFaces)
         {
             var templateVertices = new List<WorldVertex>();
             var templateIndices = new List<uint>();
@@ -443,11 +496,12 @@ namespace LibFopSLop.Avalonia.World
                 firstMaterialSlot: 0,
                 materialCount: int.MaxValue,
                 flexibleFrame: null,
-                detail);
+                detail,
+                flatFaces);
             return new PrimitiveTemplate(templateVertices.ToArray(), templateIndices.ToArray());
         }
 
-        private readonly record struct PrimitiveTemplateKey(WorldPrimitiveParameters Parameters, float Detail);
+        private readonly record struct PrimitiveTemplateKey(WorldPrimitiveParameters Parameters, float Detail, bool FlatFaces);
 
         private sealed record PrimitiveTemplate(WorldVertex[] Vertices, uint[] Indices);
 
@@ -815,6 +869,7 @@ namespace LibFopSLop.Avalonia.World
             private bool _pathOpen;
 
             private Vector3[] _mesh = new Vector3[256];
+            private bool _splitRemoved;
 
             private Vector3[] _facePositions = new Vector3[256];
             private Vector3[] _faceNormals = new Vector3[256];
@@ -825,7 +880,8 @@ namespace LibFopSLop.Avalonia.World
             private int _faceIndexCount;
 
             /// <summary>LLVolume::generate: the path, the profile and the mesh grid.</summary>
-            public bool Generate(in VolumeParams volume, float detail, bool dynamicPath)
+            /// <param name="flatFaces">Lite: no profile split on a flat sweep (<see cref="LiteFlatFaces"/>).</param>
+            public bool Generate(in VolumeParams volume, float detail, bool dynamicPath, bool flatFaces = false)
             {
                 // Split tessellates profile edges so stretched (twisted or scaled) triangles light and
                 // texture evenly; flat profiles on a scaled line path skip it.
@@ -833,6 +889,13 @@ namespace LibFopSLop.Avalonia.World
                 if (volume.PathCurve == PathLine
                     && (volume.ScaleX != 1.0f || volume.ScaleY != 1.0f)
                     && volume.ProfileCurve is ProfileSquare or ProfileIsoTri or ProfileEqualTri or ProfileRightTri)
+                {
+                    split = 0;
+                }
+
+                // Lite flat faces: the split is dropped, and the side faces keep the normal wrap the split mesh has.
+                _splitRemoved = flatFaces == true && split > 0 && IsFlatSweep(volume) == true;
+                if (_splitRemoved == true)
                 {
                     split = 0;
                 }
@@ -2177,6 +2240,15 @@ namespace LibFopSLop.Avalonia.World
                 var bottomConverges = Vector3.Dot(bottomDelta, bottomDelta) < 0.000001f;
                 var topDelta = positions[numS - 1] - positions[numS * (numT - 2) + numS - 1];
                 var topConverges = Vector3.Dot(topDelta, topDelta) < 0.000001f;
+                if (_splitRemoved == true && numT == 2)
+                {
+                    // With two rows the official test compares the first row with itself and so skips the wrap
+                    // on S, which would crease a round hole at the profile seam. The split mesh has three rows
+                    // and wraps; do what it does.
+                    bottomConverges = false;
+                    topConverges = false;
+                }
+
                 if (stitching == 0)
                 {
                     if (_pathOpen == false)

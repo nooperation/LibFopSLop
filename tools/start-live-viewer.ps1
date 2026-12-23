@@ -38,6 +38,9 @@
 .PARAMETER LogOutput
   Redirect the viewer's stdout/stderr to agent-temp/live-viewer-<port>.out.log / .err.log.
 
+.PARAMETER ExePath
+  Start this viewer executable instead of the build output (for example a published ReadyToRun build).
+
 .EXAMPLE
   tools/start-live-viewer.ps1 -Start 'Ahern/128/128/30' -WaitConnected
 #>
@@ -50,12 +53,16 @@ param(
     [string]$Configuration = 'Release',
     [switch]$WaitConnected,
     [int]$TimeoutSeconds = 120,
-    [switch]$LogOutput
+    [switch]$LogOutput,
+    [string]$ExePath
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $exe = Join-Path $repo "LibFopSLop.Avalonia\bin\$Configuration\net11.0\LibFopSLop.Avalonia.exe"
+if ($ExePath) {
+    $exe = (Resolve-Path -LiteralPath $ExePath).Path
+}
 if (-not (Test-Path $exe)) {
     throw "Build LibFopSLop.Avalonia ($Configuration) before starting the live viewer."
 }

@@ -77,8 +77,11 @@ namespace LibFopSLop.Avalonia.Controls
             _liteAvatarTriangleBudget = value ? DefaultLiteAvatarTriangles : 0;
             _liteAvatarDrawBudget = value ? DefaultLiteAvatarDraws : 0;
             _litePixelCull = value ? DefaultLitePixelCull : 0f;
-            _liteLeafThinning = -1;
+            _liteLeafThinning = LiteLeafThinningAutomatic;
+            _liteLeafGovernor.Reset();
+            _liteLeafEveryTree = false;
             PublishLiteLeafThinning();
+            PublishLiteFlatFaces();
             if (value == false)
             {
                 WorldAvatarOverlayBuilder.ClearSimplifyCache();
@@ -89,13 +92,27 @@ namespace LibFopSLop.Avalonia.Controls
             RequestNextFrameRendering();
         }
 
-        private int _liteLeafThinning = -1;
+        /// <summary><see cref="LiteLeafThinning"/> value that leaves the decision to <see cref="LiteLeafThinningGovernor"/>.</summary>
+        public const int LiteLeafThinningAutomatic = -2;
+
+        /// <summary>Detail level below which automatic leaf thinning includes sparse trees.</summary>
+        internal const float LiteLeafEveryTreeBelowDetail = 0.7f;
+
+        /// <summary>Detail level at which sparse trees get all their leaves back.</summary>
+        internal const float LiteLeafEveryTreeAboveDetail = 0.875f;
+
+        private readonly LiteLeafThinningGovernor _liteLeafGovernor = new();
+        private bool _liteLeafEveryTree;
+        private int _liteLeafThinning = LiteLeafThinningAutomatic;
 
         /// <summary>
-        /// Lite leaf thinning (<see cref="WorldFoliageMeshBuilder.LiteLeafThinning"/>), an experiment that is off
-        /// by default (-1) until it has been measured and looked at: 0 chooses per tree by its size on screen,
-        /// 1-3 pin a level for every tree, and <see cref="WorldFoliageMeshBuilder.NoLeaves"/> draws bare trees to
-        /// bound what leaves cost. Only applies in lite mode. A change re-tessellates the static trees.
+        /// Lite leaf thinning (<see cref="WorldFoliageMeshBuilder.LiteLeafThinning"/>). The default,
+        /// <see cref="LiteLeafThinningAutomatic"/>, keeps every leaf until the GPU has been short for a few seconds
+        /// and then thins dense trees by their size on screen (<see cref="LiteLeafThinningGovernor"/>), sparse ones
+        /// as well once the detail level is below <see cref="LiteLeafEveryTreeBelowDetail"/>. Pinned values:
+        /// -1 never thins, 0 always thins dense trees by size, 8 every tree by size, 1-3 pin a level for every
+        /// tree, and <see cref="WorldFoliageMeshBuilder.NoLeaves"/> draws bare trees to bound what leaves cost. Only applies
+        /// in lite mode. A change re-tessellates the static trees.
         /// </summary>
         public int LiteLeafThinning
         {
@@ -109,11 +126,67 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void PublishLiteLeafThinning()
         {
-            var thinning = _liteMode == true ? _liteLeafThinning : -1;
+            // Automatic: dense trees first; sparse ones (potted plants, saplings) only once the detail level is down too.
+            var thinning = _liteMode == false ? -1
+                : _liteLeafThinning != LiteLeafThinningAutomatic ? _liteLeafThinning
+                : _liteLeafGovernor.Thinned == false ? -1
+                : _liteLeafEveryTree ? WorldFoliageMeshBuilder.ThinEveryTreeBySize : 0;
             if (WorldFoliageMeshBuilder.LiteLeafThinning != thinning)
             {
                 WorldFoliageMeshBuilder.LiteLeafThinning = thinning;
                 Scene?.InvalidateAllStaticCells();
+                DiagnosticsHub.Record("renderer", "Lite leaf thinning changed.", new
+                {
+                    thinning,
+                    setting = _liteLeafThinning,
+                    automatic = _liteLeafThinning == LiteLeafThinningAutomatic,
+                });
+                RequestNextFrameRendering();
+            }
+        }
+
+        private int _liteFlatFaces = Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_FLAT_FACES") == "1" ? 1 : 0;
+
+        /// <summary>
+        /// Experiment, off by default: flat prim faces without the official profile split
+        /// (<see cref="WorldVolumeMeshBuilder.LiteFlatFaces"/>). 0 off, 1 in lite mode, 2 in every mode. A change
+        /// rebuilds the static cells. <c>LIBFOPSLOP_LITE_FLAT_FACES=1</c> starts with 1. It is off because it
+        /// changes which of two coplanar prims wins the depth test (see the property it sets).
+        /// </summary>
+        public int LiteFlatFaces
+        {
+            get => _liteFlatFaces;
+            set
+            {
+                _liteFlatFaces = Math.Clamp(value, 0, 2);
+                PublishLiteFlatFaces();
+            }
+        }
+
+        /// <summary>Longest prim side lite flat faces apply to (<see cref="WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize"/>).</summary>
+        public float LiteFlatFaceMaximumSize
+        {
+            get => WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize;
+            set
+            {
+                var size = Math.Clamp(value, 0f, 256f);
+                if (WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize != size)
+                {
+                    WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize = size;
+                    Scene?.InvalidateAllStaticCells();
+                    RequestNextFrameRendering();
+                }
+            }
+        }
+
+        private void PublishLiteFlatFaces()
+        {
+            var flat = _liteFlatFaces == 2 || (_liteFlatFaces == 1 && _liteMode);
+            if (WorldVolumeMeshBuilder.LiteFlatFaces != flat)
+            {
+                WorldVolumeMeshBuilder.LiteFlatFaces = flat;
+                Scene?.InvalidateAllStaticCells();
+                DiagnosticsHub.Record("renderer", "Lite flat faces changed.", new { flat, setting = _liteFlatFaces });
                 RequestNextFrameRendering();
             }
         }
@@ -266,6 +339,34 @@ namespace LibFopSLop.Avalonia.Controls
                 _dynamicResolution.SmoothedCpuMilliseconds,
                 _dynamicResolution.Scale <= _dynamicResolution.MinimumScale + 1e-6));
             _liteDetail = (float)_liteDetailController.Detail;
+
+            // Leaves go first: as soon as the render scale has had to leave its maximum (or the detail level is
+            // down, also when pinned), and well before the picture is drawn at half resolution.
+            var gpuMeasured = _dynamicResolution.Mode == DynamicResolutionMode.Gpu
+                && _dynamicResolution.GpuSamples >= _dynamicResolution.WarmupSamples;
+            var detail = EffectiveLiteDetail;
+            var underPressure = _dynamicResolution.Scale < _dynamicResolution.MaximumScale - 1e-6 || detail < 1f;
+            var changed = _liteLeafGovernor.Update(
+                timeSeconds,
+                underPressure,
+                gpuMeasured,
+                _dynamicResolution.SmoothedGpuMilliseconds,
+                _dynamicResolution.BudgetMilliseconds);
+
+            // Second stage with a dead band wider than one detail step (0.125), so a level that hovers does not
+            // re-tessellate the trees back and forth.
+            var everyTree = detail < LiteLeafEveryTreeBelowDetail
+                || (_liteLeafEveryTree == true && detail < LiteLeafEveryTreeAboveDetail);
+            if (everyTree != _liteLeafEveryTree)
+            {
+                _liteLeafEveryTree = everyTree;
+                changed = true;
+            }
+
+            if (changed == true)
+            {
+                PublishLiteLeafThinning();
+            }
         }
 
         private void ResetLiteDetail()
@@ -274,6 +375,13 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _liteDetailController.Reset();
                 _liteDetail = 1f;
+            }
+
+            if (_liteLeafGovernor.Thinned == true || _liteLeafEveryTree == true)
+            {
+                _liteLeafGovernor.Reset();
+                _liteLeafEveryTree = false;
+                PublishLiteLeafThinning();
             }
         }
 
@@ -647,6 +755,59 @@ namespace LibFopSLop.Avalonia.Controls
             RequestImmediateAvatarOverlayRebuild();
         }
 
+        private int _liteShading = Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_SHADING") == "0" ? 0 : 1;
+
+        /// <summary>
+        /// Lite shading level: 1 (default) draws prims, avatars and terrain with the world shader's lite path (sun,
+        /// ambient, diffuse local lights and haze on the vertex normal, approximate sRGB transfer; no highlights,
+        /// reflections or normal maps), 0 keeps the official shading, 2 is a diagnostics cost bound (texel and
+        /// face colour only). Only applies in lite mode. <c>LIBFOPSLOP_LITE_SHADING=0</c> starts with it off.
+        /// </summary>
+        public int LiteShading
+        {
+            get => _liteShading;
+            set
+            {
+                var level = Math.Clamp(value, 0, 3);
+                if (_liteShading != level)
+                {
+                    _liteShading = level;
+                    RequestNextFrameRendering();
+                }
+            }
+        }
+
+        /// <summary>Default <see cref="LitePointLights"/>.</summary>
+        public const int DefaultLitePointLights = 4;
+
+        /// <summary>Point lights lite keeps once the scene detail level is below a half.</summary>
+        public const int LowDetailLitePointLights = 2;
+
+        private int _litePointLights = DefaultLitePointLights;
+
+        /// <summary>
+        /// Most local point lights wanted per frame in lite mode (0-8; the official viewer and the other modes
+        /// use 8): every pixel pays for every selected light, wherever it is. The selection is by the official
+        /// priority, so the lights dropped are the least important ones, and they fade out like any light that
+        /// lost its slot. Below half scene detail at most <see cref="LowDetailLitePointLights"/> stay.
+        /// </summary>
+        public int LitePointLights
+        {
+            get => _litePointLights;
+            set
+            {
+                _litePointLights = Math.Clamp(value, 0, 8);
+                RequestNextFrameRendering();
+            }
+        }
+
+        private int EffectiveLitePointLights => _liteMode == false ? FramePointLightSlots
+            : EffectiveLiteDetail < 0.5f ? Math.Min(_litePointLights, LowDetailLitePointLights)
+            : _litePointLights;
+
+        /// <summary>The value of the world shader's <c>uLiteShading</c> this frame.</summary>
+        private int EffectiveLiteShading => _liteMode ? _liteShading : 0;
+
         /// <summary>Lite mode state for <c>/status</c> (<c>renderer.liteMode</c>).</summary>
         public object LiteModeDiagnostics => LiteModeSnapshot();
 
@@ -663,6 +824,13 @@ namespace LibFopSLop.Avalonia.Controls
                 detailReason = _liteDetailController.Reason,
                 detailAdjustments = _liteDetailController.Adjustments,
                 leafThinning = _liteLeafThinning,
+                leafThinningActive = WorldFoliageMeshBuilder.LiteLeafThinning,
+                leafThinningChanges = _liteLeafGovernor.Changes,
+                shading = _liteShading,
+                pointLights = _litePointLights,
+                flatFaces = _liteFlatFaces,
+                flatFacesActive = WorldVolumeMeshBuilder.LiteFlatFaces,
+                flatFaceMaximumSize = WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize,
                 cardPoseThrottle = _liteCardPoseThrottle,
                 cadenceScale = _liteCadenceScale,
                 cardAvatars = Scene?.CardAvatars?.Count ?? -1,

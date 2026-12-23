@@ -218,6 +218,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (_gpuSplitFrame == true)
+            {
+                // A frame sampled by the scene split owns GL_TIME_ELAPSED: it goes untimed here.
+                return;
+            }
+
             if (EnsureDynamicResolutionGpuQueries(api) == false)
             {
                 _dynamicGpuSource = "unsupported";

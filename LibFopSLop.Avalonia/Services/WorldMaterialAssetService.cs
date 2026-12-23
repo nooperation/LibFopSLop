@@ -11,6 +11,9 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumCacheEntries = 16_384;
         private readonly Lock _gate = new();
         private readonly Dictionary<Guid, CacheEntry> _cache = [];
+        // A request that failed (not one the region answered with "no such material") is forgotten after this pause,
+        // so the next decode of an object that uses the material asks again instead of living without it.
+        private static readonly TimeSpan FailureRetryDelay = TimeSpan.FromSeconds(10);
         private readonly SemaphoreSlim _requestSlots = new(2, 2);
         private long _accessSequence;
 
@@ -74,6 +77,7 @@ namespace LibFopSLop.Avalonia.Services
             catch (Exception exception)
             {
                 Debug.WriteLine($"World material {materialId} could not be loaded: {exception}");
+                _ = ForgetFailedAsync(materialId);
                 return null;
             }
             finally
@@ -82,20 +86,46 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        private async Task ForgetFailedAsync(Guid materialId)
+        {
+            await Task.Delay(FailureRetryDelay).ConfigureAwait(false);
+            lock (_gate)
+            {
+                // Only the failed request's own entry: a newer one for the same material may already be running.
+                if (_cache.TryGetValue(materialId, out var entry) == true
+                    && entry.Task.IsCompletedSuccessfully == true
+                    && entry.Task.Result is null)
+                {
+                    _cache.Remove(materialId);
+                }
+            }
+        }
+
         private void TrimCompletedEntries()
         {
+            // One pass for the least recently used finished entry (see WorldGeometryAssetService): no sort of the
+            // whole cache and no reflective struct comparison per insert.
             while (_cache.Count > MaximumCacheEntries)
             {
-                var oldest = _cache
-                    .Where(pair => pair.Value.Task.IsCompleted == true)
-                    .OrderBy(pair => pair.Value.LastAccess)
-                    .FirstOrDefault();
-                if (oldest.Equals(default(KeyValuePair<Guid, CacheEntry>)))
+                var found = false;
+                Guid oldestKey = default;
+                var oldestAccess = long.MaxValue;
+                foreach (var pair in _cache)
+                {
+                    if (pair.Value.Task.IsCompleted == true && pair.Value.LastAccess < oldestAccess)
+                    {
+                        found = true;
+                        oldestKey = pair.Key;
+                        oldestAccess = pair.Value.LastAccess;
+                    }
+                }
+
+                if (found == false)
                 {
                     return;
                 }
 
-                _cache.Remove(oldest.Key);
+                _cache.Remove(oldestKey);
             }
         }
 

@@ -1,7 +1,9 @@
+using System.Numerics;
 using System.Xml.Linq;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
 {
@@ -9,6 +11,51 @@ namespace LibFopSLop.Tests
     {
         private static readonly Guid s_legacyNormalMap = new("11111111-2222-3333-4444-555555555555");
         private static readonly Guid s_legacySpecularMap = new("66666666-7777-8888-9999-aaaaaaaaaaaa");
+
+        [Fact]
+        public async Task LegacyMaterialsRequestedDuringARegionCrossingWaitForTheNewCapabilities()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var materialId = new Guid("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+            grid.RenderMaterialsHandler = (_, _) => Task.FromResult(GridFixture.Ok(MaterialsResponse(materialId, MaterialMap())));
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
+
+                // The old region's capabilities are gone and the new region's start at its AgentMovementComplete. The
+                // objects the new simulator sends in between ask for their materials now: the request waits, as
+                // LLMaterialMgr leaves a region's queue alone until capabilitiesReceived (llmaterialmgr.cpp:631).
+                var pending = client.Objects.GetLegacyMaterialsAsync([materialId], token);
+                await Task.Delay(150, token);
+                Assert.False(pending.IsCompleted, pending.Exception?.ToString());
+
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
+
+                var materials = await pending.WaitAsync(token);
+                AssertLegacyMaterial(Assert.Single(materials).Value);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
 
         [Fact]
         public async Task RenderMaterialsGetsAllAndByMaterialId()

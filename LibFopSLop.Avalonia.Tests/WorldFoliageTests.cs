@@ -210,6 +210,38 @@ namespace LibFopSLop.Avalonia.Tests
             return (vertices.Count, indices.Count);
         }
 
+        [Fact]
+        public void TheLeafSetCountIsWhatTheGeneratorBuilds()
+        {
+            for (byte variant = 0; variant < 21; variant++)
+            {
+                var tree = CypressTree(0f, 0f, 0f) with { Variant = variant };
+                var (withLeaves, _) = BuildTree(tree, treeLod: WorldFoliageMeshBuilder.PackTreeLod(3, 0));
+                var (bare, _) = BuildTree(tree, treeLod: WorldFoliageMeshBuilder.PackTreeLod(3, WorldFoliageMeshBuilder.NoLeaves));
+
+                // A leaf set is two crossed quads with separate front and back copies: 16 vertices.
+                Assert.Equal((withLeaves - bare) / 16, WorldFoliageMeshBuilder.CountLeafSets(WorldFoliageSpecies.GetTree(variant)));
+            }
+        }
+
+        [Fact]
+        public void ThinningBySizeLeavesSparseTreesAlone()
+        {
+            const int Dense = 200;
+            Assert.Equal(0, WorldFoliageMeshBuilder.SelectLeafThinning(0, 4f, 20f, WorldFoliageMeshBuilder.LeafThinningMinimumSets - 1));
+            Assert.Equal(1, WorldFoliageMeshBuilder.SelectLeafThinning(0, 30f, 20f, Dense));
+            Assert.Equal(2, WorldFoliageMeshBuilder.SelectLeafThinning(0, 10f, 20f, Dense));
+            Assert.Equal(3, WorldFoliageMeshBuilder.SelectLeafThinning(0, 4f, 20f, Dense));
+
+            // The second stage thins sparse trees as well.
+            Assert.Equal(3, WorldFoliageMeshBuilder.SelectLeafThinning(WorldFoliageMeshBuilder.ThinEveryTreeBySize, 4f, 20f, 3));
+            Assert.Equal(1, WorldFoliageMeshBuilder.SelectLeafThinning(WorldFoliageMeshBuilder.ThinEveryTreeBySize, 30f, 20f, Dense));
+
+            // A pinned level is a diagnostics setting and applies to every tree; off is off.
+            Assert.Equal(2, WorldFoliageMeshBuilder.SelectLeafThinning(2, 4f, 20f, 3));
+            Assert.Equal(0, WorldFoliageMeshBuilder.SelectLeafThinning(-1, 30f, 20f, Dense));
+        }
+
         private static WorldSceneObject CypressTree(float x, float y, float z)
         {
             return new WorldSceneObject(

@@ -102,6 +102,40 @@ public sealed class WorldLocalLightSelectorTests
         Assert.Equal(20, selector.LightAt(1));
     }
 
+    [Fact]
+    public void KeepBestExcludesAllButTheNearestCandidates()
+    {
+        var keys = new[]
+        {
+            new WorldLightKey(Guid.NewGuid(), 9f),
+            new WorldLightKey(Guid.NewGuid(), 2f),
+            WorldLightKey.Excluded(Guid.NewGuid()),
+            new WorldLightKey(Guid.NewGuid(), 5f),
+            new WorldLightKey(Guid.NewGuid(), 2f),
+            new WorldLightKey(Guid.NewGuid(), 7f),
+        };
+        var ids = keys.Select(key => key.Id).ToArray();
+
+        // More room than candidates: nothing changes.
+        var all = keys.ToArray();
+        WorldLightKey.KeepBest(all, 5);
+        Assert.Equal(keys, all);
+
+        var three = keys.ToArray();
+        WorldLightKey.KeepBest(three, 3);
+        Assert.Equal([false, true, false, true, true, false], three.Select(key => key.IsCandidate).ToArray());
+        Assert.Equal(ids, three.Select(key => key.Id).ToArray());
+
+        // A tie with the last one kept stays, whatever the order.
+        var one = keys.ToArray();
+        WorldLightKey.KeepBest(one, 1);
+        Assert.Equal([false, true, false, false, true, false], one.Select(key => key.IsCandidate).ToArray());
+
+        var none = keys.ToArray();
+        WorldLightKey.KeepBest(none, 0);
+        Assert.DoesNotContain(none, key => key.IsCandidate);
+    }
+
     private static float Priority(Vector3 camera, Vector3 light, float radius, Vector3 color, bool moving) =>
         WorldLocalLightSelector<int>.LightPriority(camera, light, radius, color, moving, 96f, null);
 }

@@ -1281,6 +1281,8 @@ namespace LibFopSLop.Client
             var initialEntry = _everReady == false;
             _ready = true;
             _everReady = true;
+            // Effect rows issued while no region could take them go out now (ViewerEffectsClient.SendHeldRows).
+            RegionReady?.Invoke(this);
             if (initialEntry == true && _avatarPosition is { } entryPosition)
             {
                 // LLAgent's login spiral (llstartup.cpp:1916). The official skips the account's very
@@ -1741,7 +1743,15 @@ namespace LibFopSLop.Client
 
                 if (_services.CapabilitiesHttp is { } http)
                 {
-                    var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                    var caps = promotedKind is null
+                        ? await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false)
+                        : await DiscoverPromotedCapabilitiesAsync(http, login, token).ConfigureAwait(false);
+                    if (caps is null)
+                    {
+                        // The agent moved on to another region while this one's seed was being retried.
+                        return;
+                    }
+
                     WriteInbox(new SeedGranted(caps, saved));
                 }
                 else
@@ -1762,6 +1772,45 @@ namespace LibFopSLop.Client
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+            }
+        }
+
+        // LLViewerRegionImpl::requestBaseCapabilitiesCoro asks again after every failure, up to MAX_CAP_REQUEST_ATTEMPTS
+        // (llviewerregion.cpp:99,297-371). The pause between attempts stands in for the retry policy of its HTTP layer.
+        private const int MaximumSeedAttempts = 30;
+        private static readonly TimeSpan s_seedRetryDelay = TimeSpan.FromMilliseconds(500);
+        private static readonly TimeSpan s_maximumSeedRetryDelay = TimeSpan.FromSeconds(8);
+
+        /// <summary>
+        /// The seed request of a region the agent has just been handed to. A single failure used to leave the region
+        /// without capabilities for good: no event queue, so no neighbour regions and no further crossing, and every
+        /// capability request failing (seen live on an Ahern to Dore crossing whose request ended with "the response
+        /// ended prematurely"). Each failed attempt publishes <see cref="CapabilityRefreshFailedEvent"/>; the last one
+        /// throws. Null when the agent has left the region meanwhile.
+        /// </summary>
+        private async Task<RegionCapabilities?> DiscoverPromotedCapabilitiesAsync(GridHttp http, LoginData login, CancellationToken token)
+        {
+            var generation = Interlocked.Read(ref _capabilityGeneration);
+            var delay = s_seedRetryDelay;
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
+                    return Interlocked.Read(ref _capabilityGeneration) == generation ? caps : null;
+                }
+                catch (GridException error) when (attempt < MaximumSeedAttempts && error.Code != GridErrorCode.InvalidSeedEndpoint)
+                {
+                    _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus));
+                }
+
+                await Task.Delay(delay, _services.Time, token).ConfigureAwait(false);
+                if (Interlocked.Read(ref _capabilityGeneration) != generation || _closing == true)
+                {
+                    return null;
+                }
+
+                delay = delay + delay < s_maximumSeedRetryDelay ? delay + delay : s_maximumSeedRetryDelay;
             }
         }
 

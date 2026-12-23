@@ -15,6 +15,28 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
+        // Diagnostics only: how many region handoffs this session has started, and when the last one began.
+        private int _regionChanges;
+        private long _regionChangeTimestamp;
+
+        /// <summary>Racy by design (read from any thread): a snapshot for crash reports and status displays.</summary>
+        internal SessionStateDiagnostics GetStateDiagnostics()
+        {
+            var changed = Volatile.Read(ref _regionChangeTimestamp);
+            return new SessionStateDiagnostics(
+                Active: Finished.IsCompleted == false,
+                Connected: Connected.IsCompletedSuccessfully,
+                Ready: _ready,
+                EverReady: _everReady,
+                Closing: _closing,
+                RegionHandle: _login?.RegionHandle ?? 0,
+                NeighborRegions: _neighbors.Count,
+                TeleportPending: Volatile.Read(ref _teleportPending) != 0,
+                TeleportMoving: _teleportMoving,
+                RegionChanges: _regionChanges,
+                SecondsSinceRegionChange: changed == 0 ? null : System.Diagnostics.Stopwatch.GetElapsedTime(changed).TotalSeconds);
+        }
+
         /// <summary>
         /// Moves the session to another simulator: swappable transport and circuit, new seed, scene reset, then the
         /// ordinary startup path re-runs the handshake, movement and capability seeding for the new region.
@@ -71,6 +93,8 @@ namespace LibFopSLop.Client
 
                 _events.TryWrite(new RegionTransitionStartedEvent(kind, simulator.RegionHandle, simulator.EndPoint, position, lookAt));
                 _ready = false;
+                _regionChanges++;
+                Volatile.Write(ref _regionChangeTimestamp, System.Diagnostics.Stopwatch.GetTimestamp());
                 _regionReadyDeadline = Now + s_startupTimeout;
                 _closing = false;
 

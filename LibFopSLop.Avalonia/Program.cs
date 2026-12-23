@@ -9,8 +9,12 @@ class Program
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
     // yet and stuff might break.
     [STAThread]
-    public static void Main(string[] args) => BuildAvaloniaApp()
-        .StartWithClassicDesktopLifetime(args);
+    public static void Main(string[] args)
+    {
+        // Before anything else, so a failure during startup is reported too.
+        Services.CrashReporter.Install();
+        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+    }
 
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
@@ -29,8 +33,9 @@ class Program
     /// Window composition mode on Windows (<c>LIBFOPSLOP_COMPOSITION</c>): <c>lowlatency</c>, <c>dcomp</c>,
     /// <c>winui</c>, <c>redirection</c> pick one Win32 composition mode (with the framework's other modes as
     /// fallback); <c>swapchain</c> keeps the default modes but renders into a flip-model composition swapchain;
-    /// <c>default</c> keeps Avalonia's defaults. Unset, one- and two-processor machines get <c>lowlatency</c>
-    /// (<see cref="Services.FrameThreadPolicy.SelectComposition"/>) and everything else the defaults.
+    /// <c>default</c> keeps Avalonia's defaults. Unset, one- and two-processor machines and sessions that start
+    /// with lite mode saved on get <c>lowlatency</c> (<see cref="Services.FrameThreadPolicy.SelectComposition"/>)
+    /// and everything else the defaults.
     /// </summary>
     private static AppBuilder ApplyCompositionOverride(AppBuilder builder)
     {
@@ -41,7 +46,8 @@ class Program
 
         var value = Services.FrameThreadPolicy.SelectComposition(
             Environment.GetEnvironmentVariable("LIBFOPSLOP_COMPOSITION"),
-            Services.FrameThreadPolicy.FewProcessors);
+            Services.FrameThreadPolicy.FewProcessors,
+            Services.FrameThreadPolicy.SavedLiteMode());
         Services.FrameThreadPolicy.Composition = value;
         var options = new Win32PlatformOptions();
         Win32CompositionMode? mode = value switch

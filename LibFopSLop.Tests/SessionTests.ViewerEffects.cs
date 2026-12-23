@@ -339,6 +339,92 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task LookAtAndPointAtIssuedDuringARegionCrossingAreHeldAndSentOnEntry()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                using var transitions = client.Subscribe<RegionTransitionStartedEvent>();
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var transitionReader = transitions.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // A look-at sent before the crossing, so the clear below has something to clear.
+                var selfOffset = new Vector3(2f, 0f, 0f);
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Idle, GridFixture.Agent, selfOffset, out var idle, token));
+                await idle;
+                await grid.Simulator.ExpectAsync(MessageId.ViewerEffect, token);
+                var lookAtId = client.Effects.LookAtEffectId;
+
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
+
+                // Between the handoff and the new region's entry the session cannot carry a row. A viewer calls these
+                // every frame, so they must not throw: the newest row of each effect is held.
+                var target = Guid.NewGuid();
+                var focusOffset = new Vector3(0.5f, -0.25f, 1.5f);
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Hover, target, Vector3.One, out var heldHover, token));
+                Assert.True(heldHover.IsCompletedSuccessfully);
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Focus, target, focusOffset, out var heldFocus, token));
+                Assert.True(heldFocus.IsCompletedSuccessfully);
+                Assert.Equal(ViewerEffectLookAtTarget.Focus, client.Effects.LookAtTarget);
+                Assert.False(client.Effects.ExpireLookAt(out _, token));
+                Assert.True(client.Effects.PointAtAsync(target, focusOffset, ViewerEffectPointAtTarget.Select, token).IsCompletedSuccessfully);
+                var pointAtId = client.Effects.PointAtEffectId;
+
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == NeighborHandle);
+
+                // Entry sends one row per held effect to the new simulator, under the same effect ids.
+                var seenLookAt = false;
+                var seenPointAt = false;
+                while (seenLookAt == false || seenPointAt == false)
+                {
+                    var packet = await grid.Neighbor.ExpectAsync(MessageId.ViewerEffect, token);
+                    Assert.True(SimMessages.TryReadViewerEffects(packet.Body, 8, out var rows));
+                    var row = Assert.Single(rows);
+                    if (row.Type == SimMessages.ViewerEffectLookAt)
+                    {
+                        Assert.False(seenLookAt);
+                        seenLookAt = true;
+                        Assert.Equal(lookAtId, row.EffectId);
+                        Assert.True(SimMessages.TryReadLookAtEffectData(row.TypeData, out _, out var lookTarget, out var x, out var y, out var z, out var lookType));
+                        Assert.Equal(target, lookTarget);
+                        Assert.Equal(SimMessages.LookAtTargetFocus, lookType);
+                        Assert.Equal(focusOffset.X, (float)x, 3);
+                        Assert.Equal(focusOffset.Y, (float)y, 3);
+                        Assert.Equal(focusOffset.Z, (float)z, 3);
+                    }
+                    else if (row.Type == SimMessages.ViewerEffectPointAt)
+                    {
+                        Assert.False(seenPointAt);
+                        seenPointAt = true;
+                        Assert.Equal(pointAtId, row.EffectId);
+                    }
+                }
+
+                // Nothing is held any more: an unchanged target stays behind the 4 Hz gate.
+                Assert.True(client.Effects.TryLookAt(ViewerEffectLookAtTarget.Focus, target, focusOffset, out var repeat, token));
+                Assert.True(repeat.IsCompletedSuccessfully);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task LookAtSendsGlobalTargetsKeepsTheIdAndHonorsPriority()
         {
             using var deadline = Watchdog();

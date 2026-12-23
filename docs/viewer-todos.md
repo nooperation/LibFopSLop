@@ -164,6 +164,25 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
   Hunspell implementation and dictionary files. **Deferred by the user (2026-12-19): low priority; do not add
   third-party libraries for it.**
 
+Crash reports and crossings (2026-12-22; CR1-CR4 are done, see the archive):
+
+- [ ] **CR5: the other requests made while a region has no capabilities.** A crash report after a crossing still
+      lists a few dozen handled exceptions per crossing: `RequestParcelAsync` ("No active region capabilities", and
+      `ArgumentOutOfRangeException` for a position of 256.x or -0.x at the border, from
+      `MainViewModel.RefreshParcelAsync`), `FetchNeighborEnvironmentAsync` -> `ResolveExternalEnvironmentAsync`, and
+      `GetAvatarRenderInfoAsync` ("The region has no capability grants yet", from `RequestRenderInfoAsync`). They are
+      caught and retried, so nothing is lost; each could wait for the capabilities as the material request now does
+      (`ClientSession.WaitForRegionCapabilitiesAsync`) or skip the window (`DiagnosticsClient.GetSessionState().Ready`).
+- [ ] **CR6: a cache miss costs an exception.** `AssetDiskCache.ReadAsync` opens the file and catches
+      `FileNotFoundException`: about 2,000 first-chance exceptions in the first 100 s of a login, on pool threads.
+      Unmeasured; a `File.Exists` test first, or answering a miss from the scanned index, would remove them (the
+      index is not authoritative when two viewers share the cache folder). `WorldTextureAssetService`'s
+      `CacheLaneMissException` (34 in the same report) is the same pattern.
+- [ ] **CR7: look at the two crash notices.** The status-bar sentences after a survived fault and after a fatal
+      one on the previous run are set (`MainViewModel.NoteCrashReport`) but were not seen on screen; sign-in
+      replaces the second with "Signing in as...". A one-shot effect row (spiral, beam, reset skeleton) issued
+      during a crossing still fails instead of being held.
+
 ## Open verification
 
 - [ ] Live-verify About Land Save changes on a smoke-account-owned parcel. The owned-places query

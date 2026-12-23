@@ -124,8 +124,24 @@ namespace LibFopSLop.Avalonia.Services
             });
         }
 
+        // Categories whose message text is fixed wording (checked: no names, titles or other user text). Their events
+        // go into crash reports as written; every other category contributes its name only.
+        private static readonly HashSet<string> s_breadcrumbMessages = new(StringComparer.Ordinal)
+        {
+            "agent-state", "asset-cache", "avatar-animation", "avatar-texture", "environment", "frame-hitch", "gesture",
+            "input", "neighbor", "outfit", "region-restart", "renderer", "teleport-history", "terrain", "texture",
+            "upload", "viewer", "voice",
+        };
+
         public static void Record(string category, string message, object? data = null)
         {
+            // Always, also with the diagnostics port off: the crash report's "viewer activity" list. Trace
+            // output reaches the reporter through its own listener.
+            if (category != "trace")
+            {
+                CrashReporter.Activity(category, s_breadcrumbMessages.Contains(category) ? message : string.Empty);
+            }
+
             if (IsEnabled == false)
             {
                 return;

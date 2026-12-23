@@ -11,6 +11,58 @@ namespace LibFopSLop.Avalonia.World
         public static WorldLightKey Excluded(Guid id) => new(id, -1f);
 
         public bool IsCandidate => Priority >= 0f;
+
+        /// <summary>
+        /// Excludes every candidate but the <paramref name="limit"/> with the best (lowest) priority. Candidates
+        /// tied with the last one kept stay, so the result does not depend on their order.
+        /// </summary>
+        public static void KeepBest(Span<WorldLightKey> keys, int limit)
+        {
+            if (limit <= 0)
+            {
+                for (var index = 0; index < keys.Length; index++)
+                {
+                    keys[index] = Excluded(keys[index].Id);
+                }
+
+                return;
+            }
+
+            // Keep the best `limit` priorities seen so far, sorted.
+            Span<float> best = stackalloc float[Math.Min(limit, 64)];
+            var kept = 0;
+            foreach (var key in keys)
+            {
+                if (key.IsCandidate == false || (kept == best.Length && key.Priority >= best[kept - 1]))
+                {
+                    continue;
+                }
+
+                var position = Math.Min(kept, best.Length - 1);
+                while (position > 0 && best[position - 1] > key.Priority)
+                {
+                    best[position] = best[position - 1];
+                    position--;
+                }
+
+                best[position] = key.Priority;
+                kept = Math.Min(kept + 1, best.Length);
+            }
+
+            if (kept < best.Length)
+            {
+                return;
+            }
+
+            var threshold = best[kept - 1];
+            for (var index = 0; index < keys.Length; index++)
+            {
+                if (keys[index].IsCandidate == true && keys[index].Priority > threshold)
+                {
+                    keys[index] = Excluded(keys[index].Id);
+                }
+            }
+        }
     }
 
     /// <summary>

@@ -85,6 +85,31 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Returns once the agent region has capabilities. Between a region handoff and the destination's entry there
+        /// are none, and a request that depends on the region (not on a particular capability URL) is better held
+        /// than failed: the caller would only ask again. Throws CapabilityNotGranted when they never arrive.
+        /// </summary>
+        private async Task WaitForRegionCapabilitiesAsync(CancellationToken token)
+        {
+            if (_regionContext is { } current && current.Token.IsCancellationRequested == false)
+            {
+                return;
+            }
+
+            using var timeout = new CancellationTokenSource(s_viewerAssetWait, _services.Time);
+            while (true)
+            {
+                var changed = Volatile.Read(ref _regionContextChanged);
+                if (_regionContext is { } context && context.Token.IsCancellationRequested == false)
+                {
+                    return;
+                }
+
+                await WaitForRegionContextAsync(changed, timeout, token).ConfigureAwait(false);
+            }
+        }
+
         private async Task WaitForRegionContextAsync(TaskCompletionSource changed, CancellationTokenSource timeout, CancellationToken token)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, _stopToken, timeout.Token);

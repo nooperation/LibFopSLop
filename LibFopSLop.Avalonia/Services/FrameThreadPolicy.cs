@@ -70,16 +70,40 @@ namespace LibFopSLop.Avalonia.Services
         /// or two processors the default is the low-latency swap chain: the system compositor path shares those
         /// processors with the frame, and on two processors the live lite scene ran 52-58 FPS with 13-32 hitches
         /// (frame intervals over 33 ms) per timing sample through it against 58-60 FPS with 0-4 through the swap
-        /// chain. With eight processors the two measure the same, so the framework's choice stays.
+        /// chain. With eight processors and a frame inside one refresh the two measure the same, so the framework's
+        /// choice stays there.
+        /// <para>
+        /// Lite mode saved on (a machine with a weak graphics adapter) takes the swap chain as well. Through the
+        /// system compositor path the frame waits for the graphics adapter before the next one starts, so a frame
+        /// whose GPU time is over one refresh takes two: the lite fixture under a fixed GPU load ran 31.5-50.1 FPS
+        /// with the adapter busy 65-69% of the time, against 42.8-58.8 FPS at 97% through the swap chain, which
+        /// lets frames queue (three interleaved rounds each; <c>dcomp</c> measures like the default).
+        /// </para>
         /// </summary>
-        internal static string SelectComposition(string? overrideValue, bool fewProcessors)
+        internal static string SelectComposition(string? overrideValue, bool fewProcessors, bool liteMode = false)
         {
             var value = overrideValue?.Trim().ToLowerInvariant();
             return value switch
             {
                 "lowlatency" or "dcomp" or "winui" or "redirection" or "swapchain" or "default" => value,
-                _ => fewProcessors ? "lowlatency" : "default",
+                _ => fewProcessors || liteMode ? "lowlatency" : "default",
             };
+        }
+
+        /// <summary>
+        /// Whether lite mode is on in the saved settings. The composition mode is fixed when the window is created,
+        /// so it follows the saved value: turning lite mode on changes the mode at the next start.
+        /// </summary>
+        internal static bool SavedLiteMode()
+        {
+            try
+            {
+                return ViewerSettings.Load().WorldLiteMode;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                return false;
+            }
         }
 
         /// <summary>UI (world render) thread priority.</summary>

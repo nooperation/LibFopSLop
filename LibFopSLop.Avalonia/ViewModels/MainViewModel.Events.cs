@@ -29,6 +29,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleClientEvent(ClientEvent clientEvent)
         {
+            NoteCrashReportEvent(clientEvent);
             switch (clientEvent)
             {
                 case ConnectionEvent connection:

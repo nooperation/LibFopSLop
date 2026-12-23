@@ -626,18 +626,31 @@ namespace LibFopSLop.Avalonia.Services
 
         private void TrimCompletedEntries()
         {
+            // One pass for the least recently used finished entry. This runs on the interface thread for every new
+            // request while the cache is over its limit, which during a scene load is every request (unfinished
+            // loads cannot be evicted): sorting the whole cache and comparing the result with a default pair
+            // (ValueType.Equals by reflection) was 0.4 s of a 30 s load on two processors.
             while (_cache.Count > MaximumCacheEntries)
             {
-                var oldest = _cache
-                    .Where(pair => pair.Value.Task.IsCompleted == true)
-                    .OrderBy(pair => pair.Value.LastAccess)
-                    .FirstOrDefault();
-                if (oldest.Equals(default(KeyValuePair<AssetKey, CacheEntry>)))
+                var found = false;
+                AssetKey oldestKey = default;
+                var oldestAccess = long.MaxValue;
+                foreach (var pair in _cache)
+                {
+                    if (pair.Value.Task.IsCompleted == true && pair.Value.LastAccess < oldestAccess)
+                    {
+                        found = true;
+                        oldestKey = pair.Key;
+                        oldestAccess = pair.Value.LastAccess;
+                    }
+                }
+
+                if (found == false)
                 {
                     return;
                 }
 
-                _cache.Remove(oldest.Key);
+                _cache.Remove(oldestKey);
             }
         }
 

@@ -583,6 +583,36 @@ General rules the library follows:
   from missing child-region seeding.
 - Debug: `LIBFOPSLOP_TRACE_PACKETS=1` prints received message ids to stderr.
 
+### Region crossing: what waits for the new region
+
+Between the handoff message and the destination's `AgentMovementComplete` the session is not ready
+(`ClientSession._ready` false, `DiagnosticsClient.GetSessionState().Ready`), and the destination has no
+capabilities until its seed answers and the circuit is ready. Three things used to break in that window; the
+viewer has none of these gaps because its work is queued against the region object.
+
+- **ViewerEffect look-at and point-at.** `LLHUDManager::sendEffects` sends an effect that needs sending to whichever
+  region the agent has, with no readiness test. Here a row issued in the window is held (newest per effect, same
+  effect id) and sent on region entry (`ViewerEffectsClient.SendHeldRows`, called from the session loop when the
+  session becomes ready). `TryLookAt`, `ClearLookAtAsync`, `PointAtAsync` and `ClearPointAtAsync` no longer throw for
+  the session's state: a viewer calls them every frame, and the synchronous "Sending a viewer effect requires a
+  ready session" escaped the frame callback. One-shot rows (spiral, beam, reset skeleton) still fail in the window.
+- **The destination's seed request is retried.** `requestBaseCapabilitiesCoro` asks again after every failure up to
+  `MAX_CAP_REQUEST_ATTEMPTS` 30 (`llviewerregion.cpp:99,297-371`). One attempt left a region without capabilities
+  for good after a transient failure: no event queue, so no `EnableSimulator` and no neighbour links, no way to
+  cross back, and every capability call failing. Live (Ahern → Dore 2026-12-22) the request ended with "the
+  response ended prematurely" and the avatar stood at Dore x=257 with 0 neighbour links.
+  `ClientSession.DiscoverPromotedCapabilitiesAsync`: 30 attempts, pause 0.5 s doubling to 8 s, each failure a
+  `CapabilityRefreshFailedEvent`, `RegionTransitionFailedEvent` only when the last one fails, abandoned when the
+  agent moves on to another region.
+- **RenderMaterials requests wait for capabilities.** `LLMaterialMgr::processGetQueue` skips a region until
+  `capabilitiesReceived` (`llmaterialmgr.cpp:631`). `GetLegacyMaterialsAsync` threw "No active region capabilities"
+  instead; the new simulator sends objects in the window, so about 300 material requests per crossing failed and the
+  viewer remembered each material as absent for the session (no normal/specular map, no alpha mode). It now waits
+  (as ViewerAsset downloads do, `WaitForRegionCapabilitiesAsync`, 5 min), and the viewer forgets a failed request
+  after 10 s (`WorldMaterialAssetService`).
+- Still thrown and caught in the window, a few dozen per crossing: parcel requests (`RequestParcelAsync`, also
+  with a position just outside the region at the border), neighbour environment and avatar render info.
+
 ## Scene observation and caching
 
 - Full updates carry identity; terse updates use local ids (ignore unknown ids and older sequences). `KillObject`

@@ -307,6 +307,7 @@ namespace LibFopSLop.Avalonia.Controls
             _depthPrepassRanges = ranges;
             count = ranges;
 
+            SetGpuScenePart(api, GpuScenePart.StaticDepth);
             api.UseProgram(_depthPrepassProgram);
             api.UniformMatrix4fv(_depthPrepassViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             api.BindVertexArray(_staticArenaVertexArray);
@@ -318,6 +319,89 @@ namespace LibFopSLop.Avalonia.Controls
             api.MultiDrawElements(OpenGlApi.Triangles, _depthPrepassCounts, OpenGlApi.UnsignedInt, _depthPrepassOffsets, count);
             api.Disable(OpenGlApi.PolygonOffsetFill);
             RestoreSceneColorMask(api);
+            api.UseProgram(_program);
+        }
+
+        // Depth pre-pass for alpha-masked static batches (tree leaves, fences, plant cards). They cannot join the
+        // multi-draw above because each needs its texture for the cutoff, so they are drawn one by one with the
+        // shadow program, which samples only the base texture's alpha. Leaf cards stack tens of layers deep in
+        // build order; with their depth laid down first the colour pass shades one layer instead of every layer
+        // that happens to be nearer than the ones drawn before it. LIBFOPSLOP_MASKED_DEPTH_PREPASS=0 or the
+        // depthPrepass action (masked=false) turns it off.
+        private bool _maskedDepthPrepassEnabled = Environment.GetEnvironmentVariable("LIBFOPSLOP_MASKED_DEPTH_PREPASS") != "0";
+        private int _maskedDepthPrepassBatches;
+
+        /// <summary>
+        /// Added to a masked batch's cutoff in the pre-pass, so depth is only written where the colour pass is
+        /// certain to keep the fragment (it tests the same texel against the plain cutoff, less 1/512 for legacy
+        /// materials). A fragment between the two cutoffs is simply shaded without pre-laid depth, as before.
+        /// </summary>
+        internal const float MaskedDepthPrepassCutoffMargin = 0.02f;
+
+        public void SetMaskedDepthPrepass(bool enabled)
+        {
+            EnsureUiThread();
+            _maskedDepthPrepassEnabled = enabled;
+            RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// True when a masked arena batch may take part in the masked pre-pass: world-space vertices, and a face
+        /// alpha that cannot raise the tested alpha above the texture's (the pre-pass multiplies them in, the
+        /// legacy colour path tests the texture alone).
+        /// </summary>
+        internal static bool IsMaskedDepthPrepassBatch(WorldDrawBatch batch)
+        {
+            return batch.Material.AlphaMode == WorldAlphaMode.Mask
+                && batch.IndexCount > 0
+                && IsMultiDrawable(batch) == true
+                && batch.Material.Color.W <= 1f
+                && batch.Material.AlphaCutoff > 0f
+                && batch.Material.AlphaCutoff + MaskedDepthPrepassCutoffMargin < 1f;
+        }
+
+        private void DrawStaticMaskedDepthPrepass(OpenGlApi api, ReadOnlySpan<DeferredStaticDraw> draws, Matrix4x4 viewProjection)
+        {
+            if (_shadowProgram == 0 || api.PolygonOffset is not { } polygonOffset)
+            {
+                return;
+            }
+
+            var count = 0;
+            for (var index = 0; index < draws.Length; index++)
+            {
+                var batch = draws[index].Batch;
+                if (IsMaskedDepthPrepassBatch(batch) == false)
+                {
+                    continue;
+                }
+
+                if (count == 0)
+                {
+                    SetGpuScenePart(api, GpuScenePart.MaskedDepth);
+                    api.UseProgram(_shadowProgram);
+                    api.UniformMatrix4fv(_shadowViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
+                    api.BindVertexArray(_staticArenaVertexArray);
+                    SetDepthMask(api, true);
+                    api.ColorMask(false, false, false, false);
+                    api.Enable(OpenGlApi.PolygonOffsetFill);
+                    polygonOffset(1f, 1f);
+                }
+
+                SetShadowBatchState(api, batch, maskCutoffMargin: MaskedDepthPrepassCutoffMargin);
+                api.DrawElements(OpenGlApi.Triangles, batch.IndexCount, OpenGlApi.UnsignedInt, new IntPtr((long)batch.DrawStartIndex * sizeof(uint)));
+                count++;
+            }
+
+            _maskedDepthPrepassBatches = count;
+            if (count == 0)
+            {
+                return;
+            }
+
+            api.Disable(OpenGlApi.PolygonOffsetFill);
+            RestoreSceneColorMask(api);
+            SetCullFace(api, true);
             api.UseProgram(_program);
         }
 
@@ -363,8 +447,90 @@ namespace LibFopSLop.Avalonia.Controls
         public void SetOpaqueStaticExperiment(int mode)
         {
             EnsureUiThread();
-            _opaqueStaticExperiment = Math.Clamp(mode, 0, 3);
+            _opaqueStaticExperiment = Math.Clamp(mode, 0, 8);
             RequestNextFrameRendering();
+        }
+
+        /// <summary>
+        /// Diagnostics (<c>opaqueStaticExperiment</c> modes 4 and 5): after the colour pass, the opaque arena
+        /// batches once more, every fragment rejected by depth and colour writes off, timed as the StaticDepth part
+        /// (the experiment modes run without the pre-pass). Mode 2 does this with the colour programs and their
+        /// per-batch state; these two take that apart:
+        /// <list type="bullet">
+        /// <item>4: the colour program that happens to be bound, the ranges coalesced as in the pre-pass. What
+        /// the colour vertex stage costs over the depth-only one, without any state change between draws.</item>
+        /// <item>5: the depth-only program, one draw per batch. What the number of draws costs.</item>
+        /// <item>6 to 8: coalesced ranges with a vertex stage probe program (WorldViewport.VertexStageProbe.cs).</item>
+        /// </list>
+        /// </summary>
+        private void DrawStaticOpaqueExperimentRedraw(OpenGlApi api, ReadOnlySpan<DeferredStaticDraw> draws, Matrix4x4 viewProjection, int mode)
+        {
+            if (_depthPrepassProgram == 0)
+            {
+                return;
+            }
+
+            var count = 0;
+            for (var index = 0; index < draws.Length; index++)
+            {
+                var batch = draws[index].Batch;
+                if (batch.Material.AlphaMode != WorldAlphaMode.Opaque || IsMultiDrawable(batch) == false || batch.IndexCount <= 0)
+                {
+                    continue;
+                }
+
+                if (count == _depthPrepassCounts.Length)
+                {
+                    Array.Resize(ref _depthPrepassCounts, count * 2);
+                    Array.Resize(ref _depthPrepassStarts, count * 2);
+                    Array.Resize(ref _depthPrepassOffsets, count * 2);
+                }
+
+                _depthPrepassStarts[count] = batch.DrawStartIndex;
+                _depthPrepassCounts[count] = batch.IndexCount;
+                count++;
+            }
+
+            if (count == 0)
+            {
+                return;
+            }
+
+            if (mode != 5)
+            {
+                count = CoalesceIndexRanges(_depthPrepassStarts, _depthPrepassCounts, count);
+            }
+
+            for (var index = 0; index < count; index++)
+            {
+                _depthPrepassOffsets[index] = new IntPtr((long)_depthPrepassStarts[index] * sizeof(uint));
+            }
+
+            SetGpuScenePart(api, GpuScenePart.StaticDepth);
+            if (mode == 5)
+            {
+                api.UseProgram(_depthPrepassProgram);
+                api.UniformMatrix4fv(_depthPrepassViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
+            }
+            else if (mode >= 6 && UseVertexStageProbe(api, mode, viewProjection) == false)
+            {
+                api.UseProgram(_program);
+                return;
+            }
+
+            api.BindVertexArray(_staticArenaVertexArray);
+            SetCullFace(api, true);
+            api.ColorMask(false, false, false, false);
+            api.DepthFunc(0x0201);
+            api.MultiDrawElements(OpenGlApi.Triangles, _depthPrepassCounts, OpenGlApi.UnsignedInt, _depthPrepassOffsets, count);
+            api.DepthFunc(OpenGlApi.LessOrEqual);
+            RestoreSceneColorMask(api);
+            if (mode >= 5)
+            {
+                api.UseProgram(_program);
+            }
+
+            _depthPrepassRanges = count;
         }
 
         private bool _staticDrawSortEnabled = true;
@@ -654,6 +820,8 @@ namespace LibFopSLop.Avalonia.Controls
                 depthPrepassProgram = _depthPrepassStatus,
                 lastDepthPrepassBatches = _depthPrepassBatches,
                 lastDepthPrepassRanges = _depthPrepassRanges,
+                maskedDepthPrepass = _maskedDepthPrepassEnabled,
+                lastMaskedDepthPrepassBatches = _maskedDepthPrepassBatches,
                 multiDraw = _staticMultiDrawEnabled,
                 layerMerge = _staticLayerMergeEnabled,
                 lastLayerMergedDraws = _lastLayerMergedDraws,

@@ -152,8 +152,14 @@ Keep these unless the user changes them.
   with the framework's own modes behind it as fallback, since the swap chain needs Direct3D feature level 11_3):
   live lite Bonifacio on two processors ran 52-58 FPS with 13-32 hitches per timing sample through the default
   compositor path and 58-60 FPS with 0-4 through the swap chain, in both run orders; with eight processors the
-  two measure the same and the framework's default stays. `LIBFOPSLOP_COMPOSITION=default` opts out;
-  `framePriority` reports the requested mode as `composition`.
+  two measure the same while the frame fits one refresh, and the framework's default stays. A session that starts
+  with lite mode saved on takes the swap chain too (`FrameThreadPolicy.SavedLiteMode`; the mode is fixed when the
+  window is created, so switching lite mode on applies it at the next start): through the default compositor
+  path a frame waits for the GPU before the next one starts, so a GPU-bound frame over one refresh takes two and
+  the GPU idles (fixture under `gpuStress ballast=14`: GPU busy 65-69% of the time, 31.5-50.1 FPS; live lite
+  Bonifacio 83-88%), while the swap chain lets frames queue (97% and 42.8-58.8 FPS; live 96%). `dcomp` measures
+  like the default, `redirection` like the swap chain but with worse pacing. `LIBFOPSLOP_COMPOSITION=default`
+  opts out; `framePriority` reports the requested mode as `composition`.
 - **Lite mode is not the official viewer.** View > Lite mode (`ViewerSettings.WorldLiteMode`, off by default) is a
   mode for weak computers and small screens that trades detail for frame rate with ordinary game techniques and
   does not follow the official renderer. Nothing below runs while it is off. Turning it on stores the current
@@ -228,6 +234,35 @@ Keep these unless the user changes them.
     view's small-object cull (16 px of projected radius at 0). Impostor bakes and the other secondary passes
     keep their own culls. Weak-GPU simulation (`gpuStress repeat=5`), automatic against pinned at 1, back to
     back: 49-58 FPS against 37-53.
+  - *Leaf thinning when the GPU is short* (`World/LiteLeafThinningGovernor.cs`,
+    `WorldFoliageMeshBuilder.SelectLeafThinning`): tree leaves are alpha-masked card sets stacked many layers
+    deep, a quarter to a third of the scene pass's GPU time in a Linden-built park (`sl.ps1 gpusplit`:
+    `StaticMasked` + `MaskedDepth`). Lite keeps every leaf while the GPU keeps up. Once the render scale has been
+    below its maximum, or the detail level below 1, for 3 s, every dense tree keeps one leaf set in two, three
+    or four by its size on screen (the sets that stay keep their official size and place), which re-tessellates
+    the trees once. Trees with fewer than 48 leaf sets (`LeafThinningMinimumSets`: potted plants, saplings)
+    keep all of them at this stage, because their sets do not overlap enough to hide the gaps; they are thinned
+    too once the detail level is below 0.7, and get their leaves back at 0.875. Everything comes back after
+    20 s without pressure and with the smoothed GPU time under 75% of the budget (40 s on the absence of
+    pressure alone when the GPU has no timer queries), so the level does not flip-flop. Like the detail level
+    it needs the dynamic resolution setting. Bonifacio under `gpuStress repeat=5`, against full leaves, three
+    interleaved rounds: first stage masked colour -19%, masked depth -29% (tree triangles 158.9k > 127.1k);
+    every tree masked colour -40%, masked depth -53%, scene pass GPU -11.6%, FPS +6% (117.1k).
+  - *Lite shading* (`uLiteShading`, `WorldViewport.LiteShading`, the block after the alpha test in the world
+    fragment shader): prims, avatars and terrain are lit by the sun, the ambient term, the local lights
+    (diffuse only, projectors as plain cones) and the haze, on the vertex normal, with x^2 and sqrt standing in
+    for the sRGB transfer functions. It has no highlights, environment reflections, normal or specular maps
+    and no shadows or probes (lite mode has those off anyway); a shiny or metallic face shows its base colour
+    instead of a dim sky reflection. Water keeps the official shader. The level is a shader variant constant
+    (`GlProgramVariantGroup.LiteShadingShift`), so a lite program contains this path alone, and the key bits of
+    inputs it never reads (mirror, probes, SSR, normal/specular/occlusion maps) are fixed so draws that differ
+    only in them share a program. Captures against the official shading at the same render scale: mean
+    difference 4-7 of 765 by day, 8-11 at night, the visible changes on shiny surfaces. Lite also wants at
+    most 4 local point lights a frame (`LitePointLights`; 2 below half scene detail; the official 8 in other
+    modes): every pixel pays for every selected light. Bonifacio crowd view under `gpuStress repeat=5`, old
+    lite shading with 8 lights against the new defaults, three interleaved rounds: scene pass GPU 30.5 > 20.4 ms
+    (-31%), static opaque -35%, masked -46%, terrain -44%, avatars -27%, blend -43%, GPU busy -26%, FPS
+    16.8 > 24.3 (+34-36%).
   Three things found on the way apply in every mode: impostor card windows are sized from CPU-skinned samples of
   the posed geometry (`TrySampleCardBounds`) and centred on the body rather than the avatar root; fragment height
   ranges place rigged vertices by their slot's fallback matrix (`AvatarFragment.PlacedHeight`), since a rigged
@@ -264,6 +299,51 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
   textures instead of ~1500, 14 GPU textures (0.5 MB) instead of ~1100 (150-250 MB), 0.3 ms render, ~15% of
   one core and 0.7 GB working set against ~52% and 1.6 GB for the full world.
 
+## Crash reports
+
+Always on (no diagnostics port needed). `Services/CrashReporter.cs` writes a plain-text report made to be pasted
+whole into a bug report or an assistant session; `Services/CrashReportScrubber.cs` cleans it.
+
+- **Where:** `%LOCALAPPDATA%\LibFopSLop\viewer\crash-reports\crash-<UTC time>-<kind>.txt`, newest 20 kept,
+  typically 250-400 lines. Help > Copy last crash report puts the newest on the clipboard, Help > Save a diagnostic
+  report now writes and copies one without a failure (for a hang or a glitch), Help > Open crash reports folder.
+  `GET /crash` returns `{directory, path, reports, text}`.
+- **Kinds:** `fatal` (unhandled exception, the process ended; the next start says so in the status bar),
+  `ui-thread` (an exception reached the dispatcher: a frame callback, an event handler; the viewer **keeps
+  running** and the status bar says a report was saved) and `manual`. A repeat of a survived fault (same type and
+  throw site) is counted in the breadcrumbs instead of written again; the fourth dispatcher exception within a
+  minute, or `LIBFOPSLOP_CRASH_FATAL=1`, ends the process as before. Out of memory, stack overflow, access
+  violation and type-load failures are never survived.
+- **Contents:** summary (kind, time since start, thread, version with commit, runtime, OS), the exception chain
+  with stacks (source paths from the project folder down), then sections `Session` (state, ready/closing flags,
+  region and grid coordinates, neighbour links, region changes and time since the last, agent position, circuit
+  health, look-at target), `Renderer` (graphics adapter, quality, lite mode, frame pacing), `Settings` (every
+  switch and number that differs from a fresh install; text settings are left out whole), `Breadcrumbs` (session
+  state, region transitions, Trace warnings, earlier reports), `Viewer activity` (every `DiagnosticsHub.Record`,
+  also with the port off; message text only for the categories listed in `DiagnosticsHub.s_breadcrumbMessages`,
+  whose wording is fixed, the category name alone for the rest), `Client events` (type names only, one line per
+  type every 2 s with the count that followed, plus totals), `Earlier exceptions` (first chance, one entry per
+  type and message shape with a count and the first stack; most are handled, and they show what else failed
+  around the fault), `Unobserved task exceptions` and `System` (processors, memory, GC, thread pool, culture,
+  `LIBFOPSLOP_` variables with switch-like values only).
+- **Never in a report:** avatar or account name and agent id (registered with `CrashReporter.RegisterSensitive` at
+  sign-in and when the display name arrives), the home directory, OS user and machine names, URL paths and
+  queries (capability URLs are secrets; the host stays), IPv4 addresses, e-mail addresses, any UUID (numbered per
+  report, `<uuid-3>`, so the same one still reads as the same), chat, IM, notecard, inventory or object names.
+  Region names and positions are kept: a crossing fault cannot be reproduced without them.
+- **Adding information:** `CrashReporter.Breadcrumb(category, text)` for a state change worth knowing before a
+  fault (rare events only: the ring holds 256; anything that repeats while a region loads belongs in
+  `DiagnosticsHub.Record`), `CrashReporter.AddSection(title, provider)` for a block read when the report is written.
+  A provider runs on a helper thread while the failing thread waits (2 s for all sections), possibly with the UI
+  thread dead: plain field reads, no styled properties, no locks the UI thread may hold, no user text. Never pass
+  names or other user text to either; the scrubber only knows the identifiers it was given.
+- **Checking it:** `crashTest kind=ui|frame|task|fatal` raises a test exception (`frame` throws once from the
+  viewport's frame callback, the path a per-frame update takes; `fatal` ends the process), `crashReport` writes a
+  manual report. `LibFopSLop.Avalonia.Tests/CrashReporterTests.cs` covers the scrubber and the report text.
+- A report after a session is also the quickest list of what misbehaved quietly: the 2026-12-22 one from a few
+  Ahern/Dore crossings showed the unretried seed request and the dropped material requests (protocol notes,
+  "Region crossing: what waits for the new region").
+
 ## Diagnostics server
 
 Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
@@ -298,6 +378,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
 | `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen` and each item's base/owner/group/everyone/next-owner masks; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
 | `/memory`, `/allocations?seconds=&top=`, `/config` | Heap/working set; sampled allocation types/threads over a window; server config. |
+| `/crash` | The newest crash report's text, its path and the names of the reports kept ("Crash reports" above). |
 
 ### Input actions (`POST /input`)
 
@@ -421,8 +502,12 @@ their value. Main groups:
   weights them by material draws that bound a plain 2D base since the previous status request, with each key's
   most-drawn texture),
   `dynamicOpaqueSort`, `opaqueOrder` (`mode` 0 state sort, 1 strict front-to-back), `depthPrepass` (`enabled`; static
-  opaque depth pre-pass), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
-  opaque list: overdraw bounds), `shaderVariants` (`enabled`, `sticky`, `valueCompare`; the group snapshot counts `uniformSets`/`uniformSetsUnchanged`, `uniformCalls`/`uniformCallsSkipped`, `replayCalls`/`replaySkipped` and lists `uniformCallsByName`), `whiteMaps` (`enabled`; false binds
+  opaque depth pre-pass; `masked` its alpha-masked part alone), `crashReport` (writes a `manual` crash report; `GET /crash` reads it), `crashTest` (`kind` `ui`, `frame`, `task`
+  or `fatal`: raises a test exception for the crash reporter, `fatal` ends the process), `lateSky` (`enabled`; false draws the sky first
+  over the whole target instead of after the opaque geometry, `renderer.lateSky`), `gpuSceneSplit` (`enabled`, `every` = sample one
+  frame in that many, default 4; GPU and render-thread time of the main scene pass by draw class in
+  `renderer.gpuSceneSplit`, see "Measuring performance"), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
+  opaque list: overdraw bounds; 4-8 a depth-rejected colour-masked redraw of the opaque arena batches timed as the `StaticDepth` part, with the bound colour program (4), the depth-only program (5) or a vertex stage probe program (6-8), see "Measuring performance"), `shaderVariants` (`enabled`, `sticky`, `valueCompare`; the group snapshot counts `uniformSets`/`uniformSetsUnchanged`, `uniformCalls`/`uniformCallsSkipped`, `replayCalls`/`replaySkipped` and lists `uniformCallsByName`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
   `uiThreadPriority` (`priority`: lowest, belowNormal, normal, aboveNormal, highest), `framePriority` (`low` true/false switches the one-or-two-processor thread priorities of `Services/FrameThreadPolicy.cs` at run time; without `low` it only reports `low`, `processors`, `uiThread`, the priority last applied to Avalonia's composition thread, `renderThread`, and the window composition mode requested at start-up, `composition`), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
   Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
@@ -610,7 +695,7 @@ their value. Main groups:
   Performance window is open, auto-tune is on or a render-time cap is set; `/frames` has `avatarMs` and
   `avatarShadowMs`), and `perfTune` events log every change the tuner makes).
 - **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
-  the sky and the main scene pass drawn that many times a frame; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
+  the sky and the main scene pass drawn that many times a frame; `ballast` 0-512: that many GPU-only full-screen draws into a private target before each frame; a field left out is reset; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
   `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`.
 - **Lite mode:** `liteMode` with `enabled` (the whole persisted mode: graphics bundle plus lite path; off restores
   the stored settings), `renderPath` (only the viewport's lite path, at unchanged graphics settings, for A/B),
@@ -624,12 +709,19 @@ their value. Main groups:
   cap again; start-up A/B `LIBFOPSLOP_LITE_DEMAND_DECODE=0`), `textureScale` (0.125-1 factor on the projected
   size texture demand is chosen from, default 0.5, 1 = the usual buckets; start-up
   `LIBFOPSLOP_LITE_TEXTURE_SCALE`), `detail` (0-1 pins the scene detail level, negative returns it to the
-  controller), `leafThinning` (experiment, off at -1: 0 thins tree leaf card sets by the tree's size on screen,
-  1-3 keep one set in two, three or four, 7 draws bare trees as a cost bound; re-tessellates the trees),
+  controller), `leafThinning` (-2, the default, lets the governor decide; -1 never thins, 0 always thins the leaf card
+  sets of dense trees by the tree's size on screen, 8 those of every tree, 1-3 keep one set in two, three or
+  four, 7 draws bare trees as a cost bound; a change re-tessellates the trees), `shading` (1, the default, the
+  lite shading path; 0 the official shading; 2 texel and face colour only and 3 lite without fog, both cost
+  bounds), `pointLights` (most local point lights wanted a frame, default 4), `flatFaces` (experiment, default
+  0: 1 builds flat-faced prims without the official profile split in lite mode, 2 in every mode; it changes how
+  coplanar prims resolve, see the renderer archive's ninth lite round) with `flatFaceSize` (longest prim side
+  in metres it applies to, default 64),
   `resetStats`. `/status` `renderer.liteMode` has the switches (`cardPoseThrottle`, `cadenceScale`, `cardAvatars`
   = size of the published card set), `fullAvatars`, `culledAttachments`, `detail` (the level in use),
   `detailOverride`, `detailReason` (`full`, `gpu-over-budget`, `cpu-over-budget`, `lowering`, `at-minimum`,
-  `holding`, `recovering`, `headroom`), `detailAdjustments`,
+  `holding`, `recovering`, `headroom`), `detailAdjustments`, `leafThinning` (the setting), `leafThinningActive`
+  (the level the trees are built with: -1 none, 0 dense trees, 8 every tree), `leafThinningChanges` (times the governor switched), `shading`, `pointLights`, `flatFaces`, `flatFacesActive` and `flatFaceMaximumSize`,
   `avatarCellPerMeter`, `simplifyCache` (hits, misses, entries) and `simplify` (triangles/vertices in and out,
   ranges simplified/unchanged, components kept/proxied, cumulative worker `milliseconds`). `timers` has
   `animationTickTotalMs` (cumulative wall time of the avatar animation tick), `animationCardSkipped` (ticks a
@@ -654,7 +746,10 @@ their value. Main groups:
   accepted baseline.
 - **Benchmarks:** `render-view-benchmark.ps1` (per-view pacing, `-Compare`, `-GpuTiming`),
   `benchmark-world-fixture.ps1`, `benchmark-live.ps1` (one JSON object; `-ColdObjectCache`, `-ColdDiskCache`,
-  `-Location`), `interaction-benchmark.ps1`, `capture-ab.ps1` (before/after pixel diff around an action).
+  `-Location`), `interaction-benchmark.ps1`, `frame-hitches.ps1` (hitches of a load, see "Load smoothness"),
+  `thread-cpu.ps1` (CPU by named OS thread), `capture-ab.ps1` (before/after pixel diff around an action), `perf-ab.ps1`
+  (interleaved A/B of two diagnostics states with drift-corrected differences and a verdict per metric; see
+  "Measuring performance").
 - **Window/UI helpers:** `tools/ui-window.ps1 list|read|invoke|capture|window` (list a process's windows, dump a
   dialog's controls or select a tab, invoke a control by automation name, desktop screenshot, one window by
   handle at physical size even behind other windows) for Avalonia UI
@@ -693,8 +788,62 @@ their value. Main groups:
   refresh; then FPS and busy ms (utilisation x interval) follow the scene pass. Turn dynamic resolution off
   first (`dynamicResolution enabled=false source=gpu`), hold the load 20 s before reading (the first readings
   under a new load are 30-40% slow), and alternate baseline and variant several times: the live baseline swung
-  24-37 ms within minutes at repeat 5, so effects under ~20% are not resolvable live. `debugView` 2/3 are not a
-  shading-cost bound (their variants keep every path and measured slower than normal shading).
+  24-37 ms within minutes at repeat 5, so effects under ~20% are not resolvable live by hand; use
+  `tools/perf-ab.ps1` (below). `debugView` 2/3 are not a shading-cost bound (their variants keep every path;
+  re-measured with the scene split, mode 3 made every part of the pass 4-10% slower, the depth pre-pass included).
+  The reason: a uniform test around an early `return` is flattened by ANGLE's HLSL when implicit-derivative
+  samples follow it, so the whole shader still runs. A shading experiment only bounds anything when its switch
+  is a shader variant constant (`GlProgramVariants.cs`: a key bit, then `constants[...]` in `SpecializeFragment`),
+  as `liteMode shading=2|3` are.
+- **GPU ballast** (`gpuStress ballast=n`, `Controls/WorldViewport.GpuBallast.cs`): the better weak-GPU stand-in.
+  n full-screen draws of an arithmetic loop into a private 1024 x 1024 target before the frame's own work:
+  about 1.6 ms of GPU a draw on Iris Xe and almost no CPU, so the GPU runs at full clock and the frame stays
+  GPU-bound even in lite, where `repeat=5` makes the render callback the limit. Lite Bonifacio crowd view:
+  ballast 4 gives 57.8 FPS, 8 gives 43, 16 gives 27, 32 gives 18.5; pick n for 30-45 FPS. The picture is
+  unchanged. Under ballast the render callback's CPU ms (6-19) is the thread blocked on the GPU, not work, the
+  scene split's parts are per frame (no division) and comparable between runs, and FPS still swings with the
+  package throttle, so compare split parts or use `perf-ab.ps1 -Ballast 8`. `renderer.gpuSceneSplit.ballastDraws`.
+- **Geometry-stage cost of a program** (`opaqueStaticExperiment mode=4..8`, under ballast with the scene split
+  on): the opaque arena batches are drawn once more, depth-rejected and colour-masked, so nothing is shaded or
+  written, and that redraw is timed as the `StaticDepth` part (experiment modes run without the depth
+  pre-pass). Mode 5 uses the depth-only pre-pass program (the floor), mode 4 the colour program, modes 6-8
+  probe programs (`Controls/WorldViewport.VertexStageProbe.cs`: four outputs, two outputs, the world shader's
+  nine with a `flat` one). Mode 4 over mode 5 was 3.0 while the world shader had a flat varying and is 1.0 now.
+- **Scene pass GPU split** (`gpuSceneSplit`, `tools/sl.ps1 gpusplit`, `Controls/WorldViewport.GpuSceneSplit.cs`):
+  what the main scene pass spends its GPU time on, from one run instead of hiding one class at a time. On a
+  sampled frame every draw is classed (`Other`, `StaticDepth`, `MaskedDepth`, `StaticOpaque`, `StaticMasked`,
+  `Terrain`, `DynamicOpaque`, `OwnAvatar`, `RemoteAvatars`, `Cards`, `Blend`, `AvatarBlend`, `Water`,
+  `Particles`, `Sky` for the late sky) and each run of one class gets its own timer query; `renderer.gpuSceneSplit.parts` has mean
+  `milliseconds` per sampled frame, `share`, `cpuMilliseconds` (the render thread's time between the same switch
+  points) and `segments` (runs a frame), since the last `resetPerformance`. Things to know:
+  - A sampled frame has no stage queries and no dynamic resolution sample (one timer target), and its query calls
+    cost render-thread time under ANGLE: about 0.3 ms a switch, ~10 ms for the ~30 switches of a lite Bonifacio
+    frame (`queryCpuMilliseconds`; `cpuMilliseconds` excludes it). Never read FPS or pacing with it on at
+    `every=1`; the default samples one frame in four.
+  - Under `gpuStress` a part is drawn `stressRepeat` times, so divide by it (`gpusplit` prints the per-pass
+    figure). Without stress at 60 FPS the GPU clocks down and milliseconds stretch; the shares still hold.
+  - A part's GPU time includes any wait for the render thread inside it. A part with far more GPU than CPU time
+    is real GPU work; one with about as much CPU as GPU time (avatar draws on a throttled processor) may be
+    submission. Under stress the CPU column shows where the driver blocks the thread, not what the draws cost.
+  - With lite shading in, `gpuStress repeat=5` makes the lite frame CPU-bound in the render callback (31-33 ms
+    of a 42 ms frame in the Bonifacio crowd view), so its GPU figures include waiting. Ask pixel-against-geometry
+    questions unstressed with the dynamic resolution pinned off: `perf-ab.ps1 -A 'renderScale scale=1'
+    -B 'renderScale scale=0.5' -Split` (the action clamps to 0.5-1). That reading: a quarter of the pixels takes
+    23% off the lite scene pass and 14% off static opaque; the rest is geometry.
+  - First reading, lite Bonifacio crowd view, per pass at full clock: static opaque 1.6 ms (35%), static masked
+    1.1 + 0.25 ms depth (29%: tree leaves), remote avatars 0.7 ms (14%), blend 0.23 + avatar blend 0.21 ms,
+    terrain 0.16-0.2 ms, static depth 0.2 ms, water 0.16 ms, cards 0.04 ms.
+- **Interleaved A/B** (`tools/perf-ab.ps1 -A '<action>' -B '<action>' [-Stress n] [-Split] [-Rounds 3]
+  [-Seconds 6] [-Settle 3]`): alternates two diagnostics states (A B A B ... A), measures each window the same
+  way (FPS, interval, render CPU, process CPU, GPU busy ms, CPU clock, triangles, draws, allocation, and with
+  `-Split` every scene part's GPU and CPU ms) and compares each B window with the mean of the A windows on
+  either side, which cancels linear thermal drift. Per metric it prints the median difference, each round's
+  difference, the largest movement of the baseline itself (`drift %`) and a verdict: `resolved` (every round
+  the same way and more than the baseline moved), `same sign`, or `noise`. `-Stress n` holds `gpuStress`, turns
+  the dynamic resolution off for the run and warms up 20 s; `-Ballast n` does the same with `gpuStress ballast=n`
+  and is the one to use for GPU questions (8 in lite Bonifacio). Use `-Settle 8` or more when the switch rebuilds
+  meshes. A falling `cpu clock %` column is the package throttling. Treat a lone `resolved` on a noisy metric
+  (allocation, process CPU) with three rounds as chance.
 - Crowds are GPU geometry-bound on this laptop: about 6 ns of GPU time per submitted avatar triangle before any
   skinning or shading, so `autoTune.remoteTrianglesPerFrame` (triangles per frame by pass: opaque, blend, glow,
   reflection, probe, exclusion, shadow) predicts avatar cost better than draw counts or resolution.
@@ -704,6 +853,16 @@ their value. Main groups:
 - 33 ms frames with a cheap CPU render usually mean the GPU cost is over one refresh (check the counter below), less often the compositor
   (`animationFrameIntervalMilliseconds` > 20); `renderPump` is only a manual probe; `frameCap` 57/58 makes it
   worse.
+- **No `flat` varyings, and no unread vertex outputs.** OpenGL takes a flat varying from a triangle's last
+  vertex and Direct3D from its first, so ANGLE's Direct3D 11 back end adds a geometry shader to any program that
+  declares one, for every draw. One `flat out float` in the world shader made the geometry stages of every world
+  draw cost three times as much (lite scene pass 4.0 > 2.85 ms, remote avatars -55%; archive, "Lite mode, tenth
+  round"). Give all three vertices of a triangle the same value and use a smooth varying
+  (`ShaderVariantTests.WorldShadersDeclareNoFlatVarying`). Attributes read and varyings written for nobody also
+  cost: the world vertex stage is specialised per variant (`GlProgramVariantGroup.SpecializeVertex`: no skin
+  palette for unskinned draws, no extra texture coordinate sets or particle branch when every map reads set 0
+  (key bit 28, render mode 0), no layer lookup without an array page). A new vertex input or output of the world
+  shader belongs behind such a bit; check with `opaqueStaticExperiment mode=4` against `5`.
 - ANGLE cost model: a texture-binding change costs ~10–16 µs inside the next draw vs ~2–4 µs for uniforms only,
   and each active sampler adds ≈0.35–0.9 µs per texture-changing draw. Drive down `drawStats.textureBindCalls`
   and active samplers: `renderer.frameLoop.shaderVariants.group` lists each variant's active samplers, draws,
@@ -772,7 +931,9 @@ their value. Main groups:
   `gapOther` say why runs broke at an index gap: a member of another texture shape, the same shape in another page,
   a texture without an array layer, or the bridge's distance limit),
   `DOTNET_gcServer=0` (workstation GC; the viewer runs server GC). `/status.runtime` has the GC counts and
-  `pauseTimePercent`. `LIBFOPSLOP_UI_PRIORITY` (render thread priority: lowest, belowNormal, normal, aboveNormal, highest; default aboveNormal, belowNormal with one or two processors),
+  `pauseTimePercent`, `processId`, `processors` and `jit` (methods compiled, compile time on all threads, IL bytes,
+  `tieredPgo`). `DOTNET_TieredPGO=1` (dynamic PGO, off in the project file: it doubled the JIT's CPU during a load
+  and the hitches with it, for no measurable gain once warm; `renderer-todo` archive, lite eleventh round). `LIBFOPSLOP_UI_PRIORITY` (render thread priority: lowest, belowNormal, normal, aboveNormal, highest; default aboveNormal, belowNormal with one or two processors),
   `LIBFOPSLOP_FRAME_PRIORITY=low|default` (forces or disables the one-or-two-processor thread priorities, see "Frame thread priorities" below),
   `LIBFOPSLOP_SHADOW_STATIC_CACHE=0`, `LIBFOPSLOP_NORMAL_BYTES3=1`, `LIBFOPSLOP_VOICE_RECEIVE_POOL=1` (voice
   receive on the thread pool instead of its own thread), `LIBFOPSLOP_MESH_BUFFERS_DYNAMIC=1` (avatar,
@@ -785,6 +946,15 @@ their value. Main groups:
   mesh-sized staging array before the remote upload instead of writing each avatar from its fragment;
   `meshBuilds.remoteAvatarArena.packBufferBytes` shows the retained staging array),
   `LIBFOPSLOP_DEPTH_PREPASS=0` (no static opaque depth pre-pass; `meshBuilds.staticArena.lastDepthPrepassRanges`),
+  `LIBFOPSLOP_MASKED_DEPTH_PREPASS=0` (no depth pre-pass for alpha-masked static batches; they are drawn one by
+  one with the shadow program at their cutoff plus 0.02, so depth is only laid where the colour pass keeps the
+  fragment; `meshBuilds.staticArena.lastMaskedDepthPrepassBatches`), `LIBFOPSLOP_GPU_SCENE_SPLIT=1` (scene pass
+  GPU split on from start-up), `LIBFOPSLOP_LITE_SHADING=0` (lite mode keeps the official shading),
+  `LIBFOPSLOP_CRASH_FATAL=1` (an exception that reaches the dispatcher ends the process instead of being reported and survived),
+  `LIBFOPSLOP_LATE_SKY=0` (sky drawn first over the whole target), `LIBFOPSLOP_FLAT_MERGE_LAYER=1` (the world
+  shader's merge-layer varying `flat` again, which gives every world draw ANGLE's geometry shader: only for
+  measuring what that cost), `LIBFOPSLOP_LITE_FLAT_FACES=1` (the flat
+  faces experiment on in lite mode),
   `LIBFOPSLOP_SHADOW_MULTIDRAW=0` (per-cell opaque shadow caster runs instead of arena multi-draws),
   `LIBFOPSLOP_SHADOW_STATIC_REFILL_MS` (static shadow tile refill pacing, default 2000),
   `LIBFOPSLOP_SHADOW_AVATAR_SMALL_CULL=0` (draw sub-texel remote-avatar shadow casters),
@@ -797,7 +967,7 @@ their value. Main groups:
   count main-view frames that planned in-pass glow and those that kept the separate pass because the water-exclusion
   mask borrowed the scene alpha),
   `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain|default` (Win32 composition mode; unset
-  is `lowlatency` with one or two processors and Avalonia's default otherwise; `Program.ApplyCompositionOverride`). Cached avatar fragments
+  is `lowlatency` with one or two processors or with lite mode saved on, and Avalonia's default otherwise; `Program.ApplyCompositionOverride`). Cached avatar fragments
   settled for 5 s keep only their packed GPU bytes plus a 12-byte tag per vertex: `/status` memory
   `avatarFragmentsCompacted` and `avatarFragmentCompactedBytes`. AR9 fragment-cache counters (`/memory` render
   block): `avatarFragmentsRefreshed` (material-only changes that re-resolved group materials on the cached geometry)
@@ -824,7 +994,17 @@ their value. Main groups:
   `WaitForMultipleObjects`); read the LibFopSLop inclusive list. `tracewalk -- threads x.nettrace [top]` lists
   each OS thread with its outermost LibFopSLop frame and most frequent leaves: join the thread ids with per-thread
   CPU time (`(Get-Process -Id <pid>).Threads`, id and `TotalProcessorTime` before and after) to see which
-  threads really burn CPU; a busy thread with no managed samples is native (driver, ANGLE, GC). Uses
+  threads really burn CPU; a busy thread with no managed samples is native (driver, ANGLE, GC), and
+  `tools/thread-cpu.ps1 [-Seconds n]` names those: CPU per OS thread with the runtime's thread descriptions
+  (".NET Tiered JIT", ".NET Server GC", ".NET TP Worker") or the module an unnamed thread started in
+  (`[igd10um64xe.DLL]` is the Intel driver). `tracewalk -- stacks x.nettrace [top] [method] [threadId]` prints
+  full stacks (14 frames) for a method or thread, which is how to find who holds a lock another thread waits
+  for. `tracewalk -- gaps x.nettrace [top] [marker=OnOpenGlRender] [minMs=50]` lists what the UI thread was in
+  during stretches without the render callback, with runtime suspensions by reason and GC counts when the
+  capture adds `Microsoft-Windows-DotNETRuntime:0x1:4`; use 100 ms or more (samples are about 6 ms apart) and
+  distrust weights right after an unsampled stretch. On one or two processors the sample profiler itself
+  distorts timing (10,412 suspensions, 13.4 s of a 40 s trace): take who-blocks-whom from a trace and
+  durations from untraced runs. Uses
   Microsoft.Diagnostics.Tracing.TraceEvent; not part of `LibFopSLop.slnx`.
 - Churn counters (`/status`): `meshBuilds.remoteAvatarBuildReasons` and `lastRemoteAvatarReason` (what triggered
   each remote overlay rebuild); `scene.updates.AvatarGeometryUpdateFields` (worn-object updates that invalidated
@@ -881,6 +1061,7 @@ their value. Main groups:
   `materialUniformCallsBySlot` splits the issued calls by uniform (merge-layer slots summed as `MergeLayers`).
 - `tools/start-live-viewer.ps1` and `tools/start-world-fixture.ps1` launch the **Release** build: rebuild with
   `dotnet build LibFopSLop.slnx -c Release` before a live or fixture check, or it measures stale code.
+  `start-live-viewer.ps1 -ExePath <exe>` starts another build instead (a published one, for example).
 - Static cell occlusion culling (`occludedStaticCells`) follows the official `earlyFail`
   (`llvieweroctree.cpp:1058`): a cell whose proxy cube, grown by 0.6 m, contains the camera is never culled or
   queried, a replaced cell drops its old result, and reflection, probe and mirror renders never use the
@@ -908,16 +1089,30 @@ their value. Main groups:
 - Weak-machine simulation: `DOTNET_PROCESSOR_COUNT=<n>` at start plus a process affinity of n processors (set
   after start; `agent-temp/lowend/restart.ps1 -Cores n`, `cores.ps1` for the fixture) and the memory budget
   override. `tracewalk -- threads` joined with per-thread CPU from `(Get-Process).Threads` shows which threads
-  spin.
+  spin; `tools/thread-cpu.ps1` does the join for native threads.
+- Load smoothness: `tools/frame-hitches.ps1 [-Seconds 60] [-ThreadCpu] [-Json file]` records every frame of a
+  window from `/frames` and prints frames, FPS over the time they span, hitches (interval over 33 ms) with
+  their summed time, each hitch's largest stage or "outsideRender" (the render callback took under half the
+  interval: the UI thread was busy, blocked or not scheduled elsewhere), and frames/hitches/hitch time per
+  15 s. Start it right after `selectWorld` for a cold start; compare interleaved runs, a single pair moves by
+  several seconds with the thermal state. A mean frame rate does not show this: 52 FPS over 95 s was 14 s of
+  stalls with one of 3.1 s.
 - Pitfalls: the status-line FPS is a 600-frame mean; `drawStats` covers the last main-view pass only;
   `renderer.stages` is the last frame, `stagesAverage` the window; shadow stats describe the last capture.
 
 ## Renderer architecture (facts worth knowing before changing it)
 
 - **Pipeline:** forward GLSL ES 3.00 uber-shader (inline sources in `WorldViewport.cs`), offscreen scene target
-  (RGBA16F when HDR), opaque → pre-water alpha → water copy/surface → post-water alpha (particles interleaved
+  (RGBA16F when HDR), opaque → sky → pre-water alpha → water copy/surface → post-water alpha (particles interleaved
   far-to-near with face runs) → glow → post (bloom, tone map, CAS, DoF, FXAA/SMAA, SSAO multiply). The main
   shader is at the ES 3.0 16-sampler limit; new samplers need a measured reason (`samplerBenchmark`).
+- **The sky is drawn after the opaque geometry** (`DrawLateSky`, `Controls/WorldViewport.GpuSceneSplit.cs`), on
+  the far plane with the depth test on and depth writes off, so only pixels nothing covers run the sky shader;
+  the stars follow in the same state. It used to be the frame's first draw over the whole target. Everything
+  that blends over the sky (impostor cards, glow, water mask and refraction copy, transparency) comes after it;
+  anything new that reads the colour buffer in the opaque phase must too. Water reflection and probe captures
+  still draw their sky first. Same image (fixture captures identical); with no sky on screen GPU busy -14% in
+  lite Bonifacio under `gpuStress repeat=5`. `lateSky enabled=false` is the old order.
 - **Terrain composition is per vertex.** `BuildTerrainPatch` writes UV1 = (composition 0..3, alpha-ramp row) from
   the official Perlin noise (`AV/World/SecondLifeTerrainNoise.cs`, the MSVC `rand()` table) on global grid
   coordinates, the region's bands and the neighbour edge rule; UV0 adds the agent region's detail phase
@@ -941,7 +1136,7 @@ their value. Main groups:
 - **Static geometry:** 32 m cells in a 24 x 24 grid that covers the agent's region and one neighbouring region on
   each side (`WorldScene.StaticCellIndex`, `StaticCellMargin`; further positions share the outer ring), so a
   neighbour's objects are culled per cell like the region's own (`/cells?census=1` lists tessellated triangles
-  by geometry kind). Cells are assembled from per-object cached fragments (44-byte packed vertices + 4-byte
+  by geometry kind, and under `prims` static prim objects and triangles by path curve, profile and the cuts that change tessellation). Cells are assembled from per-object cached fragments (44-byte packed vertices + 4-byte
   pick tags, no `WorldVertex` array retained); cells share one arena VBO/IBO/VAO; opaque draws are texture-sorted
   across cells; legacy texture transforms are baked into UV0 (authored ST in UV1 for picking). The static
   revision advances only for content the static mesh consumes; builds are completion-anchored (3× last build,
@@ -1009,7 +1204,10 @@ their value. Main groups:
   diagnostics) keep pixels; a pixel caller that meets an upload-only entry reloads it
   (`/status` `texturePixelReloads`). Object cache: `viewer/object-cache/v1` (gzipped JSON per
   region keyed by local id + CRC, with persisted material overrides); `ObjectUpdateCached` hits restore objects
-  without a simulator request. Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
+  without a simulator request. A region's file is read outside the cache's lock (`ObjectDiskCache.EnsureLoaded`):
+  stores and removals never wait for a read, lookups and that region's flush do. Keep it so: the session thread
+  stores while holding the object lock the UI thread needs, so a read under the cache lock froze the window for
+  as long as a neighbour's file took to parse (3 s on two processors). Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
   `_MESH_BLOCK_CACHE_DIR`, `_DECODED_TEXTURE_CACHE_DIR`.
 - HTTP: 32 connections per server (HTTP/2 preferred), texture/mesh download windows adapt 4–16 / 4–24.
   Regions without ViewerAsset fall back to the public asset CDN by UUID.

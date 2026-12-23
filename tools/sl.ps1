@@ -17,6 +17,7 @@
     wait <path> <op> <value> [-Timeout s]      poll /status until a value matches
                           ops: eq ne gt ge lt le contains (numeric for comparisons)
     events [-Category x] [-Count n] [-After seq] [-Follow]   print diagnostic events
+    gpusplit [-Seconds 6] GPU and render-thread ms of the main scene pass by draw class
     shot <file>           download /screenshot to a PNG
     help                  print usage
 
@@ -82,6 +83,8 @@ Usage: tools/sl.ps1 <command> [arguments] [-Port 18767|-BaseUrl URL]
   events [-Category x] [-Count n] [-After seq] [-Follow]
   perf [-Seconds 6] [-GpuTiming] [-Json]   activate the window, select World, reset the
                             timing window, sample, and print frame/stage costs
+  gpusplit [-Seconds 6] [-Json]   GPU ms of the main scene pass by draw class (static opaque,
+                            masked, terrain, avatars, cards, blend, water, ...), largest first
   doctor [-Json]            one-shot health check (connection, renderer, scene, uploads)
   watch <dot.path> [-Timeout s]   print a status value whenever it changes
   shot <file>               save /screenshot
@@ -488,6 +491,47 @@ try {
             }
             else {
                 Write-Output 'gpu ms  unavailable (use -GpuTiming on a driver with EXT_disjoint_timer_query)'
+            }
+            exit 0
+        }
+        'gpusplit' {
+            if ($Seconds -le 0) {
+                throw 'gpusplit needs a positive -Seconds value.'
+            }
+
+            # Where the GPU time of the main scene pass goes (renderer.gpuSceneSplit). One frame in two is
+            # sampled; at 60 FPS with head-room the GPU clocks down and the figures stretch, so read the
+            # shares, or hold `do gpuStress repeat=5` first to get milliseconds at full clock.
+            Send-Diagnostics '{"action":"selectWorld"}' | Out-Null
+            Send-Diagnostics '{"action":"activateWindow"}' | Out-Null
+            $wasEnabled = (Get-Diagnostics 'status').renderer.gpuSceneSplit.enabled -eq $true
+            Send-Diagnostics '{"action":"gpuSceneSplit","enabled":true,"every":2}' | Out-Null
+            Start-Sleep -Milliseconds 500
+            Send-Diagnostics '{"action":"resetPerformance"}' | Out-Null
+            Start-Sleep -Seconds $Seconds
+            $status = Get-Diagnostics 'status'
+            if (-not $wasEnabled) {
+                Send-Diagnostics '{"action":"gpuSceneSplit","enabled":false}' | Out-Null
+            }
+
+            $split = $status.renderer.gpuSceneSplit
+            if ($Json) {
+                $split | ConvertTo-Json -Depth 6
+                exit 0
+            }
+
+            if ($split.frames -le 0) {
+                Write-Output "gpusplit: no sampled frames (state: $($split.state))"
+                exit 2
+            }
+
+            $repeat = [Math]::Max(1, [int]$split.stressRepeat)
+            Write-Output ('gpusplit {0}s  {1} sampled frames ({2} dropped)  scene pass gpu {3:N2} ms  cpu {5:N2} ms{4}' -f `
+                $Seconds, $split.frames, $split.droppedFrames, $split.sceneMilliseconds, $(if ($repeat -gt 1) { "  (gpuStress x$repeat, $([math]::Round($split.sceneMilliseconds / $repeat, 2)) ms gpu a pass)" } else { '' }), $split.sceneCpuMilliseconds)
+            Write-Output ('  (timer query calls cost another {0:N2} ms of cpu a sampled frame; cpu ms excludes them)' -f $split.queryCpuMilliseconds)
+            Write-Output '  part            gpu ms  share   cpu ms    runs'
+            foreach ($part in ($split.parts | Sort-Object milliseconds -Descending)) {
+                Write-Output ('  {0,-14} {1,7:N2}  {2,5:P0}  {3,7:N2}  {4,6:N1}' -f $part.part, $part.milliseconds, $part.share, $part.cpuMilliseconds, $part.segments)
             }
             exit 0
         }

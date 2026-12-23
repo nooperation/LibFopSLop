@@ -299,6 +299,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/camera") => await CameraResponse().ConfigureAwait(false),
                     ("GET", "/lights") => await LightsResponse().ConfigureAwait(false),
                     ("GET", "/frames") => await FramesResponse(request).ConfigureAwait(false),
+                    ("GET", "/crash") => CrashResponse(),
                     ("GET", "/materials") => MaterialsResponse(request),
                     ("GET", "/impostor") => await ImpostorResponse(request).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
@@ -473,6 +474,10 @@ namespace LibFopSLop.Avalonia.Services
                     // gpuStages) for effect-by-effect A/Bs while gpuTiming is enabled.
                     gpuStagesAverage = viewport?.GpuStageAverages,
                     gpuTiming = viewport?.GpuTimingDiagnostics,
+                    // GPU time of the main scene pass by draw class (gpuSceneSplit action); null parts until enabled.
+                    gpuSceneSplit = viewport?.GpuSceneSplitDiagnostics,
+                    // Sky drawn after the opaque geometry with the depth test on (lateSky action).
+                    lateSky = viewport?.LateSkyDiagnostics,
                     showPerformanceDetails = viewport?.ShowPerformanceDetails,
                     performanceText = viewport?.PerformanceText,
                     frameLoop = viewport?.FrameLoopDiagnostics,
@@ -594,6 +599,18 @@ namespace LibFopSLop.Avalonia.Services
                     pauseTimePercent = GC.GetGCMemoryInfo().PauseTimePercentage,
                     workingSetBytes = Environment.WorkingSet,
                     threadPoolThreads = ThreadPool.ThreadCount,
+                    processId = Environment.ProcessId,
+                    processors = Environment.ProcessorCount,
+                    // What the JIT has cost so far, on every thread. A cold start on two processors spends a
+                    // large share of its first seconds here; `tieredPgo` says whether dynamic PGO (a second,
+                    // instrumented compile of every hot method) is on.
+                    jit = new
+                    {
+                        methods = System.Runtime.JitInfo.GetCompiledMethodCount(),
+                        compileMs = Math.Round(System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds),
+                        ilBytes = System.Runtime.JitInfo.GetCompiledILBytes(),
+                        tieredPgo = Services.RuntimeTuning.TieredPgoEnabled
+                    },
                     // Session caches with bounded entries; watch these plus scene.textureBytes when
                     // diagnosing long-session growth.
                     textureImageDownloads = _viewModel.Textures.CachedDownloadCount,
@@ -2357,6 +2374,8 @@ namespace LibFopSLop.Avalonia.Services
                 objects = rows.Sum(row => row.Objects),
                 triangles = rows.Sum(row => row.Triangles),
                 rows = rows.Select(row => new { kind = row.Kind, lod = row.Lod, objects = row.Objects, triangles = row.Triangles }),
+                // Prims only, by what their shape parameters make of them (census=2 in the docs; always listed).
+                prims = WorldMeshBuilder.StaticPrimCensus().Select(row => new { form = row.Form, objects = row.Objects, triangles = row.Triangles, largest = row.Largest }),
             });
         }
 
@@ -9911,15 +9930,79 @@ namespace LibFopSLop.Avalonia.Services
                         }
                         break;
                     case "gpuStress":
-                        // Weak-GPU simulation: draw the sky and the main scene pass `repeat` times a frame (1 = off).
+                        // Weak-GPU simulation: draw the sky and the main scene pass `repeat` times a frame (1 = off),
+                        // and/or `ballast` GPU-only draws before the frame (0 = off). A field left out is reset.
                         RequireViewport().GpuStressRepeat = TryReadNumber(root, "repeat", out var stressRepeat) == true
                             ? (int)stressRepeat
                             : 1;
+                        RequireViewport().GpuBallastDraws = TryReadNumber(root, "ballast", out var ballastDraws) == true
+                            ? (int)ballastDraws
+                            : 0;
                         break;
                     case "gpuTiming":
                         var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetGpuTiming(gpuTimingEnabled);
+                        break;
+                    case "gpuSceneSplit":
+                        // GPU time of the main scene pass by draw class (renderer.gpuSceneSplit): `enabled`, and
+                        // `every` = sample one frame in that many (default 4). resetPerformance starts a new window.
+                        RequireViewport().SetGpuSceneSplit(
+                            ReadFlag(root, "enabled"),
+                            TryReadNumber(root, "every", out var gpuSplitEvery) ? (int)gpuSplitEvery : 0);
+                        break;
+                    case "crashReport":
+                    {
+                        // Writes a `manual` crash report (no failure) and records its path; GET /crash returns the text.
+                        var manualReport = CrashReporter.Report("manual", exception: null, terminating: false, note: "Requested through the diagnostics port.");
+                        DiagnosticsHub.Record("crash-report", manualReport is null ? "The report could not be written." : "Manual report written.", new { path = manualReport });
+                        break;
+                    }
+                    case "crashTest":
+                    {
+                        // Raises a test exception to exercise the reporter. kind: "ui" (posted to the dispatcher),
+                        // "frame" (thrown once from the viewport's frame callback, the path a per-frame update takes),
+                        // "task" (a faulted task nobody observes) or "fatal" (a plain thread: ends the process).
+                        var crashKind = ReadString(root, "kind", "ui");
+                        DiagnosticsHub.Record("crash-report", "Crash test requested.", new { kind = crashKind });
+                        switch (crashKind)
+                        {
+                            case "ui":
+                                Dispatcher.UIThread.Post(static () => throw new InvalidOperationException("Crash test: thrown on the UI thread."));
+                                break;
+                            case "frame":
+                            {
+                                var crashViewport = RequireViewport();
+                                EventHandler? once = null;
+                                once = (_, _) =>
+                                {
+                                    crashViewport.FrameUpdating -= once;
+                                    throw new InvalidOperationException("Crash test: thrown from the frame callback.");
+                                };
+                                crashViewport.FrameUpdating += once;
+                                break;
+                            }
+                            case "task":
+                                _ = Task.Run(static () => throw new InvalidOperationException("Crash test: unobserved task."));
+                                _ = Task.Run(static async () =>
+                                {
+                                    await Task.Delay(500).ConfigureAwait(false);
+                                    GC.Collect();
+                                    GC.WaitForPendingFinalizers();
+                                });
+                                break;
+                            case "fatal":
+                                new Thread(static () => throw new InvalidOperationException("Crash test: unhandled on a plain thread.")) { Name = "Crash test" }.Start();
+                                break;
+                            default:
+                                throw new ArgumentException("crashTest kind must be ui, frame, task or fatal.");
+                        }
+
+                        break;
+                    }
+                    case "lateSky":
+                        // `enabled` false draws the sky first over the whole target (the old order).
+                        RequireViewport().SetLateSky(ReadFlag(root, "enabled"));
                         break;
                     case "dynamicResolution":
                         // Session-only dynamic-resolution override (does not touch saved settings):
@@ -10129,6 +10212,26 @@ namespace LibFopSLop.Avalonia.Services
                         if (TryReadNumber(root, "leafThinning", out var liteLeafThinning))
                         {
                             RequireViewport().LiteLeafThinning = (int)liteLeafThinning;
+                        }
+
+                        if (TryReadNumber(root, "shading", out var liteShading))
+                        {
+                            RequireViewport().LiteShading = (int)liteShading;
+                        }
+
+                        if (TryReadNumber(root, "pointLights", out var litePointLights))
+                        {
+                            RequireViewport().LitePointLights = (int)litePointLights;
+                        }
+
+                        if (TryReadNumber(root, "flatFaces", out var liteFlatFaces))
+                        {
+                            RequireViewport().LiteFlatFaces = (int)liteFlatFaces;
+                        }
+
+                        if (TryReadNumber(root, "flatFaceSize", out var liteFlatFaceSize))
+                        {
+                            RequireViewport().LiteFlatFaceMaximumSize = (float)liteFlatFaceSize;
                         }
 
                         if (TryReadNumber(root, "detail", out var liteDetail))
@@ -10395,8 +10498,17 @@ namespace LibFopSLop.Avalonia.Services
                         RequireViewport().SetOpaqueOrder((int)ReadNumber(root, "mode"));
                         break;
                     case "depthPrepass":
-                        // Overdraw A/B: `enabled:false` skips the static opaque depth pre-pass (meshBuilds.staticArena).
-                        RequireViewport().SetDepthPrepass(ReadFlag(root, "enabled"));
+                        // Overdraw A/B: `enabled:false` skips the static opaque depth pre-pass, `masked:false` only its
+                        // alpha-masked part (meshBuilds.staticArena).
+                        if (root.TryGetProperty("enabled", out _))
+                        {
+                            RequireViewport().SetDepthPrepass(ReadFlag(root, "enabled"));
+                        }
+
+                        if (root.TryGetProperty("masked", out _))
+                        {
+                            RequireViewport().SetMaskedDepthPrepass(ReadFlag(root, "masked"));
+                        }
                         break;
                     case "opaqueStaticExperiment":
                         // Overdraw bound, main view: `mode` 1 redraws the static opaque list (LEQUAL), 2 redraws it
@@ -15318,6 +15430,25 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             throw new InvalidDataException($"The input body must include a finite number '{name}'.");
+        }
+
+        /// <summary>GET /crash: the newest crash report's text and the names of the reports kept.</summary>
+        private static HttpResponse CrashResponse()
+        {
+            var text = CrashReporter.ReadLatest(out var path);
+            string[] reports;
+            try
+            {
+                reports = Directory.Exists(CrashReporter.DirectoryPath)
+                    ? [.. Directory.EnumerateFiles(CrashReporter.DirectoryPath, "crash-*.txt").Select(Path.GetFileName).OfType<string>().OrderDescending(StringComparer.Ordinal)]
+                    : [];
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                reports = [];
+            }
+
+            return JsonResponse(200, new { directory = CrashReporter.DirectoryPath, path, reports, text });
         }
 
         private static HttpResponse JsonResponse(int statusCode, object value)

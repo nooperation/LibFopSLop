@@ -60,6 +60,9 @@ namespace LibFopSLop.Client
         private ViewerEffectPointAtTarget _pointAtTarget;
         private Vector3 _pointAtOffset;
         private long _pointAtLastSendTimestamp;
+        // The newest point-at row has not gone out: no session could carry it (a region crossing or teleport was
+        // under way). It is sent on region entry, or by the next call once the session is ready again.
+        private bool _pointAtHeld;
 
         private readonly object _lookAtLock = new();
         private Guid _lookAtEffectId;
@@ -69,6 +72,8 @@ namespace LibFopSLop.Client
         private long _lookAtLastSendTimestamp;
         // LLHUDEffectLookAt::mKillTime: each accepted call pushes it to now + the type's timeout; 0 never expires.
         private long _lookAtKillTimestamp;
+        // As _pointAtHeld, for the look-at row.
+        private bool _lookAtHeld;
 
         internal ViewerEffectsClient(SecondLifeClient client)
         {
@@ -165,7 +170,9 @@ namespace LibFopSLop.Client
         /// (llselectmgr.cpp:7679, lltoolgrab.cpp:315). Nearby viewers show the avatar in the editing
         /// pose and point its arm at the target; the target position is an object-local offset.
         /// Repeated calls for the same target are throttled to the official 4 Hz / 5 cm rule, and the
-        /// effect id is stable so receivers replace the target instead of stacking effects.
+        /// effect id is stable so receivers replace the target instead of stacking effects. While the session
+        /// is between regions (a crossing or teleport) the newest row is held and sent on region entry, as the
+        /// official viewer's effect goes to whichever region the agent has (LLHUDManager::sendEffects).
         /// </summary>
         public Task PointAtAsync(
             Guid targetObjectId,
@@ -183,6 +190,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(target), "Use Select or Grab; call ClearPointAtAsync to clear.");
             }
 
+            ClientSession? session;
             Guid effectId;
             lock (_pointAtLock)
             {
@@ -192,7 +200,7 @@ namespace LibFopSLop.Client
                 var elapsed = _pointAtLastSendTimestamp == 0
                     ? double.PositiveInfinity
                     : Stopwatch.GetElapsedTime(_pointAtLastSendTimestamp, now).TotalSeconds;
-                if (targetChanged == false && (moved == false || elapsed < PointAtResendIntervalSeconds))
+                if (targetChanged == false && _pointAtHeld == false && (moved == false || elapsed < PointAtResendIntervalSeconds))
                 {
                     return Task.CompletedTask;
                 }
@@ -206,16 +214,18 @@ namespace LibFopSLop.Client
                 _pointAtTarget = target;
                 _pointAtObjectId = targetObjectId;
                 _pointAtOffset = localOffset;
+                session = SendingSession();
+                if (session is null)
+                {
+                    _pointAtHeld = true;
+                    return Task.CompletedTask;
+                }
+
+                _pointAtHeld = false;
                 _pointAtLastSendTimestamp = now;
             }
 
-            return _client.GetConnectedSession().SendPointAtEffectAsync(
-                effectId,
-                (byte)target,
-                targetObjectId,
-                localOffset,
-                PointAtDuration,
-                cancellationToken);
+            return SendPointAtRow(session, effectId, (byte)target, targetObjectId, localOffset, PointAtDuration, cancellationToken);
         }
 
         /// <summary>
@@ -225,6 +235,7 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task ClearPointAtAsync(CancellationToken cancellationToken = default)
         {
+            ClientSession? session;
             Guid effectId;
             lock (_pointAtLock)
             {
@@ -237,16 +248,18 @@ namespace LibFopSLop.Client
                 _pointAtTarget = ViewerEffectPointAtTarget.None;
                 _pointAtObjectId = Guid.Empty;
                 _pointAtOffset = Vector3.Zero;
+                session = SendingSession();
+                if (session is null)
+                {
+                    _pointAtHeld = true;
+                    return Task.CompletedTask;
+                }
+
+                _pointAtHeld = false;
                 _pointAtLastSendTimestamp = Stopwatch.GetTimestamp();
             }
 
-            return _client.GetConnectedSession().SendPointAtEffectAsync(
-                effectId,
-                SimMessages.PointAtTargetNone,
-                Guid.Empty,
-                Vector3.Zero,
-                0f,
-                cancellationToken);
+            return SendPointAtRow(session, effectId, SimMessages.PointAtTargetNone, Guid.Empty, Vector3.Zero, 0f, cancellationToken);
         }
 
         /// <summary>
@@ -299,7 +312,8 @@ namespace LibFopSLop.Client
         /// <see cref="LookAtAsync"/> that reports whether the target was accepted: false when a higher-priority target
         /// is still active (LLHUDEffectLookAt::setLookAt returns false). An accepted call extends the target's timeout even
         /// when the send gate holds the packet back; <paramref name="send"/> is a completed task then. Allocation-free
-        /// when nothing is sent, so callers may run it every frame.
+        /// when nothing is sent, so callers may run it every frame. It does not throw for the session's state: with
+        /// the session between regions (or gone) the accepted target is held and sent on region entry.
         /// </summary>
         public bool TryLookAt(
             ViewerEffectLookAtTarget target,
@@ -314,6 +328,7 @@ namespace LibFopSLop.Client
             }
 
             send = Task.CompletedTask;
+            ClientSession? session;
             Guid effectId;
             lock (_lookAtLock)
             {
@@ -340,7 +355,7 @@ namespace LibFopSLop.Client
                 var elapsed = _lookAtLastSendTimestamp == 0
                     ? double.PositiveInfinity
                     : Stopwatch.GetElapsedTime(_lookAtLastSendTimestamp, now).TotalSeconds;
-                if (targetChanged == false && (moved == false || elapsed < LookAtResendIntervalSeconds))
+                if (targetChanged == false && _lookAtHeld == false && (moved == false || elapsed < LookAtResendIntervalSeconds))
                 {
                     return true;
                 }
@@ -354,16 +369,18 @@ namespace LibFopSLop.Client
                 _lookAtTarget = target;
                 _lookAtObjectId = targetObjectId;
                 _lookAtPosition = positionOrOffset;
+                session = SendingSession();
+                if (session is null)
+                {
+                    _lookAtHeld = true;
+                    return true;
+                }
+
+                _lookAtHeld = false;
                 _lookAtLastSendTimestamp = now;
             }
 
-            send = _client.GetConnectedSession().SendLookAtEffectAsync(
-                effectId,
-                (byte)target,
-                targetObjectId,
-                positionOrOffset,
-                LookAtDuration(target),
-                cancellationToken);
+            send = SendLookAtRow(session, effectId, (byte)target, targetObjectId, positionOrOffset, LookAtDuration(target), cancellationToken);
             return true;
         }
 
@@ -391,10 +408,12 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Clears an active look-at with the official NONE row: same effect id, null target, zero
-        /// position and duration (LLHUDEffectLookAt::clearLookAtTarget). Idempotent.
+        /// position and duration (LLHUDEffectLookAt::clearLookAtTarget). Idempotent; held like a target while the
+        /// session is between regions.
         /// </summary>
         public Task ClearLookAtAsync(CancellationToken cancellationToken = default)
         {
+            ClientSession? session;
             Guid effectId;
             lock (_lookAtLock)
             {
@@ -408,16 +427,137 @@ namespace LibFopSLop.Client
                 _lookAtObjectId = Guid.Empty;
                 _lookAtPosition = Vector3.Zero;
                 _lookAtKillTimestamp = 0;
+                session = SendingSession();
+                if (session is null)
+                {
+                    _lookAtHeld = true;
+                    return Task.CompletedTask;
+                }
+
+                _lookAtHeld = false;
                 _lookAtLastSendTimestamp = Stopwatch.GetTimestamp();
             }
 
-            return _client.GetConnectedSession().SendLookAtEffectAsync(
-                effectId,
-                (byte)ViewerEffectLookAtTarget.None,
-                Guid.Empty,
-                Vector3.Zero,
-                0f,
-                cancellationToken);
+            return SendLookAtRow(session, effectId, (byte)ViewerEffectLookAtTarget.None, Guid.Empty, Vector3.Zero, 0f, cancellationToken);
+        }
+
+        /// <summary>
+        /// The session when it can carry an effect row now, else null: no session, one still connecting or closing, or
+        /// one between regions. Read under the effect's lock: region entry sets the session ready before
+        /// <see cref="SendHeldRows"/> takes that lock, so a row held here is always seen there.
+        /// </summary>
+        private ClientSession? SendingSession()
+        {
+            return _client.GetConnectedSessionOrNull() is { CanSendViewerEffects: true } session ? session : null;
+        }
+
+        /// <summary>
+        /// Region entry (login, crossing, teleport): sends the rows that were held while no region could take them.
+        /// Runs on the session loop; the sends only queue to its inbox.
+        /// </summary>
+        internal void SendHeldRows(ClientSession session)
+        {
+            var sendLookAt = false;
+            Guid lookAtId;
+            ViewerEffectLookAtTarget lookAtTarget;
+            Guid lookAtObjectId;
+            Vector3 lookAtPosition;
+            lock (_lookAtLock)
+            {
+                lookAtId = _lookAtEffectId;
+                lookAtTarget = _lookAtTarget;
+                lookAtObjectId = _lookAtObjectId;
+                lookAtPosition = _lookAtPosition;
+                if (_lookAtHeld == true)
+                {
+                    _lookAtHeld = false;
+                    _lookAtLastSendTimestamp = Stopwatch.GetTimestamp();
+                    sendLookAt = lookAtId != Guid.Empty;
+                }
+            }
+
+            if (sendLookAt == true)
+            {
+                var duration = lookAtTarget == ViewerEffectLookAtTarget.None ? 0f : LookAtDuration(lookAtTarget);
+                ObserveHeldSend(SendLookAtRow(session, lookAtId, (byte)lookAtTarget, lookAtObjectId, lookAtPosition, duration, CancellationToken.None));
+            }
+
+            var sendPointAt = false;
+            Guid pointAtId;
+            ViewerEffectPointAtTarget pointAtTarget;
+            Guid pointAtObjectId;
+            Vector3 pointAtOffset;
+            lock (_pointAtLock)
+            {
+                pointAtId = _pointAtEffectId;
+                pointAtTarget = _pointAtTarget;
+                pointAtObjectId = _pointAtObjectId;
+                pointAtOffset = _pointAtOffset;
+                if (_pointAtHeld == true)
+                {
+                    _pointAtHeld = false;
+                    _pointAtLastSendTimestamp = Stopwatch.GetTimestamp();
+                    sendPointAt = pointAtId != Guid.Empty;
+                }
+            }
+
+            if (sendPointAt == true)
+            {
+                var duration = pointAtTarget == ViewerEffectPointAtTarget.None ? 0f : PointAtDuration;
+                ObserveHeldSend(SendPointAtRow(session, pointAtId, (byte)pointAtTarget, pointAtObjectId, pointAtOffset, duration, CancellationToken.None));
+            }
+        }
+
+        /// <summary>
+        /// Queues a look-at row. The session can leave the ready state between <see cref="SendingSession"/> and here
+        /// (another region change, a close); the row is held again then instead of the caller seeing an exception.
+        /// </summary>
+        private Task SendLookAtRow(ClientSession session, Guid effectId, byte targetType, Guid targetObjectId, Vector3 position, float duration, CancellationToken token)
+        {
+            try
+            {
+                return session.SendLookAtEffectAsync(effectId, targetType, targetObjectId, position, duration, token);
+            }
+            catch (InvalidOperationException)
+            {
+                lock (_lookAtLock)
+                {
+                    _lookAtHeld = true;
+                }
+
+                return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>As <see cref="SendLookAtRow"/>, for the point-at row.</summary>
+        private Task SendPointAtRow(ClientSession session, Guid effectId, byte targetType, Guid targetObjectId, Vector3 offset, float duration, CancellationToken token)
+        {
+            try
+            {
+                return session.SendPointAtEffectAsync(effectId, targetType, targetObjectId, offset, duration, token);
+            }
+            catch (InvalidOperationException)
+            {
+                lock (_pointAtLock)
+                {
+                    _pointAtHeld = true;
+                }
+
+                return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>Nobody awaits a held row's send; a session that closed under it must not leave an unobserved fault.</summary>
+        private static void ObserveHeldSend(Task send)
+        {
+            if (send.IsCompletedSuccessfully == false)
+            {
+                _ = send.ContinueWith(
+                    static task => _ = task.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
         }
 
         /// <summary>Attention priorities from the official table (llhudeffectlookat.cpp:112-135).</summary>
@@ -663,6 +803,18 @@ namespace LibFopSLop.Client
                 token,
                 requireReady);
         }
+
+        /// <summary>
+        /// True while a ViewerEffect row can be sent: logged in, past region entry and not closing. False between a
+        /// region handoff (CrossedRegion, TeleportFinish) and the destination's AgentMovementComplete.
+        /// </summary>
+        internal bool CanSendViewerEffects => _login is not null && _ready == true && _closing == false;
+
+        /// <summary>
+        /// Called on the session loop each time a region is entered (login, crossing, teleport), after the session is
+        /// ready to send again.
+        /// </summary>
+        internal Action<ClientSession>? RegionReady { get; set; }
 
         private Task SendViewerEffectCoreAsync(
             byte type,

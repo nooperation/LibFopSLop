@@ -68,6 +68,13 @@ namespace LibFopSLop.Client
     /// <see cref="s_maximumDirtyAge"/> while it keeps changing (a busy region used to be re-serialised in full every
     /// five seconds); <see cref="Flush"/> and dispose write everything. A crash loses at most a minute of updates,
     /// and files whose rows no longer match the simulator's CRCs are simply requested again.
+    /// <para>
+    /// A region's file is read, decompressed and parsed outside the lock (<see cref="EnsureLoaded"/>): a neighbour's
+    /// file takes up to seconds on a slow machine, and the session thread stores rows of the region the agent is in
+    /// while holding the object lock the interface thread needs, so a load under the shared lock froze the window
+    /// for as long as it took (3.1 s measured on two processors, at login and again at every crossing that opens
+    /// new neighbours). Lookups wait only for their own region's load; stores and removals never wait.
+    /// </para>
     /// </summary>
     public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
     {
@@ -91,6 +98,10 @@ namespace LibFopSLop.Client
         // Dirty regions with the timestamps of their first and latest unsaved change.
         private readonly Dictionary<ulong, (long FirstChange, long LastChange)> _dirty = [];
         private readonly Timer _flushTimer;
+
+        /// <summary>Test hook: called with the region handle before its file is read, outside the lock.</summary>
+        internal Action<ulong>? BeforeFileRead { get; set; }
+
         private bool _disposeStarted;
         private bool _disposed;
 
@@ -113,18 +124,18 @@ namespace LibFopSLop.Client
 
         public bool HasEntries(ulong regionHandle)
         {
+            var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                var region = EnsureLoadedLocked(regionHandle);
                 return region.Rows.Count > 0;
             }
         }
 
         public bool HasEntries(ulong regionHandle, Guid cacheId)
         {
+            var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                var region = EnsureLoadedLocked(regionHandle);
                 if (region.CacheId != cacheId)
                 {
                     // The simulator's object cache id changed (restart, region move): every stored local id and
@@ -145,17 +156,18 @@ namespace LibFopSLop.Client
 
         public bool Contains(ulong regionHandle, uint localId)
         {
+            var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                return EnsureLoadedLocked(regionHandle).Rows.ContainsKey(localId);
+                return region.Rows.ContainsKey(localId);
             }
         }
 
         public bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot)
         {
+            var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                var region = EnsureLoadedLocked(regionHandle);
                 if (region.Rows.TryGetValue(localId, out var row) == true && row.Crc == crc)
                 {
                     snapshot = row.Snapshot;
@@ -182,7 +194,8 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                var region = EnsureLoadedLocked(regionHandle);
+                // Never waits for the file: a row stored while it is still being read wins over the file's row.
+                var region = GetOrAddLocked(regionHandle);
                 // A row with the same CRC already restores this object on the next probe; re-sent full updates
                 // with unchanged content must not dirty (and re-serialise) the whole region.
                 if (region.Rows.TryGetValue(localId, out var existing) == true && existing.Crc == crc)
@@ -191,6 +204,7 @@ namespace LibFopSLop.Client
                 }
 
                 region.Rows[localId] = new CacheRowState(crc, snapshot);
+                region.NoteTouchedLocked(localId);
                 MarkDirtyLocked(regionHandle);
             }
         }
@@ -204,7 +218,9 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                if (region.Rows.Remove(localId) | region.MaterialOverrides.Remove(localId))
+                // While the file is still being read the row may only exist there: remember the removal so the
+                // merge does not bring it back.
+                if (region.Rows.Remove(localId) | region.MaterialOverrides.Remove(localId) | region.NoteTouchedLocked(localId))
                 {
                     MarkDirtyLocked(regionHandle);
                 }
@@ -225,10 +241,10 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                var region = EnsureLoadedLocked(regionHandle);
+                var region = GetOrAddLocked(regionHandle);
                 if (message is null || message.Length == 0)
                 {
-                    if (region.MaterialOverrides.Remove(localId))
+                    if (region.MaterialOverrides.Remove(localId) | region.NoteOverrideTouchedLocked(localId))
                     {
                         MarkDirtyLocked(regionHandle);
                     }
@@ -242,15 +258,17 @@ namespace LibFopSLop.Client
                 }
 
                 region.MaterialOverrides[localId] = message;
+                region.NoteOverrideTouchedLocked(localId);
                 MarkDirtyLocked(regionHandle);
             }
         }
 
         public bool TryGetMaterialOverride(ulong regionHandle, uint localId, out byte[] message)
         {
+            var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                if (EnsureLoadedLocked(regionHandle).MaterialOverrides.TryGetValue(localId, out var stored))
+                if (region.MaterialOverrides.TryGetValue(localId, out var stored))
                 {
                     message = stored;
                     return true;
@@ -283,7 +301,7 @@ namespace LibFopSLop.Client
 
         private void FlushCore(bool force)
         {
-            List<(ulong Handle, CacheFile File)> writes = [];
+            List<ulong>? due = null;
             lock (_gate)
             {
                 if (_disposed == true || _dirty.Count == 0)
@@ -292,7 +310,6 @@ namespace LibFopSLop.Client
                 }
 
                 var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                List<ulong>? due = null;
                 foreach (var pair in _dirty)
                 {
                     if (force == true || IsDue(pair.Value, now) == true)
@@ -300,16 +317,31 @@ namespace LibFopSLop.Client
                         (due ??= []).Add(pair.Key);
                     }
                 }
+            }
 
-                if (due is null)
+            if (due is null)
+            {
+                return;
+            }
+
+            // A region is written whole, so its file has to be merged in first: writing one that is still being
+            // read (or that only ever had rows stored) would replace the file with the rows stored so far.
+            foreach (var handle in due)
+            {
+                EnsureLoaded(handle);
+            }
+
+            List<(ulong Handle, CacheFile File)> writes = [];
+            lock (_gate)
+            {
+                if (_disposed == true)
                 {
                     return;
                 }
 
                 foreach (var handle in due)
                 {
-                    _dirty.Remove(handle);
-                    if (_regions.TryGetValue(handle, out var region) == false)
+                    if (_dirty.Remove(handle) == false || _regions.TryGetValue(handle, out var region) == false)
                     {
                         continue;
                     }
@@ -368,22 +400,111 @@ namespace LibFopSLop.Client
             Trim();
         }
 
-        private RegionCache EnsureLoadedLocked(ulong regionHandle)
+        private RegionCache GetOrAddLocked(ulong regionHandle)
         {
-            if (_regions.TryGetValue(regionHandle, out var region) == true)
+            if (_regions.TryGetValue(regionHandle, out var region) == false)
             {
+                region = new RegionCache();
+                _regions[regionHandle] = region;
+            }
+
+            return region;
+        }
+
+        /// <summary>
+        /// The region with its file merged in. Call without the lock: the first caller for a region reads the file,
+        /// callers that arrive meanwhile wait for that read, and other regions are not held up.
+        /// </summary>
+        private RegionCache EnsureLoaded(ulong regionHandle)
+        {
+            RegionCache region;
+            var read = false;
+            lock (_gate)
+            {
+                region = GetOrAddLocked(regionHandle);
+                if (region.Loaded == true)
+                {
+                    return region;
+                }
+
+                if (region.LoadStarted == false)
+                {
+                    region.LoadStarted = true;
+                    read = true;
+                }
+            }
+
+            if (read == false)
+            {
+                region.LoadDone.Wait();
                 return region;
             }
 
-            region = new RegionCache();
-            _regions[regionHandle] = region;
+            CacheFile? cached = null;
+            try
+            {
+                cached = ReadFile(regionHandle);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (cached is not null && _disposed == false)
+                    {
+                        MergeLocked(region, regionHandle, cached);
+                    }
+
+                    region.Loaded = true;
+                    region.ReleaseLoadNotesLocked();
+                }
+
+                region.LoadDone.Set();
+            }
+
+            return region;
+        }
+
+        /// <summary>Rows of the file join the region unless this session already stored or removed them.</summary>
+        private static void MergeLocked(RegionCache region, ulong regionHandle, CacheFile cached)
+        {
+            region.CacheId = cached.CacheId;
+            foreach (var row in cached.Objects)
+            {
+                if (row.Snapshot is { } snapshot
+                    && row.LocalId != 0
+                    && row.Crc != 0
+                    && snapshot.Id != Guid.Empty
+                    && snapshot.LocalId == row.LocalId
+                    && snapshot.RegionHandle == regionHandle
+                    && region.WasTouchedLocked(row.LocalId) == false)
+                {
+                    region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot);
+                }
+            }
+
+            foreach (var entry in cached.MaterialOverrides ?? [])
+            {
+                if (entry.LocalId != 0
+                    && entry.Message is { Length: > 0 } message
+                    && region.WasTouchedLocked(entry.LocalId) == false
+                    && region.WasOverrideTouchedLocked(entry.LocalId) == false)
+                {
+                    region.MaterialOverrides[entry.LocalId] = message;
+                }
+            }
+        }
+
+        /// <summary>The region's file, or null when there is none or it cannot be used. Takes no lock.</summary>
+        private CacheFile? ReadFile(ulong regionHandle)
+        {
             var path = PathFor(regionHandle);
+            BeforeFileRead?.Invoke(regionHandle);
             try
             {
                 var info = new FileInfo(path);
                 if (info.Exists == false || info.Length <= 0 || info.Length > MaximumFileBytes)
                 {
-                    return region;
+                    return null;
                 }
 
                 using var file = new FileStream(
@@ -395,42 +516,15 @@ namespace LibFopSLop.Client
                     FileOptions.SequentialScan);
                 using var gzip = new GZipStream(file, CompressionMode.Decompress);
                 var cached = JsonSerializer.Deserialize<CacheFile>(gzip, s_serializerOptions);
-                if (cached is not { Version: FormatVersion, Objects: { } rows }
-                    || cached.RegionHandle != regionHandle)
-                {
-                    return region;
-                }
-
-                region.CacheId = cached.CacheId;
-                foreach (var row in rows)
-                {
-                    if (row.Snapshot is { } snapshot
-                        && row.LocalId != 0
-                        && row.Crc != 0
-                        && snapshot.Id != Guid.Empty
-                        && snapshot.LocalId == row.LocalId
-                        && snapshot.RegionHandle == regionHandle)
-                    {
-                        region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot);
-                    }
-                }
-
-                foreach (var entry in cached.MaterialOverrides ?? [])
-                {
-                    if (entry.LocalId != 0 && entry.Message is { Length: > 0 } message)
-                    {
-                        region.MaterialOverrides[entry.LocalId] = message;
-                    }
-                }
+                return cached is { Version: FormatVersion, Objects: not null } && cached.RegionHandle == regionHandle
+                    ? cached
+                    : null;
             }
             catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
             {
                 // A corrupt or unreadable file behaves like an empty cache; the next session can replace it.
-                region.Rows.Clear();
-                region.MaterialOverrides.Clear();
+                return null;
             }
-
-            return region;
         }
 
         private void WriteFile(ulong regionHandle, CacheFile file)
@@ -558,6 +652,46 @@ namespace LibFopSLop.Client
 
             /// <summary>The RegionHandshake CacheID the rows belong to.</summary>
             public Guid CacheId { get; set; }
+
+            /// <summary>A caller has taken on reading the file.</summary>
+            public bool LoadStarted { get; set; }
+
+            /// <summary>The file's rows are merged in (or there was no usable file).</summary>
+            public bool Loaded { get; set; }
+
+            /// <summary>Set when the read has finished, for callers that found it under way.</summary>
+            public ManualResetEventSlim LoadDone { get; } = new(false);
+
+            // Local ids stored or removed (rows, overrides) before the file was merged; the file's copy is older.
+            private HashSet<uint>? _touched;
+            private HashSet<uint>? _overridesTouched;
+
+            /// <summary>Records a row change made before the merge. True when it was recorded (still loading).</summary>
+            public bool NoteTouchedLocked(uint localId)
+            {
+                return Loaded == false && (_touched ??= []).Add(localId);
+            }
+
+            public bool NoteOverrideTouchedLocked(uint localId)
+            {
+                return Loaded == false && (_overridesTouched ??= []).Add(localId);
+            }
+
+            public bool WasTouchedLocked(uint localId)
+            {
+                return _touched?.Contains(localId) == true;
+            }
+
+            public bool WasOverrideTouchedLocked(uint localId)
+            {
+                return _overridesTouched?.Contains(localId) == true;
+            }
+
+            public void ReleaseLoadNotesLocked()
+            {
+                _touched = null;
+                _overridesTouched = null;
+            }
         }
 
         private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot);

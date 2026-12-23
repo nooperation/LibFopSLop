@@ -50,6 +50,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _pointLightKeys[index] = new WorldLightKey(LightSelectionId(light.ObjectId, light.Position), priority);
                 pointCandidates += priority >= 0f ? 1 : 0;
             }
+            // Lite mode: every pixel pays for every selected light, so only the best few stay wanted; the rest fade
+            // out of their slots like any light that lost its place.
+            var pointLimit = EffectiveLitePointLights;
+            if (pointCandidates > pointLimit)
+            {
+                WorldLightKey.KeepBest(_pointLightKeys.AsSpan(0, points.Count), pointLimit);
+            }
+
             _pointLightSelector.Update(points, _pointLightKeys.AsSpan(0, points.Count), frameDeltaSeconds, instant);
             _framePointLightCandidates = pointCandidates;
 

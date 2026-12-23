@@ -937,7 +937,12 @@ namespace LibFopSLop.Avalonia.World
             // Lite mode adds a leaf thinning level above the trunk bits (0 outside it: the official value).
             return WorldFoliageMeshBuilder.PackTreeLod(
                 trunkLod,
-                WorldFoliageMeshBuilder.SelectLeafThinning(TreeHeight(worldObject), distance));
+                WorldFoliageMeshBuilder.LiteLeafThinning < 0
+                    ? 0
+                    : WorldFoliageMeshBuilder.SelectLeafThinning(
+                        TreeHeight(worldObject),
+                        distance,
+                        WorldFoliageMeshBuilder.CountLeafSets(WorldFoliageSpecies.GetTree(worldObject.Variant))));
         }
 
         /// <summary>
@@ -1647,7 +1652,7 @@ namespace LibFopSLop.Avalonia.World
         }
 
         private static readonly Lock s_staticCensusGate = new();
-        private static readonly Dictionary<Guid, (string Kind, int Lod, int Triangles)> s_staticCensus = [];
+        private static readonly Dictionary<Guid, (string Kind, int Lod, int Triangles, int Form)> s_staticCensus = [];
 
         /// <summary>
         /// Diagnostics (<c>/cells?census=1</c>): triangles of the static objects tessellated since start, by geometry
@@ -1673,6 +1678,103 @@ namespace LibFopSLop.Avalonia.World
                 .ToArray();
         }
 
+        /// <summary>
+        /// Diagnostics (<c>/cells?census=2</c>): the prims of <see cref="StaticCensus"/> by what their shape
+        /// parameters make of them (path, profile, hole, and which of twist, hollow, cuts, taper and shear are set),
+        /// to see which kind of prim the tessellated triangles belong to.
+        /// </summary>
+        public static IReadOnlyList<(string Form, int Objects, long Triangles, int Largest)> StaticPrimCensus()
+        {
+            var totals = new Dictionary<int, (int Objects, long Triangles, int Largest)>();
+            lock (s_staticCensusGate)
+            {
+                foreach (var entry in s_staticCensus.Values)
+                {
+                    if (entry.Form < 0)
+                    {
+                        continue;
+                    }
+
+                    totals.TryGetValue(entry.Form, out var total);
+                    totals[entry.Form] = (total.Objects + 1, total.Triangles + entry.Triangles, Math.Max(total.Largest, entry.Triangles));
+                }
+            }
+
+            return totals
+                .Select(pair => (DescribePrimForm(pair.Key), pair.Value.Objects, pair.Value.Triangles, pair.Value.Largest))
+                .OrderByDescending(row => row.Triangles)
+                .ToArray();
+        }
+
+        private const int PrimFormTwist = 1 << 16;
+        private const int PrimFormHollow = 1 << 17;
+        private const int PrimFormProfileCut = 1 << 18;
+        private const int PrimFormPathCut = 1 << 19;
+        private const int PrimFormTaper = 1 << 20;
+        private const int PrimFormShear = 1 << 21;
+
+        /// <summary>Path and profile bytes plus one bit per shape feature; -1 for meshes, sculpts and foliage.</summary>
+        private static int PrimForm(WorldSceneObject worldObject)
+        {
+            if (worldObject.Geometry is not null || worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+            {
+                return -1;
+            }
+
+            var parameters = worldObject.Parameters;
+            return parameters.PathCurve
+                | (parameters.ProfileCurve << 8)
+                | (parameters.PathTwist != parameters.PathTwistBegin ? PrimFormTwist : 0)
+                | (parameters.ProfileHollow != 0 ? PrimFormHollow : 0)
+                | (parameters.ProfileBegin != 0 || parameters.ProfileEnd != 0 ? PrimFormProfileCut : 0)
+                | (parameters.PathBegin != 0 || parameters.PathEnd != 0 ? PrimFormPathCut : 0)
+                | (parameters.PathScaleX != 100 || parameters.PathScaleY != 100 || parameters.PathTaperX != 0 || parameters.PathTaperY != 0 ? PrimFormTaper : 0)
+                | (parameters.PathShearX != 0 || parameters.PathShearY != 0 ? PrimFormShear : 0);
+        }
+
+        private static string DescribePrimForm(int form)
+        {
+            var path = (form & 0xF0) switch
+            {
+                0x10 => "line",
+                0x20 => "circle",
+                0x30 => "circle2",
+                0x40 => "test",
+                0x80 => "flexible",
+                var other => $"path{other:x2}",
+            };
+            var profileByte = (form >> 8) & 0xFF;
+            var profile = (profileByte & 0x0F) switch
+            {
+                0 => "circle",
+                1 => "square",
+                2 => "isoTri",
+                3 => "equalTri",
+                4 => "rightTri",
+                5 => "halfCircle",
+                var other => $"profile{other}",
+            };
+            var builder = new System.Text.StringBuilder(48);
+            builder.Append(path).Append('/').Append(profile);
+            if ((form & PrimFormHollow) != 0)
+            {
+                builder.Append((profileByte & 0xF0) switch
+                {
+                    0x10 => " hollow(circle)",
+                    0x20 => " hollow(square)",
+                    0x30 => " hollow(triangle)",
+                    _ => " hollow",
+                });
+            }
+
+            if ((form & PrimFormTwist) != 0) builder.Append(" twist");
+            if ((form & PrimFormProfileCut) != 0) builder.Append(" cut");
+            if ((form & PrimFormPathCut) != 0) builder.Append(" pathCut");
+            if ((form & PrimFormTaper) != 0) builder.Append(" taper");
+            if ((form & PrimFormShear) != 0) builder.Append(" shear");
+            return builder.ToString();
+        }
+
         private static string StaticObjectKind(WorldSceneObject worldObject)
         {
             return worldObject.Geometry switch
@@ -1692,7 +1794,7 @@ namespace LibFopSLop.Avalonia.World
                     s_staticCensus.Clear();
                 }
 
-                s_staticCensus[worldObject.Id] = (StaticObjectKind(worldObject), worldObject.GeometryLod, indices / 3);
+                s_staticCensus[worldObject.Id] = (StaticObjectKind(worldObject), worldObject.GeometryLod, indices / 3, PrimForm(worldObject));
             }
 
             if (vertices <= Volatile.Read(ref s_largestStaticObjectVertices))
@@ -3475,7 +3577,9 @@ namespace LibFopSLop.Avalonia.World
                             worldObject.GeometryType,
                             worldObject.SculptType,
                             worldObject.Color,
-                            worldObject.Shape == WorldPrimitiveShape.Grass ? scene.TerrainRevision : 0);
+                            worldObject.Shape == WorldPrimitiveShape.Grass ? scene.TerrainRevision : 0,
+                            // Lite flat faces change a prim's tessellation at the same detail.
+                            WorldVolumeMeshBuilder.LiteFlatFaces ? WorldVolumeMeshBuilder.LiteFlatFaceMaximumSize : 0f);
                         StaticObjectGeometry geometry;
                         if (canCacheObject == true
                             && objectCache is not null

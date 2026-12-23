@@ -52,12 +52,26 @@ namespace LibFopSLop.Avalonia.Services
                     _cache[assetId] = new CacheEntry(task, ++_accessSequence);
                     while (_cache.Count > MaximumCacheEntries)
                     {
-                        var oldest = _cache.Where(pair => pair.Value.Task.IsCompleted).OrderBy(pair => pair.Value.LastAccess).FirstOrDefault();
-                        if (oldest.Value is null)
+                        // One pass for the least recently used finished entry, not a sort per insert.
+                        var found = false;
+                        Guid oldestKey = default;
+                        var oldestAccess = long.MaxValue;
+                        foreach (var pair in _cache)
+                        {
+                            if (pair.Value.Task.IsCompleted == true && pair.Value.LastAccess < oldestAccess)
+                            {
+                                found = true;
+                                oldestKey = pair.Key;
+                                oldestAccess = pair.Value.LastAccess;
+                            }
+                        }
+
+                        if (found == false)
                         {
                             break;
                         }
-                        _cache.Remove(oldest.Key);
+
+                        _cache.Remove(oldestKey);
                     }
                 }
             }

@@ -97,6 +97,10 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(materialIds), materialIds.Count, $"The region accepts at most {maximum} materials per transaction.");
             }
 
+            // LLMaterialMgr::processGetQueue leaves a region's queue alone until capabilitiesReceived
+            // (llmaterialmgr.cpp:631). Failing here instead lost the materials of every object a new simulator sent
+            // between a crossing and its capabilities: a few hundred requests per crossing, each remembered as "none".
+            await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
             var rows = materialIds
                 .Select(id => (LlsdXml.Value)new LlsdXml.Scalar<ReadOnlyMemory<byte>>(MaterialIdBytes(id)))
                 .ToArray();

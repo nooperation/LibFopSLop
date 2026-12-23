@@ -133,6 +133,12 @@
       </MenuItem>
       <MenuItem Header="_Help">
         <MenuItem Header="Keyboard _shortcuts" Command="{Binding ShowShortcutsCommand}" InputGesture="F1" />
+        <Separator />
+        <!-- Crash reports (CrashReporter): scrubbed text files made to be pasted into a bug report. -->
+        <MenuItem Header="_Copy last crash report" Click="OnCopyCrashReportClick" />
+        <MenuItem Header="Save a _diagnostic report now" Click="OnSaveDiagnosticReportClick" />
+        <MenuItem Header="Open crash reports _folder" Click="OnOpenCrashReportsFolderClick" />
+        <Separator />
         <MenuItem Header="_About FopSLop Viewer" Command="{Binding ShowAboutCommand}" />
       </MenuItem>
     </Menu>

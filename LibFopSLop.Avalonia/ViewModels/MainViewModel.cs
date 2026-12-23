@@ -496,6 +496,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _state, value))
                 {
+                    Volatile.Write(ref _crashStateTimestamp, System.Diagnostics.Stopwatch.GetTimestamp());
+                    CrashReporter.Breadcrumb("session", $"State {value}.");
                     OnPropertyChanged(nameof(IsConnected));
                     RefreshParcelIcons();
                     OnPropertyChanged(nameof(IsDisconnected));
@@ -969,6 +971,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             string startLocation,
             bool interactive)
         {
+            RegisterCrashReportIdentity(accountName);
             State = SessionState.Connecting;
             ConnectionStatus = "Connecting";
             StatusDetail = $"Signing in as {accountName}…";
@@ -1732,6 +1735,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void UpdateSelfName()
         {
+            RegisterCrashReportIdentity();
             SelfName = ViewerNameFormatter.Format(_selfLegacyName, SelfUsername, _selfDisplayName, _settings.NameFormat);
         }
 

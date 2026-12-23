@@ -474,6 +474,396 @@ Six defects a review of the uncommitted lite work found, all fixed:
 Verification: `dotnet test LibFopSLop.slnx` 2,626 + 49 + 1,404 + 1,051 passed; fixture render regression on a
 fresh fixture passed all six views (this run includes the leaf thinning code, off).
 
+### Lite mode, seventh round (done 2026-12-22): measurement tooling, masked depth pre-pass, leaf thinning (LM12)
+
+The user asked for tooling to find and resolve bottlenecks. Until now a GPU question meant hiding one class of
+geometry and comparing two readings by hand, on a laptop whose baseline moves 1.5-3x within minutes.
+
+- **Scene pass GPU split** (`gpuSceneSplit`, `tools/sl.ps1 gpusplit`, `WorldViewport.GpuSceneSplit.cs`): every
+  draw of a sampled frame is classed and each run of one class gets its own `GL_TIME_ELAPSED` query, with the
+  render thread's time between the same switch points beside it. First readings, lite Bonifacio, per pass under
+  `gpuStress repeat=5`: static opaque 1.6 ms (35%), static masked 1.1 ms + 0.25 ms depth (29%), remote avatars
+  0.7 ms (14%), blend 0.23 ms, avatar blend 0.21-0.35 ms, terrain 0.16-0.2 ms, static depth 0.2 ms, water
+  0.16 ms, cards 0.04 ms. So with avatars budgeted and carded, the lite frame's GPU time is static geometry,
+  and nearly half of that is tree leaves. Cost of the tool itself: about 0.3 ms of render-thread time per class
+  switch under ANGLE (9.8 ms for the 29 switches of a frame), which is why it samples one frame in four by
+  default and reports `queryCpuMilliseconds`; the per-part CPU figures exclude it (scene pass 1.79 ms).
+- **Interleaved A/B** (`tools/perf-ab.ps1`): A B A B ... A, each B against the mean of its neighbouring A
+  windows, a verdict per metric (`resolved` / `same sign` / `noise`) from the rounds' agreement and the
+  baseline's own movement. It resolved a 6% difference in a session where the baseline moved 8% between
+  windows, and called two experiments noise that single pairs would have reported either way.
+- **Depth pre-pass for alpha-masked static batches (every mode).** `DrawStaticDepthPrepass` took opaque batches
+  only, so tree leaves (and the trunks, which share their batch) were shaded in build order, every layer
+  nearer than the ones before it. `DrawStaticMaskedDepthPrepass` draws masked arena batches depth-only with the
+  shadow program (base texture alpha only) at cutoff + 0.02, so depth is laid only where the colour pass,
+  which tests the same texel against the plain cutoff, keeps the fragment; one-unit polygon offset as for the
+  opaque pre-pass. Captures with it on and off are pixel-identical (frozen clock, lite and Balanced, 23 masked
+  batches in view: mean 0, max 0). Interleaved, three rounds each:
+  - lite, tree view, `gpuStress repeat=5`: masked colour 8.61 > 5.71 ms (-32.5%, resolved), terrain -17%
+    (resolved), masked depth +1.1-1.5 ms, scene pass 21.09 > 19.45 ms (-5.9%, every round), FPS +7% (every round);
+  - Balanced tier, same view, `gpuStress repeat=3`, baseline steady within 2.4%: masked colour 10.70 > 7.04 ms
+    (-34%), terrain 3.13 > 2.33 ms (-25%), masked depth +1.10 ms, scene pass 31.56 > 28.50 ms (-9.5%), GPU busy
+    37.1 > 34.4 ms (-6.9%), FPS 21.8 > 23.5 (+6.9%), all resolved. In that tier masked foliage was the largest
+    part of the pass (34%).
+  `LIBFOPSLOP_MASKED_DEPTH_PREPASS=0` / `depthPrepass masked=false`.
+- **Leaf thinning measured, and switched by a governor** (`LiteLeafThinningGovernor`): thinning by size on
+  screen (`leafThinning=0`) against full leaves, crowd view, `gpuStress repeat=5`, three rounds: masked colour
+  6.26 > 3.74 ms (-40%), masked depth 1.46 > 0.71 ms (-53%), scene pass 26.39 > 23.44 ms (-11.6%), GPU busy
+  -8.3%, triangles -8.7%, all resolved; FPS +6% (every round); terrain +19% (it shows through). Tree view by
+  hand before the tool existed: about -20% GPU busy for levels 0 and 3, -7% for level 1, -27% bare. Captures
+  (`agent-temp/lowend/r7-leaf*.png`): the trees read as the same trees but visibly sparser, worst on small
+  potted plants close to the camera. Because it shows, it is not on by default: the governor thins after 3 s
+  of GPU pressure (render scale below its maximum, or detail below 1) and restores after 20 s with the GPU
+  under 75% of its budget. Observed live: pinned `detail=0.5` engaged it after 3 s (`leafThinningActive` 0),
+  back at detail 1 it released between 12 and 26 s later (`leafThinningChanges` 2).
+  The potted plants were then fixed in the same round: thinning by size skips trees with fewer than 48 leaf
+  sets (`CountLeafSets`, checked against the generator for all 21 species), and a second stage thins those too
+  once the detail level is below 0.7 (back at 0.875). First stage alone against full leaves, same view and
+  stress: masked colour 6.30 > 5.09 ms (-19%), masked depth 1.52 > 1.08 ms (-29%), both resolved, tree
+  triangles 158.9k > 127.1k (every tree: 117.1k); the scene pass total was noise in that run (baseline moved
+  17% as the package clock recovered). Observed live: pinned detail 0.5 gives `leafThinningActive` 8, detail
+  0.8 keeps 8 (dead band), 0.9 gives 0, and automatic detail restored all leaves 35 s later.
+  Levels 2 and 3 build the same mesh for three-branch species (119.0k against 118.8k tree triangles in the
+  region): the leaf counter advances by branches + 1 a tip, so with three branches "one in four" and "one in
+  three" pick the same sets.
+- **Rejected.** (1) Colour pass of pre-passed masked batches without depth writes, so the GPU could reject
+  hidden fragments before shading despite the discard: no difference (scene pass -1.0%, rounds +4 -1 -2,
+  noise); the driver already tests early. Removed. (2) `debugView 3` as a bound on shading cost: every part
+  4-10% slower, the depth pre-pass included, so the difference is not shading (confirms the fifth round's note).
+
+Checks: `dotnet test LibFopSLop.slnx` 2,636 + 49 + 1,404 + 1,051 passed (new `LiteLeafThinningGovernorTests`,
+leaf set count and sparse-tree cases in `WorldFoliageTests`); fixture render regression on a fresh fixture
+passed all six views; fixture with `-Foliage` (one masked batch) pixel-identical with the masked pre-pass on
+and off.
+
+### Lite mode, eighth round (done 2026-12-22): lite shading path and point light limit (LM15)
+
+The scene split of the seventh round put static opaque colour at 35% of the lite scene pass after the depth
+pre-pass, i.e. a per-pixel shader cost. The quality-0 variant of the official shading still ran, per pixel,
+seven or so vec3 `pow` (exact sRGB transfers on the texel, the ambient, the sun term, the specular colour, the
+emissive, the haze and the output), two vec3 `exp` (haze), the legacy highlight and environment code, and the
+official attenuation for all eight selected local lights.
+
+- **Lite shading path.** `uLiteShading` selects a block right after the alpha test that lights the face with
+  sun + ambient (both sky models), diffuse local lights, emissive and the haze on the vertex normal, decodes the
+  texel with x^2 and encodes with sqrt, and returns. The level is a variant constant (key bits 26-27, render
+  mode moved to bit 28), so the lite programs contain nothing else, lose every sampler but the base texture
+  (and skin palette / emissive map), and `ApplyLiteShading` gives the key bits of unread inputs one value so
+  fewer programs are bound. Interleaved, Bonifacio crowd view, `gpuStress repeat=5`, official against lite
+  shading, 3 rounds, all resolved: scene pass GPU 29.97 > 21.67 ms (-27.8%), static opaque 8.14 > 5.43 (-34%),
+  static masked 5.74 > 3.50 (-39%), terrain -35%, remote avatars 8.40 > 6.39 (-25%), blend -41%, avatar blend
+  -30%, GPU busy -22%, FPS 17.5 > 21.2 (+22%); render-thread time in the scene pass also fell 19%
+  (15.5 against 19.2 ms under stress: fewer samplers to re-apply per texture change).
+- **What is left in the lite lighting**, from two more variant-constant levels: texel and colour only
+  (`shading=2`) against lite: scene pass -16%, static opaque -24%, masked -34%, terrain -39%, avatars
+  unchanged (noise). Lite without fog (`shading=3`): static opaque -7%, terrain -7% (same sign), the rest
+  noise. Eight local lights against none: static opaque -10%, masked -14%, blend -23%, scene pass -9%.
+  So the lights were the largest remaining term, the haze a small one, and avatars are not shading-bound at all
+  (their GPU time is geometry: see the avatar rounds).
+- **Local lights.** The lite light is the official attenuation rewritten as one line,
+  `clamp(y - distance * w)`, with y = 1 / (1 + falloff) and w = y / size computed on the CPU into the two
+  components of `uLightParams` the official path never reads: no branch, no division. Lite wants at most 4
+  point lights a frame (`LitePointLights`, 2 below half scene detail) instead of 8: `WorldLightKey.KeepBest`
+  excludes the rest before the selector runs, so they fade out like any light that lost its slot. 8 against 4:
+  static opaque -4%, masked -9%, terrain -8%, blend -6% (resolved), scene pass -3.8% (every round).
+- **Old lite against the new defaults** (official shading + 8 lights, lite shading + 4), same view and stress,
+  3 rounds: scene pass GPU 30.51 > 20.44 ms (-30.7%), static opaque -35%, masked -46%, terrain -44%, avatars
+  -27%, blend -43%, GPU busy 38.9 > 27.5 ms (-25.6%), all resolved; FPS 16.8 > 24.3 (+53 +34 +36; the first
+  baseline window was throttled).
+- **Looks.** Captures against the official shading at a fixed render scale with a frozen clock: mean difference
+  4.0 (tree view) and 7.0 (crowd view) of 765 by day, 8.0 and 10.8 at night, lamp-lit floor 10.4. What changes
+  visibly: shiny legacy faces and metallic PBR faces show their base colour instead of the dim sky-gradient
+  reflection lite gave them (no probes at quality 0), so some clothing and the fixture's metallic checker and
+  mirror wall are brighter. `agent-temp/lowend/r8-*.png`.
+- **Why `debugView 3` never bounded anything**: its early `return` sits behind a uniform test, which ANGLE's
+  HLSL flattens when implicit-derivative samples follow. Only variant constants remove code.
+
+Checks: `dotnet test LibFopSLop.slnx` 2,639 + 49 + 1,404 + 1,051 passed (lite key and `KeepBest` tests added);
+fixture render regression (official shading, lite off) passed all six views with the new shader source; 80
+variants linked on the fixture in lite, none failed.
+
+### Lite mode, ninth round (done 2026-12-22): late sky, what the lite frame is bound by, flat faces (LM16)
+
+**Late sky (done, every mode).** The sky was the first draw of the frame, a full-screen triangle with the
+depth test off, so every pixel the scene later covered had run the sky shader (atmosphere, two cloud layers,
+sun, moon). `WorldViewport.DrawLateSky` (`WorldViewport.GpuSceneSplit.cs`) now draws it inside the main
+scene pass after the opaque phase (static, avatars, flexible) and before everything that blends over it
+(impostor cards, land owners, glow, water mask and refraction copy, transparency): the sky vertex shader
+takes `uSkyDepth` and puts the triangle on the far plane, the depth test is LEQUAL with depth writes off, and
+the stars (already at `clip.xyww`) follow in the same state. Water reflection and probe captures keep the
+sky-first order. `lateSky enabled=false` / `LIBFOPSLOP_LATE_SKY=0` is the old order; `renderer.lateSky`;
+the scene split has a `Sky` part. Without the `uSkyDepth` uniform the old order stays (the triangle would sit
+at mid depth).
+
+- Same image: fixture captures late against first are identical (mean 0, max 0) at the default tier and in
+  lite, and the render regression passes all six views. Live lite captures with a crowd in view differ by
+  mean 0.6 of 765 by day and 6.6 at night; the night pair, looked at, differs where name tags and avatars
+  moved between the shots (the day pair was not inspected).
+- Lite Bonifacio, `gpuStress repeat=5`. Crowd view (sky on about a third of the screen): sky 1.62-1.74 ms as
+  the first stage against 0.47 ms as the scene part (-72%); the sum of sky and scene is inside the noise of
+  that view. Looking down at the plaza (no sky on screen), five interleaved rounds: GPU busy 18.39 > 15.34 ms
+  (-14.3%, rounds -14 -17 -14 -13 -19, resolved), FPS +5.2% (+5 +7 +6 +3 +5, same sign).
+- Unstressed at render scale 1: 0.67 ms as the first stage, 0.20 ms as the scene part.
+
+**The lite frame is triangle-bound, not pixel-bound.** With lite shading in, the same crowd view unstressed
+at render scale 1 against 0.5 (a quarter of the pixels, dynamic resolution pinned off, three rounds, all
+resolved): scene pass GPU 5.68 > 4.16 ms (-23%), static opaque 1.50 > 1.24 (-14%), static depth 0.26 > 0.24,
+static masked 0.95 > 0.55 (-40%), masked depth -34%, remote avatars 1.17 > 0.84 (-24%, with 11% fewer
+triangles from the pixel culls), particles -58%, late sky -63%, GPU busy 8.97 > 7.42 (-14%). So about three
+quarters of the scene pass does not follow the pixel count, and the dynamic resolution has little left to
+give below the lite maximum; what is left is geometry (270-310k triangles a pass here). Under
+`gpuStress repeat=5` the same comparison (0.75 against 0.5) moves static opaque not at all, but that state
+is no longer a clean GPU bound: the render callback is 31-33 ms of a 42 ms frame, so the timer queries include
+time the GPU waits for the CPU. Judge pixel questions unstressed.
+
+Things tried on the way that say nothing: `staticMultiDraw` (ANGLE has no multi-draw here, both states loop
+`glDrawElements`) and `staticLayerMerge` (by the arena counters 37 merged draws become their 86 members;
+static opaque GPU unchanged, so it is not bound by the call count). `opaqueStaticExperiment mode=2` (no
+pre-pass, colour pass plus a depth-rejected colour-masked redraw) costs +4.1 ms static opaque and +2.9 ms
+static masked over five passes; taking off what the missing pre-pass costs (below), a redraw that shades
+nothing is roughly 3.3 ms against 5.5 ms for the normal colour pass. That estimate comes from the stressed
+state and carries its caveat.
+
+**Rejected: no depth pre-passes in lite.** With lite shading cheap the pre-passes might have cost more than
+they save. `depthPrepass enabled=false masked=false` against both on, crowd view, stress 5: static opaque
++15%, static masked +48%, terrain +287% (resolved), scene pass +6.4% (same sign), FPS -9.9%. They stay.
+
+**Rejected as a default: flat faces (LM16).** `LLVolume::generate` splits every profile edge of a prim into
+`detail * 0.66 + 1` pieces and the path into as many steps, so a plain box is 48 triangles at detail 2.5 and
+108 at detail 4. On a straight untwisted sweep of a square or triangular profile every face is a flat
+parallelogram and 12 triangles show the same surface. `WorldVolumeMeshBuilder.LiteFlatFaces` builds such prims
+with split 0 (and keeps the normal wrap on S that the three-row split mesh has and the two-row one loses to
+the official `s_bottom_converges` self-comparison, which would crease a round hole); tests pin the triangle
+counts, equal area per face and that every vertex is one the official mesh has with the same normal and
+texture coordinate. Cached per-object static geometry is keyed on it (`StaticObjectCacheKey.FlatFaceSize`);
+without that the switch rebuilt cells from the same cached objects and changed nothing.
+
+- Bonifacio lite: box triangles 157.2k > 133.0k, static total 411.6k > 387.4k (-6%). Stress 5, three rounds:
+  static opaque GPU -8.8% (-9 -12 -5, resolved), static depth -12.5% (resolved), scene pass -2.9%, GPU busy
+  -3.0%, FPS +2.7% (same sign).
+- The prims that gain are the 5-10 m ones: a limit of 2.5 m saves 0.4k triangles, 5 m 3.3k, 10 m 24.2k, no
+  limit 24.2k. Smaller prims are already at detail 1.5 or below at the Low tier, which has no split.
+- It is not the same image. A single prim is (the fixture's opaque boxes and the live static scene near the
+  camera compare black), but in two of three static live views something changed, and it followed the
+  tessellation in either capture order: a far wall strip showed a lighter surface (about 1,150 pixels), and a
+  floor grew a dotted line across it. A 10 m limit keeps both artefacts. That is the pattern of coplanar or
+  nearly coplanar prims resolved by depth rounding, which differs per triangle (the prims were not traced).
+  Builds in Second Life are tuned against the official tessellation, so any other triangulation re-rolls
+  those. Fixture: 26 pixels differ in lite (825 > 369 triangles); at the default tier the mirror panel
+  differs visibly (the render regression fails its reflection and beam views with `flatFaces=2`).
+- Left in as an experiment, off: `liteMode flatFaces=1` (lite) or `2` (every mode), `flatFaceSize=<m>`,
+  `LIBFOPSLOP_LITE_FLAT_FACES=1`.
+
+**Tooling.** `tools/perf-ab.ps1` kept its scene-split object in `$split`, which PowerShell treats as the
+`-Split` switch (names are case-insensitive): after the first window a run without `-Split` warned about
+missing split frames. The local is `$sceneSplit` now.
+
+Checks: 2,651 + 49 + 1,404 + 1,051 tests pass; the fixture render regression passes all six views.
+
+### Lite mode, tenth round (done 2026-12-22): GPU-only load, the flat varying behind "triangle-bound", vertex stage variants
+
+**One `flat` varying made every world draw three times as expensive in its geometry stages (fixed, every
+mode).** The world shader passed the layer slot of a layer-merged static draw to the fragment stage as
+`flat out float vMergeLayer` (added with the static layer merge). OpenGL takes a flat varying from a
+triangle's last vertex and Direct3D from its first, so ANGLE's Direct3D 11 back end gives a program that
+declares one a geometry shader, on every draw of every variant, merged or not. Nothing in GL reports it; it
+read as "the frame is triangle-bound" for two rounds (ninth round, AR13). All three vertices of a triangle
+carry the same slot, so the varying is smooth now and interpolation returns the same value;
+`LIBFOPSLOP_FLAT_MERGE_LAYER=1` puts the old form back for an A/B. A test
+(`ShaderVariantTests.WorldShadersDeclareNoFlatVarying`) keeps `flat` out of the world shader.
+
+How it was found, live lite Bonifacio (240, 240, 42), crowd view, Iris Xe, GPU held at full clock by the
+ballast below:
+
+- A depth-rejected, colour-masked redraw of the opaque static batches (nothing shaded, nothing written) cost
+  0.65-0.67 ms with the colour program and 0.24 ms with the depth-only pre-pass program
+  (`opaqueStaticExperiment mode=4` against `5`). One draw per batch or coalesced ranges made no difference, and
+  the ratio (3.0, nine samples 2.70-3.29) was the same at 800 x 500 and 1600 x 1000: a per-vertex or
+  per-triangle cost of the colour program, not pixels and not draw calls.
+- Folding `uParticleInstancing` and `uMergeLayerMode` to zero brought the ratio to 2.75, constant texture
+  coordinate sets 1-3 to 2.37, constant normal, height and colour outputs no further.
+- Stand-alone probe programs with the world attributes (`WorldViewport.VertexStageProbe.cs`): four outputs
+  1.0, two outputs 1.0, the world shader's nine outputs including the flat one 2.5-3.0. Without `flat` in the
+  world shader its own ratio fell to 1.40-1.54 while the probe that keeps `flat` stayed at 2.8-3.3.
+
+**Vertex stage variants (done, every mode).** What was left above the depth-only program was the three extra
+texture coordinate sets: attributes read and varyings handed on for every vertex although only planar-mapped
+and multi-set PBR faces read them, plus the instanced-particle branch that reads them as instance data.
+Key bit 28 (`GlProgramVariantGroup.PlainCoordinatesBit`, render mode 0 only: all five `u*TextureCoordinateSet`
+uniforms and `uParticleInstancing` are zero) compiles a vertex stage that writes constants to sets 1-3 and has
+no particle branch, and a variant without the array page (bit 25 clear) folds `uMergeLayerMode` to zero
+(`SpecializeVertex`, now static and tested). The render mode moved to bits 29-30. Depth-rejected redraw ratio
+with it: 0.94-1.08, the depth-only program's cost. 24 variants in the lite session, none failed to link.
+
+Measured back to back by restarting the same view with and without `LIBFOPSLOP_FLAT_MERGE_LAYER=1`, scene
+split per frame under `gpuStress ballast=8` (ms; FPS under ballast is too noisy here to quote):
+
+| build | scene pass | static opaque | static masked | remote avatars | avatar blend | terrain |
+| --- | --- | --- | --- | --- | --- | --- |
+| lite, flat (4 readings) | 3.51-4.36 | 1.05-1.29 | 0.54-0.70 | 0.56-0.72 | 0.34-0.43 | 0.10-0.12 |
+| lite, smooth (6 readings) | 2.49-3.01 | 0.66-0.85 | 0.47-0.76 | 0.14-0.32 | 0.14-0.19 | 0.06-0.08 |
+| lite, smooth + plain coordinates (6) | 2.39-2.82 | 0.67-0.82 | 0.42-0.55 | 0.14-0.26 | 0.10-0.22 | 0.06-0.10 |
+| default tier, flat (2, no ballast) | 10.52-10.88 | 3.10-3.19 | 2.29-2.33 | 1.95-2.06 | 0.87-0.89 | 0.31-0.34 |
+| default tier, new (2, no ballast) | 8.62-8.77 | 2.99-3.03 | 2.20-2.29 | 0.83-0.87 | 0.30-0.32 | 0.30-0.32 |
+
+Lite scene pass about -30%, remote avatars and avatar blend -55 to -60% in both tiers (3.0 million avatar
+indices at the default tier), default tier scene pass -19% and 50.0-54.1 > 58.1-59.0 FPS in that view. Static
+parts move less at the default tier because they are shading-bound there. The plain-coordinate step does not
+resolve on the whole pass (it is worth about 0.1 ms of the redraw).
+
+Same picture: the fixture render regression passes all six views; live, frozen-time captures with
+`staticLayerMerge` on against off differ in 2 pixels, a no-change control pair in 1 at the same place.
+
+**What the lite frame is bound by now.** Same view, ballast 8:
+
+- Pixels again. 1600 x 1000 against 800 x 500: scene pass 2.39-2.76 > 1.16-1.42 ms, static opaque 0.70-0.79 >
+  0.38-0.47, static masked 0.45-0.55 > 0.17-0.22, the two depth pre-passes 0.54-0.59 > 0.36-0.42. Before the
+  fix the same pair read 3.4-3.8 > 2.42. So the ninth round's "three quarters of the scene pass does not follow
+  the pixel count" was the geometry shader, and the dynamic resolution has its lever back.
+- The whole frame's own GPU work by stage queries at full clock: scene 1.85 ms, scene alpha 0.39, post 0.13,
+  HUD 0.07, impostors 0.01: about 2.5 ms.
+- Depth pre-passes re-judged with cheap geometry (`depthPrepass enabled=false masked=false`, three rounds):
+  scene pass +8.3% without them (+17 +8 +8, resolved): static opaque +40%, static masked +54%, terrain
+  0.06 > 0.33 ms, against 0.51 ms of pre-pass saved; render-thread scene CPU -9% (0.2 ms). They stay.
+- CPU, 15 s sample at 60 FPS: the UI thread is busy 21% of the time, 16.3% in the render callback (2.7 ms a
+  frame; `DrawSceneBatches` 12.5%, of which `DrawBatchCore` 8% with 5.3% self, which is the driver's draw call;
+  deferred static opaque 4.3%, dynamic opaque 3.2%, transparent 3.2%, variant `Apply` 1.5%); Avalonia's
+  compositor thread 15%.
+
+**Tooling added.**
+
+- GPU ballast (`gpuStress ballast=n`, 0-512; `Controls/WorldViewport.GpuBallast.cs`): n full-screen draws of a
+  48-step arithmetic loop into a private 1024 x 1024 target before the frame's own work. About 1.6 ms of GPU
+  a draw on Iris Xe and almost no CPU: ballast 4 gives 57.8 FPS in the lite crowd view, 8 gives 43, 16 gives
+  27, 32 gives 18.5. The GPU runs at full clock and the frame stays GPU-bound, where `repeat=5` made the lite
+  frame CPU-bound. The render callback's CPU figure (6-19 ms) is then the thread blocked on the GPU, not work.
+  `tools/perf-ab.ps1 -Ballast n`; `renderer.gpuSceneSplit.ballastDraws`.
+- Prim form census (`/cells?census=1`, `prims`): static prim objects and tessellated triangles by path curve,
+  profile and the cuts that change tessellation (`SecondLifeSceneGeometry.PrimForm`).
+- `opaqueStaticExperiment mode=4..8`: the depth-rejected redraw of the opaque arena batches, timed as the
+  `StaticDepth` part, with the bound colour program (4), the depth-only program one draw a batch (5) or a
+  vertex stage probe program (6 four outputs, 7 two, 8 the world shader's nine with a flat one). The ratio of
+  4 to 5 is the colour program's geometry-stage cost over the floor.
+
+**Lite sessions present through the low-latency swap chain (done, Windows).** With the GPU held over one
+refresh the default window composition mode does not use the GPU it has: the frame waits for the GPU before
+the next one starts, misses the refresh and takes two. `agent-temp/lowend/presentcost.ps1` restarts the viewer
+per `LIBFOPSLOP_COMPOSITION` mode under a fixed ballast and reads frame rate, GPU busy time (3D engine
+utilisation x interval) and the interval histogram; the ballast's own cost moves with the thermal state (13-22
+ms for the same 14 draws), so the comparable figure is the share of time the GPU is busy:
+
+| lite fixture, ballast 14 | FPS | GPU busy share | frames at one / two refreshes |
+| --- | --- | --- | --- |
+| default (3 rounds) | 50.1, 41.8, 31.5 | 65%, 69%, 68% | 151/89, 162/77, 0/240 |
+| `lowlatency` (3 rounds) | 42.8, 58.8, 43.5 | 97%, 97%, 97% | 138/99, 228/11, 142/97 |
+| `dcomp` (2) | 34.2, 33.7 | 53%, 59% | |
+| `redirection` (2) | 57.6, 49.0 | 91%, 90% | |
+
+So for the same GPU cost a frame the swap chain delivers about 1.4 times the frames on the fixture. Live lite
+Bonifacio (ballast 12, two rounds, the CPU clock between 39 and 72%): default 83% and 88% busy, swap chain 96%
+and 96%: a smaller gain there, about 10-15%. Frames still land on refreshes in both modes (none between 20 and
+28 ms); the swap chain mixes one- and two-refresh frames where the default settles on two. CPU per frame is
+the same once the clock and the frame rate are taken out (the processor clocks lower while the GPU is
+saturated, so the raw process figure reads higher). At 60 FPS the modes do not differ. `SelectComposition`
+therefore returns `lowlatency` when lite mode is on in the saved settings (`FrameThreadPolicy.SavedLiteMode`,
+read before the window exists), as it already did for one and two processors; `LIBFOPSLOP_COMPOSITION=default`
+opts out. Confirmed live: a session started with lite saved reports `composition=lowlatency`. A live comparison
+under heavy throttling (clock 38-43%) was unusable in either direction and is not counted.
+
+Also checked: the render thread does not busy-wait for the GPU. Per-thread CPU at ballast 0 / 8 / 16 / 32: the
+UI thread 25 / 23 / 25 / 17% of a core while the frame rate fell to 14 FPS, the process 77 / 69 / 93 / 71%.
+
+Things tried that say nothing: `staticLayerMerge` on against off (static opaque unchanged). Considered and
+not done: a lite vertex format diet (the static vertex is already packed: float position, byte normal, float
+uv, byte colour, half-float uv1-3), tree billboards.
+
+Checks: 2,672 + 49 + 1,407 + 1,051 tests pass; the fixture render regression passes all six views.
+
+### Lite mode, eleventh round (done 2026-12-22): the cold start on two processors
+
+What a weak machine's first minute looks like: lite mode saved in the settings, `DOTNET_PROCESSOR_COUNT=2` plus
+a two-processor affinity, a fresh process logging in to Bonifacio (240, 240, 42), every frame recorded from the
+moment the World tab is selected (`tools/frame-hitches.ps1`; a hitch is a frame interval over 33 ms). The mean
+frame rate hides it: the first run was 52 FPS over 95 s with 14.1 s of that in 125 hitches, one of them 3.1 s,
+and in 120 of them the render callback was a small part of the interval ("outsideRender"). The process was not
+out of CPU on average (65-105% of 200%).
+
+**A neighbour's object cache file was read under the cache's lock (fixed, every mode): the 3.1 s freeze.** CPU
+stacks over the load (`tracewalk -- stacks`, `-- gaps`) showed three threads in one chain: a thread-pool
+thread decompressing and parsing a region's cache file inside `ObjectDiskCache` while holding its gate
+(`EnsureLoadedLocked < HasEntries < OpenNeighborAsync`, about 3.0 s); the session thread waiting for that gate
+in `Store < ObjectController.ObserveLocked` while holding the object lock; the UI thread waiting for the object
+lock in `MainViewModel.UpdateAudio` (2.2 s). `ObjectDiskCache` now reads a region file outside the gate
+(`EnsureLoaded`: the first caller reads, others wait on that region only, then the file rows merge under the
+gate unless the session touched them meanwhile). Stores, removals and material-override stores never wait for a
+read; lookups and the flush of that region do, so a region is never written before its file has been merged.
+Tests: `StoresAndRemovalsDoNotWaitForARegionFileBeingRead`,
+`ARegionThatOnlyEverHadRowsStoredKeepsItsFileRowsWhenFlushed`. After it the longest frame of a two-processor
+start was between 185 and 1,979 ms over 28 runs (median about 700 ms; 217-409 ms in the six runs without PGO
+below) instead of 3,065 ms. On its own the fix did not shorten the total: three runs after it had 18.8-20.9 s
+of hitches against the one 14.1 s run before, on a warmer machine, which is the spread of this measurement.
+
+**Cache trims sorted the whole cache on every insert (fixed).** `WorldGeometryAssetService`,
+`WorldMaterialAssetService` and `WorldPbrMaterialAssetService` found their least recently used entry with
+`Where/OrderBy/FirstOrDefault` and compared the result with `default` through `KeyValuePair.Equals`
+(reflection): 0.36 s of the traced load. Now one pass.
+
+**Dynamic PGO off (done, every mode): the largest part.** Per-thread CPU by name (`tools/thread-cpu.ps1`, which
+sees the native threads the managed sampler cannot) put the runtime's tiering thread second after the UI thread:
+13-17 s of CPU in the first minute, at normal priority while the UI and composition threads run below normal on
+these machines. With PGO the runtime compiles every hot method three times (tier 0, instrumented, tier 1 with
+the profile). `<TieredPGO>false</TieredPGO>` in `LibFopSLop.Avalonia.csproj`; `DOTNET_TieredPGO=1` restores it.
+Cold starts, first minute, interleaved:
+
+| | PGO on | PGO off |
+| --- | --- | --- |
+| two processors: hitch time (s) | 10.5, 12.1, 13.6, 12.6 | 8.6, 8.2, 5.9, 5.7 |
+| two processors: FPS | 52.3, 50.8, 49.3, 50.2 | 53.6, 53.9, 55.7, 55.9 |
+| two processors: process CPU (% of one) | 80, 83, 84, 86 | 69, 70, 69, 65 |
+| two processors: tiering thread CPU (s) | 13.7, 13.2, 13.2, 15.9 | 5.8, 5.1, 5.6, 6.3 |
+| total JIT time, methods (`runtime.jit`) | 29.3 s, 77.0 k | 13.9 s, 61.7 k |
+| eight processors: hitch time (s) | 3.0, 1.8 | 1.7, 0.5 |
+| eight processors: process CPU | 128, 94 | 72, 62 |
+
+In the two-processor rows the first three values of a cell are the environment variable on the build before
+the change (three interleaved pairs) and the fourth is the shipped setting against `DOTNET_TieredPGO=1`; the
+JIT totals are from that last pair. Two more two-processor runs of the shipped build: 7.0 and 4.9 s of hitches
+at 55.1 and 56.4 FPS. Runs with PGO on earlier the same day ranged up to 18.8 s. What PGO buys once warm was not measurable: render callback
+after 30 s 2.48-2.57 ms with it and 2.47-2.75 without on two processors, 2.12-2.18 against 2.10-2.12 on eight;
+the dense fixture 1.17-1.23 against 1.22-1.24 ms; the JPEG2000 test suite 35-42 s against 33-34 s.
+
+**Checked and kept: the two-processor thread priorities.** The same start with
+`LIBFOPSLOP_FRAME_PRIORITY=default`: 23.3 FPS and 61 s of hitches in 85 s, against 49.9 FPS and 16.3 s.
+
+**Tried, no gain.**
+
+- The tiering thread at a lower priority (set from outside the process; managed code cannot reach it): lowest
+  14.0 and 12.1 s of hitches against 18.8, 15.5 and 13.0 at normal, below normal 10.4 and 14.6. The same
+  direction as PGO off but smaller, and not something the viewer can do portably.
+- A ReadyToRun publish (`-p:PublishReadyToRun=true`): with PGO on 12.5 and 16.7 s against 13.6 and 18.5; with
+  PGO off 7.3 and 6.6 against 7.0 and 4.9. It halves the methods compiled (32 k against 62 k) but not the time
+  (8.4-10.2 s against 11.8-12.8 s), and nothing in the frames.
+
+**Tooling added.**
+
+- `tools/frame-hitches.ps1`: every frame of a window from `/frames`, hitches charged to their largest stage or
+  to "outsideRender", frames/hitches/hitch time per 15 s, `-ThreadCpu`, `-Json`.
+- `tools/thread-cpu.ps1`: CPU per OS thread with the runtime's thread names and, for unnamed native threads,
+  the module they started in (the Intel driver's two threads took 7-8 s of the first minute).
+- `tracewalk -- stacks <trace> [top] [method] [thread]` (full stacks for a method or thread) and
+  `-- gaps <trace> [top] [marker=OnOpenGlRender] [minMs]` (what the UI thread was in during stretches without
+  the render callback, runtime suspensions by reason, GC counts; capture with
+  `Microsoft-Windows-DotNETRuntime:0x1:4` added).
+- `/status` `runtime.jit` (methods, compile time, IL bytes, `tieredPgo`), `runtime.processId`,
+  `runtime.processors`. `tools/start-live-viewer.ps1 -ExePath` starts another build of the viewer.
+- A warning for traces on two processors: the sample profiler suspended the process 10,412 times for 13.4 s
+  of a 40 s trace (GC: 19 collections, 42 ms). Use a trace to find who holds what, and untraced
+  `frame-hitches` runs for timing.
+
+What still hitches is in `renderer-todo.md` LM18.
+
+Checks: 2,681 + 49 + 1,409 + 1,051 tests pass.
+
 ## Avatar render time, second round (done 2026-12-22)
 
 User request: find exactly why avatars take long to render and reduce it. Live Bonifacio (240, 240, 42), Release,

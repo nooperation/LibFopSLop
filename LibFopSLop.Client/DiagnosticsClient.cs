@@ -25,6 +25,26 @@ namespace LibFopSLop.Client
         public double PacketLossPercent => PacketsIn == 0 ? 0 : 100.0 * PacketsLost / PacketsIn;
     }
 
+    /// <summary>
+    /// Where a session stands: <see cref="Ready"/> is false between a region handoff (CrossedRegion, TeleportFinish)
+    /// and the destination's AgentMovementComplete, when sends that need a region are refused.
+    /// </summary>
+    public sealed record SessionStateDiagnostics(
+        bool Active,
+        bool Connected,
+        bool Ready,
+        bool EverReady,
+        bool Closing,
+        ulong RegionHandle,
+        int NeighborRegions,
+        bool TeleportPending,
+        bool TeleportMoving,
+        int RegionChanges,
+        double? SecondsSinceRegionChange)
+    {
+        public static SessionStateDiagnostics None { get; } = new(false, false, false, false, false, 0, 0, false, false, 0, null);
+    }
+
     /// <summary>Read-only region diagnostics: region/estate settings, simulator performance counters and sun time.</summary>
     public sealed class DiagnosticsClient
     {
@@ -40,6 +60,15 @@ namespace LibFopSLop.Client
         public CircuitHealth GetCircuitHealth()
         {
             return _client.GetConnectedSession().GetCircuitHealth();
+        }
+
+        /// <summary>
+        /// The session's state flags, for crash reports and status displays. Never throws: with no session every flag
+        /// is false. Carries no identity (no agent, session or capability values), only the region handle.
+        /// </summary>
+        public SessionStateDiagnostics GetSessionState()
+        {
+            return _client.GetActiveSessionOrNull()?.GetStateDiagnostics() ?? SessionStateDiagnostics.None;
         }
 
         /// <summary>Reads the abuse-report categories the simulator offers (AbuseCategories capability).</summary>

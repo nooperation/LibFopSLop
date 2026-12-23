@@ -66,6 +66,19 @@ public sealed class FrameThreadPolicyTests
         Assert.Equal(expected, FrameThreadPolicy.SelectComposition(overrideValue, fewProcessors));
     }
 
+    [Theory]
+    [InlineData(null, "lowlatency")]
+    [InlineData("nonsense", "lowlatency")]
+    [InlineData("default", "default")]
+    [InlineData("dcomp", "dcomp")]
+    public void SavedLiteModeTakesTheSwapChainUnlessOverridden(string? overrideValue, string expected)
+    {
+        // A GPU-bound frame over one refresh takes two through the system compositor path; the swap chain lets
+        // frames queue, so a weak graphics adapter runs at its own rate.
+        Assert.Equal(expected, FrameThreadPolicy.SelectComposition(overrideValue, fewProcessors: false, liteMode: true));
+        Assert.Equal(expected, FrameThreadPolicy.SelectComposition(overrideValue, fewProcessors: true, liteMode: true));
+    }
+
     [Fact]
     public void UnknownUiPriorityNamesAreRejected()
     {

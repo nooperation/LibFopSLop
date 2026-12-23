@@ -47,6 +47,111 @@ public sealed class WorldVolumeMeshBuilderTests
     private static IEnumerable<Vector3> FacePositions(List<WorldVertex> vertices, int face) =>
         vertices.Where(vertex => vertex.MaterialSlot == face).Select(vertex => Sl(vertex.Position));
 
+    private static (List<WorldVertex> Vertices, List<uint> Indices) Build(WorldPrimitiveParameters parameters, float detail, bool flatFaces)
+    {
+        var vertices = new List<WorldVertex>();
+        var indices = new List<uint>();
+        WorldVolumeMeshBuilder.Add(vertices, indices, CreateObject(parameters), Matrix4x4.Identity, 0, 32, null, detail, flatFaces);
+        return (vertices, indices);
+    }
+
+    private static Dictionary<int, float> AreaByFace(List<WorldVertex> vertices, List<uint> indices)
+    {
+        var areas = new Dictionary<int, float>();
+        for (var index = 0; index < indices.Count; index += 3)
+        {
+            var a = vertices[(int)indices[index]];
+            var b = vertices[(int)indices[index + 1]];
+            var c = vertices[(int)indices[index + 2]];
+            var area = Vector3.Cross(b.Position - a.Position, c.Position - a.Position).Length() * 0.5f;
+            areas[a.MaterialSlot] = areas.GetValueOrDefault(a.MaterialSlot) + area;
+        }
+
+        return areas;
+    }
+
+    [Fact]
+    public void LiteFlatFacesBuildAPlainBoxFromTwelveTriangles()
+    {
+        // LLVolume::generate: split = detail * 0.66, so each box side is (split + 1)^2 quads and so is each cap.
+        Assert.Equal(48 * 3, Build(new WorldPrimitiveParameters(), 2.5f, flatFaces: false).Indices.Count);
+        Assert.Equal(108 * 3, Build(new WorldPrimitiveParameters(), 4f, flatFaces: false).Indices.Count);
+        Assert.Equal(12 * 3, Build(new WorldPrimitiveParameters(), 2.5f, flatFaces: true).Indices.Count);
+        Assert.Equal(12 * 3, Build(new WorldPrimitiveParameters(), 4f, flatFaces: true).Indices.Count);
+    }
+
+    public static TheoryData<string, WorldPrimitiveParameters> FlatSweeps => new()
+    {
+        { "box", new WorldPrimitiveParameters() },
+        { "profile cut", new WorldPrimitiveParameters { ProfileBegin = 12500, ProfileEnd = 10000 } },
+        { "path cut", new WorldPrimitiveParameters { PathBegin = 10000, PathEnd = 5000 } },
+        { "hollow", new WorldPrimitiveParameters { ProfileHollow = 25000 } },
+        { "round hole", new WorldPrimitiveParameters { ProfileCurve = 0x11, ProfileHollow = 25000 } },
+        { "triangle hole, cut", new WorldPrimitiveParameters { ProfileCurve = 0x31, ProfileHollow = 20000, ProfileBegin = 6250 } },
+        { "sheared", new WorldPrimitiveParameters { PathShearX = 30, PathShearY = 226 } },
+        { "prism", new WorldPrimitiveParameters { ProfileCurve = 0x03 } },
+        { "right prism, hollow", new WorldPrimitiveParameters { ProfileCurve = 0x04, ProfileHollow = 30000 } },
+        { "turned", new WorldPrimitiveParameters { PathTwist = 40, PathTwistBegin = 40 } },
+    };
+
+    [Theory]
+    [MemberData(nameof(FlatSweeps))]
+    public void LiteFlatFacesKeepTheSurfaceAndItsTextureCoordinates(string name, WorldPrimitiveParameters parameters)
+    {
+        foreach (var detail in new[] { 1.5f, 2.5f, 4f })
+        {
+            var official = Build(parameters, detail, flatFaces: false);
+            var flat = Build(parameters, detail, flatFaces: true);
+
+            // Detail 1.5 has no split to begin with (1.5 * 0.66 rounds down to 0).
+            Assert.True(
+                detail < 2f ? flat.Indices.Count == official.Indices.Count : flat.Indices.Count < official.Indices.Count,
+                $"{name} at {detail}: {flat.Indices.Count} of {official.Indices.Count}");
+            // The same faces with the same area each: nothing is added or left out.
+            var officialAreas = AreaByFace(official.Vertices, official.Indices);
+            var flatAreas = AreaByFace(flat.Vertices, flat.Indices);
+            Assert.Equal(officialAreas.Keys.Order(), flatAreas.Keys.Order());
+            foreach (var (face, area) in officialAreas)
+            {
+                Assert.Equal(area, flatAreas[face], 4);
+            }
+
+            // Every vertex that stays is one the official mesh has, normal and texture coordinate included, so the
+            // faces (flat, with coordinates linear across them) are drawn the same.
+            foreach (var vertex in flat.Vertices)
+            {
+                Assert.True(
+                    official.Vertices.Any(candidate =>
+                        candidate.MaterialSlot == vertex.MaterialSlot
+                        && Vector3.DistanceSquared(candidate.Position, vertex.Position) < 1e-10f
+                        && Vector3.DistanceSquared(candidate.Normal, vertex.Normal) < 1e-8f
+                        && Vector2.DistanceSquared(candidate.TextureCoordinate, vertex.TextureCoordinate) < 1e-10f),
+                    $"{name} at {detail}: face {vertex.MaterialSlot} {vertex.Position} n {vertex.Normal} uv {vertex.TextureCoordinate}");
+            }
+        }
+    }
+
+    [Fact]
+    public void LiteFlatFacesLeaveCurvedAndTwistedPrimsAlone()
+    {
+        WorldPrimitiveParameters[] shapes =
+        [
+            new() { PathTwist = 45 },
+            new() { PathTwistBegin = -20, PathTwist = 20 },
+            new() { ProfileCurve = 0x00 },
+            new() { ProfileCurve = 0x05, PathCurve = 0x20 },
+            new() { PathCurve = 0x20, ProfileCurve = 0x01 },
+            new() { PathCurve = 0x80 },
+        ];
+        foreach (var shape in shapes)
+        {
+            var official = Build(shape, 2.5f, flatFaces: false);
+            var flat = Build(shape, 2.5f, flatFaces: true);
+            Assert.Equal(official.Indices, flat.Indices);
+            Assert.Equal(official.Vertices.Select(vertex => vertex.Position), flat.Vertices.Select(vertex => vertex.Position));
+        }
+    }
+
     [Fact]
     public void BoxFaceZeroIsThePathBeginTopCap()
     {

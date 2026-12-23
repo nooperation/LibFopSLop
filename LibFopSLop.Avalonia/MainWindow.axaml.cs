@@ -1503,6 +1503,52 @@ public partial class MainWindow : Window
         _ = CopyToClipboardAsync(text, successMessage);
     }
 
+    /// <summary>Help > Copy last crash report: the newest report (this run or an earlier one) as text.</summary>
+    private void OnCopyCrashReportClick(object? sender, RoutedEventArgs e)
+    {
+        if (CrashReporter.ReadLatest(out var path) is { } text && path is not null)
+        {
+            CopyToClipboard(text, $"Crash report {Path.GetFileName(path)} copied to the clipboard.");
+        }
+        else
+        {
+            _viewModel?.Announcer.Announce("There is no crash report.", AnnouncementPriority.Polite);
+        }
+    }
+
+    /// <summary>
+    /// Help > Save a diagnostic report now: the same report without a failure, for a hang or a glitch that throws
+    /// nothing. Saved to the crash reports folder and copied.
+    /// </summary>
+    private void OnSaveDiagnosticReportClick(object? sender, RoutedEventArgs e)
+    {
+        var path = CrashReporter.Report("manual", exception: null, terminating: false, note: "Requested from the Help menu.");
+        if (path is not null && CrashReporter.ReadLatest(out _) is { } text)
+        {
+            CopyToClipboard(text, $"Diagnostic report {Path.GetFileName(path)} saved and copied to the clipboard.");
+        }
+        else
+        {
+            _viewModel?.Announcer.Announce("The diagnostic report could not be written.", AnnouncementPriority.Assertive);
+        }
+    }
+
+    private async void OnOpenCrashReportsFolderClick(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = Directory.CreateDirectory(CrashReporter.DirectoryPath);
+            if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher)
+            {
+                await launcher.LaunchDirectoryInfoAsync(directory);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _viewModel?.Announcer.Announce($"Could not open the folder: {exception.Message}", AnnouncementPriority.Assertive);
+        }
+    }
+
     private async Task CopyToClipboardAsync(string text, string successMessage)
     {
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;

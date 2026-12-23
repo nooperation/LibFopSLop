@@ -29,6 +29,44 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
   CPU is the measurable part: UI/render thread ~18% of a core, Avalonia's compositor thread ~16-19%
   (`SurfaceRenderTarget.Blit`, `GlSkiaImportedImage.TakeSnapshot`, `WrapDirect3D11Texture` plus native
   composition work every frame; it is half of the fixture's 39%), one native thread ~11%, workers ~20%.
+  Tenth round (archive): the "half of it the static opaque geometry" above was a geometry shader that ANGLE
+  added for one `flat` varying; with it gone the lite frame's own GPU work in the Bonifacio crowd view is
+  about 2.5 ms at full clock (scene 1.85, scene alpha 0.39, post 0.13, HUD 0.07) and follows pixels again
+  (1600 x 1000 against 800 x 500: scene pass 2.4-2.8 > 1.2-1.4 ms). Measure GPU changes under
+  `gpuStress ballast=8` (`perf-ab.ps1 -Ballast 8`), not `repeat`. What a weak machine is short of next is
+  CPU and memory, not this GPU time: the UI thread is busy 21% at 60 FPS here (render callback 2.7 ms a frame,
+  a third of it inside the driver's draw calls, ~340 draws), the compositor thread 15% (LM9, LM8, LM10).
+- **LM18. Two-processor cold start: what still hitches.** After the eleventh round (archive: object cache read
+  outside its lock, dynamic PGO off) the first minute in lite Bonifacio on two processors is 54-56 FPS with
+  4.9-8.6 s of hitches, 4.3-6.8 s of them in the first 15 s, against 0.5-1.7 s on eight processors. Measure
+  with `tools/frame-hitches.ps1 -ThreadCpu` right after `selectWorld`, untraced (the sample profiler alone
+  suspends a two-processor process for a third of the time). Seen in the traces, not yet worked on:
+  - the JIT is still 11-14 s of CPU in that minute (`runtime.jit.compileMs`), about half on the tiering
+    thread at normal priority and half as first-call compiles on whatever thread calls, the UI thread
+    included. ReadyToRun did not help. Fewer distinct generic instantiations and less start-up code on the UI
+    thread would;
+  - the UI thread waiting for the scene lock in `WorldScene.TryGetObject < QueueRenderAssets` (0.8 s in one
+    trace): find the holder (`tracewalk -- stacks <trace> 20 WorldScene`), likely a batch insert;
+  - `EglContext.MakeCurrent` 0.7-2 s summed and Avalonia's `Monitor.Enter < Win32Platform.WndProc` 0.5-1 s:
+    the UI and composition threads handing the context to each other while both run below normal;
+  - `RefreshMissingTextures` (0.9 s summed over one trace's stalls although each call has a 4 ms budget:
+    either the trace's own distortion or single slow `QueueRenderTexture` calls; check untraced first);
+  - `ObjectDiskCache.WriteFile` re-serialises and compresses a whole region each time it has been quiet for 5 s
+    (about 3 s of worker CPU in one traced load); an append-only or per-chunk format would stop that;
+  - the Intel driver's two threads, 7-8 s at normal priority (shader compiles and command translation; the
+    program binary cache is already on).
+- **LM17. The default composition mode wastes a GPU-bound frame outside lite too (user decision).** Lite
+  sessions start on the low-latency swap chain because the default compositor path makes a GPU-bound frame over
+  one refresh take two (archive, tenth round: fixture GPU busy 65-69% against 97%, about 1.4x the frame rate
+  for the same GPU cost; live 83-88% against 96%). The default tier in a crowd is in the same regime (40-50 ms
+  frames in Bonifacio), so `lowlatency` for every session would probably gain there as well; it was left alone
+  because the earlier decision was to keep the framework's default for window transparency
+  (`performance-todo.md` A5, measured then only where the frame fit one refresh or was CPU-bound). Measure it
+  with `agent-temp/lowend/presentcost.ps1 -Live -NoLite -Modes default, lowlatency`, compare the GPU busy
+  share, and decide. Open in lite: the mode follows the saved setting, so the first session after switching
+  lite on still runs on the default path (say so next to the switch, or offer the restart); frames still land
+  on refresh multiples, so a frame cap matched to what the GPU can hold (30/40/45) may pace more evenly than
+  the one-and-two-refresh mix.
 - **LM3. Texture decode cost of the drawn textures.** Lite loads a texture only when a built mesh uses it, legacy
   normal and specular maps included, starts the first decode at the demand bucket, waits for the scan when the
   bucket is not known yet, and halves the demanded texels per pixel (archive, third to fifth rounds). A cold lite
@@ -76,23 +114,68 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
 - **LM9. One processor.** With a single processor the lite fixture runs at 9.6 FPS with the low frame
   priorities (3.1 without); one thread still spins at 93%. Two processors are fixed (archive, third round).
   The composition mode is not the lever: `lowlatency` 9.6, `swapchain` 9.7, `redirection` 8.8 FPS (fourth round).
-- **LM12. Trees and cut boxes are the static triangles of a Linden-built region.** `/cells?census=1`, lite
-  Bonifacio at 64 m: 261k tessellated static triangles, of which boxes 133k (2,646 objects, 50 triangles each on
-  average: cut, hollow and twisted ones), trees 93k (171 objects, up to 3,872 each), cylinders 24k, spheres 9k,
-  meshes under 2k. Trees are already at the 3-slice trunk LOD in lite (`RenderTreeLODFactor` 0), so the
-  triangles are leaves: `WorldFoliageMeshBuilder.AddLeaves` emits two crossed quads with separate front and
-  back copies (16 vertices, 8 triangles) once per child branch at every branch tip, so each tip carries
-  `branches` coincident leaf sets that differ only by a rotation, all alpha-masked and none in the depth
-  pre-pass (`DrawStaticDepthPrepass` takes opaque batches only). The cost is fill, not triangles: bare trees
-  (`liteMode leafThinning=7`) took GPU busy from 28.1-28.3 to 19.5 ms under `gpuStress repeat=5`, while
-  replacing side branches by one area-preserving card each took 72% of the tree triangles away for 6-7% and
-  made the trees look wrong (archive, sixth round). **Next: measure and look at leaf thinning**
-  (`WorldFoliageMeshBuilder.LiteLeafThinning`, `liteMode leafThinning=0|1|2|3`, off by default): every
-  second, third or fourth leaf set is kept at its official size and place, chosen per tree by size on screen
-  at 0. It is built and passes the tests but has no measurement and no capture yet; turn it on in
-  `WorldViewport.ApplyLiteMode` only if it pays and the canopies still read as the same trees. Other
-  candidates: masked batches in the depth pre-pass, and for prims a lite volume LOD bias, which the weak-GPU
-  simulation can now judge (the third round could not: GPU time did not respond at 60 FPS).
+- **LM12. Foliage, what is left.** The masked depth pre-pass and the pressure-driven leaf thinning are done
+  (archive, seventh round). Open:
+  - Sparse trees (under 48 leaf sets) are only thinned below detail 0.7; if that still looks bare, enlarge the
+    sets that stay instead of dropping them.
+  - The detail level drops during login load (it read 0.5 on arrival), so the trees are tessellated thinned
+    and again in full ~35 s later. Hold the governor off while the scene is still settling.
+  - Levels 2 and 3 are the same mesh for three-branch species: make the counter independent of the branch count
+    if a real fourth level is wanted.
+  - Leaf thinning outside lite is a user decision (it is a visible divergence); the masked pre-pass already
+    applies everywhere.
+  - After the pre-pass the masked colour pass is still ~1.1 ms a pass in lite Bonifacio for a quarter of the
+    screen: fragments of nearer cards' transparent texels run the full shader up to the discard. A base-alpha
+    test at the very top of the fragment shader for masked batches would bound that; measure with
+    `perf-ab.ps1 -Split`.
+  - Cut, hollow and twisted boxes (133k of 261k static triangles): a lite volume LOD bias can now be judged
+    with the split (`StaticOpaque` + `StaticDepth`). See LM16 for what a different tessellation risks.
+- **LM15. Lite shading, what is left.** The lite shading path and the 4-light limit are done (archive, eighth
+  round). After them the lite Bonifacio crowd view under `gpuStress repeat=5` splits: static opaque 5.8 ms
+  (28%), remote avatars 4.1-6.4 (20-30%, by how many are near), static masked 3.5 (17%), avatar blend 1.0-1.8,
+  masked depth 1.5, static depth 1.2, water 0.9, blend 0.8, terrain 0.6. Open:
+  - Texel-only shading (`liteMode shading=2`) is still 16% under lite on the scene pass (static opaque -24%,
+    masked -34%). Candidates: sun and ambient per vertex (they depend on the normal alone; needs the light
+    uniforms in the vertex stage with explicit matching precision, and the lite level and light slots
+    specialised in `SpecializeVertex`); the haze's uniform-only terms (sun attenuation `exp`, the two weights)
+    computed once on the CPU; the haze itself per vertex.
+  - Per-pixel local lights could be culled per static cell (a light mask per batch) instead of limited per
+    frame; only worth it if night scenes with many lights matter more than the uniform traffic it adds.
+  - Remote avatars were the largest or second largest part and not shading-bound; most of that was the
+    geometry shader (archive, tenth round). They are 0.14-0.32 ms a frame at full clock now, 6-12% of the pass.
+  - The split to work from now (tenth round, ballast 8, ms a frame): static opaque 0.67-0.82, static masked
+    0.42-0.55, masked depth 0.28-0.34, static depth 0.23-0.29, remote avatars 0.14-0.26, avatar blend
+    0.10-0.22, blend 0.12, water 0.11, sky 0.09, terrain 0.06-0.10. The opaque and masked colour passes are
+    the pixel-bound half, so the per-vertex sun/ambient/haze candidates above are what would still show.
+  - Water keeps the official shader (0.9 ms a pass for a sliver of screen here; a lite water path is open).
+  - Shiny and metallic faces show plain base colour in lite. If that reads too flat, a sky-colour tint by
+    view angle is two instructions.
+- **LM16. Fewer prim triangles: flat faces need a stable coplanar resolve first.** The ninth round read the
+  lite frame as triangle-bound; that was ANGLE's geometry shader for a `flat` varying (archive, tenth round),
+  and with it gone a triangle costs about a third of what these measurements saw, so re-measure before
+  spending effort here: the flat-face saving (-8.8% static opaque then) is probably under 3% now. Open:
+  - Flat faces (`liteMode flatFaces=1`, off): -24k of 412k static triangles in Bonifacio, static opaque GPU
+    -8.8%, but a far wall strip and a floor line changed, in the pattern of coplanar prims resolved by depth
+    rounding. It could become the default if such pairs were resolved the same way whatever the triangulation:
+    e.g. depth writes off in the colour pass of pre-passed batches with a one-unit polygon offset towards the
+    camera, so both surfaces of a pair within a depth step pass and draw order decides. Check that against
+    trim a millimetre in front of a wall at 50 m, where draw order may pick the wall. Trace the two Bonifacio
+    cases first (view from (200,200,45) towards (215,212,41), strip at the horizon right of centre; view from
+    (226,220,42) towards (241,230,41.5), line across the floor) to confirm they are coplanar pairs.
+  - The same reasoning applies to any lite prim LOD bias: it changes triangulation, so judge it on captures of
+    layered builds, not on a single prim.
+  - Where the static triangles are (`/cells?census=1` `prims`, lite Bonifacio, 406-410k static triangles in
+    built cells, ~150k in view): trees 214 objects / 160.6k (751 each: leaf sets are two crossed quads drawn
+    from both sides, 8 triangles; a three-slice trunk is a flat double-sided diamond with 4 of its 8
+    triangles degenerate); straight boxes (line path, square profile) 2,004 / 55.4k (28 each, largest 108);
+    cylinders 843 / 25.8k; tubes and rings (circle path, square profile, tapered) 317 / 25.8k (81 each,
+    largest 576) and with a path cut 328 / 24.0k; tori 238 / 14.4k; spheres 383 / 14.0k; meshes ~50k.
+    Candidates if triangles matter again: split 0 for straight-edged profiles on circle paths (tubes ~50k to
+    ~22k; the profile edges are straight, only the path is curved), flat faces (55k to 24k, the item above),
+    one path step on untwisted line paths, leaf quads drawn once with back-face culling off instead of twice,
+    dropping the degenerate trunk triangles.
+  - Triangles per pass in the lite crowd view: 250-310k, of which remote avatars are the part with no LOD
+    below the cluster simplifier (AR13).
 - **LM13. Finer cells near a border mean more draws.** With neighbour regions in their own cells (sixth round)
   the same lite view draws 183-191k triangles instead of 306k but 213-230 opaque draws instead of 140 (static
   sorted opaque calls 118 against 57). Render callback time is unchanged on eight processors at full clock
@@ -101,7 +184,8 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
 - **LM14. The detail level needs the dynamic resolution setting.** `LiteDetailController` is fed from
   `AdaptDynamicRenderScale`, so with the setting off the level stays at 1. A machine whose GPU has no timer
   queries only has the render-callback rule (over 90% of the frame), which a GPU-bound frame does not trip:
-  give the fallback the frame interval as well, as the resolution controller's CPU mode does.
+  give the fallback the frame interval as well, as the resolution controller's CPU mode does. The leaf thinning
+  governor (seventh round) is fed from the same place and has the same limitation.
 - **LM10. Transparent batches are half of the lite scene's draw CPU.** UI thread samples in lite Bonifacio:
   `DrawSceneBatches` 18.9% of the thread, `DrawTransparentList` 9.2% for 92 blended batches against 7.5% for all
   opaque and deferred static draws. Alpha-tested or dithered transparency in lite would let those batches join
@@ -125,7 +209,13 @@ time per triangle before skinning (4-5 ms) and shading (1-2 ms). Measure with ut
   keep unlimited; default by quality level like the feature table; or turn the existing auto-tune
   (`perfTune enabled=true`, PF1) on by default. Related official defaults that differ: `RenderAvatarMaxNonImpostors`
   3-16 by class (ours 12 full + 12 cards).
-- [ ] **AR14. Triangle-proportional GPU cost that is left.** In size order, none started: (a) the shadow pass
+- [ ] **AR14. Triangle-proportional GPU cost that is left.** A large part of the avatar geometry cost these
+  items were measured against was ANGLE's geometry shader for a `flat` varying in the world program (archive,
+  "Lite mode, tenth round"): remote avatars 1.95-2.06 > 0.83-0.87 ms and avatar blend 0.87-0.89 > 0.30-0.32 ms
+  at the default tier in the Bonifacio view. Re-measure before starting any of these. The shadow program has
+  no flat varying, but its vertex stage still reads all four texture coordinate sets behind a uniform select
+  and is not specialised (`GetShadowShaderSources`): a set-0 variant is the same cut the world program got
+  (`PlainCoordinatesBit`), for shadow passes outside lite. In size order, none started: (a) the shadow pass
   resubmits 0.40-0.42 M avatar triangles a frame (15 % of the total; upstream has no directional shadows below
   High); a lower rigged LOD or a triangle budget for casters would cut it. (b) The skinned vertex is 60 bytes
   and every vertex reads 15 palette texels (4 influences x 3 + 3 root rows); folding the root matrix into the

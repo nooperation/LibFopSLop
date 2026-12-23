@@ -199,6 +199,15 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>The current session in any state (connecting, between regions, closing), or null.</summary>
+        internal ClientSession? GetActiveSessionOrNull()
+        {
+            lock (_gate)
+            {
+                return _disposal is null ? _session : null;
+            }
+        }
+
         internal ClientSession? GetConnectedSessionOrNull()
         {
             lock (_gate)
@@ -333,6 +342,7 @@ namespace LibFopSLop.Client
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 Gestures.ResetForSession();
                 _session.KnownGesture = Gestures.FindParsed;
+                _session.RegionReady = Effects.SendHeldRows;
                 return _session.Connected;
             }
         }

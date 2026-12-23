@@ -54,6 +54,7 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly int _environmentCountLocation;
         private readonly int _maskPassLocation;
         private readonly int _materialFlagsLocation;
+        private readonly int _liteShadingLocation;
         private readonly Variant _uber;
         private readonly Dictionary<int, Variant> _variants = [];
         private readonly List<Variant> _pending = [];
@@ -113,6 +114,9 @@ namespace LibFopSLop.Avalonia.Controls
             _materialFlagsLocation = _types.TryGetValue("uMaterialFlags", out var flagsType) && flagsType == "vec4"
                 ? LocationOf("uMaterialFlags")
                 : -1;
+            _liteShadingLocation = _types.TryGetValue("uLiteShading", out var liteType) && liteType == "int"
+                ? LocationOf("uLiteShading")
+                : -1;
             var keys = new List<KeyUniform>();
             foreach (var spec in KeySpecs)
             {
@@ -140,7 +144,12 @@ namespace LibFopSLop.Avalonia.Controls
 
         private const int LightsZeroBit = 0;
         private const int SpotsZeroBit = 1;
+        private const int MirrorZeroBit = 2;
         private const int ProbesZeroBit = 3;
+        private const int SsrZeroBit = 4;
+        private const int DebugZeroBit = 5;
+        private const int IrradiancePassZeroBit = 7;
+        private const int PointShadowZeroBit = 12;
         private const int TerrainPbrBit = 8;
         private const int WaterReflectionBit = 9;
         private const int WaterRefractionBit = 10;
@@ -167,6 +176,9 @@ namespace LibFopSLop.Avalonia.Controls
             (EmissiveZeroBit, ["uEmissiveTextureEnabled"]),
             // Unskinned draws (static world, prims) compile the vertex stage without the palette sampler.
             (SkinZeroBit, ["uSkinEnabled"]),
+            // Render mode 0 only: every map reads texture coordinate set 0 and the draw is not an instanced
+            // particle batch, so the vertex stage neither reads nor hands on sets 1-3 (SpecializeVertex).
+            (PlainCoordinatesBit, ["uTextureCoordinateSet", "uNormalTextureCoordinateSet", "uPbrTextureCoordinateSet", "uEmissiveTextureCoordinateSet", "uOcclusionTextureCoordinateSet", "uParticleInstancing"]),
         ];
 
         private const int OcclusionZeroBit = 6;
@@ -184,7 +196,8 @@ namespace LibFopSLop.Avalonia.Controls
 
         // Bits whose set state means "compiled as zero": a variant may only serve draws that have them set too.
         private const int ZeroBitsMask = ((1 << LightSlotShift) - 1)
-            | (1 << EmissiveZeroBit) | (1 << NoNormalMapBit) | (1 << NoSpecularMapBit) | (1 << SkinZeroBit);
+            | (1 << EmissiveZeroBit) | (1 << NoNormalMapBit) | (1 << NoSpecularMapBit) | (1 << SkinZeroBit)
+            | (1 << PlainCoordinatesBit);
 
         // Slot buckets above the zero flags: bits 13-14 light slots (0 = 8, 1 = 2, 2 = 4), bit 15 one
         // projector slot, bits 16-17 probe slots (0 = 4, 1 = 1, 2 = 2), bit 18 one environment cube. Render
@@ -196,7 +209,14 @@ namespace LibFopSLop.Avalonia.Controls
         private const int MaskPassShift = 19;
         private const int AlphaOnlyMaskPass = 2;
         internal const string SuppressionPassTest = "if (uWaterExclusionMaskPass > 2.5)";
-        private const int RenderModeShift = 26;
+        // Bits 26-27: uLiteShading (0 official shading, 1 lite, 2 lite cost bound), compiled as that constant so
+        // a lite variant holds the lite path alone. Not a zero bit: a variant serves only its own level.
+        internal const int LiteShadingShift = 26;
+        // Bit 28: only texture coordinate set 0 is read and the draw is not instanced particles (a zero bit, see
+        // KeySpecs). Terrain keeps its band coordinates in set 1, so the bit exists in render mode 0 alone.
+        internal const int PlainCoordinatesBit = 28;
+        // Render modes 0-2 (ComputeKey refuses others) in bits 29-30.
+        internal const int RenderModeShift = 29;
         private const int KeyBitsMask = (1 << RenderModeShift) - 1;
 
         public uint Logical { get; }
@@ -670,7 +690,7 @@ namespace LibFopSLop.Avalonia.Controls
                 // terrain or water value that lingers in the mirror from splitting the prim variants.
                 if ((key.Bit == TerrainPbrBit && renderMode != 1)
                     || ((key.Bit == WaterReflectionBit || key.Bit == WaterRefractionBit) && renderMode != 2)
-                    || ((key.Bit == OcclusionZeroBit || key.Bit == EmissiveZeroBit) && renderMode != 0))
+                    || ((key.Bit == OcclusionZeroBit || key.Bit == EmissiveZeroBit || key.Bit == PlainCoordinatesBit) && renderMode != 0))
                 {
                     continue;
                 }
@@ -745,12 +765,47 @@ namespace LibFopSLop.Avalonia.Controls
                 bits |= 1 << SingleEnvironmentBit;
             }
 
+            if (_liteShadingLocation >= 0)
+            {
+                bits = ApplyLiteShading(bits, renderMode, IntValue(_liteShadingLocation));
+            }
+
             // The glow (2) and glow-suppression (3) passes return right after the base/emissive sample, so the
             // lighting, probe, projector and debug bits cannot change their code; keeping them split one glow pass
             // into a program switch on every fourth draw. Only the bits that still remove a sampler stay. Both
             // passes write alpha only and the normal map changes rgb and the normal, never alpha, so they always
             // take the no-normal-map program (the suppression pass otherwise split on it and kept the sampler).
             return (renderMode << RenderModeShift) | CollapseAlphaOnlyPass(bits, renderMode);
+        }
+
+        /// <summary>
+        /// Adds the lite shading level to a key. The lite path (prims and terrain, no debug view) never reads the
+        /// mirror, probes, screen-space reflection, irradiance pass, point shadow, environment cubes or the normal,
+        /// specular and occlusion maps, so those bits take one fixed value: draws that differ only in them share a
+        /// program instead of switching.
+        /// </summary>
+        internal static int ApplyLiteShading(int bits, int renderMode, int level)
+        {
+            if (level is < 1 or > 3)
+            {
+                return bits;
+            }
+
+            bits |= level << LiteShadingShift;
+            if (renderMode == 2 || (bits & (1 << DebugZeroBit)) == 0)
+            {
+                return bits;
+            }
+
+            bits |= (1 << MirrorZeroBit) | (1 << ProbesZeroBit) | (1 << SsrZeroBit) | (1 << IrradiancePassZeroBit)
+                | (1 << PointShadowZeroBit) | (1 << SingleEnvironmentBit);
+            bits = (bits & ~(3 << ProbeSlotShift)) | (1 << ProbeSlotShift);
+            if (renderMode == 0)
+            {
+                bits |= (1 << OcclusionZeroBit) | (1 << NoNormalMapBit) | (1 << NoSpecularMapBit);
+            }
+
+            return bits;
         }
 
         internal static int CollapseAlphaOnlyPass(int bits, int renderMode)
@@ -760,7 +815,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return bits;
             }
 
-            bits &= (3 << MaskPassShift) | (1 << SkinZeroBit) | (1 << EmissiveZeroBit) | (1 << BaseArrayBit);
+            bits &= (3 << MaskPassShift) | (1 << SkinZeroBit) | (1 << EmissiveZeroBit) | (1 << BaseArrayBit) | (1 << PlainCoordinatesBit);
             return renderMode == 0 ? bits | (1 << NoNormalMapBit) : bits;
         }
 
@@ -778,7 +833,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if ((bound & ZeroBitsMask & ~wanted) != 0
-                || ((bound ^ wanted) & (1 << BaseArrayBit)) != 0)
+                || ((bound ^ wanted) & ((1 << BaseArrayBit) | (3 << LiteShadingShift))) != 0)
             {
                 return false;
             }
@@ -815,7 +870,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void Start(Variant variant)
         {
             var fragment = SpecializeFragment(variant.Key);
-            var vertex = SpecializeVertex(variant.Key);
+            var vertex = SpecializeVertex(_vertexSource, variant.Key);
             var cacheKey = GlProgramBinaryCache.ComputeKey(_api, vertex, fragment);
             var started = Stopwatch.GetTimestamp();
             var cached = GlProgramBinaryCache.TryLoad(_api, cacheKey);
@@ -946,14 +1001,41 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>The vertex stage only specializes the skinning switch; everything else stays a uniform.</summary>
-        private string SpecializeVertex(int key)
+        internal const string ExtraCoordinate1Assignment = "vTextureCoordinate1 = aTextureCoordinate1;";
+        internal const string ExtraCoordinate2Assignment = "vTextureCoordinate2 = aTextureCoordinate2;";
+        internal const string ExtraCoordinate3Assignment = "vTextureCoordinate3 = aTextureCoordinate3;";
+
+        /// <summary>
+        /// The vertex stage of a variant: without the skin palette for unskinned draws, without the particle
+        /// billboard branch and the three extra texture coordinate sets when nothing reads them
+        /// (<see cref="PlainCoordinatesBit"/>), and without the layer-merge lookup when the base texture is not an
+        /// array page. Each removes attribute reads and outputs the rasteriser would carry for every vertex; with
+        /// all three the geometry stages of a prim draw cost what the depth-only pre-pass program costs.
+        /// </summary>
+        internal static string SpecializeVertex(string source, int key)
         {
-            if ((key & (1 << SkinZeroBit)) == 0)
+            Dictionary<string, string>? constants = null;
+            if ((key & (1 << SkinZeroBit)) != 0)
             {
-                return _vertexSource;
+                (constants ??= new Dictionary<string, string>(StringComparer.Ordinal))["uSkinEnabled"] = "0";
             }
 
-            return ReplaceUniforms(_vertexSource, new Dictionary<string, string>(StringComparer.Ordinal) { ["uSkinEnabled"] = "0" });
+            if ((key & (1 << BaseArrayBit)) == 0)
+            {
+                // A layer-merged draw samples an array page, so without one the mode is always zero.
+                (constants ??= new Dictionary<string, string>(StringComparer.Ordinal))["uMergeLayerMode"] = "0";
+            }
+
+            if ((key & (1 << PlainCoordinatesBit)) != 0)
+            {
+                (constants ??= new Dictionary<string, string>(StringComparer.Ordinal))["uParticleInstancing"] = "0";
+                source = source
+                    .Replace(ExtraCoordinate1Assignment, "vTextureCoordinate1 = vec2(0.0);", StringComparison.Ordinal)
+                    .Replace(ExtraCoordinate2Assignment, "vTextureCoordinate2 = vec2(0.0);", StringComparison.Ordinal)
+                    .Replace(ExtraCoordinate3Assignment, "vTextureCoordinate3 = vec2(0.0);", StringComparison.Ordinal);
+            }
+
+            return constants is null ? source : ReplaceUniforms(source, constants);
         }
 
         private string SpecializeFragment(int key)
@@ -963,6 +1045,11 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 ["uRenderMode"] = renderMode.ToString(System.Globalization.CultureInfo.InvariantCulture),
             };
+            if (_liteShadingLocation >= 0)
+            {
+                constants["uLiteShading"] = ((key >> LiteShadingShift) & 3).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
             var maskPass = (key >> MaskPassShift) & 3;
             var alphaOnly = maskPass == AlphaOnlyMaskPass && _alphaOnlyMerge;
             if (_maskPassLocation >= 0 && alphaOnly == false)

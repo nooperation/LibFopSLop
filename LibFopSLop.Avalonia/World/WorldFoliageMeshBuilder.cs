@@ -96,6 +96,12 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Diagnostics only: trunk and branches without any leaves, to bound what leaves cost.</summary>
         public const int NoLeaves = 7;
 
+        /// <summary>
+        /// <see cref="LiteLeafThinning"/> value: thin by size on screen like 0, but sparse trees too (the second
+        /// stage, when the scene detail level is already down).
+        /// </summary>
+        public const int ThinEveryTreeBySize = 8;
+
         private static int s_liteLeafThinning = -1;
 
         /// <summary>
@@ -124,20 +130,63 @@ namespace LibFopSLop.Avalonia.World
         public const float LeafThinningFar = 0.3f;
 
         /// <summary>
-        /// The lite thinning level for a tree <paramref name="height"/> metres tall at <paramref name="distance"/>:
-        /// 1 while it fills the view, 2 at middle sizes, 3 when small.
+        /// A tree with fewer leaf card sets than this keeps all of them when thinning goes by size: its sets do
+        /// not overlap enough to hide the gaps (potted plants and saplings looked bare), and there is little fill
+        /// to save on it.
         /// </summary>
-        public static int SelectLeafThinning(float height, float distance)
+        public const int LeafThinningMinimumSets = 48;
+
+        /// <summary>
+        /// Number of leaf card sets the generator gives a species: one per child branch at every branch tip
+        /// (the recursion of <see cref="AddBranch"/> without the geometry).
+        /// </summary>
+        public static int CountLeafSets(in WorldTreeSpecies species)
         {
-            var setting = LiteLeafThinning;
+            return CountLeafSets(Math.Clamp(species.Depth, 0, 12), Math.Clamp(species.TrunkDepth, 0, 12), Math.Max(1, (int)species.Branches));
+        }
+
+        private static int CountLeafSets(int depth, int trunkDepth, int branches)
+        {
+            if (depth <= 0)
+            {
+                return 1;
+            }
+
+            var count = (long)branches * CountLeafSets(depth - 1, 0, branches);
+            if (trunkDepth > 0)
+            {
+                count += CountLeafSets(depth, trunkDepth - 1, branches);
+            }
+
+            return (int)Math.Min(count, int.MaxValue);
+        }
+
+        /// <summary>
+        /// The lite thinning level for a tree <paramref name="height"/> metres tall at <paramref name="distance"/>:
+        /// 1 while it fills the view, 2 at middle sizes, 3 when small; 0 (every leaf) for a tree with fewer than
+        /// <see cref="LeafThinningMinimumSets"/> sets. A pinned level applies to every tree.
+        /// </summary>
+        public static int SelectLeafThinning(float height, float distance, int leafSets = int.MaxValue)
+        {
+            return SelectLeafThinning(LiteLeafThinning, height, distance, leafSets);
+        }
+
+        /// <summary><see cref="SelectLeafThinning(float, float, int)"/> for an explicit setting.</summary>
+        public static int SelectLeafThinning(int setting, float height, float distance, int leafSets)
+        {
             if (setting < 0)
             {
                 return 0;
             }
 
-            if (setting > 0)
+            if (setting > 0 && setting != ThinEveryTreeBySize)
             {
                 return setting == NoLeaves ? NoLeaves : Math.Min(setting, MaximumLeafThinning);
+            }
+
+            if (setting == 0 && leafSets < LeafThinningMinimumSets)
+            {
+                return 0;
             }
 
             if (float.IsFinite(distance) == false || distance <= 1e-3f || height <= 0f)

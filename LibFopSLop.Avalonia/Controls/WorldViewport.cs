@@ -1416,6 +1416,7 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _hudPassActive;
         private int _debugTintPbrLocation;
         private int _debugViewLocation;
+        private int _liteShadingLocation = -1;
         private int _glowLocation;
         private int _specularLocation;
         private int _legacySpecularLocation;
@@ -4412,6 +4413,7 @@ namespace LibFopSLop.Avalonia.Controls
             Array.Clear(_gpuStageMilliseconds);
             Array.Clear(_gpuStageTotals);
             Array.Clear(_gpuStageSamples);
+            ResetGpuSceneSplit();
             lock (_frameTimelineGate)
             {
                 _frameTimelineCount = 0;
@@ -5132,6 +5134,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (change.Property == QualityLevelProperty)
             {
+                Volatile.Write(ref _reportQualityLevel, change.GetNewValue<int>());
                 ResetGpuTextureBudget();
                 // featuretable.txt tier values; a tree LOD change re-tessellates the static trees.
                 Character.SecondLifeAvatarLod.RenderLodFactor = Character.SecondLifeAvatarLod.QualityLodFactor(QualityLevel);
@@ -6076,6 +6079,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                 InitializeGpuTiming(_api, extensions);
                 InitializeResources(_api, gl);
+                Volatile.Write(ref _reportQualityLevel, QualityLevel);
                 PostRendererReady($"OpenGL {GlVersion}");
                 QueueMeshBuild();
                 QueueFlexibleMeshBuild();
@@ -6134,6 +6138,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             ApplyGpuTimingRequest(api);
+            PrepareGpuSceneSplitFrame(api);
             RunPendingSamplerBenchmark(api);
             _avatarDrawTimingActive = _tuningActive && _snapshotFrame == false;
             ApplyPendingQualityTargetSizes(api);
@@ -6243,6 +6248,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var renderFramebuffer = antiAliased == true ? checked((int)_sceneFramebuffer) : framebuffer;
+            DrawGpuBallast(api);
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
             api.ActiveTexture(OpenGlApi.Texture0);
@@ -6290,7 +6296,12 @@ namespace LibFopSLop.Avalonia.Controls
             _frameOverlayMilliseconds = 0;
             _frameGlowMaskMilliseconds = 0;
             BeginGpuStage(api, GpuStageSky);
-            if (_wireframeFrame == false)
+            // Late sky: the scene pass draws it after the opaque geometry, depth-tested, so only the pixels
+            // nothing covers run the sky shader.
+            _lateSkyPending = LateSkyWanted;
+            _lateSkyUp = SecondLifeCoordinates.ToRenderPosition(cameraPose.Up);
+            _lateSkyAspect = frameAspectRatio;
+            if (_wireframeFrame == false && _lateSkyPending == false)
             {
                 for (var skyRepeat = 0; skyRepeat < _gpuStressRepeat; skyRepeat++)
                 {
@@ -6428,6 +6439,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _visibleBatchCount = 0;
                 Interlocked.Increment(ref _renderedFrames);
+                DrawSkyWithoutScene(api, renderFramebuffer, pixelWidth, pixelHeight, renderCameraPosition, renderCameraFocus);
                 stageStart = Stopwatch.GetTimestamp();
                 BeginGpuStage(api, GpuStagePost);
                 CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
@@ -6453,6 +6465,7 @@ namespace LibFopSLop.Avalonia.Controls
                 // loading gets the whole CPU and GPU.
                 _visibleBatchCount = 0;
                 Interlocked.Increment(ref _renderedFrames);
+                DrawSkyWithoutScene(api, renderFramebuffer, pixelWidth, pixelHeight, renderCameraPosition, renderCameraFocus);
                 stageStart = Stopwatch.GetTimestamp();
                 BeginGpuStage(api, GpuStagePost);
                 CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
@@ -6593,6 +6606,7 @@ namespace LibFopSLop.Avalonia.Controls
             BeginGpuStage(api, GpuStageImpostor);
             api.UseProgram(_program);
             api.Uniform1i(_debugViewLocation, _debugView);
+            api.Uniform1i(_liteShadingLocation, EffectiveLiteShading);
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             api.Uniform2f(_waterScreenTexelSizeLocation, 1f / Math.Max(pixelWidth, 1), 1f / Math.Max(pixelHeight, 1));
             api.Uniform2f(_waterClipLocation, 0f, 0f);
@@ -6619,6 +6633,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.UniformMatrix4fv(_viewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(viewProjection));
             EndGpuStage(api, GpuStageImpostor);
             BeginGpuStage(api, GpuStageScene);
+            BeginGpuSceneSplit(api);
             SetScreenSpaceReflectionUniforms(api, pixelWidth, pixelHeight, renderCameraFocus - renderCameraPosition);
             SetSceneAmbientOcclusionUniforms(api);
             // In-pass glow (renderer-todo E7) needs the same conditions as the glow mask below.
@@ -6638,11 +6653,18 @@ namespace LibFopSLop.Avalonia.Controls
                 mainFramebuffer: renderFramebuffer,
                 mainWidth: pixelWidth,
                 mainHeight: pixelHeight);
+            if (_lateSkyPending == true)
+            {
+                // The pass ended before its opaque phase (nothing to draw yet): the sky still belongs in the frame.
+                DrawLateSky(api, renderCameraPosition, renderCameraFocus - renderCameraPosition);
+            }
+
             for (var sceneRepeat = 1; sceneRepeat < _gpuStressRepeat; sceneRepeat++)
             {
                 // Weak-GPU simulation (GpuStressRepeat): the same pass again over a cleared depth buffer.
                 api.DepthMask(true);
                 api.Clear(OpenGlApi.DepthBufferBit);
+                _lateSkyPending = LateSkyWanted;
                 DrawSceneBatches(
                     api,
                     renderCameraPosition,
@@ -6657,6 +6679,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             DisableScreenSpaceReflections(api);
             DisableSceneAmbientOcclusion(api);
+            EndGpuSceneSplit(api);
             EndGpuStage(api, GpuStageScene);
             EndGpuStage(api, GpuStageSceneAlpha);
             _stageTimings = _stageTimings with { SceneMilliseconds = ElapsedStageMilliseconds(stageStart) };
@@ -6918,7 +6941,8 @@ namespace LibFopSLop.Avalonia.Controls
         private void BeginGpuStage(OpenGlApi api, int stage)
         {
             // A snapshot frame is not timed: its queries would collide with the presented frame's ring slots.
-            if (_gpuTimingSupported == false || _gpuTimingActive[stage] == true || _snapshotFrame)
+            // Neither is a frame sampled by the scene split, which owns GL_TIME_ELAPSED for its own queries.
+            if (_gpuTimingSupported == false || _gpuTimingActive[stage] == true || _snapshotFrame || _gpuSplitFrame)
             {
                 return;
             }
@@ -8016,6 +8040,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteVertexArrays(1, ref _standbyVertexArray);
             }
             DeleteGpuTimingQueries(api);
+            DeleteGpuSceneSplitQueries(api);
             ReleaseDynamicResolutionGpuQueries(api);
             _particles.Clear();
 
@@ -9378,6 +9403,7 @@ namespace LibFopSLop.Avalonia.Controls
             _shadowStaticFramebuffer = 0;
             _shadowStaticDepthTexture = 0;
             Array.Clear(_shadowCascadeStaticValid);
+            ForgetGpuSceneSplitQueries();
             _shadowProgram = 0;
             _shadowReady = false;
             Array.Clear(_shadowCascadeCaptured);
@@ -9587,6 +9613,7 @@ namespace LibFopSLop.Avalonia.Controls
             _unlitLocation = api.GetUniformLocation(_program, "uUnlit");
             _debugTintPbrLocation = api.GetUniformLocation(_program, "uDebugTintPbr");
             _debugViewLocation = api.GetUniformLocation(_program, "uDebugView");
+            _liteShadingLocation = api.GetUniformLocation(_program, "uLiteShading");
             _irradiancePassLocation = api.GetUniformLocation(_program, "uIrradiancePass");
             _glowLocation = api.GetUniformLocation(_program, "uGlow");
             _specularLocation = api.GetUniformLocation(_program, "uSpecular");
@@ -9825,6 +9852,15 @@ namespace LibFopSLop.Avalonia.Controls
             }
             """;
 
+        /// <summary>
+        /// Measurement switch (<c>LIBFOPSLOP_FLAT_MERGE_LAYER=1</c>): declares the merge layer varying <c>flat</c>
+        /// again, as it was until 2026-12-22. OpenGL takes a flat varying from a triangle's last vertex and Direct3D
+        /// from its first, so ANGLE's Direct3D 11 back end adds a geometry shader to every program with one; with
+        /// it the geometry stages of every world draw cost about three times as much (renderer-todo archive, lite
+        /// tenth round).
+        /// </summary>
+        private static readonly bool s_flatMergeLayer = Environment.GetEnvironmentVariable("LIBFOPSLOP_FLAT_MERGE_LAYER") == "1";
+
         internal static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> GetShaderSources(GlProfileType profileType)
         {
             var modernVertex = """
@@ -9860,7 +9896,10 @@ namespace LibFopSLop.Avalonia.Controls
                 out vec2 vTextureCoordinate3;
                 out vec4 vColor;
                 out float vHeight;
-                flat out float vMergeLayer;
+                // Not flat: the three vertices of a triangle carry the same layer (one member batch), and a flat
+                // varying makes ANGLE's Direct3D 11 back end route every draw of the program through a geometry
+                // shader to move the provoking vertex (see s_flatMergeLayer).
+                out float vMergeLayer;
                 // The static depth pre-pass (DrawStaticDepthPrepass) computes the same uViewProjection * (uModel * p)
                 // chain; invariance keeps both programs' depths bit-identical so the colour pass passes LEQUAL.
                 invariant gl_Position;
@@ -10065,6 +10104,7 @@ namespace LibFopSLop.Avalonia.Controls
                 // Diagnostics overlay: 1 = world-space normals, 2 = unlit base texture colour. Set
                 // once per frame by the debugView diagnostics action, not per material.
                 uniform int uDebugView;
+                uniform int uLiteShading;
                 uniform float uGlow;
                 uniform vec4 uSpecular;
                 // Legacy LLMaterial: x = glossiness (specular exponent / 255), y = environment
@@ -10231,7 +10271,7 @@ namespace LibFopSLop.Avalonia.Controls
                 VARYING vec2 vTextureCoordinate3;
                 VARYING vec4 vColor;
                 VARYING float vHeight;
-                flat VARYING float vMergeLayer;
+                VARYING float vMergeLayer;
                 #if __VERSION__ >= 120
                 #define WORLD_HAS_DERIVATIVES
                 #elif defined(GL_OES_standard_derivatives)
@@ -11484,6 +11524,57 @@ namespace LibFopSLop.Avalonia.Controls
                         terrainPlaneSample(planeZ, tangentZ, bitangentZ, footprintZ, normal, planeWeights.z, cellOrigin, transformData, rotation, color, orm, mappedNormal, emissive);
                     }
                 }
+                // Lite mode (uLiteShading): diffuse-only local lights and the atmosphere haze with x^2 in place of
+                // the sRGB transfer.
+                // The official attenuation without a branch or a division: lightParams.y - distance * lightParams.w
+                // is its line (SetLightUniforms), zero for an unused slot.
+                vec3 liteLocalLight(vec3 normal, vec3 position, vec3 lightPosition, vec3 lightColor, vec4 lightParams)
+                {
+                    vec3 toLight = lightPosition - position;
+                    float squaredDistance = max(dot(toLight, toLight), 1.0e-8);
+                    float inverseDistance = inversesqrt(squaredDistance);
+                    float attenuation = clamp(lightParams.y - squaredDistance * inverseDistance * lightParams.w, 0.0, 1.0);
+                    return lightColor * (max(dot(normal, toLight), 0.0) * inverseDistance * attenuation * attenuation * 2.0);
+                }
+                vec3 liteSpotLight(vec3 normal, vec3 position, vec3 lightPosition, vec3 lightDirection, vec3 lightColor, vec4 lightParams)
+                {
+                    vec3 toLight = lightPosition - position;
+                    float distanceToLight = length(toLight);
+                    float lightSize = lightParams.x;
+                    if (lightSize <= 0.0 || distanceToLight > lightSize || distanceToLight < 0.0001)
+                    {
+                        return vec3(0.0);
+                    }
+                    float attenuation = 1.0 - clamp((distanceToLight / lightSize + lightParams.z) / (1.0 + lightParams.z), 0.0, 1.0);
+                    attenuation *= attenuation * 2.0;
+                    toLight /= distanceToLight;
+                    float spot = max(dot(-lightDirection, toLight), 0.0);
+                    return lightColor * min(max(spot * spot * dot(normal, toLight), 0.0) * attenuation, 1.0);
+                }
+                vec3 liteAtmosphereFog(vec3 color, vec3 position)
+                {
+                    vec3 relPos = position - uCameraPosition;
+                    if (abs(relPos.y) > uAtmosMaxY)
+                    {
+                        relPos *= uAtmosMaxY / relPos.y;
+                    }
+                    float relPosLen = length(relPos);
+                    vec3 lightDirection = normalize(uSunDirection);
+                    vec3 lightAttenuation = (uAtmosBlueDensity + vec3(uAtmosHazeDensity * 0.25))
+                        * (uAtmosDensityMultiplier * uAtmosMaxY);
+                    vec3 sunlight = uAtmosSunlight * exp(-lightAttenuation / max(1e-6, lightDirection.y));
+                    vec3 combinedHaze = max(uAtmosBlueDensity + vec3(uAtmosHazeDensity), vec3(1e-6));
+                    vec3 transmittance = exp(-combinedHaze * (relPosLen * uAtmosDensityMultiplier * uAtmosDistanceMultiplier));
+                    float towardSun = max(dot(relPos, lightDirection), 0.0) / max(relPosLen, 1e-6);
+                    float hazeGlow = max(1.0 - towardSun * towardSun, 0.001) * uAtmosGlow.x;
+                    hazeGlow = (clamp(pow(hazeGlow, uAtmosGlow.z), -100000.0, 100000.0) + 0.25) * uAtmosSunGlowFactor;
+                    vec3 ambient = uAtmosAmbient + (vec3(1.0) - uAtmosAmbient) * uAtmosCloudShadow * 0.5;
+                    vec3 sunlightShadowed = sunlight * (1.0 - uAtmosCloudShadow);
+                    vec3 additive = (uAtmosBlueHorizon * uAtmosBlueDensity / combinedHaze) * (sunlightShadowed + ambient)
+                        + (uAtmosHazeHorizon * uAtmosHazeDensity / combinedHaze) * (sunlightShadowed * hazeGlow + ambient);
+                    additive = min(additive * (vec3(1.0) - transmittance), vec3(10.0)) * 2.0;
+                    return color * transmittance.r + additive * additive * uLightModel.z;
+                }
                 void main()
                 {
                     if (uWaterClip.y > 0.5 && vPosition.y < uWaterClip.x)
@@ -11509,6 +11600,8 @@ namespace LibFopSLop.Avalonia.Controls
                     vec2 emissiveUv = transformUv(selectTextureCoordinate(uEmissiveTextureCoordinateSet), uEmissiveTextureTransform, uEmissiveTextureRotation);
                     vec2 occlusionUv = transformUv(selectTextureCoordinate(uOcclusionTextureCoordinateSet), uOcclusionTextureTransform, uOcclusionTextureRotation);
                     vec4 sampled;
+                    // The stored (sRGB) texel before it is linearised; only the lite path reads it.
+                    vec3 liteTexel = vec3(1.0);
                     bool terrainPbrActive = false;
                     vec3 terrainPbrNormal = vec3(0.0);
                     vec3 terrainPbrOrm = vec3(1.0);
@@ -11609,6 +11702,7 @@ namespace LibFopSLop.Avalonia.Controls
                             terrainPbrNormal = dot(terrainNormalSum, terrainNormalSum) > 1.0e-8 ? normalize(terrainNormalSum) : surfaceNormal;
                             terrainPbrOrm = terrainOrmSum;
                             sampled = vec4(terrainColor.rgb, 1.0);
+                            liteTexel = sqrt(max(terrainColor.rgb, vec3(0.0)));
                         }
                         else
                         {
@@ -11626,12 +11720,14 @@ namespace LibFopSLop.Avalonia.Controls
                                 layerBlend = 1.0 - TEX(uOcclusionTexture, vec2(layerBlend, rampRow)).r;
                             }
                             vec4 terrainSample = mix(first, second, layerBlend);
+                            liteTexel = terrainSample.rgb;
                             sampled = vec4(srgbToLinear(terrainSample.rgb), terrainSample.a);
                         }
                     }
                     else
                     {
                         sampled = uMaterialFlags.x > 0.5 ? sampleBaseTexture(uv) : vec4(1.0);
+                        liteTexel = sampled.rgb;
                         if (uLinearColorFactors)
                         {
                             sampled = vec4(srgbToLinear(sampled.rgb), sampled.a);
@@ -11799,6 +11895,135 @@ namespace LibFopSLop.Avalonia.Controls
                         // Diagnostics (GPU cost A/B): stop after the base sample and alpha test, so the
                         // difference to the normal view is the lighting/shadow/probe/fog shading cost.
                         OUTPUT = vec4(uHdrScene != 0 ? baseColor.rgb : linearToSrgb(baseColor.rgb), baseColor.a);
+                        return;
+                    }
+                    if (uLiteShading != 0 && uRenderMode != 2 && uDebugView == 0 && uShadowDebug < 0.5 && uDebugTintPbr < 0.5)
+                    {
+                        // Lite mode shading (not the official viewer): sun, ambient, local lights and fog on the
+                        // vertex normal, with x^2 / sqrt standing in for the sRGB transfer functions. No shadows,
+                        // probes, reflections, highlights or normal maps: lite mode has the first three off
+                        // already, and a shader variant compiles this branch alone (uLiteShading is a constant
+                        // there), so nothing after it costs anything.
+                        vec3 liteTint = uMaterialColor.rgb * vColor.rgb;
+                        vec3 liteGamma = liteTexel * (uLinearColorFactors ? sqrt(max(liteTint, vec3(0.0))) : liteTint);
+                        if (uLiteShading == 2)
+                        {
+                            // Diagnostics: the texel and face colour alone bound what the lite lighting costs.
+                            OUTPUT = vec4(liteGamma, baseColor.a);
+                            return;
+                        }
+                        vec3 liteBase = liteGamma * liteGamma;
+                        vec3 liteEmissive = uLinearColorFactors ? uEmissive : uEmissive * uEmissive;
+                        if (uEmissiveTextureEnabled > 0.5)
+                        {
+                            vec3 liteEmissiveTexel = sampleMaterialTexture(uEmissiveTexture, emissiveUv).rgb;
+                            liteEmissive *= liteEmissiveTexel * liteEmissiveTexel;
+                        }
+                        vec3 liteColor;
+                        if (uUnlit)
+                        {
+                            liteColor = liteBase + liteEmissive;
+                        }
+                        else
+                        {
+                            vec3 liteNormal = normalize(vNormal);
+                            if (!gl_FrontFacing)
+                            {
+                                liteNormal = -liteNormal;
+                            }
+                            bool liteClassic = uLightModel.x > 0.5;
+                            bool litePbr = uPbrFactors.z > 0.5 || terrainPbrActive;
+                            float liteFullbright = litePbr ? 0.0 : (uMaterialFlags.w > 1.5 ? clamp(sampled.a, 0.0, 1.0) : uMaterialFlags.w);
+                            bool liteFullbrightPass = !litePbr && uRenderMode == 0 && uMaterialFlags.w > 0.5 && uMaterialFlags.w < 1.5;
+                            vec3 liteSun = normalize(uSunDirection);
+                            float liteDa = max(dot(liteNormal, liteSun), 0.0);
+                            float liteAmbient = ambientLightingFactor(liteNormal, liteSun);
+                            vec3 liteLight;
+                            if (liteClassic)
+                            {
+                                // softenLightF classic sky: ambient and sun composed in sRGB, then final_scale 1.1.
+                                vec3 composed = uAmblit * (liteAmbient * 0.9) + uSunColor * (pow(liteDa, 0.55) * 0.945);
+                                liteLight = composed * composed * (liteFullbrightPass ? 1.0 : 1.1);
+                            }
+                            else
+                            {
+                                vec3 ambientLinear = uAmblit * uAmblit * (liteAmbient * liteAmbient);
+                                liteLight = vec3(dot(ambientLinear, vec3(0.2126, 0.7152, 0.0722))) + uSunColor * liteDa;
+                            }
+                            if (uIrradiancePass > 0.5)
+                            {
+                                liteLight = uSunColor * liteDa;
+                            }
+                            vec3 liteLocal = vec3(0.0);
+                            if (uLightCount > 0)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition0, uLightColor0, uLightParams0);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 1 && uLightCount > 1)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition1, uLightColor1, uLightParams1);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 2 && uLightCount > 2)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition2, uLightColor2, uLightParams2);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 3 && uLightCount > 3)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition3, uLightColor3, uLightParams3);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 4 && uLightCount > 4)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition4, uLightColor4, uLightParams4);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 5 && uLightCount > 5)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition5, uLightColor5, uLightParams5);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 6 && uLightCount > 6)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition6, uLightColor6, uLightParams6);
+                            }
+                            if (WORLD_LIGHT_SLOTS > 7 && uLightCount > 7)
+                            {
+                                liteLocal += liteLocalLight(liteNormal, vPosition, uLightPosition7, uLightColor7, uLightParams7);
+                            }
+                            // Projector lights as plain cones, without their texture or shadow.
+                            if (uSpotCount > 0)
+                            {
+                                liteLocal += liteSpotLight(liteNormal, vPosition, uSpotPosition0, uSpotDirection0, uSpotColor0, uSpotParams0);
+                            }
+                            #if WORLD_SPOT_SLOTS > 1
+                            if (uSpotCount > 1)
+                            {
+                                liteLocal += liteSpotLight(liteNormal, vPosition, uSpotPosition1, uSpotDirection1, uSpotColor1, uSpotParams1);
+                            }
+                            #endif
+                            liteColor = mix(liteBase * liteLight, liteBase, liteFullbright)
+                                + liteBase * liteLocal * ((liteClassic ? 0.9 : 1.0) * (liteFullbrightPass ? 0.0 : 1.0))
+                                + liteEmissive;
+                            float liteWaterPlaneW = dot(uCameraPosition, uWaterPlane.xyz) + uWaterPlane.w;
+                            bool liteAboveWater = dot(vPosition - uCameraPosition, uWaterPlane.xyz) + liteWaterPlaneW > 0.0;
+                            if (uLiteShading == 3)
+                            {
+                                // Diagnostics: no fog, to split the lite lighting cost from the haze cost.
+                            }
+                            else if (uWaterFogEnabled > 0.5 && !liteAboveWater)
+                            {
+                                liteColor = applyWaterFog(liteColor, vPosition);
+                            }
+                            else if (uAtmosFogEnabled > 0.5)
+                            {
+                                liteColor = liteAtmosphereFog(liteColor, vPosition);
+                            }
+                            else
+                            {
+                                float liteFogDistance = distance(vPosition, uCameraPosition) * uFogDensity;
+                                liteColor = mix(liteColor, uFogColor * uFogColor, clamp(1.0 - exp(-liteFogDistance * liteFogDistance), 0.0, 1.0));
+                            }
+                        }
+                        OUTPUT = vec4(
+                            uHdrScene != 0 ? liteColor : sqrt(max(liteColor, vec3(0.0))),
+                            uWaterExclusionMaskPass > 0.5 ? 0.0 : baseColor.a);
                         return;
                     }
                     // materialF.glsl getEmissive: 1 = fullbright, 2 = DIFFUSE_ALPHA_MODE_EMISSIVE, whose
@@ -12435,6 +12660,12 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 """;
             modernVertex = modernVertex.Replace("SKINNING", SkinningShaderSource, StringComparison.Ordinal);
+            if (s_flatMergeLayer == true)
+            {
+                modernVertex = modernVertex.Replace("out float vMergeLayer;", "flat out float vMergeLayer;", StringComparison.Ordinal);
+                fragmentBody = fragmentBody.Replace("VARYING float vMergeLayer;", "flat VARYING float vMergeLayer;", StringComparison.Ordinal);
+            }
+
             var modernFragment = fragmentBody
                 .Replace("VARYING", "in", StringComparison.Ordinal)
                 .Replace("TEX", "texture", StringComparison.Ordinal)
@@ -12490,6 +12721,7 @@ namespace LibFopSLop.Avalonia.Controls
                 in vec2 aTextureCoordinate;
                 in vec4 aColor;
                 uniform float uStarPassVertex;
+                uniform float uSkyDepth;
                 uniform mat4 uStarViewProjection;
                 uniform float uStarRotation;
                 uniform float uStarTwinkleTime;
@@ -12525,7 +12757,8 @@ namespace LibFopSLop.Avalonia.Controls
                         vStarUv = vec2(0.0);
                         vStarColor = vec3(0.0);
                         vStarScreen = vec2(0.0);
-                        gl_Position = vec4(aPosition.xy, 0.0, 1.0);
+                        // uSkyDepth 1 puts the sky on the far plane for the depth-tested late sky.
+                        gl_Position = vec4(aPosition.xy, uSkyDepth, 1.0);
                     }
                 }
                 """;
@@ -13806,6 +14039,7 @@ namespace LibFopSLop.Avalonia.Controls
             _skyForwardLocation = api.GetUniformLocation(_skyProgram, "uSkyForward");
             _skyTanHalfFovLocation = api.GetUniformLocation(_skyProgram, "uSkyTanHalfFov");
             _skyAspectLocation = api.GetUniformLocation(_skyProgram, "uSkyAspect");
+            _skyDepthLocation = api.GetUniformLocation(_skyProgram, "uSkyDepth");
             float[] vertices = [-1, -1, 3, -1, -1, 3];
             api.GenVertexArrays(1, out _skyVertexArray);
             api.BindVertexArray(_skyVertexArray);
@@ -14314,6 +14548,8 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteSsaoTarget(api);
             DeleteAutoExposureTargets(api);
             DeleteCasTarget(api);
+            DeleteGpuBallast(api);
+            DeleteVertexStageProbes(api);
             DeleteSsrResources(api);
             DeleteSmaaResources(api);
             DeleteDofResources(api);
@@ -16480,7 +16716,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// uAlphaCutoff = -1, which the fragment shader treats as "no texture, no discard", so all
         /// opaque static casters are state-identical and can be submitted as merged index runs.
         /// </summary>
-        private void SetShadowBatchState(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null)
+        private void SetShadowBatchState(OpenGlApi api, WorldDrawBatch batch, SkinPaletteBinding? skin = null, float maskCutoffMargin = 0f)
         {
             SetSkinUniforms(api, _shadowSkinLocations, batch, skin);
             var shadowModel = GetModelTransform(batch);
@@ -16548,7 +16784,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var alphaCutoff = material.AlphaMode switch
             {
-                WorldAlphaMode.Mask => material.AlphaCutoff,
+                WorldAlphaMode.Mask => material.AlphaCutoff + maskCutoffMargin,
                 WorldAlphaMode.Blend => ShadowBlendAlphaCutoff,
                 _ => -1f,
             };
@@ -17613,7 +17849,10 @@ namespace LibFopSLop.Avalonia.Controls
                 _underwater ? _environmentWaterRefractionScaleBelow : _environmentWaterRefractionScale);
         }
 
-        private void DrawSky(OpenGlApi api, Vector3 eye, Vector3 target, Vector3 upAxis, float aspect, float verticalFov, bool probeCapture = false)
+        /// <param name="depthTested">
+        /// Late sky: drawn on the far plane with the depth test on, after the opaque geometry of the pass.
+        /// </param>
+        private void DrawSky(OpenGlApi api, Vector3 eye, Vector3 target, Vector3 upAxis, float aspect, float verticalFov, bool probeCapture = false, bool depthTested = false)
         {
             if (_skyProgram == 0)
             {
@@ -17808,7 +18047,18 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_skyTanHalfFovLocation, tanHalfFov);
             api.Uniform1f(_skyAspectLocation, aspect);
             api.BindVertexArray(_skyVertexArray);
-            api.Disable(OpenGlApi.DepthTest);
+            api.Uniform1f(_skyDepthLocation, depthTested ? 1f : 0f);
+            if (depthTested)
+            {
+                // The stars are on the far plane already (clip.xyww); LessOrEqual passes where depth is still clear.
+                api.Enable(OpenGlApi.DepthTest);
+                api.DepthFunc(OpenGlApi.LessOrEqual);
+            }
+            else
+            {
+                api.Disable(OpenGlApi.DepthTest);
+            }
+
             api.DepthMask(false);
             SetCullFace(api, false);
             api.Disable(OpenGlApi.Blend);
@@ -19685,6 +19935,7 @@ namespace LibFopSLop.Avalonia.Controls
             _modelTransforms.Clear();
             api.UseProgram(_program);
             api.Uniform1i(_debugViewLocation, _debugView);
+            api.Uniform1i(_liteShadingLocation, EffectiveLiteShading);
             api.Uniform2f(_waterScreenTexelSizeLocation, 1f / outputWidth, 1f / outputHeight);
             api.Uniform2f(_waterClipLocation, 0f, 0f);
             SetAtmosphereUniforms(api, GetDrawDistance());
@@ -20690,14 +20941,23 @@ namespace LibFopSLop.Avalonia.Controls
             }
             DrawOpaquePass(_activeFlexibleMesh?.Batches, _flexibleVertexArray, null, 3);
 
+            if (mainView == true && _lateSkyPending == true)
+            {
+                // Before the impostor cards and everything blended: those blend over the sky.
+                DrawLateSky(api, eye, forward);
+            }
+
             if (mainView == true)
             {
                 // Land Owners belongs immediately after the opaque terrain/objects and before the
                 // transparent pass, like LLDrawPoolTerrain::renderDeferred: water and glass must
                 // blend over the ownership tint, not be covered by it.
+                SetGpuScenePart(api, GpuScenePart.Other);
                 DrawParcelOwners(api, viewProjection, eye, eye + forward);
                 // Impostor cards are opaque-phase geometry with depth writes (V5).
+                SetGpuScenePart(api, GpuScenePart.Cards);
                 DrawImpostorBillboards(api, viewProjection, eye, eye + forward);
+                SetGpuScenePart(api, GpuScenePart.Other);
                 InvalidateMaterialTextureBindings();
             }
 
@@ -20710,6 +20970,11 @@ namespace LibFopSLop.Avalonia.Controls
             // both passes and each pass discards the fragments on its wrong side (waterClip,
             // lldrawpoolalpha.cpp:584-603, prepare_alpha_shader :113-121). The avatar pool's hair and
             // skirt passes run before every alpha pool, so they always go first (O2, O9).
+            if (mainView == true)
+            {
+                SetGpuScenePart(api, GpuScenePart.Other);
+            }
+
             if (faceSortStatic)
             {
                 AppendStaticBlendRuns(api, transparent, eye, sortForward);
@@ -20783,6 +21048,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 if (_sceneGlowThisFrame && sceneGlowAfterWaterMask == false)
                 {
+                    SetGpuScenePart(api, GpuScenePart.Other);
                     DrawOpaqueSceneGlow(api);
                     InvalidateBlendStateCache();
                     _sceneGlowBlendActive = true;
@@ -20815,11 +21081,13 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 // Invisiprim/water-exclusion faces write alpha 0 into the scene target just before the
                 // copy, so the copy's alpha channel doubles as the water mask (1 elsewhere).
+                SetGpuScenePart(api, GpuScenePart.Water);
                 DrawWaterExclusionMask(api, frustum, eye, drawDistance, focalPixels, minimumPixelRadius);
             }
 
             if (waterCopy == true)
             {
+                SetGpuScenePart(api, GpuScenePart.Water);
                 CopySceneForWaterRefraction(api, mainFramebuffer, mainWidth, mainHeight);
                 if (waterMaskPass == true)
                 {
@@ -20837,6 +21105,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 // The scene alpha now becomes the glow: opaque glow, the pre-water faces' suppression, and the
                 // post-water faces below blend with the in-pass glow factors.
+                SetGpuScenePart(api, GpuScenePart.Other);
                 DrawSceneGlowAfterWaterMask(api, eye, sortForward);
                 _sceneGlowBlendActive = true;
             }
@@ -20873,6 +21142,7 @@ namespace LibFopSLop.Avalonia.Controls
             if (mainView == true)
             {
                 _sceneTimingActive = false;
+                SetGpuScenePart(api, GpuScenePart.Other);
                 DrawTransparentHighlight(api, viewProjection, frustum, eye, drawDistance, focalPixels, minimumPixelRadius);
             }
 
@@ -20976,6 +21246,7 @@ namespace LibFopSLop.Avalonia.Controls
                             particleState = true;
                         }
 
+                        SetGpuScenePart(api, GpuScenePart.Particles);
                         DrawParticleBatch(api, entry.ParticleBatch, depthWrite: preWater);
                         if (mainView == true)
                         {
@@ -21097,16 +21368,23 @@ namespace LibFopSLop.Avalonia.Controls
                 var drawSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(deferredStaticOpaque);
                 // Overdraw bound (opaqueStaticExperiment, main view only): 1 redraws the list with LEQUAL (the
                 // colour cost after a perfect depth pre-pass), 2 redraws it depth-rejected with colour writes
-                // off (the cost of a pre-pass), 3 skips the list (its first-pass cost by difference).
+                // off (the cost of a pre-pass), 3 skips the list (its first-pass cost by difference). 4 and 5
+                // redraw the opaque arena batches depth-rejected in other ways (DrawStaticOpaqueExperimentRedraw).
                 var experiment = mainView == true ? _opaqueStaticExperiment : 0;
                 var passes = experiment is 1 or 2 ? 2 : experiment == 3 ? 0 : 1;
                 if (mainView == true)
                 {
                     _depthPrepassRanges = 0;
                     _depthPrepassBatches = 0;
+                    _maskedDepthPrepassBatches = 0;
                     if (experiment == 0 && _depthPrepassEnabled == true)
                     {
                         DrawStaticDepthPrepass(api, drawSpan, viewProjection);
+                        if (_maskedDepthPrepassEnabled == true)
+                        {
+                            DrawStaticMaskedDepthPrepass(api, drawSpan, viewProjection);
+                            api.BindVertexArray(_staticArenaVertexArray);
+                        }
                     }
                 }
                 for (var pass = 0; pass < passes; pass++)
@@ -21254,6 +21532,11 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 }
 
+                if (experiment >= 4)
+                {
+                    DrawStaticOpaqueExperimentRedraw(api, drawSpan, viewProjection, experiment);
+                }
+
                 _sceneTimingActive = false;
                 _deferredStaticOpaqueDraws = deferredStaticOpaque.Count;
                 if (mainView == true)
@@ -21278,6 +21561,9 @@ namespace LibFopSLop.Avalonia.Controls
                     DrawOpaque(batches, vertexArray, skin, kind);
                     return;
                 }
+
+                // The scan that follows (culling, list building) belongs to no draw class.
+                SetGpuScenePart(api, GpuScenePart.Other);
 
                 // Attribute the batch-scan time without timing every individual check: the pass wall
                 // time minus the DrawBatch calls accumulated inside DrawOpaque is the culling and
@@ -22017,6 +22303,11 @@ namespace LibFopSLop.Avalonia.Controls
             bool glowAttenuate = false,
             int multiDrawCount = 0)
         {
+            if (_gpuSplitScope == true)
+            {
+                SetGpuScenePart(api, ClassifyGpuScenePart(batch, skin));
+            }
+
             if (_avatarDrawTimingActive)
             {
                 // PF1/AR1: per-avatar CPU submit time and draw counts, attributed by skin root (all passes, like the
@@ -22572,7 +22863,12 @@ namespace LibFopSLop.Avalonia.Controls
                     api.Uniform3f(_lightPositionLocations[index], light.Position.X, light.Position.Y, light.Position.Z);
                     api.Uniform3f(_lightColorLocations[index], light.Color.X * lightScale, light.Color.Y * lightScale, light.Color.Z * lightScale);
                     // pipeline.cpp:8721,8759: light size = radius * 1.5, falloff * DEFERRED_LIGHT_FALLOFF (0.5).
-                    api.Uniform4f(_lightParamsLocations[index], light.Radius * 1.5f, light.Cutoff, light.Falloff * 0.5f, 0);
+                    // y and w carry the attenuation line for the lite path (the deferred lights ignore the prim's
+                    // cutoff): 1 - clamp((d / size + falloff) / (1 + falloff)) = clamp(y - d * w).
+                    var size = light.Radius * 1.5f;
+                    var falloff = light.Falloff * 0.5f;
+                    var offset = size > 0f && falloff > -1f ? 1f / (1f + falloff) : 0f;
+                    api.Uniform4f(_lightParamsLocations[index], size, offset, falloff, size > 0f ? offset / size : 0f);
                 }
                 else
                 {

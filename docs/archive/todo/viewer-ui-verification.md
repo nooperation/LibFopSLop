@@ -2,6 +2,47 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
+## Crash reports and three region-crossing faults (CR1-CR4, done 2026-12-22)
+
+User report: on a fast computer, crossing a region sometimes threw "Sending a viewer effect requires a ready
+session" from `SendViewerEffectCoreAsync`, and such crashes left nothing to analyse.
+
+**CR1, the reported crash.** `MainViewModel.UpdateAgentLookAt` runs in the viewport's frame callback and calls
+`ViewerEffectsClient.TryLookAt` / `ExpireLookAt` / `ClearLookAtAsync`. Those reached
+`ClientSession.SendViewerEffectCoreAsync`, which throws synchronously while the session is between regions
+(`_ready` false from the handoff until the destination's `AgentMovementComplete`); `ObserveLookAtSend` only
+covered a faulted task. It took a look-at send (4 Hz, on a changed target) inside that window, so it was
+occasional. Now the stateful rows are held and sent on region entry (protocol notes, "Region crossing: what waits
+for the new region"). `LookAtAndPointAtIssuedDuringARegionCrossingAreHeldAndSentOnEntry` reproduced the user's stack
+before the change.
+
+**CR2, crash reports.** `Services/CrashReporter.cs`; everything about it is in `viewer.md`, "Crash reports". Two
+decisions to know: an exception that reaches the dispatcher is reported and **survived** (three a minute at most,
+`LIBFOPSLOP_CRASH_FATAL=1` for the old behaviour), and region names and positions stay in the report while names,
+identifiers, URLs and addresses do not. Observed: fixture `crashTest kind=frame` wrote a `ui-thread` report with
+the frame-callback stack and the frame counter kept rising (1541 -> 1690 in 2 s); a second one was counted, not
+written; `kind=ui` and `kind=task` reported; `kind=fatal` wrote a `fatal` report (147 lines, 10.7 KB) and the
+process ended; the next start wrote `seen.txt` for it (the status-bar sentence itself was not looked at: `/shot`
+captures the viewport only). A live report after six Ahern/Dore crossings is 338 lines, 26 KB, and a scan of it
+found no account name, OS user name, raw UUID, home path or address.
+
+**CR3 and CR4 were found by reading the first live reports**, not by the user: after a crossing the "Earlier
+exceptions" section listed `No active region capabilities` 2,190 times and the session section said "0 neighbour
+links" with the avatar standing at Dore x=257.
+
+- CR3: the destination's seed capability request was made once. A transient failure ("the response ended
+  prematurely") left the region without capabilities for the rest of the session. Now retried like the official
+  viewer. `CrossedRegionRetriesAFailedSeedRequest`.
+- CR4: legacy material requests made between the handoff and the new capabilities failed at once and the viewer
+  cached each as "no material" (about 300 per crossing). Now they wait. `No active region capabilities` over six
+  crossings: about 2,200 -> 28. `LegacyMaterialsRequestedDuringARegionCrossingWaitForTheNewCapabilities` failed with
+  that exception before the change.
+
+Verification: `dotnet build LibFopSLop.slnx -c Release`; `dotnet test LibFopSLop.slnx -c Release` 2,664 + 49 +
+1,407 + 1,051 passed. Live, Ahern/Dore walking crossings: 6 of 6, 8 of 8 and 6 of 6 across three runs with the
+final code paths, no "requires a ready session" in any report. One earlier run (before CR3) stuck in Dore after its
+first crossing; that is the CR3 case. Open follow-ups are CR5-CR7 in `viewer-todos.md`.
+
 ## World context menus (official-source scan round 19, WM1-WM3, done 2026-12-19)
 
 Scope: the in-world right-click menus (`skins/default/xui/en/menu_object.xml`, `menu_avatar_other.xml`,

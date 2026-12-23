@@ -526,6 +526,7 @@ namespace LibFopSLop.Avalonia.Controls
                 || EnsureAvatarProfileQuery(api) == false
                 || _gpuTimingSupported
                 || _dynamicGpuQueryActive
+                || _gpuSplitFrame
                 || RenderedFrameCount - _remoteAvatarUploadFrame < 2
                 || (_lastAvatarProfileTimestamp != 0
                     && Stopwatch.GetElapsedTime(_lastAvatarProfileTimestamp, now).TotalSeconds

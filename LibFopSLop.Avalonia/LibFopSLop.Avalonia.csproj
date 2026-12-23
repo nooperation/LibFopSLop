@@ -49,6 +49,23 @@
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
+  <!--
+    Dynamic PGO off. With it the runtime compiles each hot method three times (tier 0, instrumented, tier 1 with
+    the profile) on its tiering thread, which runs at normal priority and cannot be reached from managed code.
+    Cold start into lite Bonifacio on two processors, first 60 s, three interleaved pairs (2026-12-22): the
+    tiering thread took 13.2-13.7 s of CPU with PGO and 5.1-5.8 s without, the process 80-84% against 69-70% of
+    a processor, frames over 33 ms summed to 10.5-13.6 s against 5.9-8.6 s, 49-52 against 54-56 FPS. What PGO
+    buys afterwards was not measurable here: render callback 2.48-2.57 ms a frame with it and 2.47-2.75 without
+    (same runs, after 30 s), the dense fixture 1.17-1.23 against 1.22-1.24 ms, the JPEG2000 test suite 35-42 s
+    against 33-34 s. With all eight processors (two pairs): the process 94-128% against 62-72%, hitches
+    1.8-3.0 s against 0.5-1.7 s, render callback 2.12-2.18 against 2.10-2.12 ms. A ReadyToRun publish on top
+    changed nothing measurable (hitches 6.6-7.3 s against 4.9-7.0 s). DOTNET_TieredPGO=1 in the environment
+    restores it for an A/B; /status runtime.jit shows the state and the compile time so far.
+  -->
+  <PropertyGroup>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
     <ProjectReference Include="..\LibFopSLop.Jpeg2000\LibFopSLop.Jpeg2000.csproj" />

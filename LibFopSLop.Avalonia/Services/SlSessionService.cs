@@ -454,6 +454,8 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<LocalTeleportCompletedEvent>(client, token);
             Subscribe<LocalTeleportUnconfirmedEvent>(client, token);
             Subscribe<RegionTransitionStartedEvent>(client, token);
+            // No handler of its own: it is a line in the crash report's breadcrumbs (NoteCrashReportEvent).
+            Subscribe<RegionTransitionFailedEvent>(client, token);
             Subscribe<ViewerEffectReceivedEvent>(client, token);
 
             // Conversations.

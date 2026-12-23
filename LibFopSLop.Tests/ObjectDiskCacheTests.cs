@@ -155,6 +155,124 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task StoresAndRemovalsDoNotWaitForARegionFileBeingRead()
+        {
+            // The session thread stores rows while holding the object lock the interface thread needs; a
+            // neighbour's file being read (seconds on a slow machine) must not hold it up, and what it stored or
+            // removed meanwhile wins over the file.
+            var root = NewDirectory();
+            try
+            {
+                var loading = 0x000003E80000012EUL;
+                var other = 0x000003E80000012FUL;
+                var kept = CreateSnapshot(loading) with { LocalId = 21 };
+                var replaced = CreateSnapshot(loading) with { LocalId = 22 };
+                var removed = CreateSnapshot(loading) with { LocalId = 23 };
+                using (var seed = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    seed.Store(loading, kept.LocalId, crc: 1, kept);
+                    seed.Store(loading, replaced.LocalId, crc: 2, replaced);
+                    seed.Store(loading, removed.LocalId, crc: 3, removed);
+                    seed.StoreMaterialOverride(loading, kept.LocalId, [7, 7]);
+                    seed.StoreMaterialOverride(loading, replaced.LocalId, [8, 8]);
+                }
+
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                using var reading = new ManualResetEventSlim(false);
+                using var release = new ManualResetEventSlim(false);
+                cache.BeforeFileRead = handle =>
+                {
+                    if (handle == loading)
+                    {
+                        reading.Set();
+                        Assert.True(release.Wait(TimeSpan.FromSeconds(30)));
+                    }
+                };
+
+                var handshake = Task.Run(() => cache.HasEntries(loading));
+                Assert.True(reading.Wait(TimeSpan.FromSeconds(30)));
+
+                var added = CreateSnapshot(loading) with { LocalId = 24 };
+                var session = Task.Run(() =>
+                {
+                    cache.Store(other, 17, crc: 9, CreateSnapshot(other));
+                    cache.Store(loading, replaced.LocalId, crc: 20, replaced with { Text = "newer" });
+                    cache.Store(loading, added.LocalId, crc: 4, added);
+                    cache.Remove(loading, removed.LocalId);
+                    cache.StoreMaterialOverride(loading, replaced.LocalId, null);
+                    return cache.TryGet(other, 17, 9, out _);
+                });
+                Assert.Same(session, await Task.WhenAny(session, Task.Delay(TimeSpan.FromSeconds(10))));
+                Assert.True(await session);
+
+                // A lookup in the region being read, and a flush of it, wait for the read instead of answering
+                // from (or writing) the rows stored so far.
+                var lookup = Task.Run(() => cache.TryGet(loading, kept.LocalId, 1, out _));
+                var flush = Task.Run(cache.Flush);
+                await Task.Delay(100);
+                Assert.False(lookup.IsCompleted);
+                Assert.False(flush.IsCompleted);
+
+                release.Set();
+                Assert.True(await handshake);
+                Assert.True(await lookup);
+                await flush;
+
+                Assert.True(cache.TryGet(loading, replaced.LocalId, 20, out var newer));
+                Assert.Equal("newer", newer.Text);
+                Assert.False(cache.TryGet(loading, replaced.LocalId, 2, out _));
+                Assert.True(cache.TryGet(loading, added.LocalId, 4, out _));
+                Assert.False(cache.Contains(loading, removed.LocalId));
+                Assert.True(cache.TryGetMaterialOverride(loading, kept.LocalId, out var keptOverride));
+                Assert.Equal(new byte[] { 7, 7 }, keptOverride);
+                Assert.False(cache.TryGetMaterialOverride(loading, replaced.LocalId, out _));
+
+                // The written file holds the merged region, not only the rows stored during the read.
+                cache.Flush();
+                using var reopened = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                Assert.True(reopened.TryGet(loading, kept.LocalId, 1, out _));
+                Assert.True(reopened.TryGet(loading, replaced.LocalId, 20, out _));
+                Assert.True(reopened.TryGet(loading, added.LocalId, 4, out _));
+                Assert.False(reopened.Contains(loading, removed.LocalId));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void ARegionThatOnlyEverHadRowsStoredKeepsItsFileRowsWhenFlushed()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000130UL;
+                var first = CreateSnapshot(handle) with { LocalId = 31 };
+                var second = CreateSnapshot(handle) with { LocalId = 32 };
+                using (var seed = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    seed.Store(handle, first.LocalId, crc: 1, first);
+                }
+
+                // No lookup ever asks for the file before the store and the flush.
+                using (var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    cache.Store(handle, second.LocalId, crc: 2, second);
+                    cache.Flush();
+                }
+
+                using var reopened = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                Assert.True(reopened.TryGet(handle, first.LocalId, 1, out _));
+                Assert.True(reopened.TryGet(handle, second.LocalId, 2, out _));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
         private static WorldObjectSnapshot CreateSnapshot(ulong regionHandle)
         {
             return new WorldObjectSnapshot(
