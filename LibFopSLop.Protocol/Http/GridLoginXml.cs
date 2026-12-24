@@ -8,7 +8,7 @@ namespace LibFopSLop.Protocol.Http
 {
     internal static partial class GridLoginXml
     {
-        public const string ViewerVersion = "26.5.0";
+        public const string ViewerVersion = ViewerIdentity.Version;
 
         public static string CreateRequest(string username, LoginCredential credential, string start)
         {
@@ -20,7 +20,7 @@ namespace LibFopSLop.Protocol.Http
                 Member("last", new XElement("string", last)),
                 Member("passwd", new XElement("string", credential.FormatForLogin())),
                 Member("start", new XElement("string", startLocation)),
-                Member("channel", new XElement("string", "LibFopSLop")),
+                Member("channel", new XElement("string", ViewerIdentity.Channel)),
                 // The login service gates modern fields (including agent_appearance_service) on the viewer
                 // version. This client implements the matching viewer generation's protocol surface.
                 Member("version", new XElement("string", ViewerVersion)),

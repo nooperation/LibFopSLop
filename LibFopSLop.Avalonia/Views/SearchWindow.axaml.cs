@@ -23,6 +23,22 @@ namespace LibFopSLop.Avalonia.Views
             DataContext = new SearchViewModel(owner);
         }
 
+        /// <summary>Runs a search, for <c>secondlife:///app/search/&lt;category&gt;/&lt;term&gt;</c> links.</summary>
+        public void StartSearch(SearchCategory category, string query)
+        {
+            if (DataContext is not SearchViewModel viewModel)
+            {
+                return;
+            }
+
+            viewModel.CategoryIndex = (int)category;
+            viewModel.Query = query;
+            if (query.Length > 0 && viewModel.SearchCommand.CanExecute(null) == true)
+            {
+                viewModel.SearchCommand.Execute(null);
+            }
+        }
+
         private void OnResultContextRequested(object? sender, ContextRequestedEventArgs e)
         {
             if (_owner is null

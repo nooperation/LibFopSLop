@@ -62,7 +62,7 @@ namespace LibFopSLop.Avalonia.Views
                 var snapshot = info.SnapshotId == Guid.Empty
                     ? null
                     : await owner.Textures.GetTextureAsync(client, info.SnapshotId, owner.SessionToken, maximumDimension: 0).ConfigureAwait(true);
-                return new ImageViewerLoadResult(snapshot, info.SnapshotId, Metadata: info.Description.Length > 0 ? info.Description + Environment.NewLine + Environment.NewLine + metadata : metadata);
+                return new ImageViewerLoadResult(snapshot, info.SnapshotId, HasPicture: info.SnapshotId != Guid.Empty, Metadata: info.Description.Length > 0 ? info.Description + Environment.NewLine + Environment.NewLine + metadata : metadata);
             });
         }
     }

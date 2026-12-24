@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ExperienceProfileWindow"
         x:DataType="vm:ExperienceProfileViewModel"
@@ -22,7 +23,8 @@
         <TextBlock Text="{Binding Flags}" Classes="muted" TextWrapping="Wrap" />
       </StackPanel>
     </Grid>
-    <SelectableTextBlock Text="{Binding Description}" TextWrapping="Wrap" AutomationProperties.Name="Description" />
+    <!-- floater_experienceprofile.xml experience_description: expandable text, links untrusted. -->
+    <SelectableTextBlock views:LinkText.Text="{Binding Description}" TextWrapping="Wrap" AutomationProperties.Name="Description" />
     <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="10">
       <TextBlock Text="Owner:" FontWeight="SemiBold" VerticalAlignment="Center" />
       <Button Grid.Column="1" Content="{Binding OwnerName}" Command="{Binding OpenOwnerCommand}"

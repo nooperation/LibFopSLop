@@ -97,6 +97,12 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "ViewerChatOwnBackground", palette.ChatOwnBackground);
             Set(resources, "ViewerChatSystemBackground", palette.ChatSystemBackground);
             Set(resources, "ViewerChatErrorBackground", palette.ChatErrorBackground);
+            Set(resources, "ViewerChatLink", palette.ChatLink);
+            Set(resources, "ViewerChatLinkQuery", palette.ChatLinkQuery);
+            Set(resources, "ViewerChatMention", palette.ChatMention);
+            Set(resources, "ViewerChatMentionBackground", palette.ChatMentionBackground);
+            Set(resources, "ViewerChatSelfMentionBackground", palette.ChatSelfMentionBackground);
+            Set(resources, "ViewerChatAlertBackground", palette.ChatAlertBackground);
 
             ApplyFluentControlResources(resources, palette);
         }

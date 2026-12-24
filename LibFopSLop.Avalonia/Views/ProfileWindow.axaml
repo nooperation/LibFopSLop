@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.ProfileWindow"
         x:DataType="vm:ProfileViewModel"
         Title="{Binding WindowTitle}"
@@ -161,8 +162,15 @@
                              FontSize="16"
                              FontWeight="SemiBold"
                              AutomationProperties.HeadingLevel="2" />
+                  <!-- Another resident's description: links as in panel_profile_secondlife.xml sl_description_edit
+                       (parse_urls, trusted_content="false"). -->
+                  <SelectableTextBlock views:LinkText.Text="{Binding About}"
+                                       IsVisible="{Binding IsAboutReadOnly}"
+                                       TextWrapping="Wrap"
+                                       MinHeight="210"
+                                       AutomationProperties.Name="Profile description" />
                   <TextBox Text="{Binding About, Mode=TwoWay}"
-                           IsReadOnly="{Binding IsAboutReadOnly}"
+                           IsVisible="{Binding !IsAboutReadOnly}"
                            AcceptsReturn="True"
                            TextWrapping="Wrap"
                            MinHeight="210"
@@ -264,12 +272,11 @@
                   <Button Classes="compact" Content="Refresh" Command="{Binding RefreshGroupCommand}" Margin="0,0,6,6" />
                 </WrapPanel>
                 <TextBlock Text="Charter" FontWeight="SemiBold" />
-                <TextBox Text="{Binding GroupCharter}"
-                         IsReadOnly="True"
-                         AcceptsReturn="True"
-                         TextWrapping="Wrap"
-                         MinHeight="140"
-                         AutomationProperties.Name="Selected group charter" />
+                <!-- panel_group_general.xml charter: links when not editable, untrusted (llpanelgroupgeneral.cpp:100, 580). -->
+                <SelectableTextBlock views:LinkText.Text="{Binding GroupCharter}"
+                                     TextWrapping="Wrap"
+                                     MinHeight="140"
+                                     AutomationProperties.Name="Selected group charter" />
               </StackPanel>
             </ScrollViewer>
           </Grid>
@@ -314,12 +321,11 @@
                   </Button>
                 </Border>
                 <TextBlock Text="{Binding PickLocation}" TextWrapping="Wrap" />
-                <TextBox Text="{Binding PickDescription}"
-                         IsReadOnly="True"
-                         AcceptsReturn="True"
-                         TextWrapping="Wrap"
-                         MinHeight="150"
-                         AutomationProperties.Name="Selected pick description" />
+                <!-- panel_profile_pick.xml pick_desc: links, untrusted (llpanelprofilepicks.cpp:696). -->
+                <SelectableTextBlock views:LinkText.Text="{Binding PickDescription}"
+                                     TextWrapping="Wrap"
+                                     MinHeight="150"
+                                     AutomationProperties.Name="Selected pick description" />
                 <TextBlock Text="{Binding PickStatus}" Classes="muted"
                            AutomationProperties.LiveSetting="Polite" />
                 <WrapPanel Orientation="Horizontal">
@@ -370,9 +376,15 @@
                 <Button Content="Remove first life picture" Command="{Binding RemoveFirstLifeImageCommand}"
                         IsVisible="{Binding IsSelf}" />
               </StackPanel>
+              <!-- panel_profile_firstlife.xml fl_description_edit: links, untrusted. -->
+              <SelectableTextBlock Grid.Column="1"
+                                   views:LinkText.Text="{Binding FirstLifeAbout}"
+                                   IsVisible="{Binding IsFirstLifeReadOnly}"
+                                   TextWrapping="Wrap"
+                                   AutomationProperties.Name="First life description" />
               <TextBox Grid.Column="1"
                        Text="{Binding FirstLifeAbout, Mode=TwoWay}"
-                       IsReadOnly="{Binding IsFirstLifeReadOnly}"
+                       IsVisible="{Binding !IsFirstLifeReadOnly}"
                        AcceptsReturn="True"
                        TextWrapping="Wrap"
                        AutomationProperties.Name="First life description" />

@@ -54,6 +54,12 @@ namespace LibFopSLop.Avalonia.Services
         public string? ChatOwnBackground { get; set; }
         public string? ChatSystemBackground { get; set; }
         public string? ChatErrorBackground { get; set; }
+        public string? ChatLink { get; set; }
+        public string? ChatLinkQuery { get; set; }
+        public string? ChatMention { get; set; }
+        public string? ChatMentionBackground { get; set; }
+        public string? ChatSelfMentionBackground { get; set; }
+        public string? ChatAlertBackground { get; set; }
 
         /// <summary>True when the window background is dark, so Fluent's control chrome matches the palette.</summary>
         [JsonIgnore]
@@ -113,6 +119,12 @@ namespace LibFopSLop.Avalonia.Services
                 ChatOwnBackground = "#140F6CBD",
                 ChatSystemBackground = "#14E0A800",
                 ChatErrorBackground = "#18C0392B",
+                ChatLink = "#0F62C8",
+                ChatLinkQuery = "#6B7280",
+                ChatMention = "#0F62C8",
+                ChatMentionBackground = "#260F6CBD",
+                ChatSelfMentionBackground = "#59FFD800",
+                ChatAlertBackground = "#FFB8EA",
             };
         }
 
@@ -164,6 +176,12 @@ namespace LibFopSLop.Avalonia.Services
                 ChatOwnBackground = "#332F5B8C",
                 ChatSystemBackground = "#33B8860B",
                 ChatErrorBackground = "#33B22222",
+                ChatLink = "#4DD1FF",
+                ChatLinkQuery = "#808080",
+                ChatMention = "#4DD1FF",
+                ChatMentionBackground = "#26D1E8FA",
+                ChatSelfMentionBackground = "#59FFFF00",
+                ChatAlertBackground = "#8A1F72",
             };
         }
 
@@ -215,6 +233,12 @@ namespace LibFopSLop.Avalonia.Services
                 ChatOwnBackground = "#00000000",
                 ChatSystemBackground = "#00000000",
                 ChatErrorBackground = "#330000",
+                ChatLink = "#00FFFF",
+                ChatLinkQuery = "#C0C0C0",
+                ChatMention = "#00FFFF",
+                ChatMentionBackground = "#40FFFFFF",
+                ChatSelfMentionBackground = "#80FFFF00",
+                ChatAlertBackground = "#A0007A",
             };
         }
 
@@ -266,6 +290,12 @@ namespace LibFopSLop.Avalonia.Services
                 ChatOwnBackground = "#332E5B8C",
                 ChatSystemBackground = "#33B8860B",
                 ChatErrorBackground = "#33B22222",
+                ChatLink = "#4DD1FF",
+                ChatLinkQuery = "#808080",
+                ChatMention = "#4DD1FF",
+                ChatMentionBackground = "#26D1E8FA",
+                ChatSelfMentionBackground = "#59FFFF00",
+                ChatAlertBackground = "#8A1F72",
             };
         }
 
@@ -317,6 +347,12 @@ namespace LibFopSLop.Avalonia.Services
             palette.ChatOwnBackground = PaletteColor.Normalize(palette.ChatOwnBackground, defaults.ChatOwnBackground!);
             palette.ChatSystemBackground = PaletteColor.Normalize(palette.ChatSystemBackground, defaults.ChatSystemBackground!);
             palette.ChatErrorBackground = PaletteColor.Normalize(palette.ChatErrorBackground, defaults.ChatErrorBackground!);
+            palette.ChatLink = PaletteColor.Normalize(palette.ChatLink, defaults.ChatLink!);
+            palette.ChatLinkQuery = PaletteColor.Normalize(palette.ChatLinkQuery, defaults.ChatLinkQuery!);
+            palette.ChatMention = PaletteColor.Normalize(palette.ChatMention, defaults.ChatMention!);
+            palette.ChatMentionBackground = PaletteColor.Normalize(palette.ChatMentionBackground, defaults.ChatMentionBackground!);
+            palette.ChatSelfMentionBackground = PaletteColor.Normalize(palette.ChatSelfMentionBackground, defaults.ChatSelfMentionBackground!);
+            palette.ChatAlertBackground = PaletteColor.Normalize(palette.ChatAlertBackground, defaults.ChatAlertBackground!);
             return palette;
         }
     }

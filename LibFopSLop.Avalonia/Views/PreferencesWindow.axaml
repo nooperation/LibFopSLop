@@ -417,6 +417,9 @@
             <CheckBox Content="Play a sound when a new conversation starts" IsChecked="{Binding PlaySoundNewConversation}"
                       AutomationProperties.Name="New conversation sound"
                       AutomationProperties.HelpText="Plays a chime when someone starts an instant message or group chat with you, except in Do Not Disturb." />
+            <CheckBox Content="Play a sound when chat mentions me" IsChecked="{Binding PlaySoundChatMention}"
+                      AutomationProperties.Name="Chat mention sound"
+                      AutomationProperties.HelpText="Plays the mention sound instead of the new message chime when a resident's chat or message mentions you, except in Do Not Disturb." />
             <TextBlock Text="Hear sounds from" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding EarLocationOptions}"
                       SelectedIndex="{Binding EarLocationIndex}"
@@ -512,6 +515,24 @@
                      IsReadOnly="{Binding !CanEditDoNotDisturbResponse}"
                      AutomationProperties.Name="Do Not Disturb response"
                      AutomationProperties.HelpText="Sent once per conversation, and to inventory offers, while Do Not Disturb is on." />
+            <TextBlock Text="Text alerts" FontWeight="SemiBold" />
+            <TextBlock Text="One word or phrase on each line. It is found anywhere in a chat line, also inside longer words."
+                       Classes="muted" TextWrapping="Wrap" />
+            <TextBox Text="{Binding ChatAlertText}" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="90" MaxHeight="180"
+                     AutomationProperties.Name="Alert texts"
+                     AutomationProperties.HelpText="One word or phrase on each line. Capital letters do not matter." />
+            <CheckBox Content="Highlight alert texts in chat" IsChecked="{Binding ChatAlertHighlight}"
+                      AutomationProperties.Name="Highlight alert texts in chat" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <CheckBox Content="Play a sound" IsChecked="{Binding ChatAlertSoundEnabled}"
+                        AutomationProperties.Name="Play a sound for alert texts"
+                        AutomationProperties.HelpText="Plays when someone else's chat line holds an alert text, except during Do Not Disturb." />
+              <ComboBox ItemsSource="{Binding ChatAlertSoundOptions}" SelectedIndex="{Binding ChatAlertSoundIndex}"
+                        IsEnabled="{Binding ChatAlertSoundEnabled}" MinWidth="200"
+                        AutomationProperties.Name="Alert sound" />
+              <Button Classes="compact" Content="Play" Click="OnPlayChatAlertSample"
+                      AutomationProperties.Name="Play the alert sound" />
+            </StackPanel>
             <TextBlock Text="RestrainedLove (RLV)" FontWeight="SemiBold" />
             <CheckBox Content="Let scripts in my objects restrict and control the viewer (RLV)" IsChecked="{Binding RlvEnabled}"
                       AutomationProperties.Name="Enable RLV"
@@ -579,7 +600,13 @@
             <CheckBox Content="Enable Selection Hints" IsChecked="{Binding SelectionHints}"
                       AutomationProperties.Name="Enable Selection Hints"
                       AutomationProperties.HelpText="Lets nearby residents see your avatar point at what you select or grab." />
+            <CheckBox Content="Ask before opening web links" IsChecked="{Binding ConfirmWebLinks}"
+                      AutomationProperties.Name="Ask before opening web links"
+                      AutomationProperties.HelpText="Shows where a web link really goes before it opens. Links that look deceptive always ask." />
             <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Content="Web address rules" Click="OnUrlRulesClick"
+                      AutomationProperties.Name="Web address rules"
+                      AutomationProperties.HelpText="Shows the sites and addresses you always allow or block for music, links and pages." />
               <Button Content="Clear History" Click="OnClearHistoryClick"
                       AutomationProperties.Name="Clear History"
                       AutomationProperties.HelpText="Removes your teleport history after a confirmation." />

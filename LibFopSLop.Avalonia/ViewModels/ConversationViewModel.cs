@@ -51,6 +51,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private DispatcherTimer? _typingTimer;
         private string _title;
         private int _unreadCount;
+        private bool _hasUnreadMention;
         private string _draft = string.Empty;
         private string _typingText = string.Empty;
         private string _filterText = string.Empty;
@@ -329,6 +330,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasUnread => UnreadCount > 0;
 
+        /// <summary>An unread message mentions you: the row flashes in MentionFlashBgColor (llconversationview.cpp:306).</summary>
+        public bool HasUnreadMention
+        {
+            get => _hasUnreadMention;
+            set => SetProperty(ref _hasUnreadMention, value);
+        }
+
         public bool IsSelected
         {
             get => _isSelected;
@@ -437,6 +445,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             IsSelected = true;
             UnreadCount = 0;
+            HasUnreadMention = false;
         }
 
         public void SetTyping(string senderName, bool typing)

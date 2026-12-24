@@ -77,6 +77,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _enableGestureSounds;
         private bool _enableCollisionSounds;
         private bool _playSoundNewConversation;
+        private bool _playSoundChatMention;
+        private string _chatAlertText = string.Empty;
+        private bool _chatAlertSoundEnabled;
+        private int _chatAlertSoundIndex;
+        private bool _chatAlertHighlight;
+        private bool _confirmWebLinks;
         private bool _enableVoiceChat;
         private double _voiceVolume;
         private bool _muteVoice;
@@ -184,6 +190,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _enableGestureSounds = settings.EnableGestureSounds;
             _enableCollisionSounds = settings.EnableCollisionSounds;
             _playSoundNewConversation = settings.PlaySoundNewConversation;
+            _playSoundChatMention = settings.PlaySoundChatMention;
+            _chatAlertText = string.Join(Environment.NewLine, settings.ChatAlertTexts);
+            _chatAlertSoundEnabled = settings.ChatAlertSoundEnabled;
+            _chatAlertSoundIndex = Math.Max(0, Array.FindIndex(ChatAlertSounds, sound => sound.Id == settings.ChatAlertSound));
+            _chatAlertHighlight = settings.ChatAlertHighlight;
+            _confirmWebLinks = settings.ConfirmWebLinks;
             _earLocationIndex = Math.Clamp(settings.MediaSoundsEarLocation, 0, 1);
             _enableVoiceChat = settings.EnableVoiceChat;
             _voiceVolume = Percent(settings.AudioLevelVoice);
@@ -673,6 +685,29 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool EnableCollisionSounds { get => _enableCollisionSounds; set => SetProperty(ref _enableCollisionSounds, value); }
         public bool PlaySoundNewConversation { get => _playSoundNewConversation; set => SetProperty(ref _playSoundNewConversation, value); }
 
+        public bool PlaySoundChatMention { get => _playSoundChatMention; set => SetProperty(ref _playSoundChatMention, value); }
+
+        private static readonly (string Name, Guid Id)[] ChatAlertSounds =
+        [
+            ("Alert", Audio.SoundIds.UiAlert),
+            ("Mention", Audio.SoundIds.UiChatMention),
+            ("New conversation", Audio.SoundIds.UiNewIncomingImSession),
+            ("Start of an IM", Audio.SoundIds.UiStartIm),
+            ("Money received", Audio.SoundIds.UiMoneyChangeUp),
+            ("Money spent", Audio.SoundIds.UiMoneyChangeDown),
+            ("Region restart warning", Audio.SoundIds.UiRestart),
+        ];
+
+        /// <summary>The chat alert texts, one on each line.</summary>
+        public string ChatAlertText { get => _chatAlertText; set => SetProperty(ref _chatAlertText, value); }
+        public bool ChatAlertSoundEnabled { get => _chatAlertSoundEnabled; set => SetProperty(ref _chatAlertSoundEnabled, value); }
+        public IReadOnlyList<string> ChatAlertSoundOptions { get; } = [.. ChatAlertSounds.Select(sound => sound.Name)];
+        public int ChatAlertSoundIndex { get => _chatAlertSoundIndex; set => SetProperty(ref _chatAlertSoundIndex, value); }
+        public bool ChatAlertHighlight { get => _chatAlertHighlight; set => SetProperty(ref _chatAlertHighlight, value); }
+        public bool ConfirmWebLinks { get => _confirmWebLinks; set => SetProperty(ref _confirmWebLinks, value); }
+
+        public void PlayChatAlertSample() => _owner.PlayUiSound(ChatAlertSounds[Math.Clamp(ChatAlertSoundIndex, 0, ChatAlertSounds.Length - 1)].Id);
+
         // Voice (panel_preferences_voice.xml and panel_sound_devices.xml).
         public bool EnableVoiceChat { get => _enableVoiceChat; set => SetProperty(ref _enableVoiceChat, value); }
         public double VoiceVolume { get => _voiceVolume; set => SetProperty(ref _voiceVolume, value); }
@@ -953,6 +988,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.EnableGestureSounds = EnableGestureSounds;
             settings.EnableCollisionSounds = EnableCollisionSounds;
             settings.PlaySoundNewConversation = PlaySoundNewConversation;
+            settings.PlaySoundChatMention = PlaySoundChatMention;
+            settings.ChatAlertTexts = [.. ChatAlertMatcher.Clean((ChatAlertText ?? string.Empty).Split('\n'))];
+            settings.ChatAlertSoundEnabled = ChatAlertSoundEnabled;
+            settings.ChatAlertSound = ChatAlertSounds[Math.Clamp(ChatAlertSoundIndex, 0, ChatAlertSounds.Length - 1)].Id;
+            settings.ChatAlertHighlight = ChatAlertHighlight;
+            settings.ConfirmWebLinks = ConfirmWebLinks;
             settings.MediaSoundsEarLocation = Math.Clamp(EarLocationIndex, 0, 1);
             settings.EnableVoiceChat = EnableVoiceChat;
             settings.AudioLevelVoice = Level(VoiceVolume);
@@ -1140,6 +1181,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddColorRow(ChatBackgroundColorRows, "Error message background",
                 "Tint behind error messages.",
                 _colorPalette.ChatErrorBackground, defaults.ChatErrorBackground, value => _colorPalette.ChatErrorBackground = value);
+            AddColorRow(ChatSenderColorRows, "Link",
+                "Links in chat (HTMLLinkColor).",
+                _colorPalette.ChatLink, defaults.ChatLink, value => _colorPalette.ChatLink = value);
+            AddColorRow(ChatSenderColorRows, "Link address detail",
+                "The port, path and query after a web link's host.",
+                _colorPalette.ChatLinkQuery, defaults.ChatLinkQuery, value => _colorPalette.ChatLinkQuery = value);
+            AddColorRow(ChatSenderColorRows, "Mention",
+                "Resident mentions in chat (ChatMentionFont).",
+                _colorPalette.ChatMention, defaults.ChatMention, value => _colorPalette.ChatMention = value);
+            AddColorRow(ChatBackgroundColorRows, "Mention background",
+                "Highlight behind a mention of another resident.",
+                _colorPalette.ChatMentionBackground, defaults.ChatMentionBackground, value => _colorPalette.ChatMentionBackground = value);
+            AddColorRow(ChatBackgroundColorRows, "Self mention background",
+                "Highlight behind a mention of you.",
+                _colorPalette.ChatSelfMentionBackground, defaults.ChatSelfMentionBackground, value => _colorPalette.ChatSelfMentionBackground = value);
+            AddColorRow(ChatBackgroundColorRows, "Text alert background",
+                "Highlight behind your chat alert texts.",
+                _colorPalette.ChatAlertBackground, defaults.ChatAlertBackground, value => _colorPalette.ChatAlertBackground = value);
 
             AddColorRow(InterfaceColorRows, "Window background",
                 "The main viewer window and dialog background.",

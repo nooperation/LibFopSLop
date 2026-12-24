@@ -119,6 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public MainViewModel(ViewerSettings settings, AnnouncementService announcer)
         {
             _settings = settings;
+            _chatLinkNames = new ChatLinkNameSource(this);
             _liteModeApplied = settings.WorldLiteMode;
             _lipSyncEnabled = settings.LipSyncEnabled;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
@@ -1755,6 +1756,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _settings.Save();
             Announcer.ApplySettings(_settings);
+            ApplyChatAlerts();
             NotifySoundPreferences();
             NotifyVoicePreferences();
             OnPropertyChanged(nameof(UiFontSize));
@@ -1825,6 +1827,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings,
                 contextName: null);
             _nearbyConversation.AddMessage(message, markUnread: false, isActive: true);
+            CheckChatAlert(message);
         }
 
         public async ValueTask DisposeAsync()

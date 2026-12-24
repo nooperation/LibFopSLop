@@ -37,7 +37,10 @@ namespace LibFopSLop.Avalonia.Views
 
             // The official script dialog draws the owner and object line above the script's message,
             // in near-black text directly on the blue dialog surface.
-            MessageText.Text = $"{ownerName}'s '{request.ObjectName}'\n{request.Message}";
+            // notifications.xml ScriptDialog: "[NAME]'s '<nolink>[TITLE]</nolink>'\n[MESSAGE]". Script text links are
+            // trusted only from an object attached to our own avatar (LLToastPanel::isNotificationContentTrusted).
+            LinkText.SetTrusted(MessageText, owner.IsOwnAttachment(request.ObjectId));
+            LinkText.SetText(MessageText, $"{ownerName}'s '<nolink>{request.ObjectName}</nolink>'\n{request.Message}");
             AutomationProperties.SetHelpText(
                 MessageText,
                 $"Owned by {ownerName}. Reply channel {request.Channel}. This prompt expires at {request.ExpiresAt.ToLocalTime():h:mm tt}.");

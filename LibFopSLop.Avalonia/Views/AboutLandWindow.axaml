@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.AboutLandWindow"
         x:DataType="vm:AboutLandViewModel"
@@ -63,7 +64,8 @@
               <Border Classes="section">
                 <StackPanel Spacing="8">
                   <TextBlock Text="About this parcel" Classes="sectionTitle" />
-                  <SelectableTextBlock Text="{Binding Description}" Classes="readOnlyText"
+                  <!-- Parcel description links when read-only, untrusted (llfloaterland.cpp:444, 729). -->
+                  <SelectableTextBlock views:LinkText.Text="{Binding Description}" Classes="readOnlyText"
                                        TextWrapping="Wrap"
                                        AutomationProperties.AutomationId="ParcelDescription"
                                        AutomationProperties.HelpText="Parcel description" />

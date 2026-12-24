@@ -463,6 +463,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ownerId);
             var isActive = ReferenceEquals(conversation, SelectedConversation);
             conversation.AddMessage(message, markUnread && !isActive, isActive, updateTitleFromSender);
+            if (isOwn == false && senderId != _selfId && SlUrlMatcher.ContainsAgentMention(text, _selfId) == true)
+            {
+                // flashConversationItemWidget(session, true, contains_mention): the row takes MentionFlashBgColor.
+                if (isActive == false && markUnread == true)
+                {
+                    conversation.HasUnreadMention = true;
+                }
+
+                PlayChatMentionSound(senderKind);
+            }
+
+            CheckChatAlert(message);
             ChatLogService.Append(_settings, conversation.Title, message);
             TouchConversationLog(conversation);
             ScrollToLatest?.Invoke(this, conversation);
@@ -1084,7 +1096,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var senderName = DisplayNameFor(message.SenderId, message.SenderName);
             var isNewConversation = HasConversation(ConversationKind.Direct, message.SenderId) == false;
             var conversation = GetOrCreateDirectConversation(message.SenderId, senderName, select: false);
-            PlayNewConversationSound(isNewConversation && message.IsOffline == false);
+            PlayNewConversationSound(isNewConversation && message.IsOffline == false, message.Text);
             var sender = message.IsOffline ? $"{senderName} (offline)" : senderName;
             AddMessageTo(
                 conversation,
@@ -1129,7 +1141,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 message.GroupId,
                 select: false,
                 groupName: _groupMap.GetValueOrDefault(message.GroupId)?.Name);
-            PlayNewConversationSound(isNewConversation);
+            PlayNewConversationSound(isNewConversation, message.Text);
             if (conversation.ContainsRecentMessage(message.SenderId, message.Text, TimeSpan.FromSeconds(15)))
             {
                 return;

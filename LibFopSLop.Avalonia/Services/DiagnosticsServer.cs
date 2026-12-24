@@ -30,7 +30,7 @@ namespace LibFopSLop.Avalonia.Services
     /// <see cref="DiagnosticsHub.IsEnabled"/> is true, binds 127.0.0.1, and exposes status, scene summaries,
     /// event polling, framebuffer PNG captures, and synthetic viewport input. Normal clients never start it.
     /// </summary>
-    public sealed class DiagnosticsServer : IAsyncDisposable
+    public sealed partial class DiagnosticsServer : IAsyncDisposable
     {
         private const int MaximumHeaderBytes = 64 * 1024;
         private const int MaximumBodyBytes = 1024 * 1024;
@@ -4785,6 +4785,127 @@ namespace LibFopSLop.Avalonia.Services
                 // calling client.Movement.StandAsync directly left the UI state seated forever.
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.StandCommand.Execute(null));
                 return JsonResponse(200, new { ok = true, action = "stand" });
+            }
+
+            if (string.Equals(action, "chatLinks", StringComparison.Ordinal) == true)
+            {
+                // Chat links: {text?} describes the links found in text; {rows?} reports the selected conversation's
+                // links; {open?} (text or url) clicks the first link in it, {confirm?} answering a teleport question
+                // (true teleports, false cancels; absent shows the dialog); {menu?} lists the context menu headers;
+                // {trusted?} clicks as trusted text (default false, like chat); {windows?} lists the links shown by
+                // link text in every open window; {hover?} shows the hover of the last transcript link whose address holds
+                // that text ("" ends it); {mentionSound?} sets PlaySoundChatMention for the session. The result
+                // lists each conversation's unread and unread-mention state and the UI sound count.
+                var linkText = ReadString(root, "text", string.Empty);
+                var linkMentionSound = ReadOptionalFlag(root, "mentionSound");
+                var linkTrusted = ReadOptionalFlag(root, "trusted") ?? false;
+                var linkWindows = ReadOptionalFlag(root, "windows") ?? false;
+                var linkOpen = ReadString(root, "open", string.Empty);
+                var linkMenu = ReadString(root, "menu", string.Empty);
+                var linkRows = root.TryGetProperty("rows", out var linkRowsProperty) && linkRowsProperty.TryGetInt32(out var linkRowsValue) ? linkRowsValue : 20;
+                var linkConfirm = ReadOptionalFlag(root, "confirm");
+                var linkResult = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    if (linkMentionSound is { } mentionSound)
+                    {
+                        _viewModel.Settings.PlaySoundChatMention = mentionSound;
+                    }
+
+                    object? described = linkText.Length == 0
+                        ? null
+                        : _viewModel.DescribeChatLinks(linkText).Select(entry => new
+                        {
+                            kind = entry.Match.Kind.ToString(),
+                            start = entry.Match.Start,
+                            length = entry.Match.Length,
+                            url = entry.Match.Url,
+                            label = entry.Label,
+                            query = entry.Match.Query,
+                            tooltip = entry.Match.Tooltip,
+                            isLink = entry.Match.IsLink,
+                            underline = entry.Match.Underline.ToString(),
+                            id = entry.Match.Id,
+                            official = entry.Safety.IsOfficial,
+                            warnings = entry.Safety.Warnings.ToString(),
+                            badge = LibFopSLop.Avalonia.Views.LinkMarks.For(entry.Safety).Trim('\u2060', '\u00A0'),
+                            hover = LibFopSLop.Avalonia.Views.LinkBadges.DescribeHover(entry.Match, entry.Safety),
+                        }).ToArray();
+                    string? opened = null;
+                    if (linkOpen.Length > 0)
+                    {
+                        opened = await main.OpenChatLinkTextAsync(linkOpen, linkConfirm, linkTrusted);
+                    }
+
+                    var menuHeaders = linkMenu.Length > 0 ? main.DescribeChatLinkMenu(linkMenu) : null;
+                    bool? hovering = root.TryGetProperty("hover", out _) == true ? main.HoverTranscriptLink(ReadString(root, "hover", string.Empty)) : null;
+                    var windows = linkWindows == true ? LibFopSLop.Avalonia.Views.LinkText.DescribeOpenWindows() : null;
+                    return new
+                    {
+                        described,
+                        opened,
+                        trusted = linkTrusted,
+                        keyboardMode = _viewModel.ChatLinkNames.KeyboardMode,
+                        menu = menuHeaders,
+                        hovering,
+                        windows,
+                        mentionSound = _viewModel.Settings.PlaySoundChatMention,
+                        uiSoundsPlayed = _viewModel.UiSoundsPlayed,
+                        conversations = _viewModel.Conversations.Select(conversation => new
+                        {
+                            title = conversation.Title,
+                            kind = conversation.Kind.ToString(),
+                            unread = conversation.UnreadCount,
+                            unreadMention = conversation.HasUnreadMention,
+                        }).ToArray(),
+                        transcript = main.DescribeTranscriptLinks(linkRows),
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action = "chatLinks", result = linkResult });
+            }
+
+            if (string.Equals(action, "urlRules", StringComparison.Ordinal) == true)
+            {
+                // Address rules and questions (UF1): {add?: text, allow?, use?: Music|WebLink|RequestedPage} adds a rule as
+                // typed in the rules window; {remove?: pattern}; {evaluate?: url, use?} asks the lists; {answer?: Allow|
+                // AllowDomain|AllowAddress|Block|BlockDomain|BlockAddress, stopAsking?} presses a button of the open question;
+                // {auto?: choice or "off"} answers every later question by itself; {browser?: false} records pages instead of
+                // opening them; {confirmLinks?} sets ConfirmWebLinks; {request?: url, message?, object?} acts out an
+                // llLoadURL; {window?} opens the rules window. Reports the rules, the open question and ConfirmWebLinks.
+                var rulesResult = await Dispatcher.UIThread.InvokeAsync(() => RunUrlRules(root));
+                return JsonResponse(200, new { ok = true, action = "urlRules", result = rulesResult });
+            }
+
+            if (string.Equals(action, "parcelMusic", StringComparison.Ordinal) == true)
+            {
+                // Parcel music (UF2): {play?: true for the current parcel's stream, or a url} goes through the address
+                // question; {stop?}. Does not wait for the question: poll the reported state, source and byte count.
+                var musicResult = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    if (ReadOptionalFlag(root, "stop") == true)
+                    {
+                        main.StopParcelMusic();
+                    }
+
+                    if (root.TryGetProperty("play", out var playProperty) == true)
+                    {
+                        var playUrl = playProperty.ValueKind == JsonValueKind.String ? playProperty.GetString() : _viewModel.CurrentParcel?.MusicUrl;
+                        _ = main.PlayParcelMusicAsync(playUrl);
+                    }
+
+                    return main.DescribeParcelMusic();
+                });
+                return JsonResponse(200, new { ok = true, action = "parcelMusic", result = musicResult });
+            }
+
+            if (string.Equals(action, "chatAlerts", StringComparison.Ordinal) == true)
+            {
+                // Chat text alerts (TA1): {texts?: [..], sound?, highlight?} change them for the session; {sample?: text}
+                // adds an incoming nearby line on this computer only. Reports the settings, the UI sound count and the
+                // highlighted parts of the transcript.
+                var alertsResult = await Dispatcher.UIThread.InvokeAsync(() => RunChatAlerts(root));
+                return JsonResponse(200, new { ok = true, action = "chatAlerts", result = alertsResult });
             }
 
             if (string.Equals(action, "rlvEnable", StringComparison.Ordinal) == true)
@@ -11957,9 +12078,16 @@ namespace LibFopSLop.Avalonia.Services
                         }
 
                         // PR1: {hideOnline, showInSearch} edit the Privacy page before a later save:true.
+                        // TA1/LS4: {alertTexts} (one per line) and {confirmLinks} edit the Chat and Privacy pages.
                         var privacyModel = existing.ViewModel;
                         if (privacyModel is not null)
                         {
+                            if (root.TryGetProperty("alertTexts", out _) == true)
+                            {
+                                privacyModel.ChatAlertText = ReadString(root, "alertTexts", string.Empty);
+                            }
+
+                            privacyModel.ConfirmWebLinks = ReadOptionalFlag(root, "confirmLinks") ?? privacyModel.ConfirmWebLinks;
                             if (root.TryGetProperty("hideOnline", out var hideOnlineElement) && hideOnlineElement.ValueKind is JsonValueKind.True or JsonValueKind.False)
                             {
                                 privacyModel.HideOnlineStatus = hideOnlineElement.GetBoolean();
@@ -12656,7 +12784,7 @@ namespace LibFopSLop.Avalonia.Services
                                 {
                                     // A sample offer toast (NH2): the choice made later lands in lastOfferChoice.
                                     var sampleOffer = new PendingOffer("UserGiveItem", "Inventory offer", "Diagnostics Resident offers you an item",
-                                        "Diagnostics sample offer.", "Asset type 7.", choice =>
+                                        ReadString(root, "message", "Diagnostics sample offer."), "Asset type 7.", choice =>
                                         {
                                             _lastOfferChoice = choice.ToString();
                                             return Task.CompletedTask;

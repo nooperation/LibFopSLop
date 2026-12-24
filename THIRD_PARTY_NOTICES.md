@@ -230,6 +230,13 @@ the viewer's `emoji_shortcodes` package (https://github.com/secondlife/3p-emoji-
 
 The groups and category names are viewer data under the LGPL-2.1 terms above.
 
+## Key binding defaults and control labels
+
+`LibFopSLop.Client/Links/SlKeyBindings.Data.cs` is generated from the official viewer's default key bindings
+(`newview/app_settings/key_bindings.xml`) and the control labels and tooltips of
+`newview/skins/default/xui/en/control_table_contents_*.xml`. Keybinding links in chat show these labels and keys. It
+is viewer data under the LGPL-2.1 terms above.
+
 ## LSL and SLua keyword definitions
 
 `LibFopSLop.Avalonia/Scripting/Assets/lsl_keywords.xml` and `lua_keywords.xml` are the generated keyword files of

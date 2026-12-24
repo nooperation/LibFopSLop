@@ -24,14 +24,19 @@ namespace LibFopSLop.Avalonia.Views
             bool showAccept = true,
             bool showDecline = true,
             bool showBlock = false,
-            string blockLabel = "Block")
+            string blockLabel = "Block",
+            bool trusted = true)
             : this()
         {
             Title = title;
             HeadingText.Text = heading;
             SenderText.Text = sender;
             SenderText.IsVisible = !string.IsNullOrWhiteSpace(sender);
-            MessageText.Text = message;
+            // LLToastNotifyPanel parses links with trusted_content from isNotificationContentTrusted
+            // (lltoastnotifypanel.cpp:309-349), which trusts every offer. Here only the viewer's own and the region's
+            // alerts are: an offer shows what a resident or object wrote.
+            LinkText.SetTrusted(MessageText, trusted);
+            LinkText.SetText(MessageText, message);
             AcceptButton.Content = acceptLabel;
             DeclineButton.Content = declineLabel;
             AutomationProperties.SetName(AcceptButton, acceptLabel);
@@ -54,7 +59,8 @@ namespace LibFopSLop.Avalonia.Views
         /// </summary>
         public OfferWindow(PendingOffer offer)
             : this(offer.Title, offer.Heading, offer.Message, offer.Detail, offer.AcceptLabel, offer.DeclineLabel,
-                offer.ShowAccept, offer.ShowDecline, offer.ShowBlock)
+                offer.ShowAccept, offer.ShowDecline, offer.ShowBlock,
+                trusted: false)
         {
             Offer = offer;
             DeclineButton.IsCancel = false;

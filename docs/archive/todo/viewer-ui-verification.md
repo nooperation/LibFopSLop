@@ -2,6 +2,78 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
+## Link safety, address rules, guarded parcel music, text alerts (LS1-LS4, UF1-UF3, TA1, RV1, done 2026-12-24)
+
+User request: protection against phishing links and against addresses that log who fetches them. Behaviour is in
+`docs/viewer.md`, "Chat links". Verified live in Dore with window captures and diagnostics:
+
+- **LS1-LS3.** Marketplace and maps links show "✓ SL"; masked, lookalike, `name@host` and Cyrillic links show the
+  warning. The first live capture gave the official badge to a worn object's `*.agni.secondlife.io:12043/cap/` address,
+  which a script answers; these now warn. Hover captured for a masked, an official, an agent and a script link.
+- **LS4, UF1, UF3.** A masked link asked, "Always block example.net" was saved, and the next link under that domain was
+  refused without a question. After "Don't ask again" a plain link opened directly and a masked one still asked. An
+  acted-out `llLoadURL` asked; once blocked, later ones were ignored silently. Browser starts were recorded, not made.
+  The dialog first drew the object's message with link badges, which put "✓ SL" above a foreign address: now plain text.
+- **UF2, RV1.** Against local test servers: nothing was requested before the answer; MP3, AAC and an `ICY 200 OK`
+  server played; the target of a redirect or a playlist was not contacted until allowed; a block rule stopped the
+  playing stream; UNC and `file:` addresses and a dead port were refused or failed without blocking the window.
+- **TA1.** An IM from the peer account that held an alert text played the sound once and recorded `chat-alert`;
+  matches inside words are highlighted ("cat" in "concatenation").
+
+Not tried: a real parcel's stream and a scripted `llLoadURL` in-world (both take the same path as the checks above).
+
+### Review fixes (2026-12-24)
+
+- **Chat lines that broke or froze the viewer.** A label with U+FFFE made `String.Normalize` throw for every later
+  line. The official IPv6 pattern backtracks exponentially: a 978-character line took 14.1 s, now 0.1 ms. The new scan
+  gave the same links as the old one on 300,000 random texts (206,636 links); no 1,023-character test line took more than
+  10 ms, and 65,000-character ones stay near the 200 ms budget. Both lines were shown live and chat went on.
+- **Clicks beside a link** (blank space right of or below the text) no longer open it; checked with posted clicks.
+- **Hover** closes on a redraw, on leaving the transcript and over blank space, and stays steady over a link (real
+  pointer, 15 samples).
+- **Offer toasts are untrusted**, a deliberate divergence.
+- **Places without a picture** show their details and "No picture." (Dore, no snapshot).
+- **Names stuck on "Loading..."** are asked for again, and text that was off screen (another tab) redraws when it comes
+  back. Unit-tested retry rules only; neither was provoked live.
+- **Inventory item links** wait for the folders and ask both inventories. Live with and without the inventory cache. Two
+  older faults showed up: a second load request for a folder returned before the first had finished, and the rebuild
+  after a store dropped the selected row. Both also affected Find original.
+
+## Chat links on all text surfaces, trust, mentions, key labels (UL1, done 2026-12-24)
+
+Follow-up to the transcript link round (secondlife URI parsing, rendering and dispatch in chat, live 2026-12-23).
+Done from the official viewer source, all in `docs/viewer.md`, "Chat links":
+
+- **Trust.** `trusted_content` per surface and `LLCommandHandlerRegistry::dispatch`'s rules: from untrusted text
+  the UNTRUSTED_BLOCK commands, agent mute/unmute/block/unblock and the clicked-link `openfloater` blacklist show the
+  blocked notice; trusted text runs `balance`, `wear_folder`/`add_folder`/`remove_folder`, `object/...`, agent
+  mute/unmute/block/unblock (with the official quirks: unblock names are not unescaped, object `zoomin` falls back to
+  a map without a track), and `location_login` is a no-op after login. Agent name verbs (`/displayname` and so on)
+  are unsupported clicks, as officially.
+- **Surfaces.** `Views/LinkText` attached behaviour on profile about/first life/picks, group charters, About Land,
+  experience and place descriptions, the notification well (untrusted), offer toasts (trusted; `LoadWebPage`
+  untrusted) and script dialogs (trusted only for own attachments; object name in `<nolink>`). Notecards,
+  covenants, notice bodies, event text and chat bubbles stay unscanned as officially. The world chat bar has no
+  overlay lines in this viewer, so there is nothing to scan there.
+- **Keybinding / game-controller labels.** `SlKeyBindings.Data.cs` generated (`agent-temp/uri/gen_keys.py`) from
+  `key_bindings.xml` and `control_table_contents_*.xml`; the mode comes from mouselook/seated state. Note the
+  official pattern's `$`: only a link at a line end gets the label. Tests in `SlUrlMatcherTests`.
+- **Help.** HelpURLFormat with `ViewerIdentity.Channel`/`Version` (the login values, now public in
+  `LibFopSLop.Protocol/Http/ViewerIdentity.cs`); `ChatLinkDispatchTests`.
+- **Group links.** `group/list/show` opens the groups list; `create` opens it too (no creation panel, open in UL1).
+- **Mentions.** PlaySoundChatMention preference (off by default), UISndChatMention preloaded, the new-conversation
+  chime skipped for a mention, the conversation row in the mention colour until opened.
+- **Other grids** dropped: login is fixed to the main grid (`GridHttp`), so the main-grid-only SLURL parse is exact.
+
+Live in Dore 2026-12-24 (no public chat): `chatLinks` showed keybinding labels ("Move Forward: Up | W",
+"Camera Spin Over: Alt+E | Alt+PgUp | Ctrl+Alt+Up | Ctrl+Alt+W"), "Unbound Control: button_a", untrusted
+`balance/request` and `openfloater/upload_image` blocked, trusted `balance/request` run, help opened. A posted mouse
+click on the SLurl in a place window's description (link text, untrusted) opened the place. New live fixture
+`gui-peer-mention-im`: NopBot IM'd badcoder a mention; the row turned yellow with 2 unread, `audio` recorded
+UISndChatMention (the preceding grid bot notice had started the conversation and rang the new-conversation chime,
+as officially), opening the conversation cleared the highlight and showed "@BadCoder (badcoder)" on the self-mention
+background (`agent-temp/uri/mention-row.png`, `mention-open.png`, `place-links.png`).
+
 ## Crash reports and three region-crossing faults (CR1-CR4, done 2026-12-22)
 
 User report: on a fast computer, crossing a region sometimes threw "Sending a viewer effect requires a ready

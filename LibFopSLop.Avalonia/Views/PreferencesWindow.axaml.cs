@@ -43,6 +43,16 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnPlayChatAlertSample(object? sender, RoutedEventArgs e) => _viewModel?.PlayChatAlertSample();
+
+        private async void OnUrlRulesClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not null)
+            {
+                await new UrlRulesWindow(_owner).ShowDialog(this);
+            }
+        }
+
         private void OnBlockListClick(object? sender, RoutedEventArgs e)
         {
             if (_owner?.ShowMutesCommand.CanExecute(null) == true)

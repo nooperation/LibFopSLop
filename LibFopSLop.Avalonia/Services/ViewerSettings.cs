@@ -552,6 +552,30 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>PlaySoundNewConversation (default on): a new incoming conversation plays UISndNewIncomingIMSession.</summary>
         public bool PlaySoundNewConversation { get; set; } = true;
 
+        /// <summary>
+        /// PlaySoundChatMention (default off): a message that mentions you plays UISndChatMention instead of the
+        /// new-message chime (llimview.cpp:202-286).
+        /// </summary>
+        public bool PlaySoundChatMention { get; set; }
+
+        /// <summary>Texts that set off an alert when they appear anywhere in a chat line (TA1).</summary>
+        public List<string> ChatAlertTexts { get; set; } = [];
+
+        /// <summary>Play a sound when an incoming chat line holds an alert text.</summary>
+        public bool ChatAlertSoundEnabled { get; set; } = true;
+
+        /// <summary>The sound asset an alert text plays (default UISndAlert).</summary>
+        public Guid ChatAlertSound { get; set; } = Audio.SoundIds.UiAlert;
+
+        /// <summary>Highlight alert texts in the chat transcript.</summary>
+        public bool ChatAlertHighlight { get; set; } = true;
+
+        /// <summary>Remembered answers about addresses that residents, objects and parcels supply (UF1).</summary>
+        public List<UrlRule> UrlRules { get; set; } = [];
+
+        /// <summary>Ask before a clicked web link opens (LS4). A link with a warning always asks.</summary>
+        public bool ConfirmWebLinks { get; set; } = true;
+
         /// <summary>MediaSoundsEarLocation: 0 camera (default), 1 avatar.</summary>
         public int MediaSoundsEarLocation { get; set; }
 
@@ -757,6 +781,8 @@ namespace LibFopSLop.Avalonia.Services
         {
             MigrateRenderDefaults(settings);
             settings.GameControl ??= new GameControlSettings();
+            settings.UrlRules = Services.UrlRules.Sanitize(settings.UrlRules);
+            settings.ChatAlertTexts = [.. ChatAlertMatcher.Clean(settings.ChatAlertTexts)];
             settings.UiScale = settings.EffectiveUiScale;
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);

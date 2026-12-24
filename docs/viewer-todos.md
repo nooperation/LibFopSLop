@@ -183,6 +183,19 @@ Crash reports and crossings (2026-12-22; CR1-CR4 are done, see the archive):
       replaces the second with "Signing in as...". A one-shot effect row (spiral, beam, reset skeleton) issued
       during a crossing still fails instead of being held.
 
+- [ ] **UL1. Chat links: remaining gaps.** Links, trust and mentions are done on every text surface the viewer has
+      (see `docs/viewer.md`, "Chat links"; history in `docs/archive/todo/viewer-ui-verification.md`). Still open:
+      - `secondlife:///app/group/create` opens the groups list; the official viewer opens group creation
+        (`LLGroupActions::createGroup`, llgroupactions.cpp:460-468). Needs a create-group panel
+        (`GroupsClient.CreateAsync` exists); creating a group costs L$, so live checks need the user's go-ahead.
+      - Icons (`LLUrlEntryIcon`, `<icon>` tags) only come from notification templates in trusted text; our toasts
+        compose their own text without them, so none render yet.
+
+- [ ] **PL1. Place windows can call a parcel "For sale" when it is not.** `RemotePlaceWindow` and `LandmarkPlaceWindow`
+      go by `ParcelInfoReply.SalePrice > 0`, but the reply keeps an old price: Dore 128,128 says L$10,000 and its
+      description "Not For Sale". The official place panel shows a sale only for a parcel it has full data for
+      (`getDisplayInfo`, llpanelplaceprofile.cpp:543-546), so a remote parcel should show no sale line.
+
 ## Open verification
 
 - [ ] Live-verify About Land Save changes on a smoke-account-owned parcel. The owned-places query
@@ -265,19 +278,9 @@ Found by reading the code, without a build or a run; each was checked against th
 `docs/` (open, archived and deliberate-divergence entries). The ids are `RV` because `CR1`-`CR7` are the crash-report
 items. Line numbers are as of the review and several of these files were being edited then, so the symbol names
 are the stable reference. Ordered by severity. RV10 (a lowered work budget capacity did not hold while work was
-queued) is fixed: `docs/archive/todo/renderer-todo.md`, fourteenth lite round.
+queued) is fixed: `docs/archive/todo/renderer-todo.md`, fourteenth lite round. RV1 (parcel music opened any address on
+the UI thread) is fixed: `docs/archive/todo/viewer-ui-verification.md`, link safety round.
 
-- [ ] **RV1. Parcel music opens its stream on the UI thread and accepts any address.** [viewer]
-  `MainWindow.OnPlayParcelMusicClick` (`MainWindow.axaml.cs:3479-3497`) passes `CurrentParcel.MusicUrl` to
-  `SoundPreviewService.PlayStream` (`Services/SoundPreviewService.cs:88-118`), which constructs
-  `MediaFoundationReader(url)` synchronously. Nothing checks the scheme, although web pages are limited to http and
-  https (`MainWindow.OpenWebPageAsync`, `MainWindow.axaml.cs:6411`). Failure: Play on a parcel whose music address
-  names a slow or unreachable host freezes the window and the world view (the UI thread renders) until Media
-  Foundation gives up on the connection; a parcel owner who sets the address to a UNC or `file:` path makes Play open
-  that path, which for UNC is an outbound SMB sign-in attempt to a host the owner chose. The `WaveOutEvent` is also
-  left undisposed when `output.Init` throws (the catch disposes the reader only, and `Stop()` sees null fields).
-  Fix: accept only absolute http/https addresses and open the reader off the UI thread with a cancellable timeout,
-  disposing both objects on failure.
 - [ ] **RV2. Without a token the diagnostics server runs `/input` actions for any local web page.** [viewer]
   `DiagnosticsServer.RouteAsync` (`Services/DiagnosticsServer.cs:237`) calls `IsTokenAuthorized` only when
   `LIBFOPSLOP_DIAGNOSTICS_TOKEN` is set, and neither `ReadRequestAsync` nor `HandleInputAsync` looks at `Origin`,

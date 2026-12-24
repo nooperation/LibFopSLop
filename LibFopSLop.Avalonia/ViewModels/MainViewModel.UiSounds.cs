@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Audio;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
@@ -76,9 +77,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <c>LLIMMgr::addMessage</c>'s new-conversation sound (llimview.cpp:3385-3392): PlaySoundNewConversation, not
         /// while Do Not Disturb is on.
         /// </summary>
-        private void PlayNewConversationSound(bool isNew)
+        private void PlayNewConversationSound(bool isNew, string text)
         {
             if (isNew == false || _settings.PlaySoundNewConversation == false)
+            {
+                return;
+            }
+
+            // A mention plays its own sound instead when PlaySoundChatMention is on (llimview.cpp:3387-3391).
+            if (_settings.PlaySoundChatMention == true && SlUrlMatcher.ContainsAgentMention(text, SelfId) == true)
             {
                 return;
             }
@@ -96,6 +103,32 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             PlayUiSoundEvent(SoundIds.UiNewIncomingImSession, "newConversation");
+        }
+
+        /// <summary>
+        /// <c>on_new_message</c>'s mention sound (llimview.cpp:202-286): PlaySoundChatMention, a mention of you, not
+        /// from an object and not while Do Not Disturb is on.
+        /// </summary>
+        private void PlayChatMentionSound(ChatSenderKind senderKind)
+        {
+            if (_settings.PlaySoundChatMention == false || senderKind == ChatSenderKind.Object)
+            {
+                return;
+            }
+
+            try
+            {
+                if (_session.Client?.Agent.IsDoNotDisturb == true)
+                {
+                    return;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+
+            PlayUiSoundEvent(SoundIds.UiChatMention, "chatMention");
         }
 
         private bool HasConversation(ConversationKind kind, Guid targetId)

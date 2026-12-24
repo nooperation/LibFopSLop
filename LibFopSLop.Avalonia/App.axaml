@@ -51,6 +51,12 @@
           <SolidColorBrush x:Key="ViewerChatOwnBackground" Color="#140F6CBD" />
           <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#14E0A800" />
           <SolidColorBrush x:Key="ViewerChatErrorBackground" Color="#18C0392B" />
+          <SolidColorBrush x:Key="ViewerChatLink" Color="#0F62C8" />
+          <SolidColorBrush x:Key="ViewerChatLinkQuery" Color="#6B7280" />
+          <SolidColorBrush x:Key="ViewerChatMention" Color="#0F62C8" />
+          <SolidColorBrush x:Key="ViewerChatMentionBackground" Color="#260F6CBD" />
+          <SolidColorBrush x:Key="ViewerChatSelfMentionBackground" Color="#59FFD800" />
+          <SolidColorBrush x:Key="ViewerChatAlertBackground" Color="#FFB8EA" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
           <SolidColorBrush x:Key="ViewerWindowBackground" Color="#16181D" />
@@ -98,6 +104,12 @@
           <SolidColorBrush x:Key="ViewerChatOwnBackground" Color="#332F5B8C" />
           <SolidColorBrush x:Key="ViewerChatSystemBackground" Color="#33B8860B" />
           <SolidColorBrush x:Key="ViewerChatErrorBackground" Color="#33B22222" />
+          <SolidColorBrush x:Key="ViewerChatLink" Color="#4DD1FF" />
+          <SolidColorBrush x:Key="ViewerChatLinkQuery" Color="#808080" />
+          <SolidColorBrush x:Key="ViewerChatMention" Color="#4DD1FF" />
+          <SolidColorBrush x:Key="ViewerChatMentionBackground" Color="#26D1E8FA" />
+          <SolidColorBrush x:Key="ViewerChatSelfMentionBackground" Color="#59FFFF00" />
+          <SolidColorBrush x:Key="ViewerChatAlertBackground" Color="#8A1F72" />
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
       <LinearGradientBrush x:Key="ViewerBrandGradient" StartPoint="0%,0%" EndPoint="100%,0%">

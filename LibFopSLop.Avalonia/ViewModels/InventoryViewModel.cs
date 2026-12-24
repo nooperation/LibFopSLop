@@ -1488,6 +1488,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler<InventoryPropertiesRequest>? ItemPropertiesRequested;
         public event EventHandler<InventoryItemOpenRequest>? ItemOpenRequested;
 
+        // Completes when the folders of the latest InitializeAsync are in the tree; the outfit loads after that.
+        private TaskCompletionSource? _treeLoaded;
+
         public async Task InitializeAsync()
         {
             if (_owner.Client is null)
@@ -1496,6 +1499,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var treeLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _treeLoaded = treeLoaded;
             IsBusy = true;
             ErrorMessage = string.Empty;
             SelectedNode = null;
@@ -1542,6 +1547,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 Status = $"Inventory loaded. {Roots.Count} root folder{(Roots.Count == 1 ? string.Empty : "s")}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                treeLoaded.TrySetResult();
                 await RefreshOutfitAsync().ConfigureAwait(true);
             }
             catch (Exception exception)
@@ -1552,6 +1558,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             finally
             {
+                treeLoaded.TrySetResult();
                 IsBusy = false;
             }
         }
@@ -1779,6 +1786,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var applied = false;
+            var selected = SelectedNode;
+            InventoryTreeNodeViewModel? reselect = null;
             foreach (var folderId in folderIds)
             {
                 var node = FindFolder(folderId);
@@ -1789,15 +1798,41 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 if (node.IsExpanded == true || node.IsLoaded == true || ReferenceEquals(node, SelectedNode))
                 {
+                    // The rows are built anew, which drops a selected one (a row revealed right after its folder loaded).
+                    var holdsSelection = selected is { IsItem: true } && node.ItemNodes.Contains(selected);
                     ApplyCachedFolder(node);
                     applied = true;
+                    if (holdsSelection == true)
+                    {
+                        reselect = FindRowLike(node, selected!);
+                    }
                 }
             }
 
             if (applied == true)
             {
                 ApplyFilter();
+                if (reselect is not null)
+                {
+                    SelectedNode = reselect;
+                }
+
                 OnPropertyChanged(nameof(SelectedSummary));
+            }
+        }
+
+        // The row for the same item or link as an earlier row, showing more pages until it appears.
+        private static InventoryTreeNodeViewModel? FindRowLike(InventoryTreeNodeViewModel folder, InventoryTreeNodeViewModel earlier)
+        {
+            while (true)
+            {
+                var row = folder.ItemNodes.FirstOrDefault(node => node.TargetId == earlier.TargetId && node.LinkId == earlier.LinkId);
+                if (row is not null || folder.HasMoreItems == false)
+                {
+                    return row;
+                }
+
+                folder.AppendItemPage(ItemPageSize);
             }
         }
 
@@ -1835,9 +1870,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Loads a folder's rows; <paramref name="refresh"/> skips the version-keyed cache when the row is known stale.</summary>
-        private async Task LoadFolderAsync(InventoryTreeNodeViewModel node, bool refresh = false)
+        /// <summary>
+        /// Loads a folder's contents. A call during a load waits for that load: expanding a folder starts one by itself,
+        /// and a caller that goes on without it would find the folder empty.
+        /// </summary>
+        private Task LoadFolderAsync(InventoryTreeNodeViewModel node, bool refresh = false)
         {
-            if (_owner.Client is not { } client || node.IsFolder == false || node.IsLoading == true)
+            if (node.IsLoading == false)
+            {
+                node.LoadTask = LoadFolderContentsAsync(node, refresh);
+            }
+
+            return node.LoadTask;
+        }
+
+        private async Task LoadFolderContentsAsync(InventoryTreeNodeViewModel node, bool refresh)
+        {
+            if (_owner.Client is not { } client || node.IsFolder == false)
             {
                 return;
             }
@@ -3657,6 +3706,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? $"Showed the original {link.Name}."
                 : $"The original for {link.Name} could not be found in {link.Source} inventory.";
             _owner.Announcer.Announce(Status, revealed == true ? AnnouncementPriority.Polite : AnnouncementPriority.Assertive);
+        }
+
+        /// <summary>
+        /// Selects an item by id in the tree, for <c>secondlife:///app/inventory/&lt;id&gt;/select</c>
+        /// (LLInventoryHandler, llinventorybridge.cpp; menu_url_inventory.xml "Show Inventory Item").
+        /// </summary>
+        public async Task<bool> ShowItemByIdAsync(Guid itemId)
+        {
+            if (itemId == Guid.Empty)
+            {
+                return false;
+            }
+
+            // A link can open the inventory itself: wait for the folders, whose load also selects the root folder.
+            if (_treeLoaded is null)
+            {
+                _ = InitializeAsync();
+            }
+
+            await (_treeLoaded?.Task ?? Task.CompletedTask).ConfigureAwait(true);
+
+            // An item in a folder that was never opened is not in the cache, so then both inventories are asked.
+            InventorySource[] sources = _owner.InventoryCache.TryGetItem(InventorySource.Personal, itemId, out _) ? [InventorySource.Personal]
+                : _owner.InventoryCache.TryGetItem(InventorySource.Library, itemId, out _) ? [InventorySource.Library]
+                : [InventorySource.Personal, InventorySource.Library];
+            var revealed = false;
+            foreach (var source in sources)
+            {
+                try
+                {
+                    revealed = await ShowOriginalAsync(source, itemId, isFolder: false).ConfigureAwait(true);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    DiagnosticsHub.Record("chat-link", "Inventory item lookup failed.", new { source = source.ToString(), error = ErrorText.Describe(exception) });
+                }
+
+                if (revealed == true)
+                {
+                    break;
+                }
+            }
+
+            Status = revealed == true
+                ? "Showed the item in the inventory."
+                : "The item could not be found in the loaded inventory.";
+            _owner.Announcer.Announce(Status, revealed == true ? AnnouncementPriority.Polite : AnnouncementPriority.Assertive);
+            return revealed;
         }
 
         /// <summary>Reveals a Current Outfit row's base item in the Inventory tab.</summary>

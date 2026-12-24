@@ -1384,6 +1384,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ResetRoster()
         {
             ClearNeighborRegionTracking();
+            _chatLinkNames.Clear();
             _friendMap.Clear();
             _groupMap.Clear();
             _avatarMap.Clear();

@@ -846,14 +846,36 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleLoadUrl(LoadUrlRequestedEvent request)
         {
+            if (IsRequestedPageBlocked(request.Url) == true)
+            {
+                return;
+            }
+
             var text = $"{request.ObjectName} requests that you open {request.Url}. {request.Message}";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce($"{request.ObjectName} requests that you open a web page. {request.Message}", AnnouncementPriority.Polite);
             LoadUrlReceived?.Invoke(this, request);
         }
 
+        // A page on the block list is ignored without a word, so a script cannot nag with it.
+        private bool IsRequestedPageBlocked(string url)
+        {
+            if (LinkSafety.ParseWebAddress(url) is not { } address || EvaluateUrl(address, UrlUse.RequestedPage) != UrlVerdict.Block)
+            {
+                return false;
+            }
+
+            DiagnosticsHub.Record("url-rule", "Requested page ignored by a block rule.", new { url });
+            return true;
+        }
+
         private void HandleUrlFloater(UrlFloaterRequestedEvent request)
         {
+            if (IsRequestedPageBlocked(request.Url) == true)
+            {
+                return;
+            }
+
             var text = $"The region requests you open {request.Url}.";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce("The region requests that you open a web page.", AnnouncementPriority.Polite);

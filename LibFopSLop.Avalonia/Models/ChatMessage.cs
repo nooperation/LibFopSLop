@@ -1,5 +1,6 @@
 using System.Globalization;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Models
 {
@@ -95,6 +96,14 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>The message body without sender metadata; selectable in the transcript.</summary>
         public string MessageText => Text;
+
+        private IReadOnlyList<SlUrlMatch>? _links;
+
+        /// <summary>
+        /// The links in the message body, found on first use the way chat history finds them (untrusted text,
+        /// llchathistory.cpp:1190; <see cref="SlUrlMatcher"/>).
+        /// </summary>
+        public IReadOnlyList<SlUrlMatch> Links => _links ??= SlUrlMatcher.FindAll(Text);
 
         /// <summary>The resident whose profile should open for this row, or empty for system messages.</summary>
         public Guid ProfileAgentId => SenderKind == ChatSenderKind.Object ? OwnerId : SenderId;

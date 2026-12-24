@@ -29,7 +29,7 @@
                    AutomationProperties.HelpText="Click to open this resident's profile. Right-click for resident actions." />
         <TextBlock x:Name="UploadDateText" Classes="muted" />
       </WrapPanel>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+      <StackPanel x:Name="ActionRow" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
         <Button x:Name="CopyItemButton" Content="Copy item UUID" Click="OnCopyItemIdClick"
                 IsVisible="False" AutomationProperties.Name="Copy item UUID" />
         <Button x:Name="CopyAssetButton" Content="Copy asset UUID" Click="OnCopyAssetIdClick"

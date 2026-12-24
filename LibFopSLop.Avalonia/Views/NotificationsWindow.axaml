@@ -35,7 +35,8 @@
           </Grid>
           <TextBlock Text="{Binding Message}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
                      IsVisible="{Binding !IsExpanded}" />
-          <SelectableTextBlock Text="{Binding Message}" TextWrapping="Wrap" IsVisible="{Binding IsExpanded}" />
+          <!-- LLNotificationListItem notice text: links, untrusted (llnotificationlistitem.cpp:80-82). -->
+          <SelectableTextBlock views:LinkText.Text="{Binding Message}" TextWrapping="Wrap" IsVisible="{Binding IsExpanded}" />
           <TextBlock Text="{Binding FeeText}" IsVisible="{Binding IsInvitation}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
           <WrapPanel IsVisible="{Binding IsOffer}">
             <Button Classes="compact" Content="{Binding OfferAcceptLabel}" Margin="0,4,6,0" IsVisible="{Binding CanAcceptOffer}"

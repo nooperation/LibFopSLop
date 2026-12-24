@@ -11,13 +11,18 @@ namespace LibFopSLop.Avalonia.Views
     /// <summary>Uploader information recovered from a picture asset's JPEG2000 comment.</summary>
     public sealed record ImageViewerUploader(Guid AgentId, string? Name, DateTimeOffset? UploadedAt);
 
-    /// <summary>The result of an asynchronous picture load; a null image reports an error.</summary>
+    /// <summary>
+    /// The result of an asynchronous picture load. A null image shows the error, or says that there is no picture when
+    /// <paramref name="HasPicture"/> is false; the metadata shows either way.
+    /// </summary>
     public sealed record ImageViewerLoadResult(
         Bitmap? Image,
         Guid AssetId,
         string? Metadata = null,
         string? Error = null,
-        ImageViewerUploader? Uploader = null);
+        ImageViewerUploader? Uploader = null,
+        bool MetadataLinks = false,
+        bool HasPicture = true);
 
     public partial class ImageViewerWindow : Window
     {
@@ -75,15 +80,26 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 var result = await loader();
+                if (string.IsNullOrWhiteSpace(result.Metadata) == false && result.MetadataLinks == true)
+                {
+                    // Place descriptions: untrusted links like the official expandable text (llexpandabletextbox.cpp:246).
+                    LinkText.SetText(MetadataText, result.Metadata);
+                }
+                else if (string.IsNullOrWhiteSpace(result.Metadata) == false)
+                {
+                    MetadataText.Text = result.Metadata;
+                }
+
+                if (result.HasPicture == false)
+                {
+                    ShowNoPicture();
+                    return;
+                }
+
                 if (result.Image is null)
                 {
                     ShowLoadError(result.Error ?? "The picture could not be loaded.");
                     return;
-                }
-
-                if (string.IsNullOrWhiteSpace(result.Metadata) == false)
-                {
-                    MetadataText.Text = result.Metadata;
                 }
 
                 SetUploader(result.Uploader);
@@ -129,9 +145,18 @@ namespace LibFopSLop.Avalonia.Views
             DimensionsText.Text = $"Dimensions: {image.PixelSize.Width} × {image.PixelSize.Height} pixels.";
         }
 
+        private void ShowNoPicture()
+        {
+            LoadingProgress.IsVisible = false;
+            DimensionsText.IsVisible = false;
+            LoadingText.Text = "No picture.";
+            AutomationProperties.SetName(LoadingPanel, "No picture");
+        }
+
         private void ShowLoadError(string message)
         {
             LoadingProgress.IsVisible = false;
+            DimensionsText.IsVisible = false;
             LoadingText.Text = $"Could not load the picture. {message}";
             AutomationProperties.SetName(LoadingPanel, "Picture loading failed");
         }
@@ -233,6 +258,25 @@ namespace LibFopSLop.Avalonia.Views
         {
             _viewProfile?.Invoke();
             Close();
+        }
+
+        /// <summary>Adds a button before the standard ones, for example a place profile's Teleport and Show on Map.</summary>
+        public void AddAction(string label, Func<Task> action)
+        {
+            var button = new Button { Content = label, MinWidth = 100 };
+            AutomationProperties.SetName(button, label);
+            button.Click += async (_, _) =>
+            {
+                try
+                {
+                    await action();
+                }
+                catch (Exception exception)
+                {
+                    DiagnosticsHub.Record("image-viewer", "Action failed.", new { label, error = ErrorText.Describe(exception) });
+                }
+            };
+            ActionRow.Children.Insert(0, button);
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)

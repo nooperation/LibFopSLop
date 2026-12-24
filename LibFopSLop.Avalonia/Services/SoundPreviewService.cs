@@ -17,9 +17,14 @@ namespace LibFopSLop.Avalonia.Services
         private ClipPlaybackSource? _clip;
         private WaveOutEvent? _output;
         private MediaFoundationReader? _streamReader;
+        private GuardedMusicStream? _musicStream;
+        private CancellationTokenSource? _musicOpening;
         private float _volume = 0.7f;
 
         public event EventHandler? PlaybackStopped;
+
+        /// <summary>The parcel music connection that is playing, or null.</summary>
+        public GuardedMusicStream? MusicStream => _musicStream;
 
         public bool IsPlaying => _clip is { IsFinished: false } || _output?.PlaybackState == PlaybackState.Playing;
 
@@ -82,24 +87,44 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
-        /// Plays a parcel music stream on this computer. Media Foundation handles the MP3 and AAC
-        /// streams used by Second Life parcels; nothing is streamed into the region.
+        /// Plays a parcel music stream on this computer. The caller has cleared <paramref name="address"/> with the
+        /// resident's address rules; <paramref name="approve"/> clears every further address the server names. Media
+        /// Foundation decodes the MP3 and AAC streams used by Second Life parcels, fed by <see cref="GuardedMusicStream"/>.
+        /// Returns false when <see cref="Stop"/> or another stream came first.
         /// </summary>
-        public void PlayStream(string url)
+        public async Task<bool> PlayStreamAsync(Uri address, StreamHopApproval approve)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(url);
+            ArgumentNullException.ThrowIfNull(address);
             Stop();
+            using var opening = new CancellationTokenSource();
+            _musicOpening = opening;
+            GuardedMusicStream? stream = null;
             MediaFoundationReader? reader = null;
+            WaveOutEvent? output = null;
             try
             {
-                reader = new MediaFoundationReader(url);
-                var output = new WaveOutEvent { Volume = _volume };
-                output.Init(reader);
-                output.PlaybackStopped += (_, _) =>
+                stream = await GuardedMusicStream.OpenAsync(address, approve, opening.Token);
+                var localUrl = stream.LocalUrl;
+                // Stopping while the reader waits for audio ends the connection it waits on.
+                using var abandoned = opening.Token.Register(stream.Dispose);
+                // Opening waits for the first audio. One reader object is enough: it is made and read on MTA threads.
+                reader = await Task.Run(() => new MediaFoundationReader(localUrl, new MediaFoundationReader.MediaFoundationReaderSettings { SingleReaderObject = true }));
+                if (opening.IsCancellationRequested == true)
+                {
+                    reader.Dispose();
+                    stream.Dispose();
+                    return false;
+                }
+
+                _musicOpening = null;
+                var player = new WaveOutEvent { Volume = _volume };
+                output = player;
+                player.Init(reader);
+                player.PlaybackStopped += (_, _) =>
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (ReferenceEquals(_output, output))
+                        if (ReferenceEquals(_output, player))
                         {
                             Stop();
                             PlaybackStopped?.Invoke(this, EventArgs.Empty);
@@ -107,12 +132,21 @@ namespace LibFopSLop.Avalonia.Services
                     });
                 };
                 _streamReader = reader;
-                _output = output;
-                output.Play();
+                _musicStream = stream;
+                _output = player;
+                player.Play();
+                return true;
             }
             catch
             {
+                output?.Dispose();
                 reader?.Dispose();
+                stream?.Dispose();
+                if (opening.IsCancellationRequested == true)
+                {
+                    return false;
+                }
+
                 Stop();
                 throw;
             }
@@ -120,6 +154,12 @@ namespace LibFopSLop.Avalonia.Services
 
         public void Stop()
         {
+            var opening = _musicOpening;
+            _musicOpening = null;
+            opening?.Cancel();
+            // Ends the connection first, so a reader waiting for audio returns.
+            _musicStream?.Dispose();
+            _musicStream = null;
             var device = _device;
             _device = null;
             _clip = null;

@@ -102,6 +102,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "neighbor-observation"] or ["--bots", "2", "--feature", "neighbor-observation"] => (2, "neighbor-observation"),
                 ["--feature", "cross-region-walk"] or ["--bots", "2", "--feature", "cross-region-walk"] => (2, "cross-region-walk"),
                 ["--feature", "gui-peer-chat"] => (1, "gui-peer-chat"),
+                ["--feature", "gui-peer-mention-im"] => (1, "gui-peer-mention-im"),
                 ["--feature", "gui-peer-bump"] => (1, "gui-peer-bump"),
                 ["--feature", "gui-peer-bump-maps"] => (1, "gui-peer-bump-maps"),
                 ["--feature", "gui-peer-sit-targets"] => (1, "gui-peer-sit-targets"),
@@ -288,7 +289,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -317,7 +318,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -1445,6 +1446,19 @@ namespace LibFopSLop.LiveTests
                         };
                         Console.WriteLine(JsonSerializer.Serialize(rootReport));
                     }
+                }
+                else if (feature == "gui-peer-mention-im")
+                {
+                    // One IM to the GUI's account that mentions it (secondlife:///app/agent/<id>/mention), for the
+                    // mention highlight and sound. No nearby chat.
+                    var nonce = Guid.NewGuid().ToString("N")[..8];
+                    var people = await clients[0].Directory.FindPeopleAsync(first.Username, cancellationToken: token);
+                    var target = people.FirstOrDefault() ?? throw new LiveCheckException("MentionTargetNotFound");
+                    var imLine = $"Mention check {nonce} secondlife:///app/agent/{target.AgentId:D}/mention";
+                    await clients[0].Chat.SendDirectAsync(target.AgentId, imLine, token);
+                    WriteStatus("gui-peer-mention-im", "Sent", 1);
+                    Console.WriteLine("{\"kind\":\"gui-peer-mention-im\",\"imText\":\"" + imLine + "\"}");
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
                 }
                 else if (feature == "gui-peer-chat")
                 {

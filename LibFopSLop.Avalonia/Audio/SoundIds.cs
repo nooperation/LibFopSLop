@@ -34,6 +34,9 @@ namespace LibFopSLop.Avalonia.Audio
         /// <summary>UISndNewIncomingIMSession: a new conversation arrives (llimview.cpp:3385-3392).</summary>
         public static readonly Guid UiNewIncomingImSession = new("67cc2844-00f3-2b3c-b991-6418d01e1bb7");
 
+        /// <summary>UISndChatMention (settings.xml), a message that mentions you.</summary>
+        public static readonly Guid UiChatMention = new("03e77cb5-592c-5b33-d271-2e46497c3fb3");
+
         /// <summary>UISndStartIM: the resident opens an instant message (llavataractions.cpp:214).</summary>
         public static readonly Guid UiStartIm = new("c825dfbc-9827-7e02-6507-3713d18916c1");
 
@@ -60,7 +63,7 @@ namespace LibFopSLop.Avalonia.Audio
         public static readonly Guid[] PreloadedUiSounds =
         [
             UiAlert, UiNewIncomingImSession, UiStartIm, UiTeleportOut, UiMoneyChangeUp, UiMoneyChangeDown,
-            UiHealthReductionFemale, UiHealthReductionMale, UiRestart, Typing,
+            UiHealthReductionFemale, UiHealthReductionMale, UiRestart, Typing, UiChatMention,
         ];
 
         /// <summary>UISndTyping (settings.xml), played when an avatar starts ANIM_AGENT_TYPE.</summary>

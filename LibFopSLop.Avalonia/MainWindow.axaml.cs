@@ -102,6 +102,11 @@ public partial class MainWindow : Window
     private TranscriptBrushes? _transcriptBrushes;
     private bool _transcriptScrollPosted;
     private bool _transcriptScrollTimerPending;
+    // A rendered row shows a link label that waits for a name (agent, group, experience, parcel): the transcript is
+    // redrawn when the view model reports new names.
+    private bool _transcriptHasLookupLinks;
+    private bool _transcriptLinkRefreshPosted;
+    private ChatTranscriptLink? _hoveredTranscriptLink;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private ObjectEditWindow? _objectEditWindow;
@@ -147,7 +152,11 @@ public partial class MainWindow : Window
         int SenderEnd,
         ChatMessage Message,
         int RunCount = 0,
-        bool HasSeparator = false);
+        bool HasSeparator = false,
+        IReadOnlyList<ChatTranscriptLink>? Links = null);
+
+    /// <summary>A clickable link drawn in a row, at virtual text positions like <see cref="ChatTranscriptSpan"/>.</summary>
+    private sealed record ChatTranscriptLink(int Start, int End, SlUrlMatch Match, string Label, LinkSafetyReport Safety, IReadOnlyList<Run> Runs);
 
     public MainWindow()
     {
@@ -405,6 +414,10 @@ public partial class MainWindow : Window
         viewModel.RlvFeaturesRevoked += OnRlvFeaturesRevoked;
         viewModel.MapRequested += OnMapRequested;
         viewModel.MapFocusRequested += OnMapFocusRequested;
+        viewModel.ChatLinkLabelsChanged += OnChatLinkLabelsChanged;
+        viewModel.UrlRulesChanged += OnUrlRulesChanged;
+        viewModel.ChatAlertsChanged += (_, _) => RenderTranscript(_viewModel?.SelectedConversation);
+        LinkText.Host = this;
         viewModel.DebugBeaconsRequested += (_, beacons) =>
             WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
         viewModel.CategoryBeaconsRequested += (_, beacons) =>
@@ -737,6 +750,9 @@ public partial class MainWindow : Window
         _transcriptSpans.Clear();
         _transcriptTrimmedChars = 0;
         _transcriptTextLength = 0;
+        _transcriptHasLookupLinks = false;
+        // Closes the hover of a link that is about to go.
+        SetHoveredTranscriptLink(null);
 
         var brushes = GetTranscriptBrushes();
         var inlines = ChatTranscript.Inlines;
@@ -874,7 +890,7 @@ public partial class MainWindow : Window
     /// Builds the runs for one transcript row starting at the virtual text position
     /// <paramref name="position"/>, preceded by a line break when <paramref name="separator"/> is set.
     /// </summary>
-    private static ChatTranscriptSpan BuildTranscriptRow(
+    private ChatTranscriptSpan BuildTranscriptRow(
         ChatMessage message,
         bool separator,
         int position,
@@ -883,11 +899,11 @@ public partial class MainWindow : Window
         System.Text.StringBuilder? transcript)
     {
         var firstRun = runs.Count;
-        void AddText(string text, IBrush brush, IBrush? background = null)
+        Run? AddText(string text, IBrush brush, IBrush? background = null)
         {
             if (text.Length == 0)
             {
-                return;
+                return null;
             }
 
             transcript?.Append(text);
@@ -899,6 +915,7 @@ public partial class MainWindow : Window
             }
 
             runs.Add(run);
+            return run;
         }
 
         if (separator == true)
@@ -937,7 +954,100 @@ public partial class MainWindow : Window
             AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
         }
 
-        AddText(message.MessageText, messageTextBrush, messageBackground);
+        // The message body, with the resident's alert texts on their own background (TA1).
+        var alerts = _viewModel is { Settings.ChatAlertHighlight: true } alertModel ? alertModel.ChatAlerts : ChatAlertMatcher.Empty;
+        void AddBody(string text, IBrush brush, IBrush? background, List<Run>? collected = null)
+        {
+            var start = 0;
+            foreach (var (from, to) in alerts.Find(text))
+            {
+                Collect(AddText(text[start..from], brush, background));
+                Collect(AddText(text[from..to], brush, brushes.AlertBackground));
+                start = to;
+            }
+
+            Collect(AddText(text[start..], brush, background));
+
+            void Collect(Run? run)
+            {
+                if (run is not null)
+                {
+                    collected?.Add(run);
+                }
+            }
+        }
+
+        List<ChatTranscriptLink>? rowLinks = null;
+        var body = message.MessageText;
+        var links = message.Links;
+        if (links.Count == 0)
+        {
+            AddBody(body, messageTextBrush, messageBackground);
+        }
+        else
+        {
+            // LLTextBase::appendTextImpl (lltextbase.cpp:2410-2505): the text before each link, then its label in the link
+            // style, then an http link's query in grey; name links and <nolink> text are plain.
+            var names = _viewModel?.ChatLinkNames;
+            var selfId = _viewModel?.SelfId ?? Guid.Empty;
+            var cursor = 0;
+            foreach (var link in links)
+            {
+                AddBody(body[cursor..link.Start], messageTextBrush, messageBackground);
+                cursor = link.End;
+                var label = SlUrlMatcher.ResolveLabel(link, names);
+                if (link.LabelLookup != SlUrlLabelLookup.None)
+                {
+                    _transcriptHasLookupLinks = true;
+                }
+
+                if (link.IsLink == false)
+                {
+                    AddBody(label, messageTextBrush, messageBackground);
+                    continue;
+                }
+
+                var safety = LinkSafety.Check(link, label, body);
+                var linkStart = position;
+                if (LinkBadges.CreateRun(safety) is { } badge)
+                {
+                    // Part of the link for the pointer, so the hover explains the badge.
+                    transcript?.Append(badge.Text);
+                    position += badge.Text!.Length;
+                    runs.Add(badge);
+                    AddText(" ", messageTextBrush, messageBackground);
+                }
+
+                var linkRuns = new List<Run>(2);
+                IBrush? linkBackground = messageBackground;
+                IBrush linkBrush = brushes.Link;
+                if (link.IsMention == true)
+                {
+                    linkBrush = brushes.Mention;
+                    linkBackground = link.Id == selfId && selfId != Guid.Empty ? brushes.SelfMentionBackground : brushes.MentionBackground;
+                }
+
+                AddBody(label, linkBrush, linkBackground, linkRuns);
+                AddBody(link.Query, brushes.LinkQuery, linkBackground, linkRuns);
+
+                if (link.Underline == SlUrlUnderline.Always)
+                {
+                    foreach (var run in linkRuns)
+                    {
+                        run.TextDecorations = TextDecorations.Underline;
+                    }
+                }
+
+                if (position > linkStart)
+                {
+                    rowLinks ??= [];
+                    rowLinks.Add(new ChatTranscriptLink(linkStart, position, link, label, safety, linkRuns));
+                }
+            }
+
+            AddBody(body[cursor..], messageTextBrush, messageBackground);
+        }
+
         return new ChatTranscriptSpan(
             messageStart,
             position,
@@ -945,7 +1055,8 @@ public partial class MainWindow : Window
             senderEnd,
             message,
             runs.Count - firstRun,
-            separator);
+            separator,
+            rowLinks);
     }
 
     private TranscriptBrushes GetTranscriptBrushes()
@@ -970,7 +1081,13 @@ public partial class MainWindow : Window
             ChatBrush("ViewerChatSenderLinden", Brushes.Green),
             ChatBrush("ViewerChatOwnBackground", Brushes.Transparent),
             ChatBrush("ViewerChatSystemBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatErrorBackground", Brushes.Transparent));
+            ChatBrush("ViewerChatErrorBackground", Brushes.Transparent),
+            ChatBrush("ViewerChatLink", Brushes.DodgerBlue),
+            ChatBrush("ViewerChatLinkQuery", Brushes.Gray),
+            ChatBrush("ViewerChatMention", Brushes.DodgerBlue),
+            ChatBrush("ViewerChatMentionBackground", Brushes.Transparent),
+            ChatBrush("ViewerChatSelfMentionBackground", Brushes.Transparent),
+            ChatBrush("ViewerChatAlertBackground", Brushes.Plum));
     }
 
     private IBrush ChatBrush(string key, IBrush fallback)
@@ -1041,7 +1158,13 @@ public partial class MainWindow : Window
         IBrush Linden,
         IBrush OwnBackground,
         IBrush SystemBackground,
-        IBrush ErrorBackground);
+        IBrush ErrorBackground,
+        IBrush Link,
+        IBrush LinkQuery,
+        IBrush Mention,
+        IBrush MentionBackground,
+        IBrush SelfMentionBackground,
+        IBrush AlertBackground);
 
     private static bool IsLindenName(string name)
     {
@@ -1053,7 +1176,7 @@ public partial class MainWindow : Window
     {
         if (_viewModel is null
             || ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd
-            || !TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index))
+            || !TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index, out var onText))
         {
             return;
         }
@@ -1065,16 +1188,31 @@ public partial class MainWindow : Window
         {
             _viewModel.RequestResidentProfile(span.Message.ProfileAgentId, span.Message.SenderLabel);
             e.Handled = true;
+            return;
+        }
+
+        if (onText == true && FindTranscriptLink(index) is { } link)
+        {
+            _ = OpenChatLinkAsync(link.Match, link.Label, link.Safety);
+            e.Handled = true;
         }
     }
 
     private void OnChatTranscriptPointerMoved(object? sender, PointerEventArgs e)
     {
-        var overSender = TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index)
+        var hasIndex = TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index, out var onText);
+        var overSender = hasIndex
             && FindTranscriptSpan(index) is { Message.IsSenderInteractive: true } span
             && index >= span.SenderStart
             && index < span.SenderEnd;
-        ChatTranscript.Cursor = overSender ? HandCursor : TextCursor;
+        var link = hasIndex && onText && overSender == false ? FindTranscriptLink(index) : null;
+        SetHoveredTranscriptLink(link);
+        ChatTranscript.Cursor = overSender || link is not null ? HandCursor : TextCursor;
+    }
+
+    private void OnChatTranscriptPointerExited(object? sender, PointerEventArgs e)
+    {
+        SetHoveredTranscriptLink(null);
     }
 
     private void OnChatTranscriptContextRequested(object? sender, ContextRequestedEventArgs e)
@@ -1086,8 +1224,17 @@ public partial class MainWindow : Window
 
         ChatMessage? message = null;
         if (e.TryGetPosition(ChatTranscript, out var point)
-            && TryGetTranscriptIndex(point, out var pointerIndex))
+            && TryGetTranscriptIndex(point, out var pointerIndex, out var onText))
         {
+            // A right-click on a link opens that link's menu (the menu_url_*.xml menus), as the official text controls do.
+            if (onText == true && FindTranscriptLink(pointerIndex) is { } link)
+            {
+                var linkMenu = BuildChatLinkMenu(link.Match, link.Label, link.Safety);
+                linkMenu.Open(ChatTranscript);
+                e.Handled = true;
+                return;
+            }
+
             message = FindTranscriptSpan(pointerIndex)?.Message;
         }
 
@@ -1452,9 +1599,12 @@ public partial class MainWindow : Window
             };
     }
 
-    private bool TryGetTranscriptIndex(Point point, out int index)
+    /// <param name="index">The nearest character: a point beside or below the text gives the end of its line.</param>
+    /// <param name="onText">Whether the point is on that character, so blank space does not act as the link next to it.</param>
+    private bool TryGetTranscriptIndex(Point point, out int index, out bool onText)
     {
         index = 0;
+        onText = false;
         var layout = ChatTranscript.TextLayout;
         if (layout is null || layout.TextLines.Count == 0)
         {
@@ -1464,17 +1614,16 @@ public partial class MainWindow : Window
         var relative = new Point(
             point.X - ChatTranscript.Padding.Left,
             point.Y - ChatTranscript.Padding.Top);
-        var y = 0.0;
+        var bottom = 0.0;
         TextLine? line = null;
         foreach (var candidate in layout.TextLines)
         {
             line = candidate;
-            if (relative.Y < y + candidate.Height)
+            bottom += candidate.Height;
+            if (relative.Y < bottom)
             {
                 break;
             }
-
-            y += candidate.Height;
         }
 
         if (line is null)
@@ -1484,6 +1633,7 @@ public partial class MainWindow : Window
 
         var hit = line.GetCharacterHitFromDistance(relative.X);
         index = (int)line.Start + hit.FirstCharacterIndex;
+        onText = relative.Y >= 0 && relative.Y < bottom && relative.X >= line.Start && relative.X < line.Start + line.Width;
         return true;
     }
 
@@ -3490,40 +3640,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnPlayParcelMusicClick(object? sender, RoutedEventArgs e)
-    {
-        if (_viewModel is null)
-        {
-            return;
-        }
-
-        var url = _viewModel.CurrentParcel?.MusicUrl;
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            _viewModel.Announcer.Announce("This parcel has no music stream.", AnnouncementPriority.Polite);
-            return;
-        }
-
-        try
-        {
-            _parcelMusic.Volume = _viewModel.ParcelMusicGain;
-            _parcelMusic.PlayStream(url);
-            _viewModel.Announcer.Announce("Parcel music started.", AnnouncementPriority.Polite);
-        }
-        catch (Exception exception)
-        {
-            _viewModel.Announcer.Announce(
-                $"Parcel music could not be played: {exception.Message}",
-                AnnouncementPriority.Assertive);
-        }
-    }
-
-    private void OnStopParcelMusicClick(object? sender, RoutedEventArgs e)
-    {
-        _parcelMusic.Stop();
-        _viewModel?.Announcer.Announce("Parcel music stopped.", AnnouncementPriority.Polite);
-    }
-
     private void OnSignInAgainClick(object? sender, RoutedEventArgs e)
     {
         _viewModel?.SignInAgain();
@@ -3571,9 +3687,10 @@ public partial class MainWindow : Window
         string acceptLabel = "Accept",
         string declineLabel = "Decline",
         bool showAccept = true,
-        bool showDecline = true)
+        bool showDecline = true,
+        bool trusted = true)
     {
-        var window = new OfferWindow(title, heading, message, sender, acceptLabel, declineLabel, showAccept, showDecline);
+        var window = new OfferWindow(title, heading, message, sender, acceptLabel, declineLabel, showAccept, showDecline, trusted: trusted);
         return await window.ShowDialog<bool>(this);
     }
 
@@ -6415,38 +6532,20 @@ public partial class MainWindow : Window
 
     private void OnLoadUrlReceived(object? sender, LoadUrlRequestedEvent request)
     {
-        EnqueueInteraction(async () =>
-        {
-            var open = await ShowOfferAsync(
-                "Web page request",
-                $"{request.ObjectName} wants to open a web page",
-                $"{request.Message}\n\n{request.Url}",
-                "Only open this page if you trust the object's owner. Opening a page can reveal that you visited it.",
-                acceptLabel: "Open page",
-                declineLabel: "Not now");
-            if (open)
-            {
-                await OpenWebPageAsync(request.Url);
-            }
-        });
+        EnqueueInteraction(() => OpenRequestedPageAsync(
+            request.Url,
+            "Open a web page for an object?",
+            $"The object \"{Plain(request.ObjectName)}\" wants to open this page.",
+            request.Message));
     }
 
     private void OnUrlFloaterReceived(object? sender, UrlFloaterRequestedEvent request)
     {
-        EnqueueInteraction(async () =>
-        {
-            var open = await ShowOfferAsync(
-                "Web page request",
-                "The region wants to open a web page",
-                request.Url,
-                "Only open this page if you trust the region.",
-                acceptLabel: "Open page",
-                declineLabel: "Not now");
-            if (open)
-            {
-                await OpenWebPageAsync(request.Url);
-            }
-        });
+        EnqueueInteraction(() => OpenRequestedPageAsync(
+            request.Url,
+            "Open a web page for the region?",
+            "The region you are in wants to open this page.",
+            string.Empty));
     }
 
     private void OnMediaOpenClicked(object? sender, RoutedEventArgs e)
@@ -6454,7 +6553,7 @@ public partial class MainWindow : Window
         if (_viewModel?.FocusedMedia is { HasUrl: true } media)
         {
             DiagnosticsHub.Record("prim-media", "Media URL opened in the browser.", new { media.ObjectId, media.Face, media.Url });
-            RunInBackground(() => OpenWebPageAsync(media.Url));
+            RunInBackground(() => OpenClickedPageAsync(media.Url, "This is the page of the media on an object."));
         }
     }
 
@@ -6473,30 +6572,4 @@ public partial class MainWindow : Window
         WorldViewport.Focus();
     }
 
-    private async Task OpenWebPageAsync(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-        {
-            _viewModel?.Announcer.Announce("The requested web address is not a valid HTTP or HTTPS address.", AnnouncementPriority.Assertive);
-            return;
-        }
-
-        var launcher = TopLevel.GetTopLevel(this)?.Launcher;
-        if (launcher is null)
-        {
-            _viewModel?.Announcer.Announce("This platform cannot open a web browser from the viewer.", AnnouncementPriority.Assertive);
-            return;
-        }
-
-        try
-        {
-            await launcher.LaunchUriAsync(uri);
-            _viewModel?.Announcer.Announce("Opened the web page in the default browser.", AnnouncementPriority.Polite);
-        }
-        catch (Exception exception)
-        {
-            _viewModel?.Announcer.Announce($"Could not open the web page: {exception.Message}", AnnouncementPriority.Assertive);
-        }
-    }
 }

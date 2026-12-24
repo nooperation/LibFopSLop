@@ -320,6 +320,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The latest load of this folder's contents; done when none is running.</summary>
+        public Task LoadTask { get; set; } = Task.CompletedTask;
+
         public bool IsLoading
         {
             get => _isLoading;
