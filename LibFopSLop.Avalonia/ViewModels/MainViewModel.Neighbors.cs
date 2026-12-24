@@ -62,9 +62,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                     .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
                     .ToArray();
                 var count = $"{handles.Count} connected nearby {(handles.Count == 1 ? "region" : "regions")}";
-                return names.Length == 0
-                    ? $"Including people from {count}."
-                    : $"Including people from {count}: {string.Join(", ", names)}.";
+                if (names.Length == 0 || (_rlv is { Enabled: true } rlv && rlv.Permissions.CanShowLoc() == false))
+                {
+                    // @showloc: neighbouring region names are hidden too (RlvUtil::filterLocation covers every region in view)
+                    return $"Including people from {count}.";
+                }
+
+                return $"Including people from {count}: {string.Join(", ", names)}.";
             }
         }
 

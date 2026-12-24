@@ -89,6 +89,18 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// True when the object belongs to a linkset worn on a head point (skull, mouth, chin, ears, eyeballs, nose: the
+        /// avatar_lad.xml attachment group 2 that RLV's RLV_ATTACHGROUP_HEAD names).
+        /// </summary>
+        public static bool IsHeadAttachment(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            return TryFindAttachmentRoot(worldObject, objectsByLocalId, out var root)
+                && WorldAvatarNameTagAnchorResolver.IsHeadAttachmentPoint(root.AttachmentPoint);
+        }
+
+        /// <summary>
         /// True when the object belongs to a linkset worn on a HUD point (31–38). The simulator sends HUDs only to their
         /// owner, and the viewer draws them in the HUD pass (LLViewerJointAttachment::setupDrawable marks them HUD_RENDER),
         /// never at the avatar's bones in the world.

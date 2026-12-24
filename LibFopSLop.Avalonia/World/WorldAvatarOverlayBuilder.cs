@@ -573,7 +573,8 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlySet<Guid>? hiddenAvatars = null,
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             WorldAvatarOverlayBuffers? reuseBuffers = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool hideSelfHead = false)
         {
             ArgumentNullException.ThrowIfNull(scene);
             ArgumentNullException.ThrowIfNull(geometries);
@@ -586,7 +587,7 @@ namespace LibFopSLop.Avalonia.World
                 // the region used to clear every cached fragment and rebuild the whole crowd.
                 fragmentCache.Prepare(
                     avatarRevisions?.Epoch ?? 0,
-                    HashCode.Combine(DebugFilterRevision, jellyRevision));
+                    HashCode.Combine(DebugFilterRevision, jellyRevision, hideSelfHead));
             }
 
             var objectsByLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
@@ -687,6 +688,12 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
+                if (hideSelfHead && owner.Id == selfAvatarId && WorldAttachmentHierarchy.IsHeadAttachment(worldObject, objectsByLocalId))
+                {
+                    // RLV @showselfhead: nothing worn on the own head is drawn (LLVOAvatarSelf attachment visibility).
+                    continue;
+                }
+
                 if (WorldAttachmentHierarchy.IsDynamicAttachment(worldObject) == true)
                 {
                     // Flexible and glTF-animated worn linksets are drawn by the dynamic prim mesh,
@@ -742,6 +749,13 @@ namespace LibFopSLop.Avalonia.World
                     hidden = attachedByAvatar.TryGetValue(avatarId, out var attachedObjects) == true
                         ? WorldAvatarBakeVisibility.ComputeHiddenParts(attachedObjects)
                         : AvatarBakeMask.None;
+                    if (hideSelfHead && avatarId == selfAvatarId)
+                    {
+                        // RLV @showselfhead: the head, eyes and hair are not drawn (LLAgent::needsRenderHead); the
+                        // eyelashes go with the head.
+                        hidden |= AvatarBakeMask.Head | AvatarBakeMask.Eyes | AvatarBakeMask.Hair;
+                    }
+
                     hiddenPartsByAvatar[avatarId] = hidden;
                 }
 

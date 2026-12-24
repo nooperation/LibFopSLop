@@ -573,6 +573,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             return fallback;
         }
 
+        /// <summary>Whether a direct conversation with this resident is already open.</summary>
+        private bool HasDirectConversation(Guid agentId) =>
+            Conversations.Any(conversation => conversation.Kind == ConversationKind.Direct && conversation.TargetId == agentId);
+
         private ConversationViewModel GetOrCreateDirectConversation(Guid senderId, string senderName, bool select)
         {
             var existing = Conversations.FirstOrDefault(conversation =>
@@ -925,6 +929,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             // What follows shows the line as the RLV restrictions let the user read it
             var shownText = RlvFilterIncomingChat(chat);
+            if (shownText.Length == 0 && chat.Text.Length != 0)
+            {
+                // A line the user may not read, with the ellipsis setting off, is left out
+                return;
+            }
+
+            // @showloc/@shownames: region, parcel and nearby residents' names inside anything but a resident's own line
+            // (llfloaterimnearbychathandler.cpp: CHAT_SOURCE_AGENT is left alone)
+            if (chat.Source != ChatSource.Agent)
+            {
+                shownText = RlvFilterText(shownText);
+            }
+
             if (ReferenceEquals(shownText, chat.Text) == false)
             {
                 chat = chat with { Text = shownText };
@@ -969,6 +986,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (chat.Source == ChatSource.Agent)
                 {
                     sender = RlvNameFor(chat.SourceId, sender);
+                }
+                else
+                {
+                    // An object named after a nearby resident does not give the name away (llviewermessage.cpp mFromName)
+                    sender = RlvFilterText(sender, filterLocation: false);
                 }
             }
 
@@ -1054,7 +1076,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleInstantMessage(InstantMessageReceivedEvent message)
         {
-            if (message.SenderId == _selfId)
+            if (message.SenderId == _selfId || IsRlvInstantMessageQuery(message) == true)
             {
                 return;
             }
@@ -1594,6 +1616,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private string BuildNearbySummary()
         {
+            if (RlvHidesNearby)
+            {
+                return "Unable to see the presence of nearby avatars due to RLV restrictions.";
+            }
+
             if (NearbyAvatars.Count == 0)
             {
                 return "No other avatars tracked nearby yet.";
@@ -1660,6 +1687,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (resolved is not { } target)
             {
                 AddLocalInfo(fallback, $"No resident named {nameQuery} was found.");
+                return;
+            }
+
+            if (RlvPermitsStartingConversation(target.Id, HasDirectConversation(target.Id)) == false)
+            {
                 return;
             }
 
@@ -1751,6 +1783,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (resolved is not { } target)
             {
                 AddLocalInfo(conversation, $"No resident or nearby object named {nameQuery} was found.");
+                return;
+            }
+
+            if (RlvPermits(RlvViewerFeature.PayResident) == false)
+            {
                 return;
             }
 

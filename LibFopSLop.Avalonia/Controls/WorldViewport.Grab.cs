@@ -95,6 +95,23 @@ namespace LibFopSLop.Avalonia.Controls
         /// otherwise the linkset root's action applies, and a disabled root disables the linkset unless the
         /// part defines its own action. Touch means "no action"; the click falls through to touch.
         /// </summary>
+        /// <summary>
+        /// RLV <c>@buy</c>: Buy and Pay click actions are dropped and the object behaves as if it had none, so the hover
+        /// cursor is the touch hand or the arrow (lltoolpie.cpp fnRlvCheck sets CLICK_ACTION_NONE).
+        /// </summary>
+        public static readonly StyledProperty<bool> BuyClickActionsBlockedProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(BuyClickActionsBlocked));
+
+        public bool BuyClickActionsBlocked
+        {
+            get => GetValue(BuyClickActionsBlockedProperty);
+            set => SetValue(BuyClickActionsBlockedProperty, value);
+        }
+
+        /// <summary>The click action after RLV: Buy and Pay become no action while <c>@buy</c> holds.</summary>
+        internal static ObjectClickAction ApplyBuyBlock(ObjectClickAction action, bool buyBlocked) =>
+            buyBlocked && action is ObjectClickAction.Buy or ObjectClickAction.Pay ? ObjectClickAction.Touch : action;
+
         public static ObjectClickAction ResolveClickAction(ObjectClickAction objectAction, ObjectClickAction parentAction)
         {
             if (parentAction == ObjectClickAction.Disabled || objectAction != ObjectClickAction.Touch)
@@ -804,9 +821,11 @@ namespace LibFopSLop.Avalonia.Controls
                     // LLToolPie::handleHover's cursor order: the typed click action first, then
                     // physics on the object or its root (no CanMove gate), then touch on either and
                     // not an avatar. HUDs are screen-space buttons and take the hand cursor.
-                    var action = ResolveClickAction(
-                        pickedObject.ClickAction,
-                        root.Id == pickedObject.Id ? ObjectClickAction.Touch : root.ClickAction);
+                    var action = ApplyBuyBlock(
+                        ResolveClickAction(
+                            pickedObject.ClickAction,
+                            root.Id == pickedObject.Id ? ObjectClickAction.Touch : root.ClickAction),
+                        BuyClickActionsBlocked);
                     kind = ResolveHoverCursor(action, pickedObject.Flags, root.Flags, isHud);
                 }
             }

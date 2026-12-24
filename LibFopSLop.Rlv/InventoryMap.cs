@@ -170,7 +170,7 @@ namespace LibFopSLop.Rlv
             // Try without a trailing '/' if one was supplied "~MyOutfit/" -> "~MyOutfit"
             if (path.EndsWith("/", StringComparison.OrdinalIgnoreCase))
             {
-                var newPath = path.Substring(path.Length - 1);
+                var newPath = path.Substring(0, path.Length - 1);
                 if (TryGetFolderFromPath_Internal(newPath, skipPrivateFolders, out folder))
                 {
                     return true;

@@ -99,21 +99,26 @@ namespace LibFopSLop.Rlv
             {
                 case RlvRestrictionType.RecvEmote:
                 case RlvRestrictionType.RecvChat:
-                case RlvRestrictionType.SendIm:
-                case RlvRestrictionType.StartIm:
-                case RlvRestrictionType.RecvIm:
                 case RlvRestrictionType.SendChannel:
                 case RlvRestrictionType.TpRequest:
                 case RlvRestrictionType.TpLure:
                 case RlvRestrictionType.Edit:
                 case RlvRestrictionType.Share:
                 case RlvRestrictionType.TouchWorld:
+                case RlvRestrictionType.TouchAttach:
                 case RlvRestrictionType.ShowNamesSec:
                 case RlvRestrictionType.ShowNames:
-                case RlvRestrictionType.ShowNameTags:
                 case RlvRestrictionType.AcceptTp:
                 case RlvRestrictionType.AcceptTpRequest:
                     return restriction.Args.Count > 0;
+
+                // A distance (@recvim:<min>[;<max>]=n, @shownametags:<distance>=n) is a restriction with a range it
+                // does not cover
+                case RlvRestrictionType.SendIm:
+                case RlvRestrictionType.StartIm:
+                case RlvRestrictionType.RecvIm:
+                case RlvRestrictionType.ShowNameTags:
+                    return restriction.Args.Count > 0 && restriction.Args[0] is not float;
 
                 case RlvRestrictionType.DetachThisExcept:
                 case RlvRestrictionType.DetachAllThisExcept:
@@ -123,6 +128,32 @@ namespace LibFopSLop.Rlv
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// The reference's <c>&lt;dist_min&gt;[;&lt;dist_max&gt;]</c> option of <c>@recvim</c>, <c>@sendim</c> and
+        /// <c>@startim</c>: one or two distances in metres, neither negative.
+        /// </summary>
+        private static bool TryParseImDistance(string[] args, List<object> parsedArgs)
+        {
+            if (args.Length > 2)
+            {
+                return false;
+            }
+
+            var distances = new List<object>(args.Length);
+            foreach (var arg in args)
+            {
+                if (!float.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out var distance) || distance < 0 || !float.IsFinite(distance))
+                {
+                    return false;
+                }
+
+                distances.Add(distance);
+            }
+
+            parsedArgs.AddRange(distances);
+            return true;
         }
 
         internal static bool ParseOptions(RlvRestrictionType behavior, string options, out List<object> parsedArgs)
@@ -279,8 +310,13 @@ namespace LibFopSLop.Rlv
                 case RlvRestrictionType.SendIm:
                 case RlvRestrictionType.RecvIm:
                 {
-                    // [] | [Guid | string]
+                    // [] | [Guid | string] | [float] | [float, float]
                     if (args.Length == 0)
+                    {
+                        return true;
+                    }
+
+                    if (TryParseImDistance(args, parsedArgs))
                     {
                         return true;
                     }
@@ -419,9 +455,53 @@ namespace LibFopSLop.Rlv
 
                 case RlvRestrictionType.CamTextures:
                 case RlvRestrictionType.SetCamTextures:
+                case RlvRestrictionType.ShowNameTags:
+                {
+                    // [] | [Guid] | [float]: an exception, or the distance within which tags still show
+                    if (args.Length == 0)
+                    {
+                        return true;
+                    }
+
+                    if (args.Length != 1)
+                    {
+                        return false;
+                    }
+
+                    if (Guid.TryParse(args[0], out var avatar))
+                    {
+                        parsedArgs.Add(avatar);
+                        return true;
+                    }
+
+                    if (!float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var visible) || visible < 0 || !float.IsFinite(visible))
+                    {
+                        return false;
+                    }
+
+                    parsedArgs.Add(visible);
+                    return true;
+                }
+
+                case RlvRestrictionType.StartIm:
+                {
+                    // [] | [Guid] | [float] | [float, float]
+                    if (args.Length == 0 || TryParseImDistance(args, parsedArgs))
+                    {
+                        return true;
+                    }
+
+                    if (args.Length != 1 || !Guid.TryParse(args[0], out var recipient))
+                    {
+                        return false;
+                    }
+
+                    parsedArgs.Add(recipient);
+                    return true;
+                }
+
                 case RlvRestrictionType.RecvChat:
                 case RlvRestrictionType.RecvEmote:
-                case RlvRestrictionType.StartIm:
                 case RlvRestrictionType.TpLure:
                 case RlvRestrictionType.AcceptTp:
                 case RlvRestrictionType.AcceptTpRequest:
@@ -429,11 +509,11 @@ namespace LibFopSLop.Rlv
                 case RlvRestrictionType.Edit:
                 case RlvRestrictionType.Share:
                 case RlvRestrictionType.TouchWorld:
+                case RlvRestrictionType.TouchAttach:
                 case RlvRestrictionType.TouchAttachOther:
                 case RlvRestrictionType.TouchHud:
                 case RlvRestrictionType.ShowNames:
                 case RlvRestrictionType.ShowNamesSec:
-                case RlvRestrictionType.ShowNameTags:
                 {
                     // [] [Guid]
                     if (args.Length == 0)
@@ -497,6 +577,7 @@ namespace LibFopSLop.Rlv
                 case RlvRestrictionType.AlwaysRun:
                 case RlvRestrictionType.CamUnlock:
                 case RlvRestrictionType.SetCamUnlock:
+                case RlvRestrictionType.SetCamMouselook:
                 case RlvRestrictionType.TpLm:
                 case RlvRestrictionType.TpLoc:
                 case RlvRestrictionType.StandTp:
@@ -526,12 +607,17 @@ namespace LibFopSLop.Rlv
                 case RlvRestrictionType.SharedUnwear:
                 case RlvRestrictionType.TouchAll:
                 case RlvRestrictionType.TouchMe:
-                case RlvRestrictionType.TouchAttach:
                 case RlvRestrictionType.TouchAttachSelf:
                 case RlvRestrictionType.Interact:
                 case RlvRestrictionType.ShowHoverTextAll:
                 case RlvRestrictionType.ShowHoverTextHud:
                 case RlvRestrictionType.ShowHoverTextWorld:
+                case RlvRestrictionType.Buy:
+                case RlvRestrictionType.Pay:
+                case RlvRestrictionType.ViewTransparent:
+                case RlvRestrictionType.ViewWireframe:
+                case RlvRestrictionType.ShowSelf:
+                case RlvRestrictionType.ShowSelfHead:
                     // []
                     return args.Length == 0;
                 default:

@@ -712,6 +712,12 @@ namespace LibFopSLop.Avalonia.Views
             {
                 case NotecardEmbeddedOpen.Texture:
                 {
+                    // RLV @viewtexture: the preview_texture floater is filtered wherever it is opened from.
+                    if (owner.RlvPermits(RlvViewerFeature.Texture) == false)
+                    {
+                        return;
+                    }
+
                     // openEmbeddedTexture previews the asset itself (LLPreviewTexture keyed by the asset id).
                     var viewer = new ImageViewerWindow($"Texture — {row.Name}", item.Description, $"Embedded texture: {row.Name}");
                     viewer.Show(this);

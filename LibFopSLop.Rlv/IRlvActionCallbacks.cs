@@ -31,11 +31,12 @@ namespace LibFopSLop.Rlv
         Task SetRotAsync(float angleInRadians, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Adjusts the avatar's height
+        /// Adjusts the avatar's height: the hover offset becomes (distance - the avatar's pelvis to foot) * factor +
+        /// delta, clamped to the hover range. A factor of 0 is a plain offset.
         /// </summary>
-        /// <param name="distance">Distance from pelvis to foot in meters</param>
-        /// <param name="factor">Factor to multiply the distance by</param>
-        /// <param name="delta">Delta in meters to add to the final height</param>
+        /// <param name="distance">The pelvis to foot distance the script assumes, in meters</param>
+        /// <param name="factor">Factor to multiply the difference by</param>
+        /// <param name="delta">Meters to add to the result</param>
         /// <param name="cancellationToken">Cancellation token</param>
         Task AdjustHeightAsync(float distance, float factor, float delta, CancellationToken cancellationToken);
 
@@ -69,6 +70,14 @@ namespace LibFopSLop.Rlv
         /// </summary>
         /// <param name="cancellationToken">Cancellation token</param>
         Task UnsitAsync(CancellationToken cancellationToken);
+
+        /// <summary>Starts or stops flying for <c>@fly[:true|false]=force</c>.</summary>
+        /// <param name="flying">True to fly, false to stop</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        Task SetFlyingAsync(bool flying, CancellationToken cancellationToken)
+        {
+            return Task.CompletedTask;
+        }
 
         /// <summary>
         /// Makes the avatar sit on the ground

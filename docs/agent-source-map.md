@@ -125,14 +125,14 @@ There is no `AGENTS.md` or `CLAUDE.md`; this file is the hub.
 | `docs/jpeg2000-port-todo.md` | Open work on `LibFopSLop.Jpeg2000`. |
 | `docs/voice-todo.md` | Open work on WebRTC voice (`LibFopSLop.WebRtc`, the Opus port, audio I/O, voice UI). |
 | `docs/rlv.md` | RestrainedLove (RLV): layout, what the client enforces and where, chat rules, the `#RLV` inventory map, settled protocol facts, viewer behaviour, verification. |
-| `docs/rlv-todo.md` | Open RLV work (camera/environment host parts, remaining viewer gates, clothing notifications). |
+| `docs/rlv-todo.md` | Open RLV work: engine differences from the reference RLVa implementation, missing commands, client and viewer gates, settings. |
 | `docs/jpeg2000-upstream.md` | OpenJPEG pinned commit and file mapping; sync with `tools/openjpeg-upstream-diff.ps1`. |
 | `docs/opus-upstream.md` | libopus release, build choices, file mapping, table generator (`tools/opus-tables.py`) and vector tests. |
 | `docs/coverage-todos.md` | Generated remaining protocol/capability/live-test TODOs; do not hand-edit. |
 | `docs/udp-message-coverage.md` | Generated LLUDP coverage matrix; edit `tools/Generate-UdpMessageCoverage.ps1` or `docs/coverage-deficiencies.json`, not the table. |
 | `docs/coverage-deficiencies.json` | Machine-readable rows behind the generated coverage docs. |
 | `THIRD_PARTY_NOTICES.md` (root) | Attribution, licences (OpenJPEG, SMAA, LGPL viewer assets) and trademark notice. |
-| `docs/archive/todo/*.md` | Completed work logs (renderer, performance, viewer, appearance, parity, JPEG 2000, UI verification) with code locations, measurements, rejected approaches and live results. **Search before retrying an idea.** |
+| `docs/archive/todo/*.md` | Completed work logs (renderer, performance, viewer, appearance, parity, JPEG 2000, UI verification, RLV) with code locations, measurements, rejected approaches and live results. **Search before retrying an idea.** |
 | `docs/archive/protocol-notes.md` | Full original protocol notes with every verification record and dated live run. |
 | `docs/archive/design/` | Implemented design memos (avatar impostors, progressive textures). |
 | `.github/instruction/csharp.instructions.md`, `.editorconfig` | C# style and formatting rules. |

@@ -15,6 +15,18 @@ namespace LibFopSLop.Rlv
         public RlvGestureState? GestureState { get; set; }
 
         /// <summary>
+        /// Layer of a clothing or body part item, worn or not. Null for objects and gestures, and when the host does
+        /// not say; force wear then treats the item as an object.
+        /// </summary>
+        public RlvWearableType? WearableType { get; set; }
+
+        /// <summary>
+        /// For a link: its target's name, or a folder holding the target, says "nostrip" (the reference's
+        /// RlvForceWear::isStrippable looks at the target first). The host sets it; the engine only sees the link.
+        /// </summary>
+        public bool TargetNoStrip { get; set; }
+
+        /// <summary>
         /// Creates an inventory item associated with an external folder
         /// </summary>
         /// <param name="id">Item ID</param>

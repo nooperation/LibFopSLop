@@ -347,6 +347,7 @@ namespace LibFopSLop.Client
         public Task SendConferenceMessageAsync(Guid conferenceId, string text, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
+            _client.Rlv.DemandSendConference(conferenceId, text);
             return QueueChat(text, NearbyChatKind.Normal, conferenceId, true, cancellationToken);
         }
 
@@ -385,7 +386,13 @@ namespace LibFopSLop.Client
         {
             foreach (var redirect in chat.RedirectChannels)
             {
-                await SendChannelReplyAsync(redirect, chat.RedirectText, cancellationToken).ConfigureAwait(false);
+                var parts = _client.Rlv.SplitRedirectedChat == true
+                    ? SplitUtf8(chat.RedirectText, redirect > 0 ? MaxChatBytes : 255, ' ')
+                    : [chat.RedirectText];
+                foreach (var part in parts)
+                {
+                    await SendChannelReplyAsync(redirect, part, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (chat.Send == true)
@@ -397,7 +404,8 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Sends a viewer reply to a script on a non-zero channel, the way the RestrainedLove API answers its queries.
         /// Unlike speech, a reply may be empty (a script still gets its listen event), and one that is too long is cut
-        /// to what the channel carries: 1023 bytes on a positive channel, 255 on a negative one.
+        /// to what the channel carries: 1023 bytes on a positive channel, 255 on a negative one. Replies are shouted
+        /// (100 m), as RLV viewers send them, so furniture and relays further than 20 m away still hear them.
         /// </summary>
         public Task SendChannelReplyAsync(int channel, string text, CancellationToken cancellationToken = default)
         {
@@ -406,7 +414,40 @@ namespace LibFopSLop.Client
             text = text.Replace("\0", string.Empty, StringComparison.Ordinal);
             text = TruncateUtf8(text, channel > 0 ? MaxChatBytes : 255);
             cancellationToken.ThrowIfCancellationRequested();
-            return _client.GetActiveSession().SendChatAsync(text, NearbyChatKind.Normal, Guid.Empty, false, channel, false, cancellationToken);
+            return _client.GetActiveSession().SendChatAsync(text, NearbyChatKind.Shout, Guid.Empty, false, channel, false, cancellationToken);
+        }
+
+        /// <summary>
+        /// Splits text into pieces of at most <paramref name="maximumBytes"/> UTF-8 bytes, each ending before the last
+        /// <paramref name="separator"/> that fits (the separator itself is dropped), or cut at the limit when a piece
+        /// has none (llstring.cpp utf8str_split).
+        /// </summary>
+        internal static List<string> SplitUtf8(string text, int maximumBytes, char separator)
+        {
+            var parts = new List<string>();
+            var rest = text;
+            while (rest.Length != 0)
+            {
+                var piece = TruncateUtf8(rest, maximumBytes);
+                if (piece.Length < rest.Length)
+                {
+                    // Look for the separator at or before the first character that did not fit
+                    var cut = rest.LastIndexOf(separator, piece.Length);
+                    if (cut > 0)
+                    {
+                        piece = rest[..cut];
+                    }
+                }
+
+                parts.Add(piece);
+                rest = rest[piece.Length..];
+                if (rest.Length != 0 && rest[0] == separator)
+                {
+                    rest = rest[1..];
+                }
+            }
+
+            return parts;
         }
 
         internal static string TruncateUtf8(string text, int maximumBytes)
@@ -434,8 +475,14 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Sends the viewer's empty CHAT_TYPE_START/STOP row, suppressing a repeated state.</summary>
+        /// <remarks>Under RLV <c>@redirchat</c> no typing start is sent.</remarks>
         public Task SendTypingAsync(bool typing, CancellationToken cancellationToken = default)
         {
+            if (typing == true && _client.Rlv.PermitsTypingStart() == false)
+            {
+                return Task.CompletedTask;
+            }
+
             return GetConnectedSession().SendTypingAsync(typing, cancellationToken);
         }
 

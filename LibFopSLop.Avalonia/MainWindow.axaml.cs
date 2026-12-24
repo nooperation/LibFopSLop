@@ -235,6 +235,11 @@ public partial class MainWindow : Window
         WorldViewport.FrameUpdating += (_, _) =>
         {
             _viewModel?.RefreshRenderCamera();
+            if (_viewModel is not null && WorldViewport.Bounds.Height > 0)
+            {
+                _viewModel.WorldViewAspectRatio = WorldViewport.Bounds.Width / WorldViewport.Bounds.Height;
+            }
+
             _viewModel?.UpdateAgentLookAt(WorldViewport.LookAtPointer);
             // The grab tool sends region-local positions; the scene frame is the agent region, and
             // neighbour objects render at an offset, so only same-region objects may be grabbed.
@@ -397,6 +402,7 @@ public partial class MainWindow : Window
         viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
         viewModel.ObjectEditRequested += OnObjectEditRequested;
         viewModel.InventoryRequested += OnInventoryRequested;
+        viewModel.RlvFeaturesRevoked += OnRlvFeaturesRevoked;
         viewModel.MapRequested += OnMapRequested;
         viewModel.MapFocusRequested += OnMapFocusRequested;
         viewModel.DebugBeaconsRequested += (_, beacons) =>
@@ -634,6 +640,13 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(MainViewModel.VoiceVisualizerEnabled) && _viewModel is { } voiceModel)
         {
             WorldViewport.ShowVoiceDots = voiceModel.VoiceVisualizerEnabled;
+        }
+
+        // Mouselook left or refused by the view model (an RLV restriction, a script) keeps the viewport in step.
+        if (e.PropertyName == nameof(MainViewModel.IsMouselook) && _viewModel is { } mouselookModel
+            && WorldViewport.MouselookMode != mouselookModel.IsMouselook)
+        {
+            WorldViewport.MouselookMode = mouselookModel.IsMouselook;
         }
 
         if (e.PropertyName == nameof(MainViewModel.UiControlsVisible) && _viewModel is { } uiModel)
@@ -1946,6 +1959,7 @@ public partial class MainWindow : Window
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(false);
+        _awayTimer.Interval = _viewModel?.AwayTimeout ?? TimeSpan.FromSeconds(300);
         _awayTimer.Start();
         ExitMouselook();
         ExitFlycam();
@@ -3000,7 +3014,7 @@ public partial class MainWindow : Window
                         // (llviewerinput.cpp agent_handle_doubletap_run).
                         _doubleTapRunActive = true;
                         _doubleTapRunKey = e.Key;
-                        _ = _viewModel.SetRunningAsync(true);
+                        _ = _viewModel.SetRunningAsync(true, temporary: true);
                     }
 
                     _lastMovementTapControls = controls;
@@ -3206,7 +3220,7 @@ public partial class MainWindow : Window
         }
 
         _viewModel?.SetMouselook(enabled);
-        WorldViewport.MouselookMode = enabled;
+        WorldViewport.MouselookMode = _viewModel?.IsMouselook ?? enabled;
     }
 
     private void ExitMouselook()
@@ -3885,10 +3899,10 @@ public partial class MainWindow : Window
             SaleType: hasObject && isAvatar == false ? interaction.SaleType : ObjectSaleType.NotForSale,
             SalePrice: interaction.SalePrice,
             CanOpen: interaction.CanOpen,
-            CanTake: canTake && request.IsAttachment == false,
-            CanCopy: canCopy && request.IsAttachment == false,
-            CanDelete: canDelete && request.IsAttachment == false,
-            CanReturn: canReturn,
+            CanTake: canTake && request.IsAttachment == false && _viewModel.RlvAllowsDeleteOrReturn(selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId]),
+            CanCopy: canCopy && request.IsAttachment == false && _viewModel.RlvAllowsTakeCopy(selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId]),
+            CanDelete: canDelete && request.IsAttachment == false && _viewModel.RlvAllowsDeleteOrReturn(selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId]),
+            CanReturn: canReturn && _viewModel.RlvAllowsDeleteOrReturn([request.ObjectId]),
             OwnedBySelf: interaction.OwnedBySelf,
             CanDerender: hasObject && isAvatar == false && request.IsAttachment == false,
             CanNavigate: hasObject && isAvatar == false && _viewModel.CanNavigateToObject(request.ObjectId),
@@ -3944,7 +3958,9 @@ public partial class MainWindow : Window
             IsAnimesh: hasObject && isAvatar == false && request.IsAttachment == false
                 && _viewModel.ResolveAnimeshRoot(request.ObjectId) != Guid.Empty,
             ShowPbrMaterial: pbrMenu.Show,
-            CanEditPbrMaterial: pbrMenu.Enabled));
+            CanEditPbrMaterial: pbrMenu.Enabled,
+            CanBuyObjects: _viewModel.RlvAllowsBuying,
+            CanPayResidents: _viewModel.RlvAllowsPayingResidents));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -4900,6 +4916,51 @@ public partial class MainWindow : Window
     }
 
     public void OpenInventoryWindow() => OnInventoryRequested(this, EventArgs.Empty);
+
+    /// <summary>Closes the windows a restriction that just arrived takes away.</summary>
+    private void OnRlvFeaturesRevoked(object? sender, IReadOnlyList<RlvViewerFeature> features)
+    {
+        var closed = new List<string>();
+        void CloseWindow(Window? window, string name)
+        {
+            if (window is not null)
+            {
+                window.Close();
+                closed.Add(name);
+            }
+        }
+
+        foreach (var feature in features)
+        {
+            switch (feature)
+            {
+                case RlvViewerFeature.Inventory:
+                    CloseWindow(_inventoryWindow, "inventory");
+                    break;
+                case RlvViewerFeature.WorldMap:
+                    CloseWindow(_mapWindow, "map");
+                    break;
+                case RlvViewerFeature.LocationDetails:
+                    CloseWindow(_aboutLandWindow, "aboutLand");
+                    CloseWindow(_regionDetailsWindow, "regionDetails");
+                    break;
+                case RlvViewerFeature.Build:
+                    CloseWindow(_objectEditWindow, "build");
+                    CloseWindow(_beaconsWindow, "beacons");
+                    break;
+                case RlvViewerFeature.Environment:
+                    CloseWindow(_personalLightingWindow, "personalLighting");
+                    CloseWindow(_myEnvironmentsWindow, "myEnvironments");
+                    CloseWindow(_environmentEditorWindow, "environmentEditor");
+                    break;
+            }
+        }
+
+        if (closed.Count != 0)
+        {
+            DiagnosticsHub.Record("rlv", "Windows closed by an RLV restriction.", new { closed });
+        }
+    }
 
     private void OnInventoryRequested(object? sender, EventArgs e)
     {
@@ -6013,7 +6074,11 @@ public partial class MainWindow : Window
             var suggested = request.SuggestedAmount > 0
                 ? request.SuggestedAmount
                 : request.IsObject ? _viewModel.GetObjectPayPrice(request.TargetId) : 0;
-            var window = new PayWindow(request.TargetName, _viewModel.BalanceText, suggested);
+            var window = new PayWindow(
+                request.TargetName,
+                _viewModel.BalanceText,
+                suggested,
+                messageAllowed: request.IsObject || _viewModel.RlvAllowsMessaging(request.TargetId));
             var result = await window.ShowDialog<PayWindowResult?>(this);
             if (result is not null)
             {

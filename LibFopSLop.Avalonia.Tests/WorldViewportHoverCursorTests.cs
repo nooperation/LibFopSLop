@@ -7,6 +7,25 @@ namespace LibFopSLop.Avalonia.Tests
 {
     public sealed class WorldViewportHoverCursorTests
     {
+        [Theory]
+        [InlineData(ObjectClickAction.Buy, false, ObjectClickAction.Buy)]
+        [InlineData(ObjectClickAction.Buy, true, ObjectClickAction.Touch)]
+        [InlineData(ObjectClickAction.Pay, true, ObjectClickAction.Touch)]
+        [InlineData(ObjectClickAction.Sit, true, ObjectClickAction.Sit)]
+        public void RlvBuyDropsBuyAndPayClickActions(ObjectClickAction action, bool blocked, ObjectClickAction expected)
+        {
+            Assert.Equal(expected, WorldViewport.ApplyBuyBlock(action, blocked));
+        }
+
+        [Fact]
+        public void BlockedBuyActionShowsTheArrowWithoutTouch()
+        {
+            var action = WorldViewport.ApplyBuyBlock(ObjectClickAction.Buy, true);
+
+            Assert.Equal(StandardCursorType.Arrow, WorldViewport.ResolveHoverCursor(action, ObjectFlags.None, ObjectFlags.None, false));
+            Assert.Equal(StandardCursorType.Hand, WorldViewport.ResolveHoverCursor(action, ObjectFlags.HandlesTouch, ObjectFlags.None, false));
+        }
+
         [Fact]
         public void PhysicsShowsTheGrabCursorWithoutMoveRights()
         {

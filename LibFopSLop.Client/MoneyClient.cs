@@ -59,6 +59,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(resident, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            _client.Rlv.DemandPay();
             return _client.GetConnectedSession().GiveMoneyAsync(resident, amount, description ?? string.Empty, cancellationToken);
         }
         /// <summary>Gives L$ to a group with the viewer's destination-group transaction flag.</summary>
@@ -74,6 +75,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+            _client.Rlv.DemandBuy();
             return _client.GetConnectedSession().PayObjectAsync(objectId, amount, description ?? string.Empty, cancellationToken);
         }
 

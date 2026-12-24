@@ -759,6 +759,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleScriptPermissionRequest(ScriptPermissionRequestEvent permission)
         {
             var request = permission.Request;
+            if (_session.Client?.Rlv is { } rlv)
+            {
+                // RLV answers this one itself (@acceptpermission, @denypermission, or nothing left to ask)
+                if (rlv.AutomaticScriptPermissionAnswer(request, out _) is not null)
+                {
+                    return;
+                }
+
+                // The dialog shows, and can grant, only what RLV allows
+                request = request with { Requested = request.Requested & ~rlv.BlockedScriptPermissions(request) };
+            }
+
             PruneExpiredScriptPrompts();
             _pendingScriptPermissions[request.Id] = request;
             var text = $"\"{request.ObjectName}\" owned by {request.OwnerName} requests: {DescribePermissions(request.Requested)}.";
@@ -860,6 +872,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ShowBanLinesForRefusedEntry();
             }
 
+            // @showloc/@shownames: region, parcel and nearby names inside system alerts (llviewermessage.cpp process_alert_core)
+            var shownText = RlvFilterText(alert.Message);
+            if (ReferenceEquals(shownText, alert.Message) == false)
+            {
+                alert = alert with { Message = shownText };
+            }
+
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
             Notifications.Add(new NotificationHistoryEntry(
                 NotificationHistoryTab.System,
@@ -884,6 +903,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _ = OpenGroupChatFromInvitationAsync(group.GroupId, group.Name, invitation);
                 return;
+            }
+
+            // RLV: a conference is not blocked, but its first line from a sender @recvim hides is censored (llimview.cpp)
+            if (string.IsNullOrEmpty(invitation.InitialText) == false)
+            {
+                invitation = invitation with { InitialText = RlvFilterIncomingInstantMessage(invitation.InitialText, invitation.SenderId) };
             }
 
             var title = ConferenceTitleFor(invitation);

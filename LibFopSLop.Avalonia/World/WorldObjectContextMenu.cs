@@ -220,7 +220,11 @@ namespace LibFopSLop.Avalonia.World
         // menu_object.xml Reset Skeleton (LLAvatarEnableResetSkeleton: the object has a control avatar).
         bool IsAnimesh = false,
         bool ShowPbrMaterial = false,
-        bool CanEditPbrMaterial = false);
+        bool CanEditPbrMaterial = false,
+        // RLV @buy (buying and paying objects) and @pay (paying residents): the entries are disabled, and a Buy or
+        // Pay click action falls back to touch (lltoolpie.cpp fnRlvCheck, llviewermenu.cpp enable_pay_*).
+        bool CanBuyObjects = true,
+        bool CanPayResidents = true);
 
     /// <summary>A group offered under Invite to Group.</summary>
     public readonly record struct WorldContextMenuGroup(Guid Id, string Name);
@@ -460,7 +464,7 @@ namespace LibFopSLop.Avalonia.World
                     inviteChildren.Count > 0,
                     Children: inviteChildren));
                 // menu_avatar_other.xml Pay: pays the resident through the same money dialog.
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…", info.CanPayResidents));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
@@ -534,14 +538,15 @@ namespace LibFopSLop.Avalonia.World
                 // confirmation for for-sale objects.
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.Buy,
-                    info.SalePrice > 0 ? $"Buy… (L${info.SalePrice:N0})" : "Buy…"));
+                    info.SalePrice > 0 ? $"Buy… (L${info.SalePrice:N0})" : "Buy…",
+                    info.CanBuyObjects));
             }
 
-            if (info.TakesMoney == true && info.ClickAction != ObjectClickAction.Pay)
+            if (info.TakesMoney == true && (info.ClickAction != ObjectClickAction.Pay || info.CanBuyObjects == false))
             {
                 // EnablePayObject (llviewermenu.cpp): a part or root with FLAGS_TAKES_MONEY offers Pay
                 // whatever its touch action says; a Pay click action already added the entry above.
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…", info.CanBuyObjects));
             }
 
             if (info.IsAttachment == false)
@@ -948,8 +953,8 @@ namespace LibFopSLop.Avalonia.World
             {
                 ObjectClickAction.Disabled or ObjectClickAction.Ignore => null,
                 ObjectClickAction.Sit => new WorldContextMenuItem(WorldContextMenuAction.Sit, "Sit"),
-                ObjectClickAction.Pay => new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay"),
-                ObjectClickAction.Buy => new WorldContextMenuItem(WorldContextMenuAction.Buy, "Buy…"),
+                ObjectClickAction.Pay when info.CanBuyObjects => new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay"),
+                ObjectClickAction.Buy when info.CanBuyObjects => new WorldContextMenuItem(WorldContextMenuAction.Buy, "Buy…"),
                 ObjectClickAction.Touch => new WorldContextMenuItem(WorldContextMenuAction.Touch, "Touch"),
                 ObjectClickAction.Open when info.CanOpen == true =>
                     new WorldContextMenuItem(WorldContextMenuAction.OpenContents, "Open"),

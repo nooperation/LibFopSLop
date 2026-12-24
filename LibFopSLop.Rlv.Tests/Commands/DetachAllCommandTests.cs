@@ -6,6 +6,28 @@ namespace LibFopSLop.Rlv.Tests.Commands
     {
         #region @detachall:<folder1/.../folderN>=force
         [Fact]
+        public async Task DetachAllForce_LinkWithNostripTargetIsKept()
+        {
+            var root = new RlvSharedFolder(Guid.NewGuid(), "#RLV");
+            var folder = root.AddChild(Guid.NewGuid(), "Outfit");
+            var kept = folder.AddItem(Guid.NewGuid(), "Collar", true, RlvAttachmentPoint.Neck, Guid.NewGuid(), null, null);
+            kept.TargetNoStrip = true;
+            var removed = folder.AddItem(Guid.NewGuid(), "Bracelet", true, RlvAttachmentPoint.LeftHand, Guid.NewGuid(), null, null);
+            IReadOnlyList<Guid>? detached = null;
+
+            _queryCallbacks.Setup(e =>
+                e.TryGetInventoryMapAsync(default)
+            ).ReturnsAsync((true, new InventoryMap(root, [])));
+            _actionCallbacks.Setup(e =>
+                e.DetachAsync(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask).Callback<IReadOnlyList<Guid>, CancellationToken>((ids, _) => detached = ids);
+
+            await _rlv.ProcessMessage("@detachall:Outfit=force", _sender.Id, _sender.Name);
+
+            Assert.Equal([removed.Id], detached);
+        }
+
+        [Fact]
         public async Task DetachAllForce_Recursive()
         {
             // #RLV

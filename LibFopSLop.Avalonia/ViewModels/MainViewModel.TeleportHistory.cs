@@ -146,6 +146,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // RLV @showloc: the arrival is not recorded (llteleporthistory.cpp stores a hidden, zeroed row that the
+            // persistent list leaves out)
+            if (_rlv is { Enabled: true } rlv && rlv.Permissions.CanShowLoc() == false)
+            {
+                DiagnosticsHub.Record("teleport-history", "Teleport history row skipped under @showloc.", new { rows = _teleportHistory.Count });
+                return;
+            }
+
             var regionName = string.IsNullOrWhiteSpace(pending.RegionName) ? RegionName : pending.RegionName;
             var title = string.IsNullOrWhiteSpace(parcelName) ? regionName : $"{parcelName}, {regionName}";
             var originX = (double)(pending.RegionHandle >> 32);

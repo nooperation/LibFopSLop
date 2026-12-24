@@ -1932,7 +1932,8 @@ namespace LibFopSLop.Avalonia.World
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
             CancellationToken cancellationToken = default,
-            IReadOnlySet<Guid>? wornDynamicAvatars = null)
+            IReadOnlySet<Guid>? wornDynamicAvatars = null,
+            bool excludeWornHeadOnly = false)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (geometryFilter != WorldGeometryFilter.Flexible)
@@ -1970,7 +1971,8 @@ namespace LibFopSLop.Avalonia.World
                     reuseVertices,
                     reuseIndices,
                     cancellationToken,
-                    wornDynamicAvatars);
+                    wornDynamicAvatars,
+                    excludeWornHeadOnly);
             }
             finally
             {
@@ -2003,7 +2005,8 @@ namespace LibFopSLop.Avalonia.World
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
             CancellationToken cancellationToken = default,
-            IReadOnlySet<Guid>? wornDynamicAvatars = null)
+            IReadOnlySet<Guid>? wornDynamicAvatars = null,
+            bool excludeWornHeadOnly = false)
         {
             var buildStarted = Stopwatch.GetTimestamp();
             if (geometryFilter == WorldGeometryFilter.Flexible)
@@ -2084,7 +2087,8 @@ namespace LibFopSLop.Avalonia.World
                     && (dynamicOnly == false
                         || (excludeWornAvatarId != Guid.Empty
                             && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var sizingOwner) == true
-                            && sizingOwner.Id == excludeWornAvatarId)))
+                            && sizingOwner.Id == excludeWornAvatarId
+                            && (excludeWornHeadOnly == false || WorldAttachmentHierarchy.IsHeadAttachment(worldObject, objectsByLocalId)))))
                 {
                     continue;
                 }
@@ -2509,8 +2513,10 @@ namespace LibFopSLop.Avalonia.World
                 if (excludeWornAvatarId != Guid.Empty
                     && WorldAttachmentHierarchy.IsWorn(worldObject, objectsByLocalId) == true
                     && WorldAttachmentHierarchy.TryFindAvatarAncestor(worldObject, objectsByLocalId, out var wornOwner) == true
-                    && wornOwner.Id == excludeWornAvatarId)
+                    && wornOwner.Id == excludeWornAvatarId
+                    && (excludeWornHeadOnly == false || WorldAttachmentHierarchy.IsHeadAttachment(worldObject, objectsByLocalId)))
                 {
+                    // RLV @showselfhead (excludeWornHeadOnly) hides only what is worn on the head.
                     // First-person mouselook hides the self avatar, including its worn
                     // flexible/glTF-animated attachments (LLAgent::needsRenderAvatar). Other
                     // residents' attachments stay visible.

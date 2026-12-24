@@ -96,6 +96,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldDropModifiers modifiers)
         {
             var plan = PlanWorldDrop(rows, target, modifiers);
+            // RLV @share: dropping onto a resident is refused unless they are an exception (dad3dGiveInventory*
+            // returns ACCEPT_NO_LOCKED when RlvActions::canGiveInventory fails).
+            if (target.Kind == WorldDropTargetKind.Avatar && plan.CanDrop == true && _owner.RlvPermitsGiving(target.AvatarId) == false)
+            {
+                Status = "Unable to give inventory due to RLV restrictions.";
+                return plan with { Acceptance = WorldDropAcceptance.NoLocked };
+            }
+
             if (_owner.Client is not { } client || plan.CanDrop == false)
             {
                 Status = plan.Acceptance == WorldDropAcceptance.NoLocked

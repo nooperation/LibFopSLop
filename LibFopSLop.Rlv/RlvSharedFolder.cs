@@ -11,8 +11,16 @@ namespace LibFopSLop.Rlv
         public IReadOnlyList<RlvSharedFolder> Children => _children;
         public IReadOnlyList<RlvInventoryItem> Items => _items;
 
+        /// <summary>
+        /// Items of folders that folder links in this folder point to. Force wear and force removal treat them as this
+        /// folder's own (the reference's RlvWearableItemCollector folds a linked folder under the link's parent); the
+        /// queries and the folder locks do not see them.
+        /// </summary>
+        public IReadOnlyList<RlvInventoryItem> FoldedItems => _foldedItems;
+
         private readonly List<RlvSharedFolder> _children;
         private readonly List<RlvInventoryItem> _items;
+        private readonly List<RlvInventoryItem> _foldedItems = [];
 
         public RlvSharedFolder(Guid id, string name)
         {
@@ -66,6 +74,20 @@ namespace LibFopSLop.Rlv
             var newItem = new RlvInventoryItem(id, name, isLink, this, attachedTo, attachedPrimId, wornOn, gestureState);
 
             _items.Add(newItem);
+            return newItem;
+        }
+
+        /// <summary>Adds an item of a linked folder, folded into this folder for force wear and removal.</summary>
+        public RlvInventoryItem AddFoldedItem(Guid id, string name, RlvAttachmentPoint? attachedTo, Guid? attachedPrimId, RlvWearableType? wornOn, RlvGestureState? gestureState)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new ArgumentException("Name cannot be null or empty", nameof(name));
+            }
+
+            // Marked as a link: the item does not live in this folder, so this folder's name does not apply to it
+            var newItem = new RlvInventoryItem(id, name, true, this, attachedTo, attachedPrimId, wornOn, gestureState);
+            _foldedItems.Add(newItem);
             return newItem;
         }
 

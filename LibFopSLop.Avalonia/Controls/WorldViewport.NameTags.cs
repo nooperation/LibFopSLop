@@ -13,6 +13,23 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<bool> ShowNameTagsProperty =
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(ShowNameTags), true);
 
+        /// <summary>
+        /// Which avatars may show a tag, given their distance from your own avatar in metres; null shows every tag.
+        /// RLV <c>@shownametags</c> sets it (RlvActions::canShowNameTag).
+        /// </summary>
+        public static readonly StyledProperty<Func<Guid, float, bool>?> NameTagPermitProperty =
+            AvaloniaProperty.Register<WorldViewport, Func<Guid, float, bool>?>(nameof(NameTagPermit));
+
+        /// <summary>Floating texts RLV hides (<c>@showhovertext*</c>); null shows them all.</summary>
+        public static readonly StyledProperty<WorldHoverTextFilter?> HoverTextFilterProperty =
+            AvaloniaProperty.Register<WorldViewport, WorldHoverTextFilter?>(nameof(HoverTextFilter));
+
+        public WorldHoverTextFilter? HoverTextFilter
+        {
+            get => GetValue(HoverTextFilterProperty);
+            set => SetValue(HoverTextFilterProperty, value);
+        }
+
         /// <summary>Id-to-name snapshot the name-tag pass queries; supplied by the roster view model.</summary>
         public static readonly StyledProperty<WorldAvatarNameTagDirectory?> NameTagDirectoryProperty =
             AvaloniaProperty.Register<WorldViewport, WorldAvatarNameTagDirectory?>(nameof(NameTagDirectory));
@@ -207,6 +224,12 @@ namespace LibFopSLop.Avalonia.Controls
             stale.Clear();
         }
 
+        public Func<Guid, float, bool>? NameTagPermit
+        {
+            get => GetValue(NameTagPermitProperty);
+            set => SetValue(NameTagPermitProperty, value);
+        }
+
         public WorldAvatarNameTagDirectory? NameTagDirectory
         {
             get => GetValue(NameTagDirectoryProperty);
@@ -235,6 +258,34 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 return;
             }
+
+            try
+            {
+                ResolveNameTagJointAnchorsCore(scene, avatars);
+            }
+            finally
+            {
+                // While RLV @showself leaves the own avatar undrawn it has no skin pose; its tag keeps the last measured
+                // anchor instead of jumping to the fixed full-height guess.
+                var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
+                if (selfId != Guid.Empty)
+                {
+                    if (_nameTagJointAnchors.TryGetValue(selfId, out var selfAnchor))
+                    {
+                        _lastSelfNameTagAnchor = selfAnchor;
+                    }
+                    else if (SelfAvatarHidden && _lastSelfNameTagAnchor > 0f)
+                    {
+                        _nameTagJointAnchors[selfId] = _lastSelfNameTagAnchor;
+                    }
+                }
+            }
+        }
+
+        private float _lastSelfNameTagAnchor;
+
+        private void ResolveNameTagJointAnchorsCore(WorldScene scene, List<WorldSceneObject> avatars)
+        {
 
             lock (scene.AvatarSkinFrameLock)
             {
@@ -536,6 +587,20 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (ShowNameTags && directory is { Count: > 0 } tags)
             {
+                var permit = NameTagPermit;
+                var selfPosition = (Vector3?)null;
+                if (permit is not null)
+                {
+                    foreach (var candidate in avatars)
+                    {
+                        if (candidate.Id == selfId)
+                        {
+                            selfPosition = candidate.Position;
+                            break;
+                        }
+                    }
+                }
+
                 foreach (var avatar in avatars)
                 {
                     if (avatar.Shape != WorldPrimitiveShape.Avatar
@@ -544,7 +609,10 @@ namespace LibFopSLop.Avalonia.Controls
                         || (avatar.Id == selfId && _mouselookMode)
                         || (hiddenAvatars is not null && hiddenAvatars.Contains(avatar.Id))
                         || tags.TryGet(avatar.Id, out var tag) == false
-                        || tag.IsEmpty)
+                        || tag.IsEmpty
+                        || (permit is not null
+                            && avatar.Id != selfId
+                            && permit(avatar.Id, selfPosition is { } self ? Vector3.Distance(self, avatar.Position) : float.MaxValue) == false))
                     {
                         continue;
                     }
@@ -1138,6 +1206,7 @@ namespace LibFopSLop.Avalonia.Controls
             RefreshHoverTextScan(scene, now);
 
             var hiddenAvatars = HiddenAvatars;
+            var hoverTextFilter = HoverTextFilter;
             for (var index = 0; index < _hoverTextObjectIds.Count; index++)
             {
                 var objectId = _hoverTextObjectIds[index];
@@ -1149,9 +1218,15 @@ namespace LibFopSLop.Avalonia.Controls
 
                 var text = worldObject.HoverText;
                 if (string.IsNullOrEmpty(text)
-                    || (wearerId != Guid.Empty && hiddenAvatars is not null && hiddenAvatars.Contains(wearerId)))
+                    || (wearerId != Guid.Empty && hiddenAvatars is not null && hiddenAvatars.Contains(wearerId))
+                    || (hoverTextFilter is not null && hoverTextFilter.Allows(objectId, false) == false))
                 {
                     continue;
+                }
+
+                if (hoverTextFilter is not null)
+                {
+                    text = hoverTextFilter.TransformText(text);
                 }
 
                 // getRenderPosition(): worn objects follow their bone, linked children their parent chain.
@@ -1307,11 +1382,13 @@ namespace LibFopSLop.Avalonia.Controls
             List<NameTagDrawItem> items)
         {
             var aspect = pixelWidth / (float)Math.Max(1, pixelHeight);
+            var hoverTextFilter = HoverTextFilter;
             foreach (var (objectId, point) in _hoverTextHudIds)
             {
                 if (scene.TryGetObject(objectId, out var worldObject) == false
                     || worldObject is null
                     || string.IsNullOrEmpty(worldObject.HoverText)
+                    || (hoverTextFilter is not null && hoverTextFilter.Allows(objectId, true) == false)
                     || TryResolveAvatarLocalPosition(scene, worldObject, out var local) == false)
                 {
                     continue;
@@ -1327,7 +1404,8 @@ namespace LibFopSLop.Avalonia.Controls
                     | (PackColorByte(color.Y) << 16)
                     | (PackColorByte(color.Z) << 8)
                     | PackColorByte(color.W);
-                if (GetOrCreateHoverTextTexture(api, worldObject.HoverText, color, colorKey, pixelScale, now) is not { } texture)
+                var hudText = hoverTextFilter is null ? worldObject.HoverText : hoverTextFilter.TransformText(worldObject.HoverText);
+                if (GetOrCreateHoverTextTexture(api, hudText, color, colorKey, pixelScale, now) is not { } texture)
                 {
                     continue;
                 }

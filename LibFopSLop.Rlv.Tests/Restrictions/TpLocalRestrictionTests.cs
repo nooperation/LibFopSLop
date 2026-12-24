@@ -8,8 +8,9 @@
         {
             await _rlv.ProcessMessage("@TpLocal=n", _sender.Id, _sender.Name);
 
+            // 1.5 m, the reference's default for @tplocal without a distance
             Assert.True(_rlv.Permissions.CanTpLocal(out var distance));
-            Assert.Equal(0.0f, distance, FloatTolerance);
+            Assert.Equal(1.5f, distance, FloatTolerance);
         }
 
         [Fact]

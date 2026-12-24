@@ -18,6 +18,12 @@ namespace LibFopSLop.Client
         private const int ChatLimit = 32;
         private const int StartupChatLimit = 32;
 
+        /// <summary>
+        /// Owner-say lines starting with <c>@</c> (RLV commands from worn attachments) are held apart, up to this many,
+        /// so a burst of them at login is not cut to the general limit; RLV viewers keep every one (rlvhandler.cpp).
+        /// </summary>
+        private const int StartupCommandLimit = 512;
+
         private readonly SessionServices _services;
         private readonly SceneTracker _scene;
         private readonly DisplayNameController _names;
@@ -183,6 +189,7 @@ namespace LibFopSLop.Client
                 services.ObjectCache,
                 avatarLocalId: () => _avatarLocalId);
             Objects.CachedObjectRestored = RestoreCachedMaterialOverride;
+            Objects.OwnAttachmentRemoved = OnOwnAttachmentRemoved;
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update), GetKnownGroupMemberIds);
             _events = events;
@@ -231,6 +238,12 @@ namespace LibFopSLop.Client
         public Task QueueMotionAsync(MotionCommand command, MovementControls controls, TimeSpan? duration, bool enabled, CancellationToken token)
         {
             return _motion.QueueMotionAsync(command, controls, duration, enabled, token);
+        }
+
+        /// <summary>Whether the agent is in flight mode, as the movement controller last set it.</summary>
+        internal bool IsAgentFlying()
+        {
+            return _motion.Flying;
         }
 
         internal Task TurnTowardAsync(Vector3 direction, CancellationToken token)
@@ -1395,12 +1408,45 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (_startupChat.Count == StartupChatLimit)
+            if (IsStartupCommand(update) == true ? CountStartupCommands() >= StartupCommandLimit : _startupChat.Count - CountStartupCommands() >= StartupChatLimit)
             {
-                _startupChat.Dequeue();
+                DropOldestStartupLine(IsStartupCommand(update));
             }
 
             _startupChat.Enqueue(update);
+        }
+
+        private static bool IsStartupCommand(NearbyChatEvent chat)
+        {
+            return chat.Kind == NearbyChatKind.Owner && chat.Text.StartsWith('@');
+        }
+
+        private int CountStartupCommands()
+        {
+            return _startupChat.Count(IsStartupCommand);
+        }
+
+        /// <summary>Drops the oldest held line of the same kind (command or ordinary chat), keeping the order of the rest.</summary>
+        private void DropOldestStartupLine(bool command)
+        {
+            var dropped = false;
+            var kept = new Queue<NearbyChatEvent>(_startupChat.Count);
+            foreach (var chat in _startupChat)
+            {
+                if (dropped == false && IsStartupCommand(chat) == command)
+                {
+                    dropped = true;
+                    continue;
+                }
+
+                kept.Enqueue(chat);
+            }
+
+            _startupChat.Clear();
+            foreach (var chat in kept)
+            {
+                _startupChat.Enqueue(chat);
+            }
         }
 
         private static readonly Guid TalkAnimation = new("5c682a95-6da4-a463-0bf6-0f5b7be129d1");

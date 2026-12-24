@@ -21,7 +21,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "0000000000000000"),
+                (1234, "00000000000000000"),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getoutfit=1234", _sender.Id, _sender.Name));
@@ -62,7 +62,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "0000000000000010"),
+                (1234, "00000000000000100"),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getoutfit=1234", _sender.Id, _sender.Name));
@@ -89,7 +89,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "0000001000010000"),
+                (1234, "00000010000100000"),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getoutfit=1234", _sender.Id, _sender.Name));
@@ -129,7 +129,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "1111111111111111"),
+                (1234, "11111111111111111"),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getoutfit=1234", _sender.Id, _sender.Name));

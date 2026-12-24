@@ -21,7 +21,7 @@ namespace LibFopSLop.Rlv.Tests.Commands
 
             // Assert
             _actionCallbacks.Verify(e =>
-                e.SetEnvAsync(settingName.ToLower(), settingValue, It.IsAny<CancellationToken>()),
+                e.SetEnvAsync(settingName.ToLowerInvariant(), settingValue.ToLowerInvariant(), It.IsAny<CancellationToken>()),
                 Times.Once);
 
             _actionCallbacks.VerifyNoOtherCalls();

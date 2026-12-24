@@ -21,6 +21,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private MovementControls _heldMovementControls;
         private bool _isFlying;
         private bool _isRunning;
+
+        /// <summary>Whether the current run is the double-tap (temporary) run rather than the always-run toggle.</summary>
+        private bool _runIsTemporary;
         private bool _isSeated;
         private string _movementStatus = "Movement controls are ready.";
         private string _localX = "128";
@@ -95,6 +98,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isFlying, value))
                 {
                     OnPropertyChanged(nameof(MovementModeText));
+                    FlyCommand?.RaiseCanExecuteChanged();
                 }
             }
         }
@@ -107,6 +111,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isRunning, value))
                 {
                     OnPropertyChanged(nameof(MovementModeText));
+                    RunCommand?.RaiseCanExecuteChanged();
                 }
             }
         }
@@ -121,6 +126,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(MovementModeText));
                     OnPropertyChanged(nameof(SitStandText));
                     OnPropertyChanged(nameof(SitStandAccessibleName));
+                    UpdateRlvLoginLastLocation();
+                    // @unsit only greys Stand and Home while seated
+                    StandCommand?.RaiseCanExecuteChanged();
+                    SitStandCommand?.RaiseCanExecuteChanged();
+                    HomeCommand?.RaiseCanExecuteChanged();
                 }
             }
         }
@@ -158,14 +168,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             TurnLeftCommand = CreateMovementCommand(MovementControls.TurnLeft, "left");
             TurnRightCommand = CreateMovementCommand(MovementControls.TurnRight, "right");
             JumpCommand = new AsyncRelayCommand(JumpAsync, () => IsConnected, ReportError);
-            FlyCommand = new AsyncRelayCommand(ToggleFlyAsync, () => IsConnected, ReportError);
-            RunCommand = new AsyncRelayCommand(ToggleRunAsync, () => IsConnected, ReportError);
-            StandCommand = new AsyncRelayCommand(StandAsync, () => IsConnected, ReportError);
-            SitGroundCommand = new AsyncRelayCommand(SitGroundAsync, () => IsConnected, ReportError);
-            SitStandCommand = new AsyncRelayCommand(ToggleSitStandAsync, () => IsConnected, ReportError);
+            // Under @fly the toggle can still land; under @alwaysrun it can still stop running (llmoveview.cpp MM_RUN)
+            FlyCommand = new AsyncRelayCommand(ToggleFlyAsync, () => IsConnected && (IsFlying == true || RlvAllowsFlying), ReportError);
+            RunCommand = new AsyncRelayCommand(ToggleRunAsync, () => IsConnected && (IsRunning == true || RlvAllowsAlwaysRun), ReportError);
+            StandCommand = new AsyncRelayCommand(StandAsync, () => IsConnected && RlvAllowsStanding, ReportError);
+            SitGroundCommand = new AsyncRelayCommand(SitGroundAsync, () => IsConnected && RlvAllowsSitting, ReportError);
+            SitStandCommand = new AsyncRelayCommand(ToggleSitStandAsync, () => IsConnected && (IsSeated == false || RlvAllowsStanding), ReportError);
             LocalTeleportCommand = new AsyncRelayCommand(LocalTeleportAsync, () => IsConnected, ReportError);
             RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
-            HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected, ReportError);
+            HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected && RlvAllowsTeleportHome, ReportError);
             SetHomeCommand = new AsyncRelayCommand(SetHomeToHereAsync, () => IsConnected, ReportError);
             ReleaseKeysCommand = new AsyncRelayCommand(ReleaseKeysAsync, () => IsConnected && AnyScriptControlGrabbed, ReportError);
             StopFollowingCommand = new RelayCommand(StopFollowing);
@@ -783,7 +794,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task ToggleFlyAsync()
+        private Task ToggleFlyAsync()
+        {
+            return SetFlyingAsync(!IsFlying);
+        }
+
+        /// <summary>Starts or stops flying, as the fly button does; <c>@fly=force</c> comes here as well.</summary>
+        private async Task SetFlyingAsync(bool fly)
         {
             StopResidentPursuitForManualMovement();
             var client = _session.Client;
@@ -794,7 +811,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                var fly = !IsFlying;
 
                 // LLAgent::setFlying: starting to fly needs canFly (region block-fly, parcel allow-fly, owner bypass);
                 // already flying is always allowed to continue or stop. Upstream refuses silently.
@@ -917,6 +933,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // RlvActions::canChangeToMouselook: @setcam_mouselook or a camera minimum distance above zero.
+            if (enabled && RlvPermits(RlvViewerFeature.Mouselook) == false)
+            {
+                return;
+            }
+
             IsMouselook = enabled;
             RenderCamera.Mouselook = enabled;
             _ = PushMouselookModeAsync(client, enabled);
@@ -1034,6 +1056,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
             {
             }
+        }
+
+        /// <summary>
+        /// <c>@setrot</c>: faces the avatar along an RLV heading (radians clockwise from north). The reference resets the
+        /// agent's axes and lets the camera follow; in mouselook the view's own yaw moves with it, or the next look update
+        /// would turn the avatar back.
+        /// </summary>
+        internal async Task<bool> ApplyRlvRotationAsync(float angleRadians)
+        {
+            if (_session.Client is not { } client || float.IsFinite(angleRadians) == false)
+            {
+                return false;
+            }
+
+            var direction = new Vector3(MathF.Sin(angleRadians), MathF.Cos(angleRadians), 0f);
+            if (_isMouselook == true)
+            {
+                _mouselookYaw = MathF.Atan2(direction.Y, direction.X);
+                await PushMouselookLookAsync(client).ConfigureAwait(true);
+            }
+            else
+            {
+                await client.Movement.TurnTowardAsync(direction, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+
+            DiagnosticsHub.Record("rlv-setrot", "Avatar turned by @setrot.", new { angleRadians, mouselook = _isMouselook, yaw = MathF.Atan2(direction.Y, direction.X) });
+            return true;
         }
 
         private async Task PushMouselookLookAsync(SecondLifeClient client)
@@ -1320,7 +1369,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// this for the official tap-tap-and-hold run (AllowTapTapHoldRun), which engages a temporary run
         /// while a direction key is held and clears it on release.
         /// </summary>
-        public async Task SetRunningAsync(bool run)
+        public async Task SetRunningAsync(bool run, bool temporary = false)
         {
             StopResidentPursuitForManualMovement();
             var client = _session.Client;
@@ -1331,7 +1380,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Movement.SetRunningAsync(run, _sessionLifetime.Token).ConfigureAwait(true);
+                await client.Movement.SetRunningAsync(run, temporary, _sessionLifetime.Token).ConfigureAwait(true);
+                _runIsTemporary = run == true && temporary == true;
                 IsRunning = run;
                 MovementStatus = run ? "Running." : "Walking.";
                 Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);

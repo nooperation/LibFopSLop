@@ -10,6 +10,10 @@ namespace LibFopSLop.Client
         private static readonly long SharedFolderScanIntervalMilliseconds = 60_000;
 
         private InventoryContents? _sharedTree;
+        private IReadOnlyDictionary<Guid, InventoryContents> _linkedFolders = new Dictionary<Guid, InventoryContents>();
+
+        /// <summary>At most this many folders that <c>#RLV</c> folder links point to are read with the tree.</summary>
+        private const int MaximumLinkedFolders = 32;
         private long _sharedTreeAt;
         private InventoryContents? _outfit;
         private long _outfitAt;
@@ -21,6 +25,25 @@ namespace LibFopSLop.Client
         {
             lock (_gate)
             {
+                _outfitAt = 0;
+            }
+        }
+
+        private const long SharedTreeRecheckMilliseconds = 2_000;
+
+        private bool IsSharedTreeOlderThan(long milliseconds)
+        {
+            lock (_gate)
+            {
+                return _sharedTreeAt == 0 || Environment.TickCount64 - _sharedTreeAt > milliseconds;
+            }
+        }
+
+        private void InvalidateSharedTree()
+        {
+            lock (_gate)
+            {
+                _sharedTreeAt = 0;
                 _outfitAt = 0;
             }
         }
@@ -76,6 +99,68 @@ namespace LibFopSLop.Client
             return found;
         }
 
+        /// <summary>
+        /// The direct contents of folders that folder links in the <c>#RLV</c> tree point to, outside the tree and not
+        /// outfit folders (rlvhelper.cpp RlvWearableItemCollector::onCollectItem: no outfit folder, one level of
+        /// indirection). A folder that cannot be read is left out.
+        /// </summary>
+        private static async Task<Dictionary<Guid, InventoryContents>> FetchLinkedFoldersAsync(ClientSession session, InventoryContents tree, CancellationToken token)
+        {
+            var inTree = tree.Folders.Select(folder => folder.Id).Append(tree.Folder.Id).ToHashSet();
+            var linked = new Dictionary<Guid, InventoryContents>();
+            foreach (var link in tree.Links)
+            {
+                if (link.IsFolderLink == false || link.TargetId == Guid.Empty || inTree.Contains(link.TargetId) == true
+                    || linked.ContainsKey(link.TargetId) == true || linked.Count >= MaximumLinkedFolders)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var contents = await session.FetchInventoryFolderAsync(link.TargetId, InventorySource.Personal, 0, token).ConfigureAwait(false);
+                    if (contents.Folder.PreferredType != OutfitFolderType)
+                    {
+                        linked[link.TargetId] = contents;
+                    }
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+            }
+
+            return linked;
+        }
+
+        /// <summary>Folder names and parents for the target <c>nostrip</c> check: the login skeleton, then what was read since.</summary>
+        private static Dictionary<Guid, InventoryFolder> GetFolderNames(ClientSession session, InventoryContents? tree, IReadOnlyDictionary<Guid, InventoryContents> linked)
+        {
+            var folders = new Dictionary<Guid, InventoryFolder>();
+            foreach (var folder in session.GetInventorySkeleton(InventorySource.Personal)?.Folders ?? [])
+            {
+                folders[folder.Id] = folder;
+            }
+
+            foreach (var contents in linked.Values.Prepend(tree))
+            {
+                if (contents is null)
+                {
+                    continue;
+                }
+
+                folders[contents.Folder.Id] = contents.Folder;
+                foreach (var folder in contents.Folders)
+                {
+                    folders[folder.Id] = folder;
+                }
+            }
+
+            return folders;
+        }
+
+        /// <summary>FT_OUTFIT: a saved outfit folder, never folded.</summary>
+        private const int OutfitFolderType = 47;
+
         private async Task<InventoryContents?> GetSharedTreeAsync(ClientSession session, CancellationToken token)
         {
             var now = Environment.TickCount64;
@@ -92,15 +177,23 @@ namespace LibFopSLop.Client
                 ? null
                 : await session.FetchInventoryFolderAsync(id, InventorySource.Personal, 50, token).ConfigureAwait(false);
 
+            var linked = tree is null
+                ? new Dictionary<Guid, InventoryContents>()
+                : await FetchLinkedFoldersAsync(session, tree, token).ConfigureAwait(false);
             var items = new Dictionary<Guid, InventoryItem>();
-            if (tree is not null)
+            foreach (var contents in linked.Values.Prepend(tree))
             {
-                foreach (var item in tree.Items)
+                if (contents is null)
+                {
+                    continue;
+                }
+
+                foreach (var item in contents.Items)
                 {
                     items[item.Id] = item;
                 }
 
-                foreach (var link in tree.Links)
+                foreach (var link in contents.Links)
                 {
                     if (link.Item is { } target)
                     {
@@ -112,6 +205,7 @@ namespace LibFopSLop.Client
             lock (_gate)
             {
                 _sharedTree = tree;
+                _linkedFolders = linked;
                 _sharedTreeAt = now == 0 ? 1 : now;
                 _knownItems = items;
             }
@@ -149,6 +243,14 @@ namespace LibFopSLop.Client
             }
 
             Host?.OutfitChanged(result);
+        }
+
+        private const int GestureAssetType = 21;
+
+        /// <summary>Whether the item is a gesture in the <c>#RLV</c> tree or the outfit, as last read.</summary>
+        private bool IsKnownGesture(Guid itemId)
+        {
+            return TryGetKnownItem(itemId, out var item) == true && item.AssetType == GestureAssetType;
         }
 
         private bool TryGetKnownItem(Guid itemId, out InventoryItem item)
@@ -211,6 +313,43 @@ namespace LibFopSLop.Client
             {
                 var session = Client.GetConnectedSessionOrNull();
                 return Task.FromResult(session is not null && owner.IsSitting(session));
+            }
+
+            public Task<(bool Success, double X, double Y, double Z)> TryGetGlobalPositionAsync(CancellationToken cancellationToken)
+            {
+                if (Client.GetConnectedSessionOrNull()?.CurrentLocation is not { } location)
+                {
+                    return Task.FromResult((false, 0.0, 0.0, 0.0));
+                }
+
+                return Task.FromResult((true, location.GlobalX, location.GlobalY, location.GlobalZ));
+            }
+
+            /// <summary>MIN_HOVER_Z and MAX_HOVER_Z (llvoavatar.cpp:128-129).</summary>
+            private const float MinimumHoverHeight = -3f;
+            private const float MaximumHoverHeight = 3f;
+
+            public async Task<(bool Success, double X, double Y)> TryGetRegionOriginAsync(string regionName, CancellationToken cancellationToken)
+            {
+                try
+                {
+                    var region = await Client.Map.GetRegionAsync(regionName, cancellationToken).ConfigureAwait(false);
+                    return (true, region.RegionHandle >> 32, region.RegionHandle & 0xFFFFFFFFUL);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    return (false, 0.0, 0.0);
+                }
+            }
+
+            public Task<(bool Success, double Offset)> TryGetHeightOffsetAsync(CancellationToken cancellationToken)
+            {
+                if (Client.GetConnectedSessionOrNull() is not { } session)
+                {
+                    return Task.FromResult((false, 0.0));
+                }
+
+                return Task.FromResult((true, (double)session.HoverHeight));
             }
 
             public Task<(bool Success, Guid SitId)> TryGetSitIdAsync(CancellationToken cancellationToken)
@@ -295,7 +434,13 @@ namespace LibFopSLop.Client
                     owner.ActionFailed?.Invoke("outfit", exception);
                 }
 
-                return (true, RlvInventoryMapBuilder.Build(tree, outfit, owner.GetOwnAttachments(session)));
+                IReadOnlyDictionary<Guid, InventoryContents> linked;
+                lock (owner._gate)
+                {
+                    linked = owner._linkedFolders;
+                }
+
+                return (true, RlvInventoryMapBuilder.Build(tree, outfit, owner.GetOwnAttachments(session), linked, GetFolderNames(session, tree, linked)));
             }
 
             public Task SendReplyAsync(int channel, string message, CancellationToken cancellationToken)
@@ -305,6 +450,7 @@ namespace LibFopSLop.Client
                     return Task.CompletedTask;
                 }
 
+                owner.RaiseReplySent(channel, message);
                 return RunAsync("reply", () => Client.Chat.SendChannelReplyAsync(channel, message, cancellationToken), cancellationToken);
             }
 
@@ -338,10 +484,21 @@ namespace LibFopSLop.Client
             {
                 return RunAsync("adjustheight", async () =>
                 {
-                    if (Host is { } host)
+                    if (Host is { } host && await host.AdjustHeightAsync(distance, factor, delta, cancellationToken).ConfigureAwait(false) == true)
                     {
-                        await host.AdjustHeightAsync(distance, factor, delta, cancellationToken).ConfigureAwait(false);
+                        return;
                     }
+
+                    // The avatar's pelvis to foot distance needs its skeleton, which only a viewer has; a plain offset
+                    // does not
+                    if (factor != 0 || float.IsFinite(delta) == false
+                        || Client.Avatar.Location is not { } location
+                        || Client.Regions.GetSimulatorFeatures(location.RegionHandle)?.AvatarHoverHeightEnabled != true)
+                    {
+                        return;
+                    }
+
+                    await Client.Agent.SetHoverHeightAsync(Math.Clamp(delta, MinimumHoverHeight, MaximumHoverHeight), cancellationToken).ConfigureAwait(false);
                 }, cancellationToken);
             }
 
@@ -426,6 +583,19 @@ namespace LibFopSLop.Client
                 }, cancellationToken);
             }
 
+            public Task SetFlyingAsync(bool flying, CancellationToken cancellationToken)
+            {
+                return RunAsync("fly", async () =>
+                {
+                    if (Host is { } host && await host.SetFlyingAsync(flying, cancellationToken).ConfigureAwait(false) == true)
+                    {
+                        return;
+                    }
+
+                    await Client.Movement.SetFlyingAsync(flying, cancellationToken).ConfigureAwait(false);
+                }, cancellationToken);
+            }
+
             public Task SitGroundAsync(CancellationToken cancellationToken)
             {
                 return RunAsync("sitground", async () =>
@@ -433,6 +603,17 @@ namespace LibFopSLop.Client
                     if (Host is { } host && await host.SitOnGroundAsync(cancellationToken).ConfigureAwait(false) == true)
                     {
                         return;
+                    }
+
+                    // Seated on an object: stand up first and sit on the ground once the seat has let go, as the
+                    // reference does
+                    if (Client.GetConnectedSessionOrNull() is { } session && GetSeatId(session) is not null)
+                    {
+                        await Client.Movement.StandAsync(cancellationToken).ConfigureAwait(false);
+                        for (var attempt = 0; attempt < 50 && GetSeatId(session) is not null; attempt++)
+                        {
+                            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                        }
                     }
 
                     await Client.Movement.SitOnGroundAsync(cancellationToken).ConfigureAwait(false);
@@ -459,8 +640,32 @@ namespace LibFopSLop.Client
 
                 return RunAsync(action, async () =>
                 {
-                    var result = await Client.Appearance.RemoveItemsAsync(ids, cancellationToken).ConfigureAwait(false);
-                    owner.RememberOutfit(result);
+                    // Worn objects are detached into inventory (LLVOAvatarSelf::detachAttachmentIntoInventory): one worn
+                    // before its outfit link existed would not leave through an outfit edit. The rest is an outfit edit.
+                    var session = Client.GetConnectedSession();
+                    var worn = ids.Where(session.IsOwnAttachmentWorn).ToArray();
+                    foreach (var itemId in worn)
+                    {
+                        await Client.Objects.DetachAttachmentIntoInventoryAsync(itemId, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    // Gestures are deactivated, including ones the login listed rather than an outfit link
+                    var gestures = ids.Except(worn).Where(owner.IsKnownGesture).ToArray();
+                    foreach (var itemId in gestures)
+                    {
+                        await Client.Appearance.SetGestureActiveAsync(itemId, false, cancellationToken).ConfigureAwait(false);
+                        Client.Gestures.ForgetActive(itemId);
+                    }
+
+                    var rest = ids.Except(worn).Except(gestures).ToArray();
+                    if (rest.Length != 0)
+                    {
+                        owner.RememberOutfit(await Client.Appearance.RemoveItemsAsync(rest, cancellationToken).ConfigureAwait(false));
+                    }
+                    else
+                    {
+                        owner.InvalidateOutfit();
+                    }
                 }, cancellationToken);
             }
 
@@ -468,6 +673,7 @@ namespace LibFopSLop.Client
             {
                 var replacing = new List<Guid>();
                 var adding = new List<Guid>();
+                var gestures = new List<Guid>();
                 var objects = new List<AttachmentRequest>();
                 var seen = new HashSet<Guid>();
                 foreach (var request in itemsToAttach)
@@ -477,7 +683,11 @@ namespace LibFopSLop.Client
                         continue;
                     }
 
-                    if (owner.TryGetKnownItem(request.ItemId, out var item) == true && RlvInventoryMapBuilder.IsAttachable(item) == false)
+                    if (owner.IsKnownGesture(request.ItemId) == true)
+                    {
+                        gestures.Add(request.ItemId);
+                    }
+                    else if (owner.TryGetKnownItem(request.ItemId, out var item) == true && RlvInventoryMapBuilder.IsAttachable(item) == false)
                     {
                         (request.ReplaceExistingAttachments ? replacing : adding).Add(request.ItemId);
                     }
@@ -503,6 +713,16 @@ namespace LibFopSLop.Client
                     }, cancellationToken).ConfigureAwait(false);
                 }
 
+                foreach (var itemId in gestures)
+                {
+                    // Activated in the outfit, then loaded so its trigger and key work at once
+                    await RunAsync("attach", async () =>
+                    {
+                        owner.RememberOutfit(await Client.Appearance.SetGestureActiveAsync(itemId, true, cancellationToken).ConfigureAwait(false));
+                        await Client.Gestures.LoadActivatedAsync(itemId, cancellationToken).ConfigureAwait(false);
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+
                 foreach (var request in objects)
                 {
                     await RunAsync(
@@ -523,6 +743,7 @@ namespace LibFopSLop.Client
 
             public Task SetGroupAsync(Guid groupId, string? roleName, CancellationToken cancellationToken)
             {
+                var issuer = owner.Service.CurrentCommandSender;
                 return RunAsync("setgroup", async () =>
                 {
                     var session = Client.GetConnectedSession();
@@ -531,6 +752,14 @@ namespace LibFopSLop.Client
                         return;
                     }
 
+                    if (issuer is { } sender && owner.TryTakeGroupChange(sender) == false)
+                    {
+                        owner.ActionFailed?.Invoke("setgroup", new RlvRestrictedException("setgroup", "The active group was changed by a script less than a minute ago."));
+                        return;
+                    }
+
+                    // Remembered before the change so the @setgroup watch does not take it for an outside change
+                    owner.RememberActiveGroup(groupId);
                     if (session.ActiveGroup?.GroupId != groupId)
                     {
                         await Client.Groups.ActivateAsync(groupId, cancellationToken).ConfigureAwait(false);
@@ -542,7 +771,7 @@ namespace LibFopSLop.Client
                     }
 
                     var roles = await Client.Groups.GetRolesAsync(groupId, cancellationToken).ConfigureAwait(false);
-                    var role = roles.FirstOrDefault(candidate => string.Equals(candidate.Name, roleName, StringComparison.OrdinalIgnoreCase));
+                    var role = MatchByPrefix(roles, candidate => candidate.Name, roleName);
                     if (role is not null)
                     {
                         await Client.Groups.SelectTitleAsync(groupId, role.Id, cancellationToken).ConfigureAwait(false);
@@ -558,7 +787,7 @@ namespace LibFopSLop.Client
                 }
 
                 var session = Client.GetConnectedSessionOrNull();
-                var membership = session?.GroupMemberships.FirstOrDefault(candidate => string.Equals(candidate.Name, groupName, StringComparison.OrdinalIgnoreCase));
+                var membership = session is null ? null : MatchByPrefix(session.GroupMemberships, candidate => candidate.Name, groupName);
                 if (membership is null)
                 {
                     return Task.CompletedTask;

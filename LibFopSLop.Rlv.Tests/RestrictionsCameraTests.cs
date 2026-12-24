@@ -1,4 +1,5 @@
-﻿using LibFopSLop.Rlv.Tests.Mocking;
+﻿using System.Globalization;
+using LibFopSLop.Rlv.Tests.Mocking;
 
 namespace LibFopSLop.Rlv.Tests
 {
@@ -539,7 +540,7 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.AvDistMin.ToString()),
+                (1234, cameraSettings.AvDistMin.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_avdistmin=1234", _sender.Id, _sender.Name));
@@ -562,7 +563,7 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.AvDistMax.ToString()),
+                (1234, cameraSettings.AvDistMax.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_avdistmax=1234", _sender.Id, _sender.Name));
@@ -583,7 +584,7 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.FovMin.ToString()),
+                (1234, cameraSettings.FovMin.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_fovmin=1234", _sender.Id, _sender.Name));
@@ -605,7 +606,7 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.FovMax.ToString()),
+                (1234, cameraSettings.FovMax.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_fovmax=1234", _sender.Id, _sender.Name));
@@ -627,7 +628,7 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.ZoomMin.ToString()),
+                (1234, cameraSettings.ZoomMin.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_zoommin=1234", _sender.Id, _sender.Name));
@@ -649,10 +650,105 @@ namespace LibFopSLop.Rlv.Tests
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, cameraSettings.CurrentFov.ToString()),
+                (1234, cameraSettings.CurrentFov.ToString("F3", CultureInfo.InvariantCulture)),
             };
 
             Assert.True(await _rlv.ProcessMessage("@getcam_fov=1234", _sender.Id, _sender.Name));
+            Assert.Equal(expected, actual);
+        }
+        #endregion
+
+        #region @setcam_mouselook, @getcam_avdist, @getcam_textures, field-of-view limits
+        [Fact]
+        public async Task SetCamMouselook_BlocksMouselook()
+        {
+            Assert.True(_rlv.Permissions.GetCameraRestrictions().CanMouselook);
+
+            await _rlv.ProcessMessage("@setcam_mouselook=n", _sender.Id, _sender.Name);
+            var restrictions = _rlv.Permissions.GetCameraRestrictions();
+            Assert.True(restrictions.MouselookBlocked);
+            Assert.False(restrictions.CanMouselook);
+
+            await _rlv.ProcessMessage("@setcam_mouselook=y", _sender.Id, _sender.Name);
+            Assert.True(_rlv.Permissions.GetCameraRestrictions().CanMouselook);
+        }
+
+        [Theory]
+        [InlineData("@setcam_avdistmin:0.5=n", false)]
+        [InlineData("@setcam_avdistmin:0=n", true)]
+        [InlineData("@setcam_avdistmax:5=n", true)]
+        public async Task MinimumDistance_AboveZero_BlocksMouselook(string command, bool canMouselook)
+        {
+            await _rlv.ProcessMessage(command, _sender.Id, _sender.Name);
+
+            Assert.Equal(canMouselook, _rlv.Permissions.GetCameraRestrictions().CanMouselook);
+        }
+
+        [Fact]
+        public async Task FieldOfViewLimits_CombineTheLegacyZoomPair()
+        {
+            await _rlv.ProcessMessage("@setcam_fovmin:0.5=n", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@camzoommin:0.5=n", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@setcam_fovmax:1.5=n", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@camzoommax:2=n", _sender.Id, _sender.Name);
+
+            var restrictions = _rlv.Permissions.GetCameraRestrictions();
+
+            // @camzoommin:0.5 is a floor of 60 degrees / 0.5 = 120 degrees, above the 0.5 radian floor.
+            Assert.Equal(CameraRestrictions.DefaultFieldOfView / 0.5f, restrictions.FieldOfViewMin!.Value, FloatTolerance);
+            // @camzoommax:2 is a ceiling of 30 degrees, below the 1.5 radian ceiling.
+            Assert.Equal(CameraRestrictions.DefaultFieldOfView / 2f, restrictions.FieldOfViewMax!.Value, FloatTolerance);
+        }
+
+        [Fact]
+        public void FieldOfViewLimits_NoneWithoutRestrictions()
+        {
+            var restrictions = _rlv.Permissions.GetCameraRestrictions();
+
+            Assert.Null(restrictions.FieldOfViewMin);
+            Assert.Null(restrictions.FieldOfViewMax);
+        }
+
+        [Fact]
+        public async Task GetCamAvDist_AnswersTheCameraDistance()
+        {
+            var actual = _actionCallbacks.RecordReplies();
+            var settings = new CameraSettings(0f, 100f, 0.1f, 3f, 0f, 1.047f) { AvatarDistance = 3.14159f };
+            _queryCallbacks.Setup(e => e.TryGetCameraSettingsAsync(default)).ReturnsAsync((true, settings));
+
+            Assert.True(await _rlv.ProcessMessage("@getcam_avdist=1234", _sender.Id, _sender.Name));
+            Assert.Equal(new List<(int Channel, string Text)> { (1234, "3.142") }, actual);
+        }
+
+        [Fact]
+        public async Task GetCamAvDist_FailsWithoutADistance()
+        {
+            var actual = _actionCallbacks.RecordReplies();
+            var settings = new CameraSettings(0f, 100f, 0.1f, 3f, 0f, 1.047f);
+            _queryCallbacks.Setup(e => e.TryGetCameraSettingsAsync(default)).ReturnsAsync((true, settings));
+
+            Assert.False(await _rlv.ProcessMessage("@getcam_avdist=1234", _sender.Id, _sender.Name));
+            Assert.Empty(actual);
+        }
+
+        [Fact]
+        public async Task GetCamTextures_AnswersTheForcedTexture()
+        {
+            var actual = _actionCallbacks.RecordReplies();
+            var texture = new Guid("00000000-0000-4000-8000-000000000000");
+
+            Assert.True(await _rlv.ProcessMessage("@getcam_textures=1234", _sender.Id, _sender.Name));
+            await _rlv.ProcessMessage("@setcam_textures=n", _sender.Id, _sender.Name);
+            Assert.True(await _rlv.ProcessMessage("@getcam_textures=1234", _sender.Id, _sender.Name));
+            await _rlv.ProcessMessage($"@setcam_textures:{texture}=n", _sender.Id, _sender.Name);
+            Assert.True(await _rlv.ProcessMessage("@getcam_textures=1234", _sender.Id, _sender.Name));
+
+            var expected = new List<(int Channel, string Text)>
+            {
+                (1234, ""),
+                (1234, CameraRestrictions.DefaultTexture.ToString()),
+                (1234, texture.ToString()),
+            };
             Assert.Equal(expected, actual);
         }
         #endregion

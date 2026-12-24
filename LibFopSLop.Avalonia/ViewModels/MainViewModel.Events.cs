@@ -796,6 +796,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 sender = "Unnamed object";
             }
 
+            // @showloc/@shownames: an object's IM shows in nearby chat and is filtered like object chat
+            // (llimprocessing.cpp IM_FROM_TASK, then LLNearbyChatHandler::processChat)
+            sender = RlvFilterText(sender, filterLocation: false);
+            if (RlvFilterText(message.Text) is var shownText && ReferenceEquals(shownText, message.Text) == false)
+            {
+                message = message with { Text = shownText };
+            }
+
             var kind = message.IsAlert ? ChatMessageKind.Error : ChatMessageKind.Notice;
             AddMessageTo(
                 _nearbyConversation,

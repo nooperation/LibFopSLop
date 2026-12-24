@@ -346,6 +346,8 @@ namespace LibFopSLop.Client
                     _events, _receiveNearbyChat, username, credential, start, Chat.ContainsMuted, cancellationToken);
                 Gestures.ResetForSession();
                 _session.KnownGesture = Gestures.FindParsed;
+                _session.AutoResponsePermitted = Rlv.PermitsAutoResponse;
+                _session.SessionInvitationPermitted = Rlv.PermitsSessionInvitation;
                 _session.RegionReady = Effects.SendHeldRows;
                 return _session.Connected;
             }

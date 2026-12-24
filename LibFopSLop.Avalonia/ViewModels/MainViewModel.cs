@@ -998,6 +998,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var initialDrawDistance = EffectiveWorldDrawDistance;
                 // The previous account's file must not receive rows from this login.
                 SuspendNotificationStore();
+                startLocation = RlvLoginStartLocation(accountName, startLocation);
                 await _session.ConnectAsync(
                     accountName,
                     credential,

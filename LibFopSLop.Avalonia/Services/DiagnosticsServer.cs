@@ -5310,7 +5310,8 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     _viewModel.SetMouselook(mouselookEnabled);
-                    viewport.MouselookMode = mouselookEnabled;
+                    // An RLV restriction can refuse mouselook; the viewport follows what the view model did.
+                    viewport.MouselookMode = _viewModel.IsMouselook;
                     return new
                     {
                         enabled = viewport.MouselookMode,
@@ -11472,6 +11473,25 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "openIm":
+                    {
+                        // Opens (or shows) a direct conversation the way the profile/list IM buttons do, so the RLV
+                        // @startim gate can be observed; "opened" says whether a conversation exists afterwards.
+                        if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var openImAgent) == false)
+                        {
+                            throw new ArgumentException("Pass the resident's agent UUID as \"agent\".");
+                        }
+
+                        var openImResult = await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            _viewModel.OpenDirectMessage(openImAgent, ReadString(root, "name", "Resident"));
+                            return _viewModel.Conversations.Any(conversation =>
+                                conversation.Kind == ConversationKind.Direct && conversation.TargetId == openImAgent);
+                        });
+                        DiagnosticsHub.Record("chat", "Direct conversation requested.", new { agent = openImAgent, opened = openImResult });
+                        chatResult = new { agent = openImAgent, opened = openImResult };
+                        break;
+                    }
                     case "inventoryOffer":
                         // Offer one inventory item by UUID (GET /inventory finds item ids).
                         if (Guid.TryParse(ReadString(root, "agent", string.Empty), out var inventoryOfferAgent) == false)

@@ -58,21 +58,34 @@ namespace LibFopSLop.Client
             var embedded = Map(Field(map, "_embedded"));
             var ids = new HashSet<Guid>();
             var linksOnly = currentOutfit || folder.PreferredType is CurrentOutfit or SavedOutfit;
-            var folders = ReadCategories(embedded, folder.Id, ids, linksOnly);
-            // Recursive AIS depth responses embed descendants at every level. Their parent must be the requested
-            // folder or another category in the same response; direct depth=0 responses still validate exactly.
+            // A depth fetch nests each category's own descendants in that category's _embedded map
+            // (llaisapi.cpp AISUpdate::parseCategory recurses into it), so every level is read. Each child's parent
+            // must be the requested folder or another category in the same response.
+            var levels = new List<LlsdXml.Map> { embedded };
+            var folders = new List<InventoryFolder>();
+            for (var level = 0; level < levels.Count; level++)
+            {
+                folders.AddRange(ReadCategories(levels[level], folder.Id, ids, linksOnly, levels));
+            }
+
             var parents = new HashSet<Guid>(folders.Select(child => child.Id)) { folder.Id };
             if (folders.Any(child => child.ParentId == child.Id || parents.Contains(child.ParentId) == false))
             {
                 throw Invalid();
             }
 
-            return new InventoryContents(folder, folders,
-                ReadChildren(embedded, "items", parents, ids, ReadItem, child => (child.Id, child.ParentId), linksOnly),
-                ReadChildren(embedded, "links", parents, ids, ReadLink, child => (child.Id, child.ParentId), false));
+            var items = new List<InventoryItem>();
+            var links = new List<InventoryLink>();
+            foreach (var level in levels)
+            {
+                items.AddRange(ReadChildren(level, "items", parents, ids, ReadItem, child => (child.Id, child.ParentId), linksOnly));
+                links.AddRange(ReadChildren(level, "links", parents, ids, ReadLink, child => (child.Id, child.ParentId), false));
+            }
+
+            return new InventoryContents(folder, folders.AsReadOnly(), items.AsReadOnly(), links.AsReadOnly());
         }
 
-        private static IReadOnlyList<InventoryFolder> ReadCategories(LlsdXml.Map embedded, Guid root, HashSet<Guid> ids, bool optional)
+        private static IReadOnlyList<InventoryFolder> ReadCategories(LlsdXml.Map embedded, Guid root, HashSet<Guid> ids, bool optional, List<LlsdXml.Map>? nested = null)
         {
             var value = Field(embedded, "categories");
             if (value is null)
@@ -83,13 +96,18 @@ namespace LibFopSLop.Client
             var folders = new List<InventoryFolder>();
             foreach (var (id, entry) in Map(value).Entries)
             {
-                var child = ReadFolder(Map(entry));
+                var category = Map(entry);
+                var child = ReadFolder(category);
                 if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != child.Id || ids.Add(keyId) == false)
                 {
                     throw Invalid();
                 }
 
                 folders.Add(child);
+                if (nested is not null && Field(category, "_embedded") is LlsdXml.Map descendants)
+                {
+                    nested.Add(descendants);
+                }
             }
 
             return folders.AsReadOnly();

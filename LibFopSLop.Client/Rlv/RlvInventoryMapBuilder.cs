@@ -24,7 +24,12 @@ namespace LibFopSLop.Client
         /// <param name="sharedTree">The <c>#RLV</c> folder fetched with all its descendants, or null when there is none.</param>
         /// <param name="currentOutfit">The Current Outfit Folder: its links name the worn wearables and active gestures.</param>
         /// <param name="attachments">The avatar's attachments from the scene.</param>
-        public static InventoryMap Build(InventoryContents? sharedTree, InventoryContents? currentOutfit, IReadOnlyCollection<RlvWornAttachment> attachments)
+        public static InventoryMap Build(
+            InventoryContents? sharedTree,
+            InventoryContents? currentOutfit,
+            IReadOnlyCollection<RlvWornAttachment> attachments,
+            IReadOnlyDictionary<Guid, InventoryContents>? linkedFolders = null,
+            IReadOnlyDictionary<Guid, InventoryFolder>? inventoryFolders = null)
         {
             ArgumentNullException.ThrowIfNull(attachments);
 
@@ -109,8 +114,37 @@ namespace LibFopSLop.Client
                         continue;
                     }
 
-                    AddSharedItem(folder, target, name, true, outfitItems, attachedByItem);
+                    var added = AddSharedItem(folder, target, name, true, outfitItems, attachedByItem);
+                    added.TargetNoStrip = IsTargetNoStrip(target, inventoryFolders);
                     sharedItemIds.Add(target.Id);
+                }
+
+                // A folder link folds its target's items into the folder holding the link, for force wear and removal
+                foreach (var link in sharedTree.Links)
+                {
+                    if (link.IsFolderLink == false || folders.TryGetValue(link.ParentId, out var folder) == false)
+                    {
+                        continue;
+                    }
+
+                    var targetItems = linkedFolders is not null && linkedFolders.TryGetValue(link.TargetId, out var contents)
+                        ? contents.Items.Concat(contents.Links.Where(entry => entry.IsFolderLink == false).Select(entry => entry.Item).OfType<InventoryItem>())
+                        : sharedTree.Items.Where(item => item.ParentId == link.TargetId && link.TargetId != link.ParentId);
+                    foreach (var target in targetItems)
+                    {
+                        if (IsOutfitItem(target) == false || string.IsNullOrEmpty(target.Name))
+                        {
+                            continue;
+                        }
+
+                        var (attachedTo, attachedPrim, wornOn, gesture) = WornState(target, outfitItems, attachedByItem);
+                        var folded = folder.AddFoldedItem(target.Id, target.Name, attachedTo, attachedPrim, wornOn, gesture);
+                        folded.TargetNoStrip = IsTargetNoStrip(target, inventoryFolders);
+                        if (target.AssetType is ClothingAsset or BodyPartAsset)
+                        {
+                            folded.WearableType = ToRlvWearable(target);
+                        }
+                    }
                 }
             }
 
@@ -178,7 +212,38 @@ namespace LibFopSLop.Client
             return Enum.IsDefined((AttachmentPoint)value) ? (AttachmentPoint)value : AttachmentPoint.Default;
         }
 
-        private static void AddSharedItem(
+        /// <summary>
+        /// RlvForceWear::isStrippable for a link's target: "nostrip" in the target's name or in a folder holding it,
+        /// climbing past folded folders (<c>.(point)</c> and <c>.(nostrip)</c>) to their parent.
+        /// </summary>
+        internal static bool IsTargetNoStrip(InventoryItem target, IReadOnlyDictionary<Guid, InventoryFolder>? folders)
+        {
+            if (target.Name.Contains("nostrip", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var parent = target.ParentId;
+            for (var depth = 0; depth < 16 && folders is not null && folders.TryGetValue(parent, out var folder); depth++)
+            {
+                if (folder.Name.Contains("nostrip", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                var folded = folder.Name.StartsWith('.') && LibFopSLop.Rlv.RlvCommon.TryGetAttachmentPointFromItemName(folder.Name, out _);
+                if (folded == false)
+                {
+                    return false;
+                }
+
+                parent = folder.ParentId;
+            }
+
+            return false;
+        }
+
+        private static RlvInventoryItem AddSharedItem(
             RlvSharedFolder folder,
             InventoryItem item,
             string name,
@@ -187,7 +252,13 @@ namespace LibFopSLop.Client
             Dictionary<Guid, RlvWornAttachment> attachedByItem)
         {
             var (attachedTo, attachedPrim, wornOn, gesture) = WornState(item, outfitItems, attachedByItem);
-            folder.AddItem(item.Id, name, isLink, attachedTo, attachedPrim, wornOn, gesture);
+            var added = folder.AddItem(item.Id, name, isLink, attachedTo, attachedPrim, wornOn, gesture);
+            if (item.AssetType is ClothingAsset or BodyPartAsset)
+            {
+                added.WearableType = ToRlvWearable(item);
+            }
+
+            return added;
         }
 
         private static (RlvAttachmentPoint? AttachedTo, Guid? AttachedPrim, RlvWearableType? WornOn, RlvGestureState? Gesture) WornState(

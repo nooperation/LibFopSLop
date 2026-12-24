@@ -36,11 +36,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void RequestMyEnvironments()
         {
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            {
+                return;
+            }
+
             MyEnvironmentsRequested?.Invoke(this, EventArgs.Empty);
         }
 
         public void RequestPersonalLighting()
         {
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            {
+                return;
+            }
+
             PersonalLightingRequested?.Invoke(this, EventArgs.Empty);
         }
 
@@ -66,6 +76,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             var name = item.Name;
             var assetId = item.AssetId ?? Guid.Empty;
             if (_session.Client is not { } client || (assetId == Guid.Empty && source != InventorySource.Personal))
+            {
+                return false;
+            }
+
+            // @setenv: only the restricting scripts change the environment
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
             {
                 return false;
             }

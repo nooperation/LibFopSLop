@@ -75,6 +75,76 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(HoverHeight));
         }
 
+        private static readonly int[] s_pelvisToFootJoints =
+        [
+            Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mPelvis"),
+            Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mHipLeft"),
+            Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mKneeLeft"),
+            Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mAnkleLeft"),
+            Character.SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mFootLeft"),
+        ];
+
+        /// <summary>
+        /// The own avatar's pelvis to foot distance from its shaped skeleton (LLAvatarAppearance::computeBodySize,
+        /// llavatarappearance.cpp:528-531), or null before it has been posed.
+        /// </summary>
+        internal float? SelfPelvisToFoot()
+        {
+            lock (_avatarStateLock)
+            {
+                if (_selfId == Guid.Empty || _avatarSkeletonPoses.TryGetValue(_selfId, out var pose) == false)
+                {
+                    return null;
+                }
+
+                var positions = pose.LocalPositions;
+                var scales = pose.LocalScales;
+                if (s_pelvisToFootJoints.Any(index => index < 0 || index >= positions.Length || index >= scales.Length) == true)
+                {
+                    return null;
+                }
+
+                var (pelvis, hip, knee, ankle, foot) = (s_pelvisToFootJoints[0], s_pelvisToFootJoints[1], s_pelvisToFootJoints[2], s_pelvisToFootJoints[3], s_pelvisToFootJoints[4]);
+                return (positions[hip].Z * scales[pelvis].Z)
+                    - (positions[knee].Z * scales[hip].Z)
+                    - (positions[ankle].Z * scales[knee].Z)
+                    - (positions[foot].Z * scales[ankle].Z);
+            }
+        }
+
+        /// <summary>
+        /// <c>@adjustheight</c> (the reference sets AvatarHoverOffsetZ to (distance - pelvis to foot) * factor + delta,
+        /// clamped to the hover range, and fails where the region does not allow hover offsets).
+        /// </summary>
+        internal bool ApplyRlvAdjustHeight(float distance, float factor, float delta)
+        {
+            if (CanEditHoverHeight == false)
+            {
+                return false;
+            }
+
+            var pelvisToFoot = 0f;
+            if (factor != 0)
+            {
+                if (SelfPelvisToFoot() is not { } measured)
+                {
+                    return false;
+                }
+
+                pelvisToFoot = measured;
+            }
+
+            var height = ((distance - pelvisToFoot) * factor) + delta;
+            if (float.IsFinite(height) == false)
+            {
+                return false;
+            }
+
+            HoverHeight = Math.Clamp(height, -3f, 3f);
+            DiagnosticsHub.Record("rlv-adjustheight", "Hover height set by @adjustheight.", new { distance, factor, delta, pelvisToFoot, height = HoverHeight });
+            return true;
+        }
+
         private async Task CommitHoverHeightAsync(float height)
         {
             if (_session.Client is not { } client || CanEditHoverHeight == false)

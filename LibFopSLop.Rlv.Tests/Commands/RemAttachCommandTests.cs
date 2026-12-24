@@ -1299,5 +1299,33 @@ namespace LibFopSLop.Rlv.Tests.Commands
         }
         #endregion
 
+
+        [Theory]
+        [InlineData("@remattach:head=force", "Hat")]
+        [InlineData("@detach:arms=force", "Glove")]
+        [InlineData("@remattach:hud=force", "Hud")]
+        public async Task RemAttach_ByGroup(string command, string expectedName)
+        {
+            var folderId = new Guid("99999999-0000-4000-8000-0000000000ff");
+            var items = new[]
+            {
+                new RlvInventoryItem(new Guid("99999999-0000-4000-8000-000000000001"), "Hat", false, folderId, RlvAttachmentPoint.Skull, new Guid("99999999-0000-4000-8000-000000000011"), null, null),
+                new RlvInventoryItem(new Guid("99999999-0000-4000-8000-000000000002"), "Glove", false, folderId, RlvAttachmentPoint.LeftHand, new Guid("99999999-0000-4000-8000-000000000012"), null, null),
+                new RlvInventoryItem(new Guid("99999999-0000-4000-8000-000000000003"), "Hud", false, folderId, RlvAttachmentPoint.HUDBottom, new Guid("99999999-0000-4000-8000-000000000013"), null, null),
+                new RlvInventoryItem(new Guid("99999999-0000-4000-8000-000000000004"), "Tail", false, folderId, RlvAttachmentPoint.TailBase, new Guid("99999999-0000-4000-8000-000000000014"), null, null),
+            };
+            var inventoryMap = new InventoryMap(new RlvSharedFolder(new Guid("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), "#RLV"), items);
+            _queryCallbacks.Setup(e => e.TryGetInventoryMapAsync(default)).ReturnsAsync((true, inventoryMap));
+            IReadOnlyList<Guid>? detached = null;
+            _actionCallbacks
+                .Setup(e => e.DetachAsync(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>()))
+                .Callback<IReadOnlyList<Guid>, CancellationToken>((ids, _) => detached = ids)
+                .Returns(Task.CompletedTask);
+
+            Assert.True(await _rlv.ProcessMessage(command, _sender.Id, _sender.Name));
+
+            var expected = items.Single(n => n.Name == expectedName).Id;
+            Assert.Equal([expected], detached);
+        }
     }
 }

@@ -143,6 +143,35 @@ namespace LibFopSLop.Rlv.Tests.Commands
             // Assert
             _actionCallbacks.VerifyNoOtherCalls();
         }
+        [Fact]
+        public async Task ForceSit_IgnoresInteract()
+        {
+            var objectId1 = new Guid("00000000-0000-4000-8000-000000000000");
+            SetObjectExists(objectId1);
+            await _rlv.ProcessMessage("@interact=n", new Guid("22222222-2222-4222-8222-222222222222"), "Other");
+
+            Assert.True(await _rlv.ProcessMessage($"@sit:{objectId1}=force", _sender.Id, _sender.Name));
+            _actionCallbacks.Verify(e => e.SitAsync(objectId1, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ForceSit_OwnSitRestriction_StillRefuses()
+        {
+            // Unlike the other force commands, @sit:<uuid>=force is checked against the issuer's own @sit too
+            var objectId1 = new Guid("00000000-0000-4000-8000-000000000000");
+            SetObjectExists(objectId1);
+            await _rlv.ProcessMessage("@sit=n", _sender.Id, _sender.Name);
+
+            Assert.False(await _rlv.ProcessMessage($"@sit:{objectId1}=force", _sender.Id, _sender.Name));
+        }
+
+        [Fact]
+        public async Task ForceSit_NullKey_SitsOnTheGround()
+        {
+            Assert.True(await _rlv.ProcessMessage($"@sit:{Guid.Empty}=force", _sender.Id, _sender.Name));
+            _actionCallbacks.Verify(e => e.SitGroundAsync(It.IsAny<CancellationToken>()), Times.Once);
+        }
+
         #endregion
     }
 }

@@ -61,11 +61,8 @@ namespace LibFopSLop.Rlv.Tests
         // @setcam_focusoffset:<vector3>=n|y
         // @setcam_eyeoffset:<vector3>=n|y
         // @setcam_eyeoffsetscale:<float>=n|y
-        // @setcam_mouselook=n|y
         // @setcam=n|y
 
-        // @getcam_avdist=<channel>
-        // @getcam_textures=<channel>
 
 
         // @setoverlay_tween:[<alpha>];[<tint>];<duration>=force

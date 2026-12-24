@@ -1984,6 +1984,66 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.False(scene.HasAnimatedWornObjects);
         }
 
+        [Fact]
+        public void HideSelfHeadDropsTheSelfHeadPartsAndHeadAttachments()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            var skullId = Guid.NewGuid();
+            var chestId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            scene.AddOrUpdate(CreateAttachment(skullId, 2));
+            scene.AddOrUpdate(CreateAttachment(chestId, 1) with { LocalId = 44 });
+            scene.SetAvatarGeometry(avatarId, CreateGeometry());
+            scene.SetAvatarAttachmentTransforms(new Dictionary<Guid, Matrix4x4>
+            {
+                [skullId] = Matrix4x4.CreateTranslation(10, 10, 21.8f),
+                [chestId] = Matrix4x4.CreateTranslation(10, 10, 21.3f),
+            });
+
+            WorldMesh Build(bool hideSelfHead)
+            {
+                return WorldAvatarOverlayBuilder.Build(
+                    scene.Capture(),
+                    scene.CaptureAvatarGeometry(),
+                    new Vector3(10, 10, 20),
+                    64,
+                    selfAvatarId: avatarId,
+                    filter: AvatarOverlayFilter.SelfOnly,
+                    hideSelfHead: hideSelfHead);
+            }
+
+            var shown = Build(false);
+            Assert.Equal(6, BodyVertexHeights(shown, avatarId).Count);
+            Assert.Contains(shown.Vertices, vertex => vertex.ObjectId == skullId);
+
+            var hidden = Build(true);
+            // Only the upper-body triangle of the classic body is left, and the chest attachment.
+            Assert.Equal(3, BodyVertexHeights(hidden, avatarId).Count);
+            Assert.DoesNotContain(hidden.Vertices, vertex => vertex.ObjectId == skullId);
+            Assert.Contains(hidden.Vertices, vertex => vertex.ObjectId == chestId);
+        }
+
+        [Fact]
+        public void HeadAttachmentsAreTheHeadGroupPointsThroughTheLinkset()
+        {
+            var avatar = CreateAvatar(Guid.NewGuid());
+            var skull = CreateAttachment(Guid.NewGuid(), 2);
+            var child = CreateAttachment(Guid.NewGuid(), 0) with { LocalId = 50, ParentLocalId = 43 };
+            var chest = CreateAttachment(Guid.NewGuid(), 1) with { LocalId = 44 };
+            var byLocalId = new Dictionary<uint, WorldSceneObject>
+            {
+                [42] = avatar,
+                [43] = skull,
+                [44] = chest,
+                [50] = child,
+            };
+
+            Assert.True(WorldAttachmentHierarchy.IsHeadAttachment(skull, byLocalId));
+            Assert.True(WorldAttachmentHierarchy.IsHeadAttachment(child, byLocalId));
+            Assert.False(WorldAttachmentHierarchy.IsHeadAttachment(chest, byLocalId));
+        }
+
         private static WorldSceneObject CreateAvatar(Guid avatarId)
         {
             return new WorldSceneObject(

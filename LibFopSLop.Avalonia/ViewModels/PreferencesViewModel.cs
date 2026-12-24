@@ -21,6 +21,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _announceChat;
         private bool _rlvEnabled;
         private bool _rlvShowCommands;
+        private bool _rlvAnswerInstantMessageQueries;
+        private bool _rlvSplitRedirectedChat;
+        private bool _rlvRenameSharedItemsOnWear;
+        private bool _rlvAllowOocChat;
+        private bool _rlvShowEllipsis;
+        private bool _rlvSharedWear;
+        private bool _rlvForbidGiveToRlv;
+        private bool _rlvNoSetEnv;
+        private bool _rlvTemporaryAttachments;
         private bool _announceInstantMessages;
         private bool _announceSystemMessages;
         private bool _announceNotifications;
@@ -118,12 +127,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _owner = owner;
             var settings = owner.Settings;
+            CanEditDoNotDisturbResponse = owner.RlvAllowsDoNotDisturbResponseEdit;
             _themeIndex = (int)settings.Theme;
             _nameFormatIndex = (int)settings.NameFormat;
             _scaleIndex = IndexOfScale(settings.UiScale);
             _announceChat = settings.AnnounceChat;
             _rlvEnabled = settings.RlvEnabled;
             _rlvShowCommands = settings.RlvShowCommands;
+            _rlvAnswerInstantMessageQueries = settings.RlvAnswerInstantMessageQueries;
+            _rlvSplitRedirectedChat = settings.RlvSplitRedirectedChat;
+            _rlvRenameSharedItemsOnWear = settings.RlvRenameSharedItemsOnWear;
+            _rlvAllowOocChat = settings.RlvAllowOocChat;
+            _rlvShowEllipsis = settings.RlvShowEllipsis;
+            _rlvSharedWear = settings.RlvSharedWear;
+            _rlvForbidGiveToRlv = settings.RlvForbidGiveToRlv;
+            _rlvNoSetEnv = settings.RlvNoSetEnv;
+            _rlvTemporaryAttachments = settings.RlvTemporaryAttachments;
             _announceInstantMessages = settings.AnnounceInstantMessages;
             _announceSystemMessages = settings.AnnounceSystemMessages;
             _announceNotifications = settings.AnnounceNotifications;
@@ -462,6 +481,60 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _rlvShowCommands, value);
         }
 
+        public bool RlvAnswerInstantMessageQueries
+        {
+            get => _rlvAnswerInstantMessageQueries;
+            set => SetProperty(ref _rlvAnswerInstantMessageQueries, value);
+        }
+
+        public bool RlvSplitRedirectedChat
+        {
+            get => _rlvSplitRedirectedChat;
+            set => SetProperty(ref _rlvSplitRedirectedChat, value);
+        }
+
+        public bool RlvRenameSharedItemsOnWear
+        {
+            get => _rlvRenameSharedItemsOnWear;
+            set => SetProperty(ref _rlvRenameSharedItemsOnWear, value);
+        }
+
+        public bool RlvAllowOocChat
+        {
+            get => _rlvAllowOocChat;
+            set => SetProperty(ref _rlvAllowOocChat, value);
+        }
+
+        public bool RlvShowEllipsis
+        {
+            get => _rlvShowEllipsis;
+            set => SetProperty(ref _rlvShowEllipsis, value);
+        }
+
+        public bool RlvSharedWear
+        {
+            get => _rlvSharedWear;
+            set => SetProperty(ref _rlvSharedWear, value);
+        }
+
+        public bool RlvForbidGiveToRlv
+        {
+            get => _rlvForbidGiveToRlv;
+            set => SetProperty(ref _rlvForbidGiveToRlv, value);
+        }
+
+        public bool RlvNoSetEnv
+        {
+            get => _rlvNoSetEnv;
+            set => SetProperty(ref _rlvNoSetEnv, value);
+        }
+
+        public bool RlvTemporaryAttachments
+        {
+            get => _rlvTemporaryAttachments;
+            set => SetProperty(ref _rlvTemporaryAttachments, value);
+        }
+
         public bool AnnounceChat
         {
             get => _announceChat;
@@ -775,6 +848,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _doNotDisturbResponse, value);
         }
 
+        /// <summary>False under RLV <c>@sendim</c>: the response is shown but cannot be changed.</summary>
+        public bool CanEditDoNotDisturbResponse { get; }
+
         public bool SpeakSentMessages
         {
             get => _speakSentMessages;
@@ -818,6 +894,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AnnounceChat = AnnounceChat;
             settings.RlvEnabled = RlvEnabled;
             settings.RlvShowCommands = RlvShowCommands;
+            settings.RlvAnswerInstantMessageQueries = RlvAnswerInstantMessageQueries;
+            settings.RlvSplitRedirectedChat = RlvSplitRedirectedChat;
+            settings.RlvRenameSharedItemsOnWear = RlvRenameSharedItemsOnWear;
+            settings.RlvAllowOocChat = RlvAllowOocChat;
+            settings.RlvShowEllipsis = RlvShowEllipsis;
+            settings.RlvSharedWear = RlvSharedWear;
+            settings.RlvForbidGiveToRlv = RlvForbidGiveToRlv;
+            settings.RlvNoSetEnv = RlvNoSetEnv;
+            settings.RlvTemporaryAttachments = RlvTemporaryAttachments;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
             settings.AnnounceNotifications = AnnounceNotifications;

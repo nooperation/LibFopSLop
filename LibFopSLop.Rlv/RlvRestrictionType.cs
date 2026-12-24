@@ -121,5 +121,12 @@
         SetDebug,
         SetEnv,
         AllowIdle,
+        Buy,
+        Pay,
+        ViewTransparent,
+        ViewWireframe,
+        ShowSelf,
+        ShowSelfHead,
+        SetCamMouselook,
     }
 }

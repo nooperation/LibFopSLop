@@ -939,6 +939,29 @@ public sealed class WorldObjectContextMenuTests
             Labels(WorldObjectContextMenu.Build(Info() with { CanSaveBackToContents = true, SelectionRootCount = 2 })));
     }
 
+    [Fact]
+    public void RlvBuyDisablesBuyAndObjectPayAndDropsTheirClickActions()
+    {
+        var buy = WorldObjectContextMenu.Build(Info(clickAction: ObjectClickAction.Buy, handlesTouch: true, saleType: ObjectSaleType.Copy, salePrice: 10) with { CanBuyObjects = false });
+        Assert.DoesNotContain(buy, item => item.Action == WorldContextMenuAction.Buy && item.IsEnabled);
+        Assert.Contains(buy, item => item.Action == WorldContextMenuAction.Buy && item.IsEnabled == false);
+        // The Buy click action falls back to touch for a touch-handling object (CLICK_ACTION_NONE).
+        Assert.Contains(buy, item => item.Action == WorldContextMenuAction.Touch);
+
+        var pay = WorldObjectContextMenu.Build(Info(clickAction: ObjectClickAction.Pay, takesMoney: true) with { CanBuyObjects = false });
+        var payItems = pay.Where(item => item.Action == WorldContextMenuAction.Pay).ToList();
+        Assert.Single(payItems);
+        Assert.False(payItems[0].IsEnabled);
+    }
+
+    [Fact]
+    public void RlvPayDisablesPayingAResident()
+    {
+        var items = WorldObjectContextMenu.Build(Info(isAvatar: true) with { CanPayResidents = false });
+
+        Assert.Contains(items, item => item.Action == WorldContextMenuAction.Pay && item.IsEnabled == false);
+    }
+
     private static WorldObjectContextMenuInfo Info(
         bool hasObject = true,
         bool isAvatar = false,

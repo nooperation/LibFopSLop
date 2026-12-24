@@ -34,6 +34,7 @@ namespace LibFopSLop.Rlv
             { "camdrawcolor", RlvRestrictionType.CamDrawColor },
             { "camunlock", RlvRestrictionType.CamUnlock },
             { "setcam_unlock", RlvRestrictionType.SetCamUnlock },
+            { "setcam_mouselook", RlvRestrictionType.SetCamMouselook },
             { "camavdist", RlvRestrictionType.CamAvDist },
             { "camtextures", RlvRestrictionType.CamTextures },
             { "setcam_textures", RlvRestrictionType.SetCamTextures },
@@ -132,6 +133,12 @@ namespace LibFopSLop.Rlv
             { "setdebug", RlvRestrictionType.SetDebug },
             { "setenv", RlvRestrictionType.SetEnv },
             { "allowidle", RlvRestrictionType.AllowIdle },
+            { "buy", RlvRestrictionType.Buy },
+            { "pay", RlvRestrictionType.Pay },
+            { "viewtransparent", RlvRestrictionType.ViewTransparent },
+            { "viewwireframe", RlvRestrictionType.ViewWireframe },
+            { "showself", RlvRestrictionType.ShowSelf },
+            { "showselfhead", RlvRestrictionType.ShowSelfHead },
         }.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
 
         private static readonly ImmutableDictionary<RlvRestrictionType, string> _restrictionToNameMap = _nameToRestrictionMap
@@ -165,30 +172,20 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
+        /// <summary>Every restriction name the engine accepts (aliases included), for <c>@getcommand</c>.</summary>
+        internal static IEnumerable<string> RestrictionNames => _nameToRestrictionMap.Keys;
+
         internal static bool TryGetRestrictionNameFromType(RlvRestrictionType restrictionType, [NotNullWhen(true)] out string? name)
         {
             return _restrictionToNameMap.TryGetValue(restrictionType, out name);
         }
 
-        private async Task NotifyRestrictionChange(RlvRestriction restriction, bool wasAdded, CancellationToken cancellationToken)
-        {
-            if (!TryGetRestrictionNameFromType(restriction.OriginalBehavior, out var restrictionName))
-            {
-                return;
-            }
-
-            var notification = restrictionName;
-            if (restriction.Args.Count > 0)
-            {
-                notification += ":" + string.Join(";", restriction.Args);
-            }
-
-            notification += wasAdded ? "=n" : "=y";
-
-            await NotifyRestrictionChange(restrictionName, notification, cancellationToken).ConfigureAwait(false);
-        }
-
-        private async Task NotifyRestrictionChange(string restrictionName, string notificationMessage, CancellationToken cancellationToken)
+        /// <summary>
+        /// Tells every @notify listener about a command a script sent. As in the reference, the text is the command as
+        /// it was sent (behaviour[:option]) and only that part is matched against a listener's filter, case-insensitively;
+        /// the suffix ("=n", "=add", "=y", "=rem") is appended after the test.
+        /// </summary>
+        private async Task NotifyCommand(string commandText, string suffix, CancellationToken cancellationToken)
         {
             List<RlvRestriction> notificationRestrictions;
 
@@ -218,17 +215,17 @@ namespace LibFopSLop.Rlv
 
                 if (notificationRestriction.Args.Count > 1)
                 {
-                    filter = notificationRestriction.Args[1].ToString();
+                    filter = notificationRestriction.Args[1].ToString() ?? "";
                 }
 
-                if (!restrictionName.Contains(filter.ToLowerInvariant()))
+                if (filter.Length > 0 && commandText.Contains(filter, StringComparison.OrdinalIgnoreCase) == false)
                 {
                     continue;
                 }
 
                 await _actionCallbacks.SendReplyAsync(
                     notificationChannel,
-                    $"/{notificationMessage}",
+                    $"/{commandText}{suffix}",
                     cancellationToken
                 ).ConfigureAwait(false);
             }
@@ -274,8 +271,13 @@ namespace LibFopSLop.Rlv
             {
                 var handler = RestrictionUpdated;
                 handler?.Invoke(this, new RestrictionUpdatedEventArgs(restriction, false, true));
+            }
 
-                await NotifyRestrictionChange(restriction, false, cancellationToken).ConfigureAwait(false);
+            // The reference clears a vanished object as if it had sent "@clear": its restrictions go silently and the
+            // listeners left hear one "/clear" per object
+            foreach (var _ in removedRestrictions.Select(n => n.Sender).Distinct())
+            {
+                await NotifyCommand("clear", "", cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -349,7 +351,7 @@ namespace LibFopSLop.Rlv
             return removedRestriction;
         }
 
-        private async Task RemoveRestriction(RlvRestriction restriction, CancellationToken cancellationToken)
+        private void RemoveRestriction(RlvRestriction restriction)
         {
             var removedRestriction = false;
 
@@ -363,11 +365,9 @@ namespace LibFopSLop.Rlv
                 var handler = RestrictionUpdated;
                 handler?.Invoke(this, new RestrictionUpdatedEventArgs(restriction, false, true));
             }
-
-            await NotifyRestrictionChange(restriction, false, cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task AddRestriction(RlvRestriction newRestriction, CancellationToken cancellationToken)
+        private void AddRestriction(RlvRestriction newRestriction)
         {
             var restrictionAdded = false;
 
@@ -390,8 +390,6 @@ namespace LibFopSLop.Rlv
                 var handler = RestrictionUpdated;
                 handler?.Invoke(this, new RestrictionUpdatedEventArgs(newRestriction, true, false));
             }
-
-            await NotifyRestrictionChange(newRestriction, true, cancellationToken).ConfigureAwait(false);
         }
 
         internal async Task<bool> ProcessClearCommand(RlvMessage command, CancellationToken cancellationToken)
@@ -429,12 +427,12 @@ namespace LibFopSLop.Rlv
             }
             await _lockedFolderManager.RebuildLockedFolders(cancellationToken).ConfigureAwait(false);
 
+            // Restrictions taken back by @clear are removed without notifications of their own; listeners hear only
+            // the clear itself
             foreach (var removedRestriction in removedRestrictions)
             {
                 var handler = RestrictionUpdated;
                 handler?.Invoke(this, new RestrictionUpdatedEventArgs(removedRestriction, false, true));
-
-                await NotifyRestrictionChange(removedRestriction, false, cancellationToken).ConfigureAwait(false);
             }
 
             var notificationMessage = "clear";
@@ -443,12 +441,23 @@ namespace LibFopSLop.Rlv
                 notificationMessage += $":{command.Param}";
             }
 
-            await NotifyRestrictionChange("clear", notificationMessage, cancellationToken).ConfigureAwait(false);
+            await NotifyCommand(notificationMessage, "", cancellationToken).ConfigureAwait(false);
 
             return true;
         }
 
         internal async Task<bool> ProcessRestrictionCommand(RlvMessage message, string option, bool isAddingRestriction, CancellationToken cancellationToken)
+        {
+            var result = await ProcessRestrictionCommandCore(message, option, isAddingRestriction, cancellationToken).ConfigureAwait(false);
+
+            // Every add or remove a script sends is reported, also ones that failed or changed nothing, as the reference does
+            var commandText = option.Length > 0 ? $"{message.Behavior}:{option}" : message.Behavior;
+            await NotifyCommand(commandText, "=" + message.Param, cancellationToken).ConfigureAwait(false);
+
+            return result;
+        }
+
+        private async Task<bool> ProcessRestrictionCommandCore(RlvMessage message, string option, bool isAddingRestriction, CancellationToken cancellationToken)
         {
             if (!TryGetRestrictionFromName(message.Behavior, out var behavior))
             {
@@ -462,13 +471,20 @@ namespace LibFopSLop.Rlv
 
             var newCommand = new RlvRestriction(behavior.Value, message.Sender, message.SenderName, args);
 
+            // Some restrictions can be held by one object only, so two objects cannot lock each other out of
+            // undoing them (the reference refuses the second add)
+            if (isAddingRestriction && IsSingleHolderRestriction(newCommand.Behavior) && GetRestrictionsByType(newCommand.Behavior).Count > 0)
+            {
+                return false;
+            }
+
             if (isAddingRestriction)
             {
-                await AddRestriction(newCommand, cancellationToken).ConfigureAwait(false);
+                AddRestriction(newCommand);
             }
             else
             {
-                await RemoveRestriction(newCommand, cancellationToken).ConfigureAwait(false);
+                RemoveRestriction(newCommand);
             }
 
             switch (newCommand.Behavior)
@@ -506,6 +522,11 @@ namespace LibFopSLop.Rlv
             }
 
             return true;
+        }
+
+        private static bool IsSingleHolderRestriction(RlvRestrictionType restrictionType)
+        {
+            return restrictionType is RlvRestrictionType.SetDebug or RlvRestrictionType.SetEnv;
         }
 
         public bool TryGetLockedFolder(Guid folderId, [NotNullWhen(true)] out LockedFolderPublic? lockedFolder)

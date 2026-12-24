@@ -406,6 +406,15 @@ namespace LibFopSLop.Client
             };
             await QueueObjectPacketAsync(MessageId.RezMultipleAttachmentsFromInv, SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment), token)
                 .ConfigureAwait(false);
+            LinkAttachmentWhenWorn(targetId);
+            if ((attachmentPoint & 0x80) == 0 && (attachmentPoint & 0x7F) != 0)
+            {
+                // A replacing attach knocks off what is on that point; its link goes when it leaves
+                foreach (var replaced in GetOwnAttachmentItemsAt((byte)(attachmentPoint & 0x7F)))
+                {
+                    UnlinkAttachmentWhenDetached(replaced);
+                }
+            }
         }
 
         /// <summary>
@@ -512,6 +521,9 @@ namespace LibFopSLop.Client
             return EditOutfitAsync((_, current, _) => Task.FromResult<IReadOnlyList<OutfitEntry>>(current), token, force: true);
         }
 
+        /// <summary>Asset type of a placeholder for a broken Current Outfit Folder link; it is only compared, never written.</summary>
+        private const int BrokenLinkAssetType = -1;
+
         private async Task<OutfitChangeResult> EditOutfitAsync(
             Func<InventoryContents, IReadOnlyList<OutfitEntry>, CancellationToken, Task<IReadOnlyList<OutfitEntry>>> compose,
             CancellationToken token,
@@ -529,10 +541,22 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("The Current Outfit Folder is not a supported link-only outfit.");
                 }
 
+                // A link whose item is gone (an attachment dropped or deleted while linked) is broken: the official
+                // viewer skips it when wearing (llappearancemgr.cpp:2731) and removes links by target id without
+                // reading the target (removeCOFItemLinks, :3249). Here it is left out of the outfit, so the rewrite
+                // drops it, instead of failing every edit
                 var current = new List<OutfitEntry>();
+                var broken = new List<OutfitEntry>();
                 foreach (var link in snapshot.Links)
                 {
-                    current.Add(await ResolveOutfitLinkAsync(link, ct).ConfigureAwait(false));
+                    try
+                    {
+                        current.Add(await ResolveOutfitLinkAsync(link, ct).ConfigureAwait(false));
+                    }
+                    catch (GridException error) when (error.HttpStatus == 404 && link.IsFolderLink == false)
+                    {
+                        broken.Add(new OutfitEntry(link.TargetId, link.Name, link.Description, BrokenLinkAssetType, null));
+                    }
                 }
 
                 var desired = await compose(snapshot, current, ct).ConfigureAwait(false);
@@ -547,7 +571,7 @@ namespace LibFopSLop.Client
 
                 var simulatorChanges = await PrepareOutfitRuntimeChangesAsync(current, desired, ct).ConfigureAwait(false);
                 var latest = await FetchCurrentOutfitAsync(ct).ConfigureAwait(false);
-                if (latest.Folder.Id != snapshot.Folder.Id || latest.Folder.Version != snapshot.Folder.Version || MatchesOutfit(latest, current) == false)
+                if (latest.Folder.Id != snapshot.Folder.Id || latest.Folder.Version != snapshot.Folder.Version || MatchesOutfit(latest, [.. current, .. broken]) == false)
                 {
                     throw new InvalidOperationException("The Current Outfit Folder changed while preparing the edit. Fetch it again before retrying.");
                 }

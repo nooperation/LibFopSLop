@@ -190,6 +190,13 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<double> RenderResolutionScaleProperty =
             AvaloniaProperty.Register<WorldViewport, double>(nameof(RenderResolutionScale), 1.0, coerce: (_, value) => Math.Clamp(value, 0.5, 1.0));
 
+        /// <summary>
+        /// The official RenderResolutionDivisor (pipeline.cpp:868): the scene renders at 1/N of the window in each
+        /// direction on top of the resolution scale, and is stretched back up. RLV scripts set it to blur the view.
+        /// </summary>
+        public static readonly StyledProperty<int> RenderResolutionDivisorProperty =
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(RenderResolutionDivisor), 1, coerce: (_, value) => Math.Max(1, value));
+
         /// <summary>Adjust the render scale automatically to hold the target frame time.</summary>
         public static readonly StyledProperty<bool> DynamicRenderResolutionProperty =
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(DynamicRenderResolution));
@@ -264,6 +271,38 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         public static readonly StyledProperty<IReadOnlySet<Guid>?> HiddenAvatarsProperty =
             AvaloniaProperty.Register<WorldViewport, IReadOnlySet<Guid>?>(nameof(HiddenAvatars));
+
+        /// <summary>
+        /// RLV <c>@showself</c>: the own avatar and what it wears (HUDs excepted) are not drawn, as in first person
+        /// (LLAgent::needsRenderAvatar).
+        /// </summary>
+        public static readonly StyledProperty<bool> HideSelfAvatarProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(HideSelfAvatar));
+
+        public bool HideSelfAvatar
+        {
+            get => GetValue(HideSelfAvatarProperty);
+            set => SetValue(HideSelfAvatarProperty, value);
+        }
+
+        /// <summary>
+        /// RLV <c>@showselfhead</c>: the own head, eyes and hair and everything worn on a head point are not drawn
+        /// (LLAgent::needsRenderHead and the head attachment group in LLVOAvatarSelf).
+        /// </summary>
+        public static readonly StyledProperty<bool> HideSelfHeadProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(HideSelfHead));
+
+        public bool HideSelfHead
+        {
+            get => GetValue(HideSelfHeadProperty);
+            set => SetValue(HideSelfHeadProperty, value);
+        }
+
+        private bool _preparedSelfHideHead;
+        private bool _preparedFlexibleExcludeWornHeadOnly;
+
+        /// <summary>First person or RLV <c>@showself</c>: the own avatar and its worn objects are left out.</summary>
+        private bool SelfAvatarHidden => _mouselookMode || HideSelfAvatar;
 
         /// <summary>
         /// Object ids hidden client-side by Derender. They are excluded from the static and dynamic
@@ -3355,6 +3394,12 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(RenderResolutionScaleProperty, value);
         }
 
+        public int RenderResolutionDivisor
+        {
+            get => GetValue(RenderResolutionDivisorProperty);
+            set => SetValue(RenderResolutionDivisorProperty, value);
+        }
+
         public bool DynamicRenderResolution
         {
             get => GetValue(DynamicRenderResolutionProperty);
@@ -4196,6 +4241,7 @@ namespace LibFopSLop.Avalonia.Controls
             renderPumpEnabled = _renderPumpEnabled,
             renderPumpIntervalMs = _renderPumpTimer.Interval.TotalMilliseconds,
             renderResolutionScale = IsDynamicResolutionActive == true ? _dynamicRenderScale : RenderResolutionScale,
+            renderResolutionDivisor = RenderResolutionDivisor,
             dynamicRenderResolution = IsDynamicResolutionActive,
             dynamicRenderStageMilliseconds = Math.Round(_dynamicStageMilliseconds, 2),
             dynamicRenderScaleAdjustments = Interlocked.Read(ref _dynamicScaleAdjustments),
@@ -5257,7 +5303,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _preparedFlexibleJellyRevision = -1;
                 _preparedFlexibleCameraPosition = new Vector3(float.NaN);
             }
-            if (change.Property == RenderResolutionScaleProperty)
+            if (change.Property == RenderResolutionScaleProperty || change.Property == RenderResolutionDivisorProperty)
             {
                 RequestNextFrameRendering();
             }
@@ -5454,6 +5500,11 @@ namespace LibFopSLop.Avalonia.Controls
                 _jellyAvatarsRevision++;
                 RequestNextFrameRendering();
             }
+            if (change.Property == HideSelfAvatarProperty || change.Property == HideSelfHeadProperty)
+            {
+                RequestNextFrameRendering();
+            }
+
             if (change.Property == HiddenAvatarsProperty)
             {
                 // Blocked residents disappear from the overlay/proxy/dynamic meshes; share the avatar
@@ -6311,6 +6362,13 @@ namespace LibFopSLop.Avalonia.Controls
                 : IsDynamicResolutionActive == true
                     ? _dynamicRenderScale
                     : Math.Clamp(RenderResolutionScale, 0.5, 1.0);
+            // The divisor applies only while it is smaller than the window, as in the official pipeline
+            var divisor = RenderResolutionDivisor;
+            if (_snapshotFrame == false && divisor > 1 && divisor < outputWidth && divisor < outputHeight)
+            {
+                resolutionScale /= divisor;
+            }
+
             var pixelWidth = Math.Max(1, checked((int)Math.Round(outputWidth * resolutionScale)));
             var pixelHeight = Math.Max(1, checked((int)Math.Round(outputHeight * resolutionScale)));
             // Low quality renders straight to the backbuffer unless a reduced-resolution target is needed
@@ -8565,7 +8623,8 @@ namespace LibFopSLop.Avalonia.Controls
             // FirstPersonAvatarVisible is enabled (llagent.cpp needsRenderAvatar). Passing an empty id
             // to the SelfOnly overlay makes it emit nothing; the effective id is tracked so toggling
             // mouselook rebuilds the overlay.
-            var overlaySelfId = _mouselookMode ? Guid.Empty : selfAvatarId;
+            var overlaySelfId = SelfAvatarHidden ? Guid.Empty : selfAvatarId;
+            var hideSelfHead = HideSelfHead;
             var cameraPosition = camera.CapturePose().Eye;
             var cameraMoved = float.IsFinite(_preparedAvatarCameraPosition.X) == false
                 || Vector2.DistanceSquared(
@@ -8587,6 +8646,7 @@ namespace LibFopSLop.Avalonia.Controls
                     : geometryVersion != _preparedAvatarGeometryVersion)
                 || version.Generation != _preparedAvatarGeneration
                 || overlaySelfId != _preparedSelfAvatarId
+                || hideSelfHead != _preparedSelfHideHead
                 || animeshRevision != _preparedAvatarAnimeshRevision;
             // Camera-only rebuilds refresh sculpt LOD and texture demand. An orbit or walk otherwise
             // rebuilds the whole overlay every ~1.2 s (a ~43 ms background build plus upload) and the
@@ -8627,7 +8687,8 @@ namespace LibFopSLop.Avalonia.Controls
                         AvatarOverlayFilter.SelfOnly,
                         animeshPalettes: animeshPalettes,
                         reuseBuffers: reuseBuffers,
-                        cancellationToken: token));
+                        cancellationToken: token,
+                        hideSelfHead: hideSelfHead));
                     Interlocked.Exchange(ref _lastAvatarBuildMilliseconds, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                     Interlocked.Add(ref _avatarBuildTicksTotal, Stopwatch.GetTimestamp() - started);
                     var avatarBuildAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
@@ -8663,6 +8724,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedAvatarGeneration = result.Generation;
                     _preparedAvatarCameraPosition = cameraPosition;
                     _preparedSelfAvatarId = overlaySelfId;
+                    _preparedSelfHideHead = hideSelfHead;
                     _preparedSelfAvatarRevision = selfRevision;
                     _preparedSelfAvatarRevisionEpoch = selfRevisionEpoch;
                     _preparedAvatarAnimeshRevision = animeshRevision;
@@ -8978,7 +9040,9 @@ namespace LibFopSLop.Avalonia.Controls
             var jellyRevision = Volatile.Read(ref _jellyAvatarsRevision);
             var hiddenAvatars = HiddenAvatars;
             var hiddenObjects = HiddenObjects;
-            var excludeWornAvatarId = _mouselookMode ? selfAvatarId : Guid.Empty;
+            // First person and @showself leave out everything the own avatar wears; @showselfhead only the head's.
+            var excludeWornHeadOnly = SelfAvatarHidden == false && HideSelfHead;
+            var excludeWornAvatarId = SelfAvatarHidden || excludeWornHeadOnly ? selfAvatarId : Guid.Empty;
             var wornDynamicAvatars = LiteWornDynamicAvatars(selfAvatarId);
             var wornDynamicRevision = _liteWornDynamicRevision;
             var structureChanged = version.Revision != _preparedFlexibleRevision
@@ -8986,6 +9050,7 @@ namespace LibFopSLop.Avalonia.Controls
                 || jellyRevision != _preparedFlexibleJellyRevision
                 || animeshRevision != _preparedAnimeshRevision
                 || excludeWornAvatarId != _preparedFlexibleExcludeWornAvatarId
+                || excludeWornHeadOnly != _preparedFlexibleExcludeWornHeadOnly
                 || wornDynamicRevision != _preparedFlexibleWornDynamicRevision;
             var dynamicRebuildSeconds = animeshPalettes.Count > 0
                 ? AvatarFlexibleRebuildSeconds
@@ -9074,7 +9139,8 @@ namespace LibFopSLop.Avalonia.Controls
                             hiddenObjects: hiddenObjects,
                             reuseVertices: reuseVertices,
                             reuseIndices: reuseIndices,
-                            wornDynamicAvatars: wornDynamicAvatars)
+                            wornDynamicAvatars: wornDynamicAvatars,
+                            excludeWornHeadOnly: excludeWornHeadOnly)
                         : null;
                     Interlocked.Exchange(ref _lastFlexibleWorldBuildAllocationBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
                     var proxyMesh = hasProxyAvatars
@@ -9135,6 +9201,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _preparedFlexibleJellyRevision = jellyRevision;
                     _preparedAnimeshRevision = animeshRevision;
                     _preparedFlexibleExcludeWornAvatarId = excludeWornAvatarId;
+                    _preparedFlexibleExcludeWornHeadOnly = excludeWornHeadOnly;
                     _preparedFlexibleWornDynamicRevision = wornDynamicRevision;
                     _preparedFlexibleCameraPosition = cameraPosition;
                     Dispatcher.UIThread.Post(RequestNextFrameRendering);
@@ -26355,9 +26422,11 @@ namespace LibFopSLop.Avalonia.Controls
                 root = parent;
             }
 
-            var action = ResolveClickAction(
-                picked.ClickAction,
-                root.Id == picked.Id ? ObjectClickAction.Touch : root.ClickAction);
+            var action = ApplyBuyBlock(
+                ResolveClickAction(
+                    picked.ClickAction,
+                    root.Id == picked.Id ? ObjectClickAction.Touch : root.ClickAction),
+                BuyClickActionsBlocked);
             if (action is ObjectClickAction.Disabled or ObjectClickAction.Ignore)
             {
                 return false;

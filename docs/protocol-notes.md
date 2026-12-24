@@ -487,7 +487,11 @@ General rules the library follows:
   `DeactivateGestures` are separate from AIS. COF object links are worn attachments: rez them at login with point 0
   (`llappearancemgr.cpp:1569-1578`). A COF rewrite only rezzes objects that are not already attached and detaches
   objects whose links left (`LLAgentWearables::findAttachmentsAddRemoveInfo`, `llagentwearables.cpp:1299-1360`), so
-  re-linking a worn object never re-rezzes it. Live (Dore, 2026-12-19): removing 10 object links sent 10 `ObjectDetach`
+  re-linking a worn object never re-rezzes it. The simulator does not link an object worn from inventory
+  (`RezMultipleAttachmentsFromInv`) into the COF: the viewer adds the link once the attachment arrives
+  (`llattachmentsmgr.cpp:231` linkRecentlyArrivedAttachments) and removes it on detach (`llappearancemgr.cpp:4502`
+  unregisterAttachment). Live (Sandbox Island, 2026-12-23): no link appeared after the attach until the library made
+  one. Without it the object is not worn at the next login and a COF edit cannot take it off. Live (Dore, 2026-12-19): removing 10 object links sent 10 `ObjectDetach`
   and the simulator killed every attachment; re-adding them one link at a time re-attached the 6 that were not worn and
   only re-linked the 4 that were.
 - **Saved outfits and the base link:**
@@ -1120,7 +1124,9 @@ Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level fact
 - Commands arrive as `ChatFromSimulator` with chat type 8 (owner say) and source type object, text starting
   with `@`; several commands are separated by `,`. Only objects owned by the agent can owner-say to it.
 - Replies are `ChatFromViewer` on the positive channel the script named (`ScriptDialogReply` for a negative
-  one). The simulator delivers an empty reply to the script's `listen` (live, Sandbox Island).
+  one), sent as a shout (type 2, 100 m) as RLV viewers send them, so a script further than 20 m away hears
+  them; redirected chat is shouted too. The simulator delivers an empty reply to the script's `listen` (live,
+  Sandbox Island).
 - `@tpto` carries global coordinates in its three-part form; `@getsitid` answers the null UUID when standing.
 - Automatic replies for a hidden IM or a refused teleport offer go out as `ImprovedInstantMessage` with the
   do-not-disturb auto-response dialog (`ClientSession.SendAutoResponseAsync`), which the receiving viewer shows
@@ -1209,7 +1215,10 @@ Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level fact
   version up to five times at 2^n − 1 s.
 - **ExtEnvironment writes:** PUT/DELETE with parcel and track addressing; `is_default` defaults true; missing day
   length/offset = −1; legacy `EnvironmentSettings` fallback with a region identity check.
-- **AIS:** depth capped at 50; `?depth=N&children=` subset fetch; folder links via `category/{id}/links`.
+- **AIS:** depth capped at 50; `?depth=N&children=` subset fetch; folder links via `category/{id}/links`. A depth
+  fetch nests each category's descendants in that category's own `_embedded` map, level by level, not flat at
+  the top (`llaisapi.cpp:1481` `AISUpdate::parseCategory` recurses; live 2026-12-23: `#RLV?depth=50` returned 0
+  top-level items while a folder two levels down held one). `InventoryAis.ReadContents` walks every level.
 - **Paid upload** queues a `MoneyBalanceRequest` afterwards.
 - **Region promotion:** the 55 s startup deadline applies only before the first region; promotions have their own.
 - **Object update ordering:** full/compressed updates and kills apply in arrival order; sequence filtering only for

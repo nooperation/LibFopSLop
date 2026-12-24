@@ -17,6 +17,15 @@
         FindFolders,
         GetPath,
         GetPathNew,
-        GetGroup
+        GetGroup,
+        GetAttachNames,
+        GetAddAttachNames,
+        GetRemAttachNames,
+        GetOutfitNames,
+        GetAddOutfitNames,
+        GetRemOutfitNames,
+        GetHeightOffset,
+        GetCamAvDist,
+        GetCamTextures
     }
 }

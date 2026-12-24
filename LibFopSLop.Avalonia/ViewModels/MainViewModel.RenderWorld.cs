@@ -3229,7 +3229,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Draw floating display-name/username tags above other residents in the 3D view.</summary>
         public bool WorldShowNameTags
         {
-            get => _settings.WorldShowNameTags && RlvAllowsNameTags;
+            // RLV @shownametags is applied per avatar through WorldNameTagPermit
+            get => _settings.WorldShowNameTags;
             set
             {
                 if (_settings.WorldShowNameTags == value)
@@ -3456,11 +3457,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Develop.Wireframe (Ctrl+Shift+R, <c>gUseWireframe</c>): session-only, as in the official viewer.</summary>
         public bool WorldWireframe
         {
-            get => _worldWireframe;
+            // RLV @viewwireframe turns it off and keeps it off
+            get => _worldWireframe && (_rlv is not { Enabled: true } rlv || rlv.Permissions.CanViewWireframe() == true);
             set
             {
                 if (_worldWireframe == value)
                 {
+                    return;
+                }
+
+                if (value == true && RlvPermits(RlvViewerFeature.Wireframe) == false)
+                {
+                    OnPropertyChanged();
                     return;
                 }
 
@@ -3492,11 +3500,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool WorldHighlightTransparent
         {
-            get => _worldHighlightTransparent;
+            // RLV @viewtransparent turns it off and keeps it off
+            get => _worldHighlightTransparent && (_rlv is not { Enabled: true } rlv || rlv.Permissions.CanViewTransparent() == true);
             set
             {
                 if (_worldHighlightTransparent == value)
                 {
+                    return;
+                }
+
+                if (value == true && RlvPermits(RlvViewerFeature.HighlightTransparent) == false)
+                {
+                    OnPropertyChanged();
                     return;
                 }
 

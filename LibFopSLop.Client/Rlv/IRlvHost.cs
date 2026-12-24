@@ -41,6 +41,12 @@ namespace LibFopSLop.Client
             return Task.FromResult(false);
         }
 
+        /// <summary>Starts or stops flying for <c>@fly[:true|false]=force</c>.</summary>
+        Task<bool> SetFlyingAsync(bool flying, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(false);
+        }
+
         /// <summary>Turns the avatar for <c>@setrot</c>; the angle is in radians, clockwise from north.</summary>
         Task<bool> SetRotationAsync(float angleRadians, CancellationToken cancellationToken)
         {
@@ -52,7 +58,10 @@ namespace LibFopSLop.Client
             return Task.FromResult(false);
         }
 
-        /// <summary><c>@adjustheight:distance;factor;delta=force</c>, the legacy avatar height correction.</summary>
+        /// <summary>
+        /// <c>@adjustheight</c>: set the hover offset to <c>(distance - pelvis to foot) * factor + delta</c>, clamped to
+        /// the hover range, when the region allows hover offsets. Without a host only a plain offset (factor 0) is set.
+        /// </summary>
         Task<bool> AdjustHeightAsync(float distance, float factor, float delta, CancellationToken cancellationToken)
         {
             return Task.FromResult(false);
@@ -85,6 +94,24 @@ namespace LibFopSLop.Client
         /// stands, so the host can refresh what it shows.
         /// </summary>
         void OutfitChanged(OutfitChangeResult result)
+        {
+        }
+
+        /// <summary>
+        /// A resident sent <c>@list</c> or <c>@except</c> by instant message: whether the user agrees to send them the
+        /// restriction list (the reference's RLVaListRequested prompt). Without a host, or answering false, the
+        /// sender is told no.
+        /// </summary>
+        Task<bool> ConfirmRestrictionListAsync(Guid requester, string requesterName, string command, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(false);
+        }
+
+        /// <summary>
+        /// A resident closed the conversation with <c>@stopim</c> because <c>@startim</c> forbids it: the host should
+        /// close it and tell the user.
+        /// </summary>
+        void InstantMessageSessionEnded(Guid agentId)
         {
         }
     }

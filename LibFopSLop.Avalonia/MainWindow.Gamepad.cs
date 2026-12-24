@@ -533,7 +533,7 @@ public partial class MainWindow
         if ((target & GamepadMovementMask) != 0 && running != viewModel.IsRunning && _gamepadRunRequested != running)
         {
             _gamepadRunRequested = running;
-            _ = viewModel.SetRunningAsync(running);
+            _ = viewModel.SetRunningAsync(running, temporary: true);
         }
         else if (running == viewModel.IsRunning)
         {

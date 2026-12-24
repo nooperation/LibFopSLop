@@ -634,8 +634,14 @@
                                       DrawDistance="{Binding WorldDrawDistance}"
                                       MaximumFrameRate="{Binding WorldMaximumFrameRate}"
                                       RenderResolutionScale="{Binding WorldRenderScale}"
+                                      RenderResolutionDivisor="{Binding RlvRenderResolutionDivisor}"
                                       DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
                                       ShowNameTags="{Binding WorldShowNameTags}"
+                                      NameTagPermit="{Binding WorldNameTagPermit}"
+                                      HoverTextFilter="{Binding WorldHoverTextFilter}"
+                                      HideSelfAvatar="{Binding WorldHideSelf}"
+                                      HideSelfHead="{Binding WorldHideSelfHead}"
+                                      BuyClickActionsBlocked="{Binding RlvBlocksBuying}"
                                       BriefNameTags="{Binding WorldBriefNameTags}"
                                       DoubleClickAction="{Binding WorldDoubleClickAction}"
                                       AvatarImpostors="{Binding WorldAvatarImpostors}"
@@ -1255,7 +1261,7 @@
                          Classes="muted"
                          FontSize="12"
                          TextWrapping="Wrap"
-                         IsVisible="{Binding HasNearbyFilter}"
+                         IsVisible="{Binding NearbyStatusVisible}"
                          AutomationProperties.LiveSetting="Polite" />
               <TextBlock Text="{Binding NearbyRegionsSummary}"
                          Classes="muted"
@@ -1270,6 +1276,7 @@
                     ClipToBounds="True"
                     Height="220"
                     Margin="0,0,0,8"
+                    IsVisible="{Binding LocalMapVisible}"
                     AutomationProperties.Name="Local map">
               <Grid Height="220">
                 <controls:MapTileView x:Name="LocalMapView"

@@ -36,6 +36,18 @@
         }
 
         [Fact]
+        public void TryGetFolderFromPath_TrailingSlash()
+        {
+            var sampleTree = SampleInventoryTree.BuildInventoryTree();
+            var inventoryMap = new InventoryMap(sampleTree.Root, []);
+
+            Assert.True(inventoryMap.TryGetFolderFromPath("Clothing/Hats/", true, out var foundFolder));
+            Assert.Equal(sampleTree.Clothing_Hats_Folder, foundFolder);
+            Assert.True(inventoryMap.TryGetFolderFromPath("Accessories/", true, out foundFolder));
+            Assert.Equal("Accessories", foundFolder.Name);
+        }
+
+        [Fact]
         public void TryGetFolderFromPath_EmptyPath()
         {
             // #RLV

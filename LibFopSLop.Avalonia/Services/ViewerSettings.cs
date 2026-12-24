@@ -76,6 +76,44 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Show the @command lines your objects send in nearby chat instead of hiding them (RLV debugging).</summary>
         public bool RlvShowCommands { get; set; }
 
+        /// <summary>
+        /// Answer <c>@version</c>, <c>@getblacklist</c>, <c>@list</c>, <c>@except</c> and <c>@stopim</c> that residents
+        /// send by instant message (the reference's RLVaEnableIMQuery; off by default here). <c>@list</c> and
+        /// <c>@except</c> still ask first.
+        /// </summary>
+        public bool RlvAnswerInstantMessageQueries { get; set; }
+
+        /// <summary>Send chat that <c>@redirchat</c> redirects as several messages when it is too long for one (RLVaSplitRedirectChat).</summary>
+        public bool RlvSplitRedirectedChat { get; set; }
+
+        /// <summary>Add the attachment point to a worn <c>#RLV</c> item's name (RLVaSharedInvAutoRename, on by default).</summary>
+        public bool RlvRenameSharedItemsOnWear { get; set; } = true;
+
+        /// <summary>Chat in double brackets, ((like this)), still goes through while chat is restricted (RestrainedLoveCanOOC).</summary>
+        public bool RlvAllowOocChat { get; set; } = true;
+
+        /// <summary>Chat the user may not send or read becomes "..." instead of being dropped (RestrainedLoveShowEllipsis).</summary>
+        public bool RlvShowEllipsis { get; set; } = true;
+
+        /// <summary>Force wear puts on #RLV objects that name no attachment point, at their default point (RLVaEnableSharedWear).</summary>
+        public bool RlvSharedWear { get; set; } = true;
+
+        /// <summary>Folders offered for #RLV go to the normal inventory (RestrainedLoveForbidGiveToRLV).</summary>
+        public bool RlvForbidGiveToRlv { get; set; }
+
+        /// <summary>No object may hold @setenv (RestrainedLoveNoSetEnv).</summary>
+        public bool RlvNoSetEnv { get; set; }
+
+        /// <summary>Temporary attachments may send RLV commands (RLVaEnableTemporaryAttachments).</summary>
+        public bool RlvTemporaryAttachments { get; set; } = true;
+
+        /// <summary>
+        /// Per account (lower-case name): whether the next login with RLV on must start at the last location, because
+        /// <c>@tploc</c> was held or the avatar was held in its seat (the reference's RLVaLoginLastLocation). An
+        /// account with no entry starts at the last location, as the reference's default is.
+        /// </summary>
+        public Dictionary<string, bool> RlvLoginLastLocation { get; set; } = [];
+
         // Accessibility announcements
         public bool AnnounceChat { get; set; } = true;
         public bool AnnounceInstantMessages { get; set; } = true;
@@ -743,6 +781,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
             settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();
+            settings.RlvLoginLastLocation ??= [];
             settings.LightColors = ViewerColorPalette.Fill(settings.LightColors, ViewerColorPalette.CreateLight());
             settings.DarkColors = ViewerColorPalette.Fill(settings.DarkColors, ViewerColorPalette.CreateDark());
             settings.HighContrastColors = ViewerColorPalette.Fill(settings.HighContrastColors, ViewerColorPalette.CreateHighContrast());

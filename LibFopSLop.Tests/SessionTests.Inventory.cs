@@ -72,6 +72,45 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void RecursiveAisFolderContentsReadEachCategorysOwnEmbeddedLevel()
+        {
+            // The live AIS nests a category's descendants in that category's _embedded map (llaisapi.cpp
+            // AISUpdate::parseCategory), two levels down here
+            var child = new Guid("29727318-2cbb-4cc4-a96d-8b741470eab0");
+            var grandchild = new Guid("29727318-2cbb-4cc4-a96d-8b741470eab2");
+            var nestedItem = new Guid("29727318-2cbb-4cc4-a96d-8b741470eab1");
+            var deepItem = new Guid("29727318-2cbb-4cc4-a96d-8b741470eab3");
+            var document = XDocument.Parse($"""
+                <llsd><map>{FolderFields(s_root, Guid.Empty, "#RLV", -1, 12)}
+                <key>_embedded</key><map>
+                    <key>categories</key><map><key>{child:D}</key><map>
+                        {FolderFields(child, s_root, "Cuffs", -1, 3)}
+                        <key>_embedded</key><map>
+                            <key>categories</key><map><key>{grandchild:D}</key><map>
+                                {FolderFields(grandchild, child, ".(skull)", -1, 1)}
+                                <key>_embedded</key><map><key>items</key><map><key>{deepItem:D}</key><map>
+                                    <key>item_id</key><uuid>{deepItem:D}</uuid><key>parent_id</key><uuid>{grandchild:D}</uuid>
+                                    <key>name</key><string>Hat</string><key>type</key><string>object</string>
+                                    <key>inv_type</key><string>object</string>
+                                </map></map></map>
+                            </map></map>
+                            <key>items</key><map><key>{nestedItem:D}</key><map>
+                                <key>item_id</key><uuid>{nestedItem:D}</uuid><key>parent_id</key><uuid>{child:D}</uuid>
+                                <key>name</key><string>Cuff</string><key>type</key><string>object</string>
+                                <key>inv_type</key><string>object</string>
+                            </map></map>
+                        </map>
+                    </map></map>
+                </map></map></llsd>
+                """);
+
+            var contents = InventoryAis.ReadContents(LlsdXml.Read(document), s_root, currentOutfit: false);
+
+            Assert.Equal([child, grandchild], contents.Folders.Select(folder => folder.Id).Order().ToArray());
+            Assert.Equal([nestedItem, deepItem], contents.Items.Select(item => item.Id).Order().ToArray());
+        }
+
+        [Fact]
         public async Task InventoryLoginRequestsAndParsesFolderSkeleton()
         {
             using var deadline = Watchdog();

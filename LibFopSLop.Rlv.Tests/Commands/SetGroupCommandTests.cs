@@ -18,7 +18,7 @@ namespace LibFopSLop.Rlv.Tests.Commands
 
             // Assert
             _actionCallbacks.Verify(e =>
-                e.SetGroupAsync("Group Name", null, It.IsAny<CancellationToken>()),
+                e.SetGroupAsync("group name", null, It.IsAny<CancellationToken>()),
                 Times.Once);
 
             _actionCallbacks.VerifyNoOtherCalls();
@@ -36,7 +36,7 @@ namespace LibFopSLop.Rlv.Tests.Commands
 
             // Assert
             _actionCallbacks.Verify(e =>
-                e.SetGroupAsync("Group Name", "Admin Role", It.IsAny<CancellationToken>()),
+                e.SetGroupAsync("group name", "admin role", It.IsAny<CancellationToken>()),
                 Times.Once);
 
             _actionCallbacks.VerifyNoOtherCalls();
@@ -76,10 +76,28 @@ namespace LibFopSLop.Rlv.Tests.Commands
 
             // Assert
             _actionCallbacks.Verify(e =>
-                e.SetGroupAsync(objectId1, "Admin Role", It.IsAny<CancellationToken>()),
+                e.SetGroupAsync(objectId1, "admin role", It.IsAny<CancellationToken>()),
                 Times.Once);
 
             _actionCallbacks.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task SetGroup_SetGroupFromAnotherObject_IsRefused()
+        {
+            await _rlv.ProcessMessage("@setgroup=n", new Guid("22222222-2222-4222-8222-222222222222"), "Other");
+
+            Assert.False(await _rlv.ProcessMessage("@setgroup:Group Name=force", _sender.Id, _sender.Name));
+            _actionCallbacks.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task SetGroup_OwnSetGroup_IsAllowed()
+        {
+            await _rlv.ProcessMessage("@setgroup=n", _sender.Id, _sender.Name);
+
+            Assert.True(await _rlv.ProcessMessage("@setgroup:Group Name=force", _sender.Id, _sender.Name));
+            _actionCallbacks.Verify(e => e.SetGroupAsync("group name", null, It.IsAny<CancellationToken>()), Times.Once);
         }
 
         #endregion

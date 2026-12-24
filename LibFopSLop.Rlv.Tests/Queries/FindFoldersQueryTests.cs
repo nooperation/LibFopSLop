@@ -78,7 +78,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "Clothing/Hats AND Clothing/Hats/Sub Hats"),
+                (1234, "Clothing/Hats and Clothing/Hats/Sub Hats"),
             };
 
             Assert.True(await _rlv.ProcessMessage("@findfolders:at; AND =1234", _sender.Id, _sender.Name));

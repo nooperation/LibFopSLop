@@ -17,13 +17,57 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "/notify:1234=n"),
+                (1234, "/notify:1234=add"),
                 (1234, "/sendim=n"),
                 (1234, "/alwaysrun=n"),
-                (1234, "/sendim:group_name=n"),
+                (1234, "/sendim:group_name=add"),
             };
 
             Assert.Equal(expected, actual);
+        }
+
+        [Fact]
+        public async Task Notify_ReportsCommandsThatFailedOrChangedNothing()
+        {
+            var actual = _actionCallbacks.RecordReplies();
+
+            await _rlv.ProcessMessage("@notify:1234=add", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@notabehaviour=n", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@fly=rem", _sender.Id, _sender.Name);
+
+            var expected = new List<(int Channel, string Text)>
+            {
+                (1234, "/notify:1234=add"),
+                (1234, "/notabehaviour=n"),
+                (1234, "/fly=rem"),
+            };
+
+            Assert.Equal(expected, actual);
+        }
+
+        [Fact]
+        public async Task Notify_CommandIsLowercased()
+        {
+            var actual = _actionCallbacks.RecordReplies();
+
+            await _rlv.ProcessMessage("@notify:1234=add", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@SendIM:Group_Name=ADD", _sender.Id, _sender.Name);
+
+            var expected = new List<(int Channel, string Text)>
+            {
+                (1234, "/notify:1234=add"),
+                (1234, "/sendim:group_name=add"),
+            };
+
+            Assert.Equal(expected, actual);
+        }
+
+        [Fact]
+        public async Task ShortLinesAreIgnored()
+        {
+            Assert.False(await _rlv.ProcessMessage("@ab", _sender.Id, _sender.Name));
+            Assert.True(await _rlv.ProcessMessage("@fly=n,,", _sender.Id, _sender.Name));
+            Assert.False(_rlv.Permissions.CanFly());
         }
 
         [Fact]
@@ -38,6 +82,8 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
+                // The filter is tested on behaviour and option, so "run" also matches the listener's own add
+                (1234, "/notify:1234;run=add"),
                 (1234, "/alwaysrun=n"),
             };
 
@@ -54,9 +100,9 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "/notify:1234=n"),
+                (1234, "/notify:1234=add"),
                 (1234, "/sendim=n"),
-                (1234, "/sendim:group_name=n"),
+                (1234, "/sendim:group_name=add"),
                 (1234, "/alwaysrun=n"),
             };
 
@@ -74,9 +120,9 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234,  "/notify:1234=n"),
-                (1234,  "/notify:12345=n"),
-                (12345, "/notify:12345=n"),
+                (1234,  "/notify:1234=add"),
+                (1234,  "/notify:12345=add"),
+                (12345, "/notify:12345=add"),
                 (1234,  "/sendim=n"),
                 (12345, "/sendim=n"),
             };
@@ -95,8 +141,10 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234,  "/notify:1234=n"),
-                (1234,  "/notify:12345;im=n"),
+                (1234,  "/notify:1234=add"),
+                (1234,  "/notify:12345;im=add"),
+                // The filter is tested on behaviour and option, so the listener hears its own add
+                (12345, "/notify:12345;im=add"),
                 (1234,  "/sendim=n"),
                 (12345, "/sendim=n"),
             };
@@ -119,7 +167,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
             await _rlv.ProcessMessage("@notify:1234=add", _sender.Id, _sender.Name);
             await _rlv.ProcessMessage(command, _sender.Id, _sender.Name);
 
-            _actionCallbacks.Verify(c => c.SendReplyAsync(1234, "/notify:1234=n", It.IsAny<CancellationToken>()), Times.Once);
+            _actionCallbacks.Verify(c => c.SendReplyAsync(1234, "/notify:1234=add", It.IsAny<CancellationToken>()), Times.Once);
             _actionCallbacks.Verify(c => c.SendReplyAsync(1234, expectedReply, It.IsAny<CancellationToken>()), Times.Once);
 
             _actionCallbacks.VerifyNoOtherCalls();
@@ -136,10 +184,9 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "/notify:1234=n"),
+                (1234, "/notify:1234=add"),
                 (1234, "/fly=n"),
-                // Begin processing clear()...
-                (1234, "/fly=y"),
+                // Restrictions taken back by @clear are not reported one by one
                 (1234, "/clear:fly"),
             };
 
@@ -159,10 +206,9 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "/notify:1234=n"),
+                (1234, "/notify:1234=add"),
                 (1234, "/fly=n"),
-                // Begin processing clear()...
-                (1234, "/fly=y"),
+                // Restrictions taken back by @clear are not reported one by one
                 (1234, "/clear"),
             };
 
@@ -181,7 +227,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, "/notify:1234=n"),
+                (1234, "/notify:1234=add"),
                 (1234, "/accepted_in_rlv inv_offer ~MyCuffs"),
                 (1234, "/accepted_in_inv inv_offer Objects/New Folder (3)"),
                 (1234, "/declined inv_offer Foo/Bar"),
@@ -205,7 +251,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/sat object legally {sitTarget}"),
                 (1234, $"/unsat object legally {sitTarget}"),
                 (1234, $"/sat ground legally"),
@@ -233,7 +279,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/sat object illegally {sitTarget}"),
                 (1234, $"/unsat object illegally {sitTarget}"),
                 (1234, $"/sat ground illegally"),
@@ -257,7 +303,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/worn legally skin"),
                 (1234, $"/worn legally tattoo"),
             };
@@ -279,7 +325,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/worn illegally skin"),
             };
 
@@ -301,7 +347,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/unworn legally skin"),
                 (1234, $"/unworn legally tattoo"),
             };
@@ -324,7 +370,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/unworn illegally skin"),
             };
 
@@ -345,7 +391,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/attached legally Chest"),
                 (1234, $"/attached legally Avatar Center"),
             };
@@ -367,7 +413,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/attached illegally Chest"),
             };
 
@@ -390,7 +436,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/detached legally Chest"),
                 (1234, $"/detached legally Skull"),
             };
@@ -413,7 +459,7 @@ namespace LibFopSLop.Rlv.Tests.Queries
 
             var expected = new List<(int Channel, string Text)>
             {
-                (1234, $"/notify:1234=n"),
+                (1234, $"/notify:1234=add"),
                 (1234, $"/detached illegally Chest"),
             };
 

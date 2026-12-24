@@ -161,7 +161,13 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfNegative(buttonIndex);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(buttonIndex, 11);
-            return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, buttonIndex, null, dismiss: false, cancellationToken);
+            var session = _client.GetConnectedSession();
+            if (IsRlvBlockedDialog(session, requestId) == true)
+            {
+                return DismissBlockedDialogAsync(session, requestId, cancellationToken);
+            }
+
+            return session.AnswerScriptDialogAsync(requestId, buttonIndex, null, dismiss: false, cancellationToken);
         }
 
         /// <summary>Submits a text-box answer, including an empty string. Text is limited to 250 UTF-8 bytes and is never silently truncated.</summary>
@@ -182,7 +188,26 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Text-box replies must contain valid Unicode.", nameof(text));
             }
 
-            return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, text, dismiss: false, cancellationToken);
+            var session = _client.GetConnectedSession();
+            if (IsRlvBlockedDialog(session, requestId) == true)
+            {
+                return DismissBlockedDialogAsync(session, requestId, cancellationToken);
+            }
+
+            return session.AnswerScriptDialogAsync(requestId, 0, text, dismiss: false, cancellationToken);
+        }
+
+        private bool IsRlvBlockedDialog(ClientSession session, Guid requestId)
+        {
+            var dialog = session.PendingScriptDialogs.FirstOrDefault(pending => pending.Id == requestId);
+            return dialog is not null && _client.Rlv.IsDialogReplyBlocked(dialog) == true;
+        }
+
+        /// <summary>The dialog closes with no reply, then the caller hears why, as a refused RLV action.</summary>
+        private static async Task DismissBlockedDialogAsync(ClientSession session, Guid requestId, CancellationToken cancellationToken)
+        {
+            await session.AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken).ConfigureAwait(false);
+            throw new RlvRestrictedException("sendchat", "Answering this dialog would speak in nearby chat, which is blocked by an RLV restriction.");
         }
 
         /// <summary>
@@ -233,6 +258,12 @@ namespace LibFopSLop.Client
             }
             ArgumentNullException.ThrowIfNull(options);
             var request = PendingPermissions.SingleOrDefault(item => item.Id == requestId);
+            if (request is not null)
+            {
+                // RLV never lets a grant include attach under a full attach lock or teleport under @tploc
+                permissions &= ~_client.Rlv.BlockedScriptPermissions(request);
+            }
+
             await _client.GetConnectedSession().AnswerScriptPermissionsAsync(requestId, permissions, cancellationToken)
                 .ConfigureAwait(false);
             if (options.MuteObject == true || options.BlockExperience == true)

@@ -70,9 +70,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SaleType: interaction.SaleType,
                 SalePrice: interaction.SalePrice,
                 CanOpen: interaction.CanOpen,
-                CanTake: canTake && isAttachment == false,
-                CanCopy: canCopy && isAttachment == false,
-                CanDelete: canDelete && isAttachment == false,
+                CanTake: canTake && isAttachment == false && RlvAllowsDeleteOrReturn(roots),
+                CanCopy: canCopy && isAttachment == false && RlvAllowsTakeCopy(roots),
+                CanDelete: canDelete && isAttachment == false && RlvAllowsDeleteOrReturn(roots),
                 TakesMoney: interaction.TakesMoney,
                 LandLocalId: land.ParcelLocalId,
                 LandForSale: land.ForSale,
@@ -80,7 +80,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 LandUsesPassList: land.UsesPassList,
                 LandPassPrice: land.PassPrice,
                 LandOwnedBySelf: land.OwnedBySelf,
-                CanReturn: isAttachment == false && land.OwnedBySelf && interaction.OwnedBySelf == false,
+                CanReturn: isAttachment == false && land.OwnedBySelf && interaction.OwnedBySelf == false && RlvAllowsDeleteOrReturn([objectId]),
                 OwnedBySelf: interaction.OwnedBySelf,
                 CanDerender: isAttachment == false,
                 CanNavigate: isAttachment == false && CanNavigateToObject(objectId),
@@ -102,7 +102,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     && ResolveFromTaskId(roots.Length == 1 ? roots[0] : objectId) != Guid.Empty,
                 IsAnimesh: isAttachment == false && ResolveAnimeshRoot(objectId) != Guid.Empty,
                 ShowPbrMaterial: pbrMenu.Show,
-                CanEditPbrMaterial: pbrMenu.Enabled);
+                CanEditPbrMaterial: pbrMenu.Enabled,
+                CanBuyObjects: RlvAllowsBuying,
+                CanPayResidents: RlvAllowsPayingResidents);
             return WorldObjectContextMenu.Build(info);
         }
 
@@ -147,7 +149,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 CanDropAttachment: isSelfAttachment && attachmentItem.ItemId != Guid.Empty && land.CanBuild,
                 TakeOffClothing: isSelf ? ResolveTakeOffClothing() : null,
                 HasWornAttachments: isSelf && HasWornAttachments,
-                FilledAttachPoints: isSelf ? ResolveFilledAttachPoints() : null);
+                FilledAttachPoints: isSelf ? ResolveFilledAttachPoints() : null,
+                CanPayResidents: RlvAllowsPayingResidents);
             return WorldObjectContextMenu.Build(info);
         }
     }

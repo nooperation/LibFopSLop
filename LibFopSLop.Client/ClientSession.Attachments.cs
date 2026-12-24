@@ -271,6 +271,7 @@ namespace LibFopSLop.Client
                 var context = GetRegionContext();
                 using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(ct, context.Token);
                 var roots = new Dictionary<Guid, (uint LocalId, ulong RegionHandle)>();
+                var unlink = new HashSet<Guid>();
                 foreach (var objectId in objectIds.Distinct())
                 {
                     var observed = Objects.GetStateSnapshot(objectId);
@@ -285,6 +286,10 @@ namespace LibFopSLop.Client
                     }
 
                     roots[root.Id] = (root.LocalId, root.RegionHandle);
+                    if (root.AttachmentItemId != Guid.Empty)
+                    {
+                        unlink.Add(root.AttachmentItemId);
+                    }
                 }
 
                 if (roots.Count == 0)
@@ -301,6 +306,12 @@ namespace LibFopSLop.Client
                         MessageId.ObjectDetach,
                         SimMessages.DetachObject(login.Agent, login.Session, localIds),
                         regionStop.Token).ConfigureAwait(false);
+                }
+
+                // The viewer drops a detached object's outfit link (LLAppearanceMgr::unregisterAttachment)
+                foreach (var itemId in unlink)
+                {
+                    UnlinkAttachmentWhenDetached(itemId);
                 }
 
                 return true;
@@ -325,6 +336,7 @@ namespace LibFopSLop.Client
                 true,
                 false,
                 token).ConfigureAwait(false);
+            UnlinkAttachmentWhenDetached(itemId);
         }
     }
 }

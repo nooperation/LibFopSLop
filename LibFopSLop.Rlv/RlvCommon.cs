@@ -95,6 +95,92 @@ namespace LibFopSLop.Rlv
             .Where(n => n.Key != "Root") // Skip rlv hack otherwise we have duplicate keys for AvatarCenter
             .ToImmutableDictionary(k => k.Value, v => v.Key);
 
+        /// <summary>The RLV name of an attachment point (for example <c>Left Hand</c>), or null for an unknown one.</summary>
+        public static string? GetAttachmentPointName(RlvAttachmentPoint attachmentPoint)
+        {
+            return RlvAttachmentPointToNameMap.TryGetValue(attachmentPoint, out var name) ? name : null;
+        }
+
+        /// <summary>The attachment group names <c>@getattachnames</c> and its relatives take.</summary>
+        internal static readonly ImmutableArray<string> AttachGroupNames = ["head", "torso", "arms", "legs", "hud"];
+
+        /// <summary>
+        /// The attachment group of a point, from the <c>group</c> attribute in avatar_lad.xml: arms 0, 1, 3, 4; head 2;
+        /// legs 5, 7; torso 6; HUD 9. The extra points (group 8: tail, wings, ears, hind feet...) are in none.
+        /// </summary>
+        internal static string? GetAttachGroup(RlvAttachmentPoint point)
+        {
+            switch (point)
+            {
+                case RlvAttachmentPoint.RightHand:
+                case RlvAttachmentPoint.RightShoulder:
+                case RlvAttachmentPoint.RightUpperArm:
+                case RlvAttachmentPoint.RightForearm:
+                case RlvAttachmentPoint.LeftShoulder:
+                case RlvAttachmentPoint.LeftUpperArm:
+                case RlvAttachmentPoint.LeftForearm:
+                case RlvAttachmentPoint.LeftHand:
+                    return "arms";
+                case RlvAttachmentPoint.Skull:
+                case RlvAttachmentPoint.Mouth:
+                case RlvAttachmentPoint.Chin:
+                case RlvAttachmentPoint.LeftEar:
+                case RlvAttachmentPoint.RightEar:
+                case RlvAttachmentPoint.LeftEyeball:
+                case RlvAttachmentPoint.RightEyeball:
+                case RlvAttachmentPoint.Nose:
+                    return "head";
+                case RlvAttachmentPoint.LeftFoot:
+                case RlvAttachmentPoint.LeftHip:
+                case RlvAttachmentPoint.LeftUpperLeg:
+                case RlvAttachmentPoint.LeftLowerLeg:
+                case RlvAttachmentPoint.RightFoot:
+                case RlvAttachmentPoint.RightHip:
+                case RlvAttachmentPoint.RightUpperLeg:
+                case RlvAttachmentPoint.RightLowerLeg:
+                    return "legs";
+                case RlvAttachmentPoint.Chest:
+                case RlvAttachmentPoint.Spine:
+                case RlvAttachmentPoint.Pelvis:
+                case RlvAttachmentPoint.Stomach:
+                case RlvAttachmentPoint.LeftPec:
+                case RlvAttachmentPoint.RightPec:
+                case RlvAttachmentPoint.Neck:
+                case RlvAttachmentPoint.AvatarCenter:
+                    return "torso";
+                case RlvAttachmentPoint.HUDCenter2:
+                case RlvAttachmentPoint.HUDTopRight:
+                case RlvAttachmentPoint.HUDTop:
+                case RlvAttachmentPoint.HUDTopLeft:
+                case RlvAttachmentPoint.HUDCenter:
+                case RlvAttachmentPoint.HUDBottomLeft:
+                case RlvAttachmentPoint.HUDBottom:
+                case RlvAttachmentPoint.HUDBottomRight:
+                    return "hud";
+                default:
+                    return null;
+            }
+        }
+
+        internal static bool IsBodyPart(RlvWearableType layer)
+        {
+            return layer is RlvWearableType.Skin or RlvWearableType.Shape or RlvWearableType.Eyes or RlvWearableType.Hair;
+        }
+
+        /// <summary>
+        /// Whether force removal leaves an item alone: "nostrip" in its name, or in the name of the folder holding it
+        /// (a link inside a nostrip folder is still removed: the folder rule counts only for the item itself).
+        /// </summary>
+        internal static bool IsNoStrip(RlvInventoryItem item)
+        {
+            if (item.Name.Contains("nostrip", StringComparison.OrdinalIgnoreCase) || (item.IsLink && item.TargetNoStrip))
+            {
+                return true;
+            }
+
+            return !item.IsLink && item.Folder != null && item.Folder.Name.Contains("nostrip", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static readonly Regex _attachmentPointTagRegex = new(@"\((?<tag>[^\)]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static bool TryGetAttachmentPointFromItemName(string itemName, [NotNullWhen(true)] out RlvAttachmentPoint? attachmentPoint)
         {

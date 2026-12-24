@@ -282,5 +282,100 @@ namespace LibFopSLop.Rlv.Tests.Commands
         }
         #endregion
 
+        #region One line's force wear and removal
+        [Fact]
+        public async Task RemAttachThenAttach_InOneLine_KeepsTheFoldersWornItems()
+        {
+            var root = new RlvSharedFolder(Guid.NewGuid(), "#RLV");
+            var cuffs = root.AddChild(Guid.NewGuid(), "Cuffs");
+            var worn = cuffs.AddItem(Guid.NewGuid(), "Left cuff (left hand)", false, RlvAttachmentPoint.LeftHand, Guid.NewGuid(), null, null);
+            var unworn = cuffs.AddItem(Guid.NewGuid(), "Right cuff (right hand)", false, null, null, null, null);
+            var other = root.AddChild(Guid.NewGuid(), "Hat").AddItem(Guid.NewGuid(), "Hat (skull)", false, RlvAttachmentPoint.Skull, Guid.NewGuid(), null, null);
+            IReadOnlyList<Guid>? detached = null;
+            IReadOnlyList<AttachmentRequest>? attached = null;
+
+            _queryCallbacks.Setup(e =>
+                e.TryGetInventoryMapAsync(default)
+            ).ReturnsAsync((true, new InventoryMap(root, [])));
+            _actionCallbacks.Setup(e =>
+                e.DetachAsync(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask).Callback<IReadOnlyList<Guid>, CancellationToken>((ids, _) => detached = ids);
+            _actionCallbacks.Setup(e =>
+                e.AttachAsync(It.IsAny<IReadOnlyList<AttachmentRequest>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask).Callback<IReadOnlyList<AttachmentRequest>, CancellationToken>((ids, _) => attached = ids);
+
+            await _rlv.ProcessMessage("@remattach=force,attach:cuffs=force", _sender.Id, _sender.Name);
+
+            // The cuff already worn stays on (its removal is cancelled); the other cuff is worn; the hat comes off
+            Assert.Equal([other.Id], detached);
+            Assert.Equal([new AttachmentRequest(unworn.Id, RlvAttachmentPoint.RightHand, true)], attached);
+            Assert.DoesNotContain(worn.Id, detached!);
+        }
+
+        [Fact]
+        public async Task AttachThenDetach_InOneLine_DetachOnlyTakesWhatIsWorn()
+        {
+            var root = new RlvSharedFolder(Guid.NewGuid(), "#RLV");
+            var hats = root.AddChild(Guid.NewGuid(), "Hats");
+            hats.AddItem(Guid.NewGuid(), "Hat (skull)", false, null, null, null, null);
+            IReadOnlyList<AttachmentRequest>? attached = null;
+
+            _queryCallbacks.Setup(e =>
+                e.TryGetInventoryMapAsync(default)
+            ).ReturnsAsync((true, new InventoryMap(root, [])));
+            _actionCallbacks.Setup(e =>
+                e.AttachAsync(It.IsAny<IReadOnlyList<AttachmentRequest>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask).Callback<IReadOnlyList<AttachmentRequest>, CancellationToken>((ids, _) => attached = ids);
+            _actionCallbacks.Setup(e =>
+                e.DetachAsync(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask);
+
+            // The hat is not worn yet, so the detach finds nothing to take off; the queued wear still stands
+            await _rlv.ProcessMessage("@attach:hats=force,detach:hats=force", _sender.Id, _sender.Name);
+
+            Assert.Single(attached!);
+        }
+        #endregion
+
+        #region Folder links
+        [Fact]
+        public async Task AttachAndDetachForce_FollowFolderLinks()
+        {
+            // #RLV/Bundle holds a link to a folder outside #RLV; its items are folded into Bundle
+            var root = new RlvSharedFolder(Guid.NewGuid(), "#RLV");
+            var bundle = root.AddChild(Guid.NewGuid(), "Bundle");
+            var gloves = bundle.AddFoldedItem(Guid.NewGuid(), "Gloves (left hand)", null, null, null, null);
+            var worn = bundle.AddFoldedItem(Guid.NewGuid(), "Ring (right hand)", RlvAttachmentPoint.RightHand, Guid.NewGuid(), null, null);
+            IReadOnlyList<AttachmentRequest>? attached = null;
+
+            _queryCallbacks.Setup(e =>
+                e.TryGetInventoryMapAsync(default)
+            ).ReturnsAsync((true, new InventoryMap(root, [])));
+            _actionCallbacks.Setup(e =>
+                e.AttachAsync(It.IsAny<IReadOnlyList<AttachmentRequest>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask).Callback<IReadOnlyList<AttachmentRequest>, CancellationToken>((ids, _) => attached = ids);
+            _actionCallbacks.Setup(e =>
+                e.DetachAsync(It.IsAny<IReadOnlyList<Guid>>(), It.IsAny<CancellationToken>())
+            ).Returns(Task.CompletedTask);
+
+            await _rlv.ProcessMessage("@attach:Bundle=force", _sender.Id, _sender.Name);
+            await _rlv.ProcessMessage("@detachall:Bundle=force", _sender.Id, _sender.Name);
+
+            // The unworn folded item is attached on the point its name gives; the worn one is detached
+            Assert.Equal([new AttachmentRequest(gloves.Id, RlvAttachmentPoint.LeftHand, true)], attached);
+            _actionCallbacks.Verify(e =>
+                e.AttachAsync(
+                    It.IsAny<IReadOnlyList<AttachmentRequest>>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+            _actionCallbacks.Verify(e =>
+                e.DetachAsync(
+                    It.Is<IReadOnlyList<Guid>>(ids => ids.Count == 1 && ids[0] == worn.Id),
+                    It.IsAny<CancellationToken>()),
+                Times.Once);
+            _actionCallbacks.VerifyNoOtherCalls();
+        }
+        #endregion
+
     }
 }

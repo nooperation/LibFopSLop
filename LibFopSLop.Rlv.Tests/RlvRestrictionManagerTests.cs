@@ -232,6 +232,23 @@ namespace LibFopSLop.Rlv.Tests
             Assert.Contains(primId2, trackedIds);
         }
 
+        [Theory]
+        [InlineData("setdebug")]
+        [InlineData("setenv")]
+        public async Task SingleHolderRestriction_SecondObjectIsRefused(string behaviour)
+        {
+            var first = new Guid("11111111-1111-4111-8111-111111111111");
+            var second = new Guid("22222222-2222-4222-8222-222222222222");
+
+            Assert.True(await _rlv.ProcessMessage($"@{behaviour}=n", first, "First"));
+            Assert.False(await _rlv.ProcessMessage($"@{behaviour}=n", second, "Second"));
+            Assert.Single(_rlv.Restrictions.FindRestrictions(behaviour));
+
+            // Once the first lets go, another object may take it
+            Assert.True(await _rlv.ProcessMessage($"@{behaviour}=y", first, "First"));
+            Assert.True(await _rlv.ProcessMessage($"@{behaviour}=n", second, "Second"));
+        }
+
         [Fact]
         public async Task RemoveRestrictionsForObjects_WithNotificationRestrictions_SendsNotifications()
         {
@@ -247,10 +264,15 @@ namespace LibFopSLop.Rlv.Tests
             // Act
             await _rlv.Restrictions.RemoveRestrictionsForObjects(new[] { primId1 });
 
-            // Assert
+            // Assert: as in the reference, a vanished object is cleared silently and listeners hear one "/clear"
             _actionCallbacks.Verify(x => x.SendReplyAsync(
                 notificationChannel,
                 "/fly=y",
+                It.IsAny<CancellationToken>()
+            ), Times.Never);
+            _actionCallbacks.Verify(x => x.SendReplyAsync(
+                notificationChannel,
+                "/clear",
                 It.IsAny<CancellationToken>()
             ), Times.Once);
         }

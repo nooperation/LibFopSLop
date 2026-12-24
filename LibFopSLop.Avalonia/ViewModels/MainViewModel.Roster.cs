@@ -423,10 +423,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>A short, plain-language description of the active Nearby filter.</summary>
+        /// <summary>The status line under the nearby filter shows while a filter or <c>@shownearby</c> holds.</summary>
+        public bool NearbyStatusVisible => HasNearbyFilter || RlvHidesNearby;
+
         public string NearbyFilterStatus
         {
             get
             {
+                if (RlvHidesNearby)
+                {
+                    return "Unable to see the presence of nearby avatars due to RLV restrictions.";
+                }
+
                 if (HasNearbyFilter == false)
                 {
                     return string.Empty;
@@ -1273,11 +1281,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void RebuildNearbyFilteredCollections()
         {
             var filter = NearbyFilter.Trim();
-            var avatars = NearbyAvatars
-                .Where(avatar => filter.Length == 0
-                    || avatar.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
-                    || avatar.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
-                .ToArray();
+            var avatars = RlvHidesNearby
+                ? []
+                : NearbyAvatars
+                    .Where(avatar => filter.Length == 0
+                        || avatar.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                        || avatar.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
+                    .ToArray();
             var objects = NearbyObjects
                 .Where(radarObject => filter.Length == 0
                     || radarObject.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
@@ -1286,6 +1296,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             SyncCollection(FilteredNearbyAvatars, avatars);
             SyncCollection(FilteredNearbyObjects, objects);
             OnPropertyChanged(nameof(NearbyFilterStatus));
+            OnPropertyChanged(nameof(NearbyStatusVisible));
+            if (_rlv is { Enabled: true })
+            {
+                // The hover-text name and location filter holds a snapshot of who is nearby and where
+                RefreshRlvHoverTextFilter();
+            }
         }
 
         /// <summary>
@@ -1411,6 +1427,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // RLV @startim/@startimto: a new conversation is refused, an open one can still be shown
+            // (RlvActions::canStartIM, checked by LLAvatarActions::startIM and the profile, list and picker buttons).
+            if (RlvPermitsStartingConversation(agentId, HasDirectConversation(agentId)) == false)
+            {
+                return;
+            }
+
             var conversation = GetOrCreateDirectConversation(agentId, name, select: true);
             // LLAvatarActions::startIM.
             PlayUiSoundEvent(SoundIds.UiStartIm, "startIm");
@@ -1524,7 +1547,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void RequestPayAsync(Guid targetId, string targetName, bool isObject = false)
         {
-            if (IsConnected && targetId != Guid.Empty)
+            // RLV: paying an object is @buy (canPayObject), paying a resident @pay (canPayAvatar)
+            if (IsConnected && targetId != Guid.Empty
+                && RlvPermits(isObject ? RlvViewerFeature.BuyObject : RlvViewerFeature.PayResident))
             {
                 PayRequested?.Invoke(this, new PayRequest(targetId, targetName, isObject));
             }
@@ -1541,7 +1566,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Requests the buy confirmation flow for an object's sale entry.</summary>
         public void RequestBuyAsync(Guid objectId, string objectName)
         {
-            if (IsConnected && objectId != Guid.Empty)
+            if (IsConnected && objectId != Guid.Empty && RlvPermits(RlvViewerFeature.BuyObject))
             {
                 BuyRequested?.Invoke(this, new BuyRequest(objectId, objectName));
             }

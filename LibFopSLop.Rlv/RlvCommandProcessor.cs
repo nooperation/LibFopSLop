@@ -12,16 +12,158 @@ namespace LibFopSLop.Rlv
     {
         private readonly ImmutableDictionary<string, Func<RlvMessage, CancellationToken, Task<bool>>> _rlvActionHandlers;
 
+        /// <summary>The force command names; a name ending in "_" stands for a family (<c>setdebug_*</c>, <c>setenv_*</c>).</summary>
+        internal IEnumerable<string> ForceCommandNames => _rlvActionHandlers.Keys;
+
         // TODO: Swap manager out with an interface once it's been solidified into only useful stuff
         private readonly RlvPermissionsService _manager;
         private readonly IRlvQueryCallbacks _queryCallbacks;
         private readonly IRlvActionCallbacks _actionCallbacks;
+        private readonly RlvSettings _settings;
+        private readonly RlvDebugSettings _debugSettings;
 
-        internal RlvCommandProcessor(RlvPermissionsService manager, IRlvQueryCallbacks callbacks, IRlvActionCallbacks actionCallbacks)
+        /// <summary>
+        /// The force wear and removal of the line being processed (the reference's RlvForceWear, sent from its done()):
+        /// a later command cancels an earlier one for the same item, and wearing an item that is still worn but queued
+        /// for removal cancels the removal. Null outside a line.
+        /// </summary>
+        private readonly AsyncLocal<ForceBatch?> _batch = new();
+
+        private sealed class ForceBatch
+        {
+            public readonly Dictionary<Guid, AttachmentRequest> Attach = [];
+            public readonly List<Guid> AttachOrder = [];
+            public readonly HashSet<Guid> Detach = [];
+            public readonly HashSet<Guid> RemOutfit = [];
+            public bool AttachRequested;
+            public bool DetachRequested;
+            public bool RemOutfitRequested;
+        }
+
+        /// <summary>
+        /// Starts collecting a line's force wear and removal, unless a batch is already open (a host that feeds a line
+        /// one command at a time opens it around the whole line); <see cref="FlushBatchAsync"/> sends it.
+        /// </summary>
+        internal bool TryBeginBatch()
+        {
+            if (_batch.Value is not null)
+            {
+                return false;
+            }
+
+            _batch.Value = new ForceBatch();
+            return true;
+        }
+
+        /// <summary>
+        /// Ends the batch and sends the line's removals, then its wears. The batch is taken before the first await, so the
+        /// caller's flow no longer sees it.
+        /// </summary>
+        internal Task FlushBatchAsync(CancellationToken cancellationToken)
+        {
+            var batch = _batch.Value;
+            _batch.Value = null;
+            return batch is null ? Task.CompletedTask : SendBatchAsync(batch, cancellationToken);
+        }
+
+        private async Task SendBatchAsync(ForceBatch batch, CancellationToken cancellationToken)
+        {
+
+            if (batch.DetachRequested)
+            {
+                await _actionCallbacks.DetachAsync(batch.Detach.ToList(), cancellationToken).ConfigureAwait(false);
+            }
+
+            if (batch.RemOutfitRequested)
+            {
+                await _actionCallbacks.RemOutfitAsync(batch.RemOutfit.ToList(), cancellationToken).ConfigureAwait(false);
+            }
+
+            if (batch.AttachRequested)
+            {
+                var requests = batch.AttachOrder.Where(batch.Attach.ContainsKey).Select(id => batch.Attach[id]).ToList();
+                await _actionCallbacks.AttachAsync(requests, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Drops a pending batch without sending it (the line failed).</summary>
+        internal void AbandonBatch()
+        {
+            _batch.Value = null;
+        }
+
+        private Task QueueAttachAsync(IReadOnlyList<AttachmentRequest> requests, CancellationToken cancellationToken)
+        {
+            if (_batch.Value is not { } batch)
+            {
+                return _actionCallbacks.AttachAsync(requests, cancellationToken);
+            }
+
+            batch.AttachRequested = true;
+            foreach (var request in requests)
+            {
+                CancelQueuedRemoval(request.ItemId);
+                if (batch.Attach.ContainsKey(request.ItemId) == false)
+                {
+                    batch.AttachOrder.Add(request.ItemId);
+                }
+
+                batch.Attach[request.ItemId] = request;
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private Task QueueDetachAsync(IReadOnlyList<Guid> itemIds, CancellationToken cancellationToken)
+        {
+            if (_batch.Value is not { } batch)
+            {
+                return _actionCallbacks.DetachAsync(itemIds, cancellationToken);
+            }
+
+            batch.DetachRequested = true;
+            foreach (var itemId in itemIds)
+            {
+                batch.Attach.Remove(itemId);
+                batch.Detach.Add(itemId);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private Task QueueRemOutfitAsync(IReadOnlyList<Guid> itemIds, CancellationToken cancellationToken)
+        {
+            if (_batch.Value is not { } batch)
+            {
+                return _actionCallbacks.RemOutfitAsync(itemIds, cancellationToken);
+            }
+
+            batch.RemOutfitRequested = true;
+            foreach (var itemId in itemIds)
+            {
+                batch.Attach.Remove(itemId);
+                batch.RemOutfit.Add(itemId);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private void CancelQueuedRemoval(Guid itemId)
+        {
+            if (_batch.Value is { } batch)
+            {
+                batch.Detach.Remove(itemId);
+                batch.RemOutfit.Remove(itemId);
+            }
+        }
+
+        internal RlvCommandProcessor(RlvPermissionsService manager, IRlvQueryCallbacks callbacks, IRlvActionCallbacks actionCallbacks, RlvSettings settings, RlvDebugSettings debugSettings)
         {
             _manager = manager;
             _queryCallbacks = callbacks;
             _actionCallbacks = actionCallbacks;
+            _settings = settings;
+            _debugSettings = debugSettings;
 
             _rlvActionHandlers = new Dictionary<string, Func<RlvMessage, CancellationToken, Task<bool>>>()
             {
@@ -32,6 +174,7 @@ namespace LibFopSLop.Rlv
                 { "sit", HandleSit},
                 { "unsit", HandleUnsit},
                 { "sitground", HandleSitGround},
+                { "fly", HandleFly},
                 { "remoutfit", HandleRemOutfit},
                 { "detachme", HandleDetachMe},
                 { "remattach", HandleRemAttach},
@@ -102,7 +245,26 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            await _actionCallbacks.SetDebugAsync(settingName, command.Option, cancellationToken).ConfigureAwait(false);
+            // Refused while another object holds @setdebug (rlvextensions.cpp:89)
+            if (_manager.IsRestrictedExcept(RlvRestrictionType.SetDebug, command.Sender))
+            {
+                return false;
+            }
+
+            // Only the reference's writable settings, with a value of the right kind (rlvextensions.cpp:209 onSetDebug)
+            if (RlvDebugSettings.TryGetWritable(settingName, out var canonicalName) == false
+                || _debugSettings.TryAccept(canonicalName, command.Option) == false)
+            {
+                return false;
+            }
+
+            // AvatarSex is kept by the engine and changes nothing in the viewer
+            if (canonicalName == nameof(RlvGetDebugType.AvatarSex))
+            {
+                return true;
+            }
+
+            await _actionCallbacks.SetDebugAsync(canonicalName, command.Option, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -120,12 +282,24 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
+            // Refused while another object holds @setenv (rlvactions.cpp:402 canChangeEnvironment)
+            if (_manager.IsRestrictedExcept(RlvRestrictionType.SetEnv, command.Sender))
+            {
+                return false;
+            }
+
             await _actionCallbacks.SetEnvAsync(settingName, command.Option, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
         private async Task<bool> HandleSetGroup(RlvMessage command, CancellationToken cancellationToken)
         {
+            // Refused only when another object holds @setgroup
+            if (!_manager.CanSetGroup(command.Sender))
+            {
+                return false;
+            }
+
             var argParts = command.Option.Split([';'], StringSplitOptions.RemoveEmptyEntries);
             if (argParts.Length == 0)
             {
@@ -157,19 +331,14 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            if (enforceNostrip && item.Name.ToLowerInvariant().Contains("nostrip"))
-            {
-                return false;
-            }
-
             // Special exception: If a folder with (nostrip) contains inventory links to other items, those linked items can still
             //   be removed. Only the objects actual parent folder or the actual item itself counts.
-            if (enforceNostrip && !item.IsLink && item.Folder != null && item.Folder.Name.ToLowerInvariant().Contains("nostrip"))
+            if (enforceNostrip && RlvCommon.IsNoStrip(item))
             {
                 return false;
             }
 
-            if (item.WornOn is RlvWearableType.Skin or RlvWearableType.Shape or RlvWearableType.Eyes or RlvWearableType.Hair)
+            if (item.WornOn is { } wornOn && RlvCommon.IsBodyPart(wornOn))
             {
                 return false;
             }
@@ -182,7 +351,7 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
-        private static void CollectItemsToAttach(RlvSharedFolder folder, InventoryMap inventoryMap, bool replaceExistingAttachments, bool recursive, bool skipIfPrivateFolder, Dictionary<Guid, AttachmentRequest> attachableItemMap)
+        private void CollectItemsToAttach(RlvSharedFolder folder, InventoryMap inventoryMap, bool replaceExistingAttachments, bool recursive, bool skipIfPrivateFolder, Dictionary<Guid, AttachmentRequest> attachableItemMap, HashSet<RlvWearableType> seenWearableTypes)
         {
             if (skipIfPrivateFolder && folder.Name.StartsWith(".", StringComparison.OrdinalIgnoreCase))
             {
@@ -200,34 +369,39 @@ namespace LibFopSLop.Rlv
                 folderAttachmentPoint = attachmentPointTemp;
             }
 
-            foreach (var item in folder.Items)
+            foreach (var item in folder.Items.Concat(folder.FoldedItems))
             {
                 if (item.AttachedTo != null || item.WornOn != null || item.GestureState == RlvGestureState.Active)
+                {
+                    // Still worn: wearing it again keeps it on if this line queued it for removal
+                    CancelQueuedRemoval(item.Id);
+                    continue;
+                }
+
+                if (attachableItemMap.ContainsKey(item.Id))
                 {
                     continue;
                 }
 
-                if (RlvCommon.TryGetAttachmentPointFromItemName(item.Name, out var attachmentPoint))
+                var namesPoint = RlvCommon.TryGetAttachmentPointFromItemName(item.Name, out var itemAttachmentPoint);
+                var attachmentPoint = namesPoint
+                    ? itemAttachmentPoint!.Value
+                    : folderAttachmentPoint ?? RlvAttachmentPoint.Default;
+
+                // Without shared wear an object is worn only when its name or its folder's names a point
+                // (rlvinventory.cpp:823 RlvWearableItemCollector::onCollectItem)
+                if (_settings.SharedWear == false && namesPoint == false && folderAttachmentPoint is null
+                    && item.WearableType is null && item.GestureState is null)
                 {
-                    if (!attachableItemMap.ContainsKey(item.Id))
-                    {
-                        attachableItemMap[item.Id] = new AttachmentRequest(item.Id, attachmentPoint.Value, replaceExistingAttachments);
-                    }
+                    continue;
                 }
-                else if (folderAttachmentPoint != null)
+
+                if (!CanForceWear(item, inventoryMap, attachmentPoint, replaceExistingAttachments, seenWearableTypes, out var replaceThis))
                 {
-                    if (!attachableItemMap.ContainsKey(item.Id))
-                    {
-                        attachableItemMap[item.Id] = new AttachmentRequest(item.Id, folderAttachmentPoint.Value, replaceExistingAttachments);
-                    }
+                    continue;
                 }
-                else
-                {
-                    if (!attachableItemMap.ContainsKey(item.Id))
-                    {
-                        attachableItemMap[item.Id] = new AttachmentRequest(item.Id, RlvAttachmentPoint.Default, replaceExistingAttachments);
-                    }
-                }
+
+                attachableItemMap[item.Id] = new AttachmentRequest(item.Id, attachmentPoint, replaceThis);
             }
 
             if (recursive)
@@ -239,9 +413,55 @@ namespace LibFopSLop.Rlv
                         continue;
                     }
 
-                    CollectItemsToAttach(child, inventoryMap, replaceExistingAttachments, recursive, true, attachableItemMap);
+                    CollectItemsToAttach(child, inventoryMap, replaceExistingAttachments, recursive, true, attachableItemMap, seenWearableTypes);
                 }
             }
+        }
+
+        // The wear locks as the reference applies them to forced wear, whoever issued it: an item in a locked folder,
+        // of a locked layer or for a locked attach point is skipped, and so is a replace that would take off something
+        // locked. A second clothing item of one layer in the same command is added next to the first.
+        private bool CanForceWear(RlvInventoryItem item, InventoryMap inventoryMap, RlvAttachmentPoint attachmentPoint, bool replace, HashSet<RlvWearableType> seenWearableTypes, out bool replaceThis)
+        {
+            replaceThis = replace;
+            if (item.WearableType is { } layer)
+            {
+                if (!_manager.CanAttach(item.FolderId, true, null, layer))
+                {
+                    return false;
+                }
+
+                // A body part can only replace the one worn
+                if (RlvCommon.IsBodyPart(layer))
+                {
+                    replaceThis = true;
+                }
+                else if (seenWearableTypes.Contains(layer))
+                {
+                    replaceThis = false;
+                }
+
+                if (replaceThis && inventoryMap.GetItemsByWearableType(layer).Any(worn => !_manager.CanDetach(worn)))
+                {
+                    return false;
+                }
+
+                seenWearableTypes.Add(layer);
+                return true;
+            }
+
+            var specificPoint = attachmentPoint == RlvAttachmentPoint.Default ? (RlvAttachmentPoint?)null : attachmentPoint;
+            if (!_manager.CanAttach(item.FolderId, true, specificPoint, null))
+            {
+                return false;
+            }
+
+            if (replace && specificPoint is { } point && inventoryMap.GetItemsByAttachmentPoint(point).Any(worn => !_manager.CanDetach(worn)))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private void CollectItemsToDetach(RlvSharedFolder folder, InventoryMap inventoryMap, bool recursive, bool skipIfPrivateFolder, bool enforceNoStrip, bool enforceRestrictions, Dictionary<Guid, bool> detachableItemMap)
@@ -251,7 +471,7 @@ namespace LibFopSLop.Rlv
                 return;
             }
 
-            UpdateDetachableItemsMap(folder.Items, enforceNoStrip, enforceRestrictions, detachableItemMap);
+            UpdateDetachableItemsMap(folder.Items.Concat(folder.FoldedItems), enforceNoStrip, enforceRestrictions, detachableItemMap);
 
             if (recursive)
             {
@@ -292,19 +512,19 @@ namespace LibFopSLop.Rlv
 
             if (!inventoryMap.TryGetFolderFromPath(command.Option, false, out var folder))
             {
-                await _actionCallbacks.AttachAsync(Array.Empty<AttachmentRequest>(), cancellationToken).ConfigureAwait(false);
+                await QueueAttachAsync(Array.Empty<AttachmentRequest>(), cancellationToken).ConfigureAwait(false);
                 return false;
             }
             else
             {
                 var attachableItemMap = new Dictionary<Guid, AttachmentRequest>();
-                CollectItemsToAttach(folder, inventoryMap, replaceExistingAttachments, recursive, false, attachableItemMap);
+                CollectItemsToAttach(folder, inventoryMap, replaceExistingAttachments, recursive, false, attachableItemMap, new HashSet<RlvWearableType>());
 
                 var itemsToAttach = attachableItemMap
                     .Values
                     .ToList();
 
-                await _actionCallbacks.AttachAsync(itemsToAttach, cancellationToken).ConfigureAwait(false);
+                await QueueAttachAsync(itemsToAttach, cancellationToken).ConfigureAwait(false);
                 return true;
             }
         }
@@ -324,7 +544,7 @@ namespace LibFopSLop.Rlv
         //      * Attach all items in folders containing attached attachables of the specified attachable type
         //
         //
-        //  * BUG: Ignores locked folders restrictions (@attach[all]this=n)
+        //  * Locked folders, layers and attach points are skipped (CanForceWear)
         //  * Ignores .private folders
         //  
         private async Task<bool> HandleAttachThis(RlvMessage command, bool replaceExistingAttachments, bool recursive, CancellationToken cancellationToken)
@@ -381,16 +601,17 @@ namespace LibFopSLop.Rlv
             }
 
             var attachableItemMap = new Dictionary<Guid, AttachmentRequest>();
+            var seenWearableTypes = new HashSet<RlvWearableType>();
             foreach (var folder in foldersToAttachMap)
             {
-                CollectItemsToAttach(folder.Value, inventoryMap, replaceExistingAttachments, recursive, skipHiddenFolders, attachableItemMap);
+                CollectItemsToAttach(folder.Value, inventoryMap, replaceExistingAttachments, recursive, skipHiddenFolders, attachableItemMap, seenWearableTypes);
             }
 
             var itemsToAttach = attachableItemMap
                 .Values
                 .ToList();
 
-            await _actionCallbacks.AttachAsync(itemsToAttach, cancellationToken).ConfigureAwait(false);
+            await QueueAttachAsync(itemsToAttach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -406,6 +627,9 @@ namespace LibFopSLop.Rlv
         //      * Detach all attachables of the specified type, as long as they are not restricted.
         //        Having a link to an object in multiple folder, and one of those folders is locked,
         //        the command will fail because one of the links is in a locked folder
+        //
+        //  - @remattach:<head|torso|arms|legs|hud>
+        //      * Detach everything on the points of that attachment group (RlvCommon.GetAttachGroup)
         //
         //  - @remattach:attachedPrimId -
         //      * Detach the item that has the specified prim id (this is the id you get when
@@ -439,11 +663,18 @@ namespace LibFopSLop.Rlv
             }
             else if (inventoryMap.TryGetFolderFromPath(command.Option, false, out var folder))
             {
-                UpdateDetachableItemsMap(folder.Items, true, true, detachableItemMap);
+                UpdateDetachableItemsMap(folder.Items.Concat(folder.FoldedItems), true, true, detachableItemMap);
             }
             else if (RlvCommon.RlvAttachmentPointMap.TryGetValue(command.Option, out var attachmentPoint))
             {
                 var items = inventoryMap.GetItemsByAttachmentPoint(attachmentPoint);
+                UpdateDetachableItemsMap(items, true, true, detachableItemMap);
+            }
+            else if (RlvCommon.AttachGroupNames.Contains(command.Option))
+            {
+                // @remattach:<head|torso|arms|legs|hud>=force: every point of the group
+                var items = inventoryMap.GetCurrentOutfit()
+                    .Where(n => n.AttachedTo is { } point && RlvCommon.GetAttachGroup(point) == command.Option);
                 UpdateDetachableItemsMap(items, true, true, detachableItemMap);
             }
             else
@@ -456,7 +687,7 @@ namespace LibFopSLop.Rlv
                 .Select(n => n.Key)
                 .ToList();
 
-            await _actionCallbacks.DetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
+            await QueueDetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -493,7 +724,7 @@ namespace LibFopSLop.Rlv
                 .Select(n => n.Key)
                 .ToList();
 
-            await _actionCallbacks.DetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
+            await QueueDetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -581,7 +812,7 @@ namespace LibFopSLop.Rlv
                 .Select(n => n.Key)
                 .ToList();
 
-            await _actionCallbacks.DetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
+            await QueueDetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -615,7 +846,7 @@ namespace LibFopSLop.Rlv
                 .Select(n => n.Key)
                 .ToList();
 
-            await _actionCallbacks.DetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
+            await QueueDetachAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -674,13 +905,25 @@ namespace LibFopSLop.Rlv
                 .Select(n => n.Key)
                 .ToList();
 
-            await _actionCallbacks.RemOutfitAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
+            await QueueRemOutfitAsync(itemIdsToDetach, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
+        // @unsit=force: stands up unless another object holds @unsit; does nothing (and succeeds) when not seated
         private async Task<bool> HandleUnsit(RlvMessage command, CancellationToken cancellationToken)
         {
-            if (!_manager.CanUnsit())
+            if (command.Option.Length != 0)
+            {
+                return false;
+            }
+
+            var isSitting = await _queryCallbacks.IsSittingAsync(cancellationToken).ConfigureAwait(false);
+            if (!isSitting)
+            {
+                return true;
+            }
+
+            if (!_manager.CanUnsit(command.Sender))
             {
                 return false;
             }
@@ -689,9 +932,50 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
+        // @fly[:true|false]=force: starting to fly is refused when another object holds @fly; stopping never is
+        private async Task<bool> HandleFly(RlvMessage command, CancellationToken cancellationToken)
+        {
+            var flying = true;
+            if (command.Option.Length != 0 && !TryParseBool(command.Option, out flying))
+            {
+                return false;
+            }
+
+            if (flying && !_manager.CanFly(command.Sender))
+            {
+                return false;
+            }
+
+            await _actionCallbacks.SetFlyingAsync(flying, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        private static bool TryParseBool(string text, out bool value)
+        {
+            switch (text)
+            {
+                case "1":
+                    value = true;
+                    return true;
+                case "0":
+                    value = false;
+                    return true;
+                default:
+                    return bool.TryParse(text, out value);
+            }
+        }
+
+        // @sitground=force: refused when another object holds @sit, or holds @unsit while the avatar is seated. The
+        // host stands up first when the avatar sits on an object.
         private async Task<bool> HandleSitGround(RlvMessage command, CancellationToken cancellationToken)
         {
-            if (!_manager.CanSit())
+            if (!_manager.CanSitGround(command.Sender))
+            {
+                return false;
+            }
+
+            var isSitting = await _queryCallbacks.IsSittingAsync(cancellationToken).ConfigureAwait(false);
+            if (isSitting && !_manager.CanUnsit(command.Sender))
             {
                 return false;
             }
@@ -711,30 +995,35 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
+        // @adjustheight:<offset in cm>=force, or @adjustheight:<pelvis to foot>;<factor>[;<offset in m>]=force. The host
+        // sets the hover offset to (pelvis to foot - the avatar's own) * factor + offset; the one-number form is passed
+        // as (0, 0, offset / 100), so the avatar's measurement drops out. Every number must parse.
         private async Task<bool> HandleAdjustHeight(RlvMessage command, CancellationToken cancellationToken)
         {
-            var args = command.Option.Split([';'], StringSplitOptions.RemoveEmptyEntries);
-            if (args.Length < 1)
+            var args = command.Option.Split(';');
+            float distance = 0, factor = 0, deltaInMeters;
+            if (args.Length == 1)
             {
-                return false;
+                if (!float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var centimetres))
+                {
+                    return false;
+                }
+
+                deltaInMeters = centimetres / 100;
             }
-
-            if (!float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var distance))
-            {
-                return false;
-            }
-
-            var factor = 1.0f;
-            var deltaInMeters = 0.0f;
-
-            if (args.Length > 1 && !float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out factor))
-            {
-                factor = 1;
-            }
-
-            if (args.Length > 2 && !float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out deltaInMeters))
+            else if (args.Length is 2 or 3)
             {
                 deltaInMeters = 0;
+                if (!float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out distance)
+                    || !float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out factor)
+                    || (args.Length == 3 && !float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out deltaInMeters)))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
             }
 
             await _actionCallbacks.AdjustHeightAsync(distance, factor, deltaInMeters, cancellationToken).ConfigureAwait(false);
@@ -758,6 +1047,8 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
+        // @sit:<uuid>=force. Unlike the other force commands the reference checks @sit, @unsit and @standtp from every
+        // object here, the issuer included, and ignores @interact, @sittp and @fartouch. A null UUID is a ground sit.
         private async Task<bool> HandleSit(RlvMessage command, CancellationToken cancellationToken)
         {
             if (!Guid.TryParse(command.Option, out var sitTarget))
@@ -765,7 +1056,12 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            if (!_manager.CanSit())
+            if (sitTarget == Guid.Empty)
+            {
+                return await HandleSitGround(command, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (_manager.IsRestricted(RlvRestrictionType.Sit))
             {
                 return false;
             }
@@ -794,14 +1090,16 @@ namespace LibFopSLop.Rlv
             return true;
         }
 
+        // @tpto:<x>/<y>/<z>[;<angle>]=force (global coordinates) and @tpto:<region>/<x>/<y>/<z>[;<angle>]=force.
+        // As in the reference, restrictions held by the issuer are ignored. The avatar must be able to stand up
+        // (@unsit while seated). A destination under 256 m away on the ground plane is a local teleport, limited by
+        // @sittp and @tplocal (3D distance); anything else is a location teleport, refused under @tploc. A region
+        // destination is placed with the region's corner when the host can look it up (the reference resolves the
+        // region first); otherwise it is treated as a location teleport.
         private async Task<bool> HandleTpTo(RlvMessage command, CancellationToken cancellationToken)
         {
-            // @tpto is inhibited by @tploc=n, by @unsit too.
-            if (!_manager.CanTpLoc())
-            {
-                return false;
-            }
-            if (!_manager.CanUnsit())
+            var isSitting = await _queryCallbacks.IsSittingAsync(cancellationToken).ConfigureAwait(false);
+            if (isSitting && !_manager.CanUnsit(command.Sender))
             {
                 return false;
             }
@@ -845,6 +1143,11 @@ namespace LibFopSLop.Rlv
                     return false;
                 }
 
+                if (!await CanForceTeleportToGlobalAsync(command.Sender, x, y, z, cancellationToken).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
                 await _actionCallbacks.TpToAsync(x, y, z, null, lookat, cancellationToken).ConfigureAwait(false);
                 return true;
             }
@@ -865,11 +1168,40 @@ namespace LibFopSLop.Rlv
                     return false;
                 }
 
+                var (resolved, originX, originY) = await _queryCallbacks.TryGetRegionOriginAsync(regionName, cancellationToken).ConfigureAwait(false);
+                var permitted = resolved
+                    ? await CanForceTeleportToGlobalAsync(command.Sender, originX + x, originY + y, z, cancellationToken).ConfigureAwait(false)
+                    : _manager.CanTpLoc(command.Sender);
+                if (!permitted)
+                {
+                    return false;
+                }
+
                 await _actionCallbacks.TpToAsync(x, y, z, regionName, lookat, cancellationToken).ConfigureAwait(false);
                 return true;
             }
 
             return false;
+        }
+
+        private async Task<bool> CanForceTeleportToGlobalAsync(Guid sender, double x, double y, double z, CancellationToken cancellationToken)
+        {
+            var (hasPosition, currentX, currentY, currentZ) = await _queryCallbacks.TryGetGlobalPositionAsync(cancellationToken).ConfigureAwait(false);
+            if (hasPosition)
+            {
+                var deltaX = x - currentX;
+                var deltaY = y - currentY;
+                var deltaZ = z - currentZ;
+                var groundDistanceSquared = deltaX * deltaX + deltaY * deltaY;
+                var limit = RlvPermissionsService.LocalTeleportMaxDistance;
+                if (groundDistanceSquared < limit * limit)
+                {
+                    var distance = (float)Math.Sqrt(groundDistanceSquared + deltaZ * deltaZ);
+                    return _manager.CanTeleportLocally(distance, sender);
+                }
+            }
+
+            return _manager.CanTpLoc(sender);
         }
     }
 }

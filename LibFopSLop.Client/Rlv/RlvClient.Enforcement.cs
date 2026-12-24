@@ -109,11 +109,155 @@ namespace LibFopSLop.Client
             return Permissions.CanEdit(location, root.Id);
         }
 
+        /// <summary>
+        /// Whether the user may delete, take or return this object (rlvCanDeleteOrReturn): it must be editable; under
+        /// <c>@edit</c> or <c>@rez</c> only objects the user neither owns, may modify nor owns through a group qualify; and
+        /// under <c>@unsit</c> not the object the avatar sits on.
+        /// </summary>
+        public bool CanDeleteOrReturn(Guid objectId)
+        {
+            if (Enabled == false)
+            {
+                return true;
+            }
+
+            if (CanEdit(objectId) == false)
+            {
+                return false;
+            }
+
+            var session = _client.GetActiveSessionOrNull();
+            if (session is null || session.Objects.TryGetObserved(objectId, out var target) == false)
+            {
+                return true;
+            }
+
+            var root = GetRoot(session, target);
+            var editOrRez = Restrictions.GetRestrictionsByType(RlvRestrictionType.Edit).Any(restriction => restriction.Args.Count == 0)
+                || Restrictions.GetRestrictionsByType(RlvRestrictionType.Rez).Count != 0;
+            const ObjectFlags userControlled = ObjectFlags.OwnedByYou | ObjectFlags.CanModify | ObjectFlags.GroupOwned;
+            if (editOrRez == true && (root.Flags & userControlled) != 0)
+            {
+                return false;
+            }
+
+            return IsSatOnUnderUnsit(session, root) == false;
+        }
+
+        /// <summary>Whether a copy of this object may be taken: not the seat while <c>@unsit</c> holds (handle_take_copy).</summary>
+        public bool CanTakeCopy(Guid objectId)
+        {
+            if (Enabled == false)
+            {
+                return true;
+            }
+
+            var session = _client.GetActiveSessionOrNull();
+            if (session is null || session.Objects.TryGetObserved(objectId, out var target) == false)
+            {
+                return true;
+            }
+
+            return IsSatOnUnderUnsit(session, GetRoot(session, target)) == false;
+        }
+
+        /// <summary>
+        /// The linkset the avatar sits on while <c>@unsit</c> or <c>@sittp</c> holds: it may not be moved, modified or have
+        /// inventory dropped into it (LLSelectMgr move/modify flags, willObjectAcceptInventory).
+        /// </summary>
+        private bool IsHeldSeat(ClientSession session, WorldObjectSnapshot root)
+        {
+            return (Permissions.CanUnsit() == false || Restrictions.GetRestrictionsByType(RlvRestrictionType.SitTp).Count != 0)
+                && GetSeatId(session) == root.Id;
+        }
+
+        /// <summary>Whether this object is the seat <c>@unsit</c>/<c>@sittp</c> keeps the avatar on, which edits may not move.</summary>
+        public bool IsHeldSeat(Guid objectId)
+        {
+            if (Enabled == false || _client.GetActiveSessionOrNull() is not { } session
+                || session.Objects.TryGetObserved(objectId, out var target) == false)
+            {
+                return false;
+            }
+
+            return IsHeldSeat(session, GetRoot(session, target));
+        }
+
+        /// <summary>Refuses to move or reshape the seat <c>@unsit</c>/<c>@sittp</c> keeps the avatar on.</summary>
+        internal void DemandNotHeldSeat(IEnumerable<Guid> objectIds)
+        {
+            if (IsEnforcing == true && objectIds.Any(IsHeldSeat) == true)
+            {
+                throw Blocked("unsit", "Moving the object you sit on is blocked by an RLV restriction.");
+            }
+        }
+
+        private bool IsSatOnUnderUnsit(ClientSession session, WorldObjectSnapshot root)
+        {
+            return Permissions.CanUnsit() == false && GetSeatId(session) == root.Id;
+        }
+
+        internal void DemandDeleteOrReturn(IEnumerable<Guid> objectIds)
+        {
+            if (IsEnforcing == true && objectIds.All(CanDeleteOrReturn) == false)
+            {
+                throw Blocked("edit", "Deleting, taking or returning this object is blocked by an RLV restriction.");
+            }
+        }
+
+        internal void DemandTakeCopy(Guid objectId)
+        {
+            if (IsEnforcing == true && CanTakeCopy(objectId) == false)
+            {
+                throw Blocked("unsit", "Taking a copy of the object you sit on is blocked by an RLV restriction.");
+            }
+        }
+
         internal void DemandFly(bool flying)
         {
             if (flying == true && IsEnforcing == true && Permissions.CanFly() == false)
             {
                 throw Blocked("fly", "Flying is blocked by an RLV restriction.");
+            }
+        }
+
+        /// <summary>
+        /// <c>@jump</c>: the up control does nothing while not flying (llagent.cpp LLAgent::moveUp); flying up is
+        /// unaffected.
+        /// </summary>
+        internal MovementControls FilterMovementControls(MovementControls controls)
+        {
+            if (IsEnforcing == false || (controls & MovementControls.Up) == 0 || Permissions.CanJump() == true)
+            {
+                return controls;
+            }
+
+            return _client.GetActiveSessionOrNull()?.IsAgentFlying() == true ? controls : controls & ~MovementControls.Up;
+        }
+
+        /// <summary>
+        /// <c>@alwaysrun</c> stops always-run being turned on, <c>@temprun</c> the temporary run (LLAgent::setAlwaysRun
+        /// and setTempRun).
+        /// </summary>
+        internal void DemandRun(bool running, bool temporary)
+        {
+            if (running == false || IsEnforcing == false)
+            {
+                return;
+            }
+
+            if (temporary == true ? Permissions.CanTempRun() == false : Permissions.CanAlwaysRun() == false)
+            {
+                throw Blocked(temporary == true ? "temprun" : "alwaysrun", "Running is blocked by an RLV restriction.");
+            }
+        }
+
+        /// <summary><c>@sendgesture</c>: no gesture plays (LLGestureMgr::playGesture).</summary>
+        internal void DemandPlayGesture()
+        {
+            if (IsEnforcing == true && Permissions.CanSendGesture() == false)
+            {
+                throw Blocked("sendgesture", "Playing gestures is blocked by an RLV restriction.");
             }
         }
 
@@ -146,6 +290,8 @@ namespace LibFopSLop.Client
             {
                 throw block;
             }
+
+            RecordSitSource();
         }
 
         internal void DemandTeleportToLocation()
@@ -214,6 +360,22 @@ namespace LibFopSLop.Client
             }
         }
 
+        internal void DemandBuy()
+        {
+            if (IsEnforcing == true && Permissions.CanBuy() == false)
+            {
+                throw Blocked("buy", "Buying and paying objects is blocked by an RLV restriction.");
+            }
+        }
+
+        internal void DemandPay()
+        {
+            if (IsEnforcing == true && Permissions.CanPay() == false)
+            {
+                throw Blocked("pay", "Paying residents is blocked by an RLV restriction.");
+            }
+        }
+
         internal void DemandRez()
         {
             if (IsEnforcing == true && Permissions.CanRez() == false)
@@ -232,10 +394,100 @@ namespace LibFopSLop.Client
 
         internal void DemandSendInstantMessage(Guid recipient, string text)
         {
-            if (IsEnforcing == true && Permissions.CanSendIM(text, recipient) == false)
+            if (IsEnforcing == true && Permissions.CanSendIM(text, recipient, null, GetAvatarDistance(recipient)) == false)
             {
                 throw Blocked("sendim", "Sending this instant message is blocked by an RLV restriction.");
             }
+        }
+
+        /// <summary>
+        /// <c>@share</c>/<c>@share_sec</c>: giving inventory to a resident, unless they are an exception
+        /// (RlvActions::canGiveInventory, checked by every give path: drag onto an avatar, a name, an IM window, the share
+        /// dialog).
+        /// </summary>
+        internal void DemandShare(Guid recipient)
+        {
+            if (IsEnforcing == true && Permissions.CanShare(recipient) == false)
+            {
+                throw Blocked("share", "Giving inventory to this resident is blocked by an RLV restriction.");
+            }
+        }
+
+        /// <summary>Whether the user may give inventory to this resident (<c>@share</c>).</summary>
+        public bool CanShare(Guid recipient)
+        {
+            return IsEnforcing == false || Permissions.CanShare(recipient);
+        }
+
+        /// <summary>Whether the user may start a conversation with this resident under <c>@startim</c>, <c>@startimto</c> and their distance options.</summary>
+        public bool CanStartConversation(Guid agentId)
+        {
+            return Enabled == false || Permissions.CanStartIM(agentId, GetAvatarDistance(agentId));
+        }
+
+        /// <summary>
+        /// A conference line goes out only when every other participant may be sent an IM (llfloaterimsession.cpp;
+        /// with no participant list known, it does not).
+        /// </summary>
+        internal void DemandSendConference(Guid conferenceId, string text)
+        {
+            if (IsEnforcing == false || _client.GetActiveSessionOrNull() is not { } session)
+            {
+                return;
+            }
+
+            var self = session.AgentId;
+            var others = session.GetChatSessionParticipants(conferenceId).Where(participant => participant.AgentId != self).ToList();
+            if (others.Count == 0)
+            {
+                if (Permissions.CanSendIM(text, null) == false)
+                {
+                    throw Blocked("sendim", "Sending to this conference is blocked by an RLV restriction.");
+                }
+
+                return;
+            }
+
+            if (others.Any(participant => Permissions.CanSendIM(text, participant.AgentId, null, GetAvatarDistance(participant.AgentId)) == false))
+            {
+                throw Blocked("sendim", "Sending to this conference is blocked by an RLV restriction: someone in it may not be sent instant messages.");
+            }
+        }
+
+        /// <summary>
+        /// A script dialog's answer on channel 0 would be nearby chat, so <c>@sendchat</c> drops it, as the reference
+        /// does (llviewermessage.cpp script dialog callback). Other channels are not checked, as in the reference.
+        /// </summary>
+        internal bool IsDialogReplyBlocked(ScriptDialogRequest dialog)
+        {
+            return IsEnforcing == true && dialog.Channel == 0 && Permissions.CanSendChat() == false;
+        }
+
+        /// <summary>Whether a typing start may be sent: not while nearby chat is redirected (RlvActions::canSendTypingStart).</summary>
+        internal bool PermitsTypingStart()
+        {
+            return IsEnforcing == false || Permissions.TryGetRedirChatChannels(out _) == false;
+        }
+
+        /// <summary>The do-not-disturb reply goes only to senders <c>@recvim</c> lets through (llimview.cpp).</summary>
+        internal bool PermitsAutoResponse(Guid senderId)
+        {
+            return Enabled == false || Permissions.CanReceiveIM(string.Empty, senderId, null, GetAvatarDistance(senderId)) == true;
+        }
+
+        /// <summary>
+        /// Whether an invitation to a chat session may be taken: a group chat the agent belongs to is not joined while
+        /// <c>@recvim</c> blocks the group (llimview.cpp, conference invitations). Ad-hoc conferences are joined.
+        /// </summary>
+        internal bool PermitsSessionInvitation(Guid sessionId)
+        {
+            if (IsEnforcing == false || _client.GetActiveSessionOrNull() is not { } session)
+            {
+                return true;
+            }
+
+            var group = session.GroupMemberships.FirstOrDefault(membership => membership.GroupId == sessionId);
+            return group is null || Permissions.CanReceiveIM(string.Empty, sessionId, group.Name) == true;
         }
 
         internal void DemandSendGroupChat(Guid groupId, string text)
@@ -366,15 +618,24 @@ namespace LibFopSLop.Client
         /// <summary>Refuses to detach attachments, named by their in-world object ids, that a lock holds.</summary>
         internal async Task DemandDetachObjectsAsync(IReadOnlyCollection<Guid> objectIds, CancellationToken cancellationToken)
         {
+            if (await FindLockedAttachmentAsync(objectIds, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                throw Blocked("detach", "Detaching this attachment is blocked by an RLV restriction.");
+            }
+        }
+
+        /// <summary>The first of these worn attachments a lock holds on, or null.</summary>
+        private async Task<Guid?> FindLockedAttachmentAsync(IReadOnlyCollection<Guid> objectIds, CancellationToken cancellationToken)
+        {
             if (IsEnforcing == false || HasOutfitRestrictions() == false)
             {
-                return;
+                return null;
             }
 
             var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
             if (map is null)
             {
-                return;
+                return null;
             }
 
             foreach (var id in objectIds)
@@ -386,8 +647,35 @@ namespace LibFopSLop.Client
                     : Permissions.CanDetach(null, id, null, false, null, null) == false;
                 if (held == true)
                 {
-                    throw Blocked("detach", "Detaching this attachment is blocked by an RLV restriction.");
+                    return id;
                 }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Putting inventory into an object (willObjectAcceptInventory): refused for a worn attachment a lock holds, and for
+        /// the linkset the avatar sits on while <c>@unsit</c> or <c>@sittp</c> holds.
+        /// </summary>
+        internal async Task DemandInventoryDropAsync(Guid objectId, CancellationToken cancellationToken)
+        {
+            if (IsEnforcing == false || _client.GetActiveSessionOrNull() is not { } session
+                || session.Objects.TryGetObserved(objectId, out var target) == false)
+            {
+                return;
+            }
+
+            var root = GetRoot(session, target);
+            if (IsHeldSeat(session, root) == true)
+            {
+                throw Blocked("unsit", "Putting inventory into the object you sit on is blocked by an RLV restriction.");
+            }
+
+            if (Classify(session, root) is RlvPermissionsService.TouchLocation.AttachedSelf or RlvPermissionsService.TouchLocation.Hud
+                && await FindLockedAttachmentAsync([root.Id], cancellationToken).ConfigureAwait(false) is not null)
+            {
+                throw Blocked("detach", "Putting inventory into a locked attachment is blocked by an RLV restriction.");
             }
         }
 
@@ -539,13 +827,24 @@ namespace LibFopSLop.Client
                 return null;
             }
 
-            var distance = Vector3.Distance(location.Position, regionPosition);
+            // As in the reference: 256 m or more on the ground plane is a location teleport (@tploc); closer is local,
+            // limited by @sittp and @tplocal measured in 3D
+            var offset = regionPosition - location.Position;
+            var groundDistance = MathF.Sqrt(offset.X * offset.X + offset.Y * offset.Y);
+            if (groundDistance >= RlvPermissionsService.LocalTeleportMaxDistance)
+            {
+                return Permissions.CanTpLoc() == true
+                    ? null
+                    : Blocked("tploc", "Teleporting to a location is blocked by an RLV restriction.");
+            }
+
+            var distance = offset.Length();
             if (Permissions.CanSitTp(out var sitLimit) == true && distance >= sitLimit)
             {
                 return Blocked("sittp", "Teleporting that far is blocked by an RLV restriction.");
             }
 
-            if (Permissions.CanTpLocal(out var localLimit) == true && distance >= localLimit)
+            if (Permissions.CanTpLocal(out var localLimit) == true && distance >= MathF.Min(localLimit, RlvPermissionsService.LocalTeleportMaxDistance))
             {
                 return Blocked("tplocal", "Teleporting that far is blocked by an RLV restriction.");
             }
@@ -644,6 +943,45 @@ namespace LibFopSLop.Client
             return AttachmentStateCodec.Decode(state) is >= AttachmentPoint.HudCenter2 and <= AttachmentPoint.HudBottomRight
                 ? RlvPermissionsService.TouchLocation.Hud
                 : RlvPermissionsService.TouchLocation.AttachedSelf;
+        }
+
+        /// <summary>
+        /// How far away a resident is, for the distance options of <c>@recvim</c>, <c>@sendim</c> and <c>@startim</c>:
+        /// from their avatar when it is in view, otherwise from the region's coarse map positions; null when they are
+        /// nowhere near, which the reference counts as as far as can be.
+        /// </summary>
+        internal float? GetAvatarDistance(Guid agentId)
+        {
+            if (_client.GetActiveSessionOrNull() is not { } session || session.CurrentLocation is not { } location)
+            {
+                return null;
+            }
+
+            if (session.Objects.TryGetObserved(agentId, out var avatar) == true && GetWorldPosition(session, avatar) is { } position)
+            {
+                var offset = RegionOffset(avatar.RegionHandle, location.RegionHandle);
+                return Vector3.Distance(location.Position, position + offset);
+            }
+
+            var coarse = session.CoarseLocations;
+            foreach (var row in coarse.Avatars)
+            {
+                if (row.AgentId == agentId)
+                {
+                    var offset = RegionOffset(coarse.RegionHandle != 0 ? coarse.RegionHandle : location.RegionHandle, location.RegionHandle);
+                    return Vector3.Distance(location.Position, new Vector3(row.X, row.Y, row.Z * 4.0f) + offset);
+                }
+            }
+
+            return null;
+
+            static Vector3 RegionOffset(ulong from, ulong to)
+            {
+                return new Vector3(
+                    (float)((long)(from >> 32) - (long)(to >> 32)),
+                    (float)((long)(from & 0xFFFF_FFFFUL) - (long)(to & 0xFFFF_FFFFUL)),
+                    0);
+            }
         }
 
         /// <summary>The region position of an object, following a child prim or an attachment up to what carries it.</summary>

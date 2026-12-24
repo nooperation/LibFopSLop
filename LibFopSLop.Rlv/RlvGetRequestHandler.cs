@@ -14,12 +14,22 @@ namespace LibFopSLop.Rlv
         private readonly ImmutableDictionary<string, RlvDataRequestType> _rlvDataRequestToNameMap;
         private readonly IRestrictionProvider _restrictions;
         private readonly IBlacklistProvider _blacklist;
+        private readonly RlvPermissionsService _permissions;
+        private readonly ImmutableArray<string> _forceCommandNames;
+
+        private static readonly string[] _otherReplyNames = ["version", "versionnew", "versionnum", "versionnumbl", "getblacklist", "getstatus", "getstatusall", "getcommand"];
         private readonly IRlvQueryCallbacks _queryCallbacks;
         private readonly IRlvActionCallbacks _actionCallbacks;
+        private readonly RlvSettings _settings;
+        private readonly RlvDebugSettings _debugSettings;
 
-        internal RlvGetRequestHandler(IBlacklistProvider blacklist, IRestrictionProvider restrictions, IRlvQueryCallbacks queryCallbacks, IRlvActionCallbacks actionCallbacks)
+        internal RlvGetRequestHandler(IBlacklistProvider blacklist, IRestrictionProvider restrictions, RlvPermissionsService permissions, IRlvQueryCallbacks queryCallbacks, IRlvActionCallbacks actionCallbacks, IEnumerable<string> forceCommandNames, RlvSettings settings, RlvDebugSettings debugSettings)
         {
+            _settings = settings;
+            _debugSettings = debugSettings;
             _restrictions = restrictions;
+            _permissions = permissions;
+            _forceCommandNames = forceCommandNames.ToImmutableArray();
             _blacklist = blacklist;
             _queryCallbacks = queryCallbacks;
             _actionCallbacks = actionCallbacks;
@@ -32,6 +42,8 @@ namespace LibFopSLop.Rlv
                 { "getcam_fovmax", RlvDataRequestType.GetCamFovMax },
                 { "getcam_zoommin", RlvDataRequestType.GetCamZoomMin },
                 { "getcam_fov", RlvDataRequestType.GetCamFov },
+                { "getcam_avdist", RlvDataRequestType.GetCamAvDist },
+                { "getcam_textures", RlvDataRequestType.GetCamTextures },
                 { "getsitid", RlvDataRequestType.GetSitId },
                 { "getoutfit", RlvDataRequestType.GetOutfit },
                 { "getattach", RlvDataRequestType.GetAttach },
@@ -41,8 +53,78 @@ namespace LibFopSLop.Rlv
                 { "findfolders", RlvDataRequestType.FindFolders },
                 { "getpath", RlvDataRequestType.GetPath },
                 { "getpathnew", RlvDataRequestType.GetPathNew },
-                { "getgroup", RlvDataRequestType.GetGroup }
+                { "getgroup", RlvDataRequestType.GetGroup },
+                { "getattachnames", RlvDataRequestType.GetAttachNames },
+                { "getaddattachnames", RlvDataRequestType.GetAddAttachNames },
+                { "getremattachnames", RlvDataRequestType.GetRemAttachNames },
+                { "getoutfitnames", RlvDataRequestType.GetOutfitNames },
+                { "getaddoutfitnames", RlvDataRequestType.GetAddOutfitNames },
+                { "getremoutfitnames", RlvDataRequestType.GetRemOutfitNames },
+                { "getheightoffset", RlvDataRequestType.GetHeightOffset }
             }.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // @getcommand[:<part>[;<any|add|force|reply>[;<separator>]]]: the command names containing <part>, of one
+        // kind or all, joined with the separator (default ";"). The setdebug_/getdebug_/setenv_/getenv_ families are
+        // listed with each setting the engine knows. A name that is both a restriction and a force command appears once.
+        private string? HandleGetCommand(string option)
+        {
+            var parts = option.Split(';');
+            var match = parts.Length > 0 ? parts[0] : string.Empty;
+            var kind = parts.Length > 1 ? parts[1] : string.Empty;
+            var separator = parts.Length > 2 ? parts[2] : ";";
+
+            var names = new List<string>();
+            var any = kind.Length == 0 || kind == "any";
+            if (any || kind == "add")
+            {
+                names.AddRange(RlvRestrictionManager.RestrictionNames.Select(n => n.ToLowerInvariant()));
+            }
+            if (any || kind == "force")
+            {
+                names.AddRange(ExpandFamilies(_forceCommandNames));
+            }
+            if (any || kind == "reply")
+            {
+                names.AddRange(_rlvDataRequestToNameMap.Keys);
+                names.AddRange(_otherReplyNames);
+                names.AddRange(ExpandFamilies(["getdebug_", "getenv_"]));
+            }
+            if (!any && kind != "add" && kind != "force" && kind != "reply")
+            {
+                return null;
+            }
+
+            var found = names
+                .Where(n => match.Length == 0 || n.Contains(match, StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal);
+            return string.Join(separator, found);
+        }
+
+        private static IEnumerable<string> ExpandFamilies(IEnumerable<string> names)
+        {
+            foreach (var name in names)
+            {
+                if (name == "setdebug_" || name == "getdebug_")
+                {
+                    foreach (var setting in Enum.GetNames(typeof(RlvGetDebugType)))
+                    {
+                        yield return name + setting.ToLowerInvariant();
+                    }
+                }
+                else if (name == "setenv_" || name == "getenv_")
+                {
+                    foreach (var setting in Enum.GetNames(typeof(RlvGetEnvType)))
+                    {
+                        yield return name + setting.ToLowerInvariant();
+                    }
+                }
+                else
+                {
+                    yield return name;
+                }
+            }
         }
 
         private string HandleGetStatus(string option, Guid? sender)
@@ -134,8 +216,90 @@ namespace LibFopSLop.Rlv
             sb.Append(wornTypes.Contains(RlvWearableType.Alpha) ? "1" : "0");
             sb.Append(wornTypes.Contains(RlvWearableType.Tattoo) ? "1" : "0");
             sb.Append(wornTypes.Contains(RlvWearableType.Physics) ? "1" : "0");
+            sb.Append(wornTypes.Contains(RlvWearableType.Universal) ? "1" : "0");
 
             return sb.ToString();
+        }
+
+        private static IEnumerable<RlvInventoryItem> GetAllItems(InventoryMap inventoryMap)
+        {
+            return inventoryMap.Items.Values.SelectMany(n => n).Concat(inventoryMap.ExternalItems.Values);
+        }
+
+        // @getattachnames, @getaddattachnames, @getremattachnames [:<group>]: comma-separated names of the points that
+        // hold an attachment, may be attached to, or hold an attachment force detach may take off. An unknown group
+        // lists every point, as in the reference.
+        private async Task<string?> ProcessGetAttachNames(RlvDataRequestType request, string option, CancellationToken cancellationToken)
+        {
+            var (hasInventoryMap, inventoryMap) = await _queryCallbacks.TryGetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
+            if (!hasInventoryMap || inventoryMap == null)
+            {
+                return null;
+            }
+
+            var group = RlvCommon.AttachGroupNames.Contains(option) ? option : null;
+            var attached = GetAllItems(inventoryMap)
+                .Where(n => n.AttachedTo.HasValue)
+                .ToLookup(n => n.AttachedTo!.Value);
+
+            var names = new List<string>();
+            foreach (RlvAttachmentPoint point in Enum.GetValues(typeof(RlvAttachmentPoint)))
+            {
+                if (point == RlvAttachmentPoint.Default || (group != null && RlvCommon.GetAttachGroup(point) != group))
+                {
+                    continue;
+                }
+
+                var include = request switch
+                {
+                    RlvDataRequestType.GetAttachNames => attached[point].Any(),
+                    RlvDataRequestType.GetAddAttachNames => _permissions.CanAttachToPoint(point),
+                    _ => attached[point].Any(item => !RlvCommon.IsNoStrip(item) && _permissions.CanDetach(item)),
+                };
+
+                if (include && RlvCommon.RlvAttachmentPointToNameMap.TryGetValue(point, out var pointName))
+                {
+                    names.Add(pointName);
+                }
+            }
+
+            return string.Join(",", names);
+        }
+
+        // @getoutfitnames, @getaddoutfitnames, @getremoutfitnames: comma-separated names of the layers that are worn,
+        // may be worn on, or hold something force removal may take off (never a body part)
+        private async Task<string?> ProcessGetOutfitNames(RlvDataRequestType request, CancellationToken cancellationToken)
+        {
+            var (hasInventoryMap, inventoryMap) = await _queryCallbacks.TryGetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
+            if (!hasInventoryMap || inventoryMap == null)
+            {
+                return null;
+            }
+
+            var worn = GetAllItems(inventoryMap)
+                .Where(n => n.WornOn.HasValue)
+                .ToLookup(n => n.WornOn!.Value);
+            var layerNames = RlvCommon.RlvWearableTypeMap.ToDictionary(n => n.Value, n => n.Key);
+
+            var names = new List<string>();
+            for (var layer = RlvWearableType.Shape; layer <= RlvWearableType.Universal; layer++)
+            {
+                var include = request switch
+                {
+                    RlvDataRequestType.GetOutfitNames => worn[layer].Any(),
+                    // A body part can only be replaced, so a locked one leaves nothing to wear on its layer
+                    RlvDataRequestType.GetAddOutfitNames => _permissions.CanWearOnLayer(layer)
+                        && !(RlvCommon.IsBodyPart(layer) && worn[layer].Any(item => !_permissions.CanDetach(item))),
+                    _ => !RlvCommon.IsBodyPart(layer) && worn[layer].Any(item => !RlvCommon.IsNoStrip(item) && _permissions.CanDetach(item)),
+                };
+
+                if (include)
+                {
+                    names.Add(layerNames[layer]);
+                }
+            }
+
+            return string.Join(",", names);
         }
 
         private async Task<string> ProcessGetAttach(RlvAttachmentPoint? specificType, CancellationToken cancellationToken)
@@ -201,7 +365,10 @@ namespace LibFopSLop.Rlv
                     response = RlvService.RLVVersion;
                     break;
                 case "versionnum":
-                    response = RlvService.RLVVersionNum;
+                    // Any other option gets an empty answer, as in the reference
+                    response = rlvMessage.Option.Length == 0
+                        ? RlvService.RLVVersionNum
+                        : rlvMessage.Option == "impl" ? RlvService.RLVImplVersionNum : string.Empty;
                     break;
                 case "versionnumbl":
                     if (blacklist.Count > 0)
@@ -224,6 +391,14 @@ namespace LibFopSLop.Rlv
                 case "getstatusall":
                     response = HandleGetStatus(rlvMessage.Option, null);
                     break;
+                case "getcommand":
+                    response = HandleGetCommand(rlvMessage.Option);
+                    if (response == null)
+                    {
+                        return false;
+                    }
+
+                    break;
             }
 
             if (_rlvDataRequestToNameMap.TryGetValue(rlvMessage.Behavior, out var name))
@@ -244,6 +419,30 @@ namespace LibFopSLop.Rlv
 
                         break;
                     }
+                    case RlvDataRequestType.GetCamTextures:
+                    {
+                        // The forced texture, the default diffuse texture when none was named, empty when there is
+                        // none (rlvhandler.cpp RlvReplyHandler<RLV_BHVR_GETCAM_TEXTURES>).
+                        var texture = _permissions.GetCameraRestrictions().Texture;
+                        response = texture switch
+                        {
+                            null => string.Empty,
+                            { } id when id == Guid.Empty => CameraRestrictions.DefaultTexture.ToString(),
+                            { } id => id.ToString()
+                        };
+                        break;
+                    }
+                    case RlvDataRequestType.GetCamAvDist:
+                    {
+                        var (hasCamera, camera) = await _queryCallbacks.TryGetCameraSettingsAsync(cancellationToken).ConfigureAwait(false);
+                        if (hasCamera == false || camera?.AvatarDistance is not { } distance)
+                        {
+                            return false;
+                        }
+
+                        response = distance.ToString("F3", CultureInfo.InvariantCulture);
+                        break;
+                    }
                     case RlvDataRequestType.GetCamAvDistMin:
                     case RlvDataRequestType.GetCamAvDistMax:
                     case RlvDataRequestType.GetCamFovMin:
@@ -261,32 +460,32 @@ namespace LibFopSLop.Rlv
                         {
                             case RlvDataRequestType.GetCamAvDistMin:
                             {
-                                response = cameraSettings.AvDistMin.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.AvDistMin.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                             case RlvDataRequestType.GetCamAvDistMax:
                             {
-                                response = cameraSettings.AvDistMax.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.AvDistMax.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                             case RlvDataRequestType.GetCamFovMin:
                             {
-                                response = cameraSettings.FovMin.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.FovMin.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                             case RlvDataRequestType.GetCamFovMax:
                             {
-                                response = cameraSettings.FovMax.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.FovMax.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                             case RlvDataRequestType.GetCamZoomMin:
                             {
-                                response = cameraSettings.ZoomMin.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.ZoomMin.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                             case RlvDataRequestType.GetCamFov:
                             {
-                                response = cameraSettings.CurrentFov.ToString(CultureInfo.InvariantCulture);
+                                response = cameraSettings.CurrentFov.ToString("F3", CultureInfo.InvariantCulture);
                                 break;
                             }
                         }
@@ -306,6 +505,53 @@ namespace LibFopSLop.Rlv
                         {
                             response = group;
                         }
+                        break;
+                    }
+                    case RlvDataRequestType.GetAttachNames:
+                    case RlvDataRequestType.GetAddAttachNames:
+                    case RlvDataRequestType.GetRemAttachNames:
+                    {
+                        var names = await ProcessGetAttachNames(name, rlvMessage.Option, cancellationToken).ConfigureAwait(false);
+                        if (names == null)
+                        {
+                            return false;
+                        }
+
+                        response = names;
+                        break;
+                    }
+                    case RlvDataRequestType.GetOutfitNames:
+                    case RlvDataRequestType.GetAddOutfitNames:
+                    case RlvDataRequestType.GetRemOutfitNames:
+                    {
+                        if (rlvMessage.Option.Length != 0)
+                        {
+                            return false;
+                        }
+
+                        var names = await ProcessGetOutfitNames(name, cancellationToken).ConfigureAwait(false);
+                        if (names == null)
+                        {
+                            return false;
+                        }
+
+                        response = names;
+                        break;
+                    }
+                    case RlvDataRequestType.GetHeightOffset:
+                    {
+                        if (rlvMessage.Option.Length != 0)
+                        {
+                            return false;
+                        }
+
+                        var (hasOffset, offset) = await _queryCallbacks.TryGetHeightOffsetAsync(cancellationToken).ConfigureAwait(false);
+                        if (!hasOffset)
+                        {
+                            return false;
+                        }
+
+                        response = (offset * 100).ToString("F2", CultureInfo.InvariantCulture);
                         break;
                     }
                     case RlvDataRequestType.GetOutfit:
@@ -391,12 +637,10 @@ namespace LibFopSLop.Rlv
             else if (rlvMessage.Behavior.StartsWith("getdebug_", StringComparison.OrdinalIgnoreCase))
             {
                 var commandRaw = rlvMessage.Behavior.Substring("getdebug_".Length);
-                var (success, debugInfo) = await _queryCallbacks.TryGetDebugSettingValueAsync(commandRaw, cancellationToken).ConfigureAwait(false);
-
-                if (success)
-                {
-                    response = debugInfo;
-                }
+                // Only the reference's readable settings; any other name is answered empty (rlvextensions.cpp:152)
+                response = RlvDebugSettings.TryGetReadable(commandRaw, out var canonicalName)
+                    ? await ReadDebugSettingAsync(canonicalName, cancellationToken).ConfigureAwait(false)
+                    : string.Empty;
             }
             else if (rlvMessage.Behavior.StartsWith("getenv_", StringComparison.OrdinalIgnoreCase))
             {
@@ -416,6 +660,27 @@ namespace LibFopSLop.Rlv
             }
 
             return false;
+        }
+
+        private async Task<string> ReadDebugSettingAsync(string canonicalName, CancellationToken cancellationToken)
+        {
+            if (canonicalName == nameof(RlvGetDebugType.RestrainedLoveForbidGiveToRLV))
+            {
+                return _settings.ForbidGiveToRlv ? "1" : "0";
+            }
+
+            if (canonicalName == nameof(RlvGetDebugType.RestrainedLoveNoSetEnv))
+            {
+                return _settings.NoSetEnv ? "1" : "0";
+            }
+
+            if (canonicalName == nameof(RlvGetDebugType.AvatarSex) && _debugSettings.AvatarSex is { } avatarSex)
+            {
+                return avatarSex;
+            }
+
+            var (success, value) = await _queryCallbacks.TryGetDebugSettingValueAsync(canonicalName, cancellationToken).ConfigureAwait(false);
+            return success ? value : string.Empty;
         }
 
         private sealed class InvWornInfoContainer

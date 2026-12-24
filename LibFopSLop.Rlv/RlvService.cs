@@ -10,10 +10,15 @@ namespace LibFopSLop.Rlv
     public class RlvService
     {
         public const string RLVVersion = "RestrainedLove viewer v3.4.3 (RLVa 2.4.2)";
-        public const string RLVVersionNum = "2040213";
+        /// <summary>The specification version, 3.4.3, as <c>@versionnum</c> reports it.</summary>
+        public const string RLVVersionNum = "3040300";
+
+        /// <summary>The implementation version (RLVa 2.4.2, implementation 13), answered to <c>@versionnum:impl</c>.</summary>
+        public const string RLVImplVersionNum = "2040213";
 
         private volatile bool _enabled;
         private volatile bool _enableInstantMessageProcessing;
+        private readonly AsyncLocal<Guid?> _currentCommandSender = new();
 
         internal IRlvQueryCallbacks Callbacks { get; }
         internal IRlvActionCallbacks ActionCallbacks { get; }
@@ -38,8 +43,18 @@ namespace LibFopSLop.Rlv
         public RlvPermissionsService Permissions { get; }
         public RlvBlacklist Blacklist { get; }
 
+        /// <summary>The user's RLV choices (OOC chat, ellipsis, shared wear and so on), with the reference's defaults.</summary>
+        public RlvSettings Settings { get; } = new();
+
         /// <summary>The chat rules: what a restricted user's chat goes out as, and what they see of chat they may not receive.</summary>
         public RlvChatFilter Chat { get; }
+
+        /// <summary>
+        /// The object whose command is being carried out right now, seen from the callbacks a command runs (the
+        /// reference's "current object"); null outside a command. Force-command callbacks use it for rules that
+        /// depend on the issuer, such as the <c>@setgroup</c> throttle.
+        /// </summary>
+        public Guid? CurrentCommandSender => _currentCommandSender.Value;
 
         public RlvService(IRlvQueryCallbacks callbacks, IRlvActionCallbacks actionCallbacks, bool enabled)
         {
@@ -48,10 +63,11 @@ namespace LibFopSLop.Rlv
 
             Blacklist = new RlvBlacklist();
             Restrictions = new RlvRestrictionManager(Callbacks, actionCallbacks);
-            GetRequestHandler = new RlvGetRequestHandler(Blacklist, Restrictions, Callbacks, actionCallbacks);
             Permissions = new RlvPermissionsService(Restrictions);
-            Commands = new RlvCommandProcessor(Permissions, Callbacks, actionCallbacks);
-            Chat = new RlvChatFilter(Permissions);
+            var debugSettings = new RlvDebugSettings();
+            Commands = new RlvCommandProcessor(Permissions, Callbacks, actionCallbacks, Settings, debugSettings);
+            GetRequestHandler = new RlvGetRequestHandler(Blacklist, Restrictions, Permissions, Callbacks, actionCallbacks, Commands.ForceCommandNames, Settings, debugSettings);
+            Chat = new RlvChatFilter(Permissions, Settings);
             Enabled = enabled;
         }
 
@@ -64,22 +80,66 @@ namespace LibFopSLop.Rlv
         /// <param name="senderName">Name of the object sending the command</param>
         /// <param name="cancellationToken">Cancellation token</param>
         /// <returns>True if all of the command were processed successfully</returns>
+        /// <summary>
+        /// For a host that passes a line's commands to <see cref="ProcessMessage"/> one at a time: collects their force
+        /// wear and removal until <see cref="EndLineAsync"/>, as one line would. Returns false when a line is open already.
+        /// </summary>
+        public bool BeginLine()
+        {
+            return Commands.TryBeginBatch();
+        }
+
+        /// <summary>Sends what the line opened by <see cref="BeginLine"/> collected; with <paramref name="send"/> false, drops it.</summary>
+        public Task EndLineAsync(bool send, CancellationToken cancellationToken = default)
+        {
+            if (send == false)
+            {
+                Commands.AbandonBatch();
+                return Task.CompletedTask;
+            }
+
+            return Commands.FlushBatchAsync(cancellationToken);
+        }
+
         public async Task<bool> ProcessMessage(string message, Guid senderId, string senderName, CancellationToken cancellationToken = default)
         {
-            if (!Enabled || !message.StartsWith("@", StringComparison.OrdinalIgnoreCase))
+            // The reference ignores lines of three characters or fewer and lowercases the whole line before parsing,
+            // so options (folder paths, group names, exception names) arrive in lower case and empty tokens are skipped
+            if (!Enabled || message.Length <= 3 || !message.StartsWith("@", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
             var result = true;
-            foreach (var singleMessage in message.Substring(1).Split(','))
+            var previousSender = _currentCommandSender.Value;
+            _currentCommandSender.Value = senderId;
+            var ownsBatch = Commands.TryBeginBatch();
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var isSuccessful = await ProcessSingleMessage(singleMessage, senderId, senderName, cancellationToken).ConfigureAwait(false);
-                if (!isSuccessful)
+                foreach (var singleMessage in message.Substring(1).ToLowerInvariant().Split(',', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    result = false;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var isSuccessful = await ProcessSingleMessage(singleMessage, senderId, senderName, cancellationToken).ConfigureAwait(false);
+                    if (!isSuccessful)
+                    {
+                        result = false;
+                    }
                 }
+
+                // The line's force wear and removal go out together once every command has been read
+                if (ownsBatch)
+                {
+                    await Commands.FlushBatchAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                if (ownsBatch)
+                {
+                    Commands.AbandonBatch();
+                }
+
+                _currentCommandSender.Value = previousSender;
             }
 
             return result;
@@ -400,6 +460,12 @@ namespace LibFopSLop.Rlv
             }
             else if (rlvMessage.Param is "y" or "n" or "add" or "rem")
             {
+                // "No setenv" blocks the restriction itself (rlvhelper.cpp RlvBehaviourDictionary, BHVR_BLOCKED)
+                if (Settings.NoSetEnv && rlvMessage.Behavior == "setenv")
+                {
+                    return false;
+                }
+
                 return await Restrictions.ProcessRestrictionCommand(rlvMessage, rlvMessage.Option, rlvMessage.Param is "n" or "add", cancellationToken).ConfigureAwait(false);
             }
             else if (int.TryParse(rlvMessage.Param, NumberStyles.Integer, CultureInfo.InvariantCulture, out var channel))
@@ -446,6 +512,28 @@ namespace LibFopSLop.Rlv
             return await ProcessRLVMessage(rlvMessage, cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Reports what became of a folder an object offered for <c>#RLV</c>: <c>accepted_in_rlv</c> with the folder's
+        /// path under <c>#RLV</c>, <c>accepted_in_inv</c> or <c>declined</c> with the offered name.
+        /// </summary>
+        /// <summary>
+        /// Report that a locked attachment that came off was put back on (<c>reattached legally|illegally point</c>).
+        /// </summary>
+        public Task ReportReattached(RlvAttachmentPoint attachmentPoint, bool legally, CancellationToken cancellationToken = default)
+        {
+            if (!RlvCommon.RlvAttachmentPointToNameMap.TryGetValue(attachmentPoint, out var attachmentPointName))
+            {
+                attachmentPointName = "Unknown";
+            }
+
+            return SendNotification($"/reattached {(legally ? "legally" : "illegally")} {attachmentPointName}", cancellationToken);
+        }
+
+        public Task ReportInventoryOffer(string outcome, string folder, CancellationToken cancellationToken = default)
+        {
+            return SendNotification($"/{outcome} inv_offer {folder}", cancellationToken);
+        }
+
         private async Task SendNotification(string notificationText, CancellationToken cancellationToken)
         {
             var notificationRestrictions = Restrictions.GetRestrictionsByType(RlvRestrictionType.Notify);
@@ -462,7 +550,8 @@ namespace LibFopSLop.Rlv
                     filter = "";
                 }
 
-                if (notificationText.Contains(filter))
+                // Only the text after the leading "/" is matched, case-insensitively, as in the reference
+                if (filter.Length == 0 || notificationText.AsSpan(1).Contains(filter.AsSpan(), StringComparison.OrdinalIgnoreCase))
                 {
                     await ActionCallbacks.SendReplyAsync(channel, notificationText, cancellationToken).ConfigureAwait(false);
                 }

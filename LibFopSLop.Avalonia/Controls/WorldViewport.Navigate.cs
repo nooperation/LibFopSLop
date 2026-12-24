@@ -131,9 +131,11 @@ namespace LibFopSLop.Avalonia.Controls
                 root = parent;
             }
 
-            var action = ResolveClickAction(
-                picked.ClickAction,
-                root.Id == picked.Id ? ObjectClickAction.Touch : root.ClickAction);
+            var action = ApplyBuyBlock(
+                ResolveClickAction(
+                    picked.ClickAction,
+                    root.Id == picked.Id ? ObjectClickAction.Touch : root.ClickAction),
+                BuyClickActionsBlocked);
             if (action is ObjectClickAction.Disabled or ObjectClickAction.Ignore)
             {
                 return true;

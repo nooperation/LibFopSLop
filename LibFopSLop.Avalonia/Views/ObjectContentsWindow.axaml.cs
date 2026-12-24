@@ -47,6 +47,12 @@ namespace LibFopSLop.Avalonia.Views
                 return null;
             }
 
+            // RLV @viewscript covers scripts in objects as well as in inventory (RlvUIEnabler's preview_script filter).
+            if (_owner.RlvPermits(RlvViewerFeature.Script) == false)
+            {
+                return null;
+            }
+
             var editor = new EditorWindow(
                 _owner,
                 item.ItemId,

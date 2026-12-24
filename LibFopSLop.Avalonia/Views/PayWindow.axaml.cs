@@ -12,10 +12,13 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public PayWindow(string targetName, string balanceText, int suggestedAmount)
+        public PayWindow(string targetName, string balanceText, int suggestedAmount, bool messageAllowed = true)
             : this()
         {
             TargetText.Text = $"Pay {targetName}";
+            // RLV @sendim: the payment message is an IM to the resident, so it is locked when they may not be sent one
+            // (llfloaterpay.cpp payment_message, RlvActions::canSendIM).
+            DescriptionBox.IsEnabled = messageAllowed;
             BalanceText.Text = $"Current balance: {balanceText}";
             if (suggestedAmount > 0)
             {
@@ -39,7 +42,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            Close(new PayWindowResult(amount, DescriptionBox.Text?.Trim() ?? string.Empty));
+            Close(new PayWindowResult(amount, DescriptionBox.IsEnabled ? DescriptionBox.Text?.Trim() ?? string.Empty : string.Empty));
         }
 
         private void OnCancelClick(object? sender, RoutedEventArgs e)

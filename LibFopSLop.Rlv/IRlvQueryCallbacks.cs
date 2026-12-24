@@ -22,6 +22,37 @@ namespace LibFopSLop.Rlv
         Task<bool> IsSittingAsync(CancellationToken cancellationToken);
 
         /// <summary>
+        /// The avatar's position in global coordinates (metres from the grid origin). <c>@tpto</c> uses it to tell a
+        /// local teleport (under 256 m on the ground plane, subject to <c>@tplocal</c> and <c>@sittp</c>) from a
+        /// location teleport (subject to <c>@tploc</c>). Without it every <c>@tpto</c> counts as a location teleport.
+        /// </summary>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <returns>The position, when known</returns>
+        Task<(bool Success, double X, double Y, double Z)> TryGetGlobalPositionAsync(CancellationToken cancellationToken)
+        {
+            return Task.FromResult((false, 0.0, 0.0, 0.0));
+        }
+
+        /// <summary>
+        /// A region's south-west corner in global coordinates, looked up by name. <c>@tpto:&lt;region&gt;/x/y/z</c> uses it
+        /// to apply the local teleport rules to a destination under 256 m away, as it does for global coordinates.
+        /// Without it a region destination always counts as a location teleport.
+        /// </summary>
+        /// <param name="regionName">The region name the script gave</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <returns>The corner, when the region was found</returns>
+        Task<(bool Success, double X, double Y)> TryGetRegionOriginAsync(string regionName, CancellationToken cancellationToken)
+        {
+            return Task.FromResult((false, 0.0, 0.0));
+        }
+
+        /// <summary>The avatar's hover offset in metres, for <c>@getheightoffset</c>.</summary>
+        Task<(bool Success, double Offset)> TryGetHeightOffsetAsync(CancellationToken cancellationToken)
+        {
+            return Task.FromResult((false, 0.0));
+        }
+
+        /// <summary>
         /// Gets environment info for a setting
         /// </summary>
         /// <param name="settingName">Setting name</param>

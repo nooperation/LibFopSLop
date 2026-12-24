@@ -52,10 +52,12 @@ namespace LibFopSLop.Rlv
         private static readonly char[] _forbiddenEmoteCharacters = ['"', '(', ')', '*', '=', '^', '_', '?', '~'];
 
         private readonly RlvPermissionsService _permissions;
+        private readonly RlvSettings _settings;
 
-        internal RlvChatFilter(RlvPermissionsService permissions)
+        internal RlvChatFilter(RlvPermissionsService permissions, RlvSettings settings)
         {
             _permissions = permissions;
+            _settings = settings;
         }
 
         /// <summary>An emote starts with <c>/me</c> followed by a space or an apostrophe and has text after it.</summary>
@@ -113,7 +115,8 @@ namespace LibFopSLop.Rlv
 
         /// <summary>
         /// What the user sees of a line of nearby chat from <paramref name="senderId"/>: the line itself, or "..."
-        /// (for an emote "/me ...") when they may not receive it.
+        /// (for an emote "/me ...") when they may not receive it; empty, meaning show nothing, when
+        /// <see cref="RlvSettings.ShowEllipsis"/> is off.
         /// </summary>
         public string FilterIncoming(string text, Guid senderId)
         {
@@ -129,7 +132,7 @@ namespace LibFopSLop.Rlv
 
             if (IsEmote(text))
             {
-                return EmoteEllipsis;
+                return _settings.ShowEllipsis ? EmoteEllipsis : string.Empty;
             }
 
             FilterRestrictedChat(text, false, out var shown);
@@ -195,14 +198,15 @@ namespace LibFopSLop.Rlv
             {
                 replace = CountCharacters(text) > LongestOpenSlashCommand;
             }
-            else if (text.Length < 4 || !text.StartsWith("((", StringComparison.Ordinal) || !text.EndsWith("))", StringComparison.Ordinal))
+            else if (!_settings.CanOoc || text.Length < 4 || !text.StartsWith("((", StringComparison.Ordinal) || !text.EndsWith("))", StringComparison.Ordinal))
             {
                 replace = true;
             }
 
+            // Without the ellipsis setting the line is dropped (rlvhandler.cpp:1295)
             if (replace)
             {
-                filtered = Ellipsis;
+                filtered = _settings.ShowEllipsis ? Ellipsis : string.Empty;
             }
 
             return replace;

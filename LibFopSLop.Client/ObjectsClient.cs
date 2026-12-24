@@ -748,6 +748,22 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<Guid> DeRezAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId = default, CancellationToken cancellationToken = default)
         {
+            // RLV: take, delete and return follow rlvCanDeleteOrReturn; a copy is only kept off the seat under @unsit
+            switch (destination)
+            {
+                case ObjectDeRezDestination.TakeIntoAgentInventory or ObjectDeRezDestination.Trash
+                    or ObjectDeRezDestination.ReturnToOwner or ObjectDeRezDestination.ReturnToLastOwner:
+                    _client.Rlv.DemandDeleteOrReturn(objectIds);
+                    break;
+                case ObjectDeRezDestination.AcquireToAgentInventory:
+                    foreach (var objectId in objectIds)
+                    {
+                        _client.Rlv.DemandTakeCopy(objectId);
+                    }
+
+                    break;
+            }
+
             return _client.GetConnectedSession().DeRezObjectsAsync(objectIds, destination, destinationId, cancellationToken);
         }
 
@@ -813,6 +829,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            _client.Rlv.DemandTakeCopy(objectId);
             return _client.GetConnectedSession().TakeObjectCopyAsync(objectId, destinationFolderId, cancellationToken);
         }
 
@@ -904,7 +921,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertPersonalScriptAsync(objectId, inventoryItemId, running, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertPersonalScriptAsync(objectId, inventoryItemId, running, cancellationToken));
         }
 
         /// <summary>Creates a gesture item inside an owned modifiable world root through CreateTaskInventoryItem.</summary>
@@ -944,7 +962,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertPersonalGestureAsync(objectId, inventoryItemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertPersonalGestureAsync(objectId, inventoryItemId, cancellationToken));
         }
 
         /// <summary>Copies an owned copyable personal material into an owned modifiable world root as a new task item.</summary>
@@ -952,7 +971,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertPersonalMaterialAsync(objectId, inventoryItemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertPersonalMaterialAsync(objectId, inventoryItemId, cancellationToken));
         }
 
         /// <summary>Copies an owned copyable personal settings item into an owned modifiable world root as a new task item.</summary>
@@ -960,7 +980,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertPersonalSettingsAsync(objectId, inventoryItemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertPersonalSettingsAsync(objectId, inventoryItemId, cancellationToken));
         }
         /// <summary>Saves a world gesture item through UpdateGestureTaskInventory and confirms the new asset id.</summary>
         public Task<Guid> SaveGestureAsync(Guid objectId, Guid itemId, Protocol.GestureFile gesture, CancellationToken cancellationToken = default)
@@ -1014,7 +1035,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(inventoryItemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertPersonalNotecardAsync(objectId, inventoryItemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertPersonalNotecardAsync(objectId, inventoryItemId, cancellationToken));
         }
 
         /// <summary>Downloads an owned copyable task notecard as strict plain version-2 text, without embedded inventory.</summary>
@@ -1106,6 +1128,7 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandBuy();
             var type = saleType;
             var price = salePrice;
             if (type is null || price is null)
@@ -1801,6 +1824,7 @@ namespace LibFopSLop.Client
                 ValidateScale(scale);
             }
 
+            _client.Rlv.DemandNotHeldSeat([objectId]);
             return _client.GetConnectedSession().Objects.SetTransformAsync(objectId, transform, cancellationToken);
         }
 
@@ -1881,6 +1905,7 @@ namespace LibFopSLop.Client
                 }
             }
 
+            _client.Rlv.DemandNotHeldSeat(transforms.Select(item => item.ObjectId));
             return _client.GetConnectedSession().Objects.SetTransformsAsync(transforms.Select(item => (item.ObjectId, item.Transform)).ToArray(), cancellationToken);
         }
 
@@ -1888,6 +1913,7 @@ namespace LibFopSLop.Client
         public Task<WorldObjectSnapshot> SetPartTransformAsync(Guid objectId, ObjectPartTransform transform, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandNotHeldSeat([objectId]);
             ArgumentNullException.ThrowIfNull(transform);
             if (transform.Position is null && transform.Rotation is null && transform.Scale is null)
             {
@@ -2120,7 +2146,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
-            return _client.GetConnectedSession().InsertObjectInventoryItemAsync(objectId, itemId, cancellationToken);
+            var session = _client.GetConnectedSession();
+            return RlvClient.Then(_client.Rlv.DemandInventoryDropAsync(objectId, cancellationToken), () => session.InsertObjectInventoryItemAsync(objectId, itemId, cancellationToken));
         }
 
         /// <summary>Permanently removes one item from an owned modifiable object's contents, confirming absence through inventory readback. Does not move it to personal Trash.</summary>
@@ -2207,6 +2234,7 @@ namespace LibFopSLop.Client
         public Task DeleteAsync(Guid objectId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandDeleteOrReturn([objectId]);
             return _client.GetConnectedSession().Objects.DeleteAsync(objectId, cancellationToken);
         }
 
@@ -2214,6 +2242,7 @@ namespace LibFopSLop.Client
         public Task DeleteAsync(Guid objectId, bool force, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            _client.Rlv.DemandDeleteOrReturn([objectId]);
             return _client.GetConnectedSession().Objects.DeleteAsync(objectId, force, cancellationToken);
         }
 

@@ -28,6 +28,7 @@ namespace LibFopSLop.Client
         private const int CollectionEveryTicks = 15;
         private const int MissesBeforeSeenObjectExpires = 2;
         private const int MissesBeforeUnseenObjectExpires = 20;
+        private static readonly TimeSpan DetachConfirmDelay = TimeSpan.FromSeconds(1);
 
         private readonly SecondLifeClient _client;
         private readonly Lock _gate = new();
@@ -41,7 +42,15 @@ namespace LibFopSLop.Client
             _client = client;
             _callbacks = new Callbacks(this);
             Service = new RlvService(_callbacks, _callbacks, enabled: false);
-            Service.Restrictions.RestrictionUpdated += (_, update) => RestrictionChanged?.Invoke(update.Restriction, update.IsNew);
+            Service.Restrictions.RestrictionUpdated += (_, update) =>
+            {
+                if (update.IsNew == true && update.Restriction.Behavior == RlvRestrictionType.SetGroup)
+                {
+                    OnSetGroupRestrictionAdded();
+                }
+
+                RestrictionChanged?.Invoke(update.Restriction, update.IsNew);
+            };
         }
 
         /// <summary>The protocol engine: restrictions, permissions, blacklist and command handling.</summary>
@@ -62,6 +71,14 @@ namespace LibFopSLop.Client
 
         /// <summary>Raised when a restriction is added (true) or removed (false), on a thread pool thread.</summary>
         public event Action<RlvRestriction, bool>? RestrictionChanged;
+
+        /// <summary>A reply went out on a script's channel (a query answer or a notification): channel and text.</summary>
+        public event Action<int, string>? ReplySent;
+
+        internal void RaiseReplySent(int channel, string message)
+        {
+            ReplySent?.Invoke(channel, message);
+        }
 
         /// <summary>Raised when a force command could not be carried out, with the action's name.</summary>
         public event Action<string, Exception>? ActionFailed;
@@ -99,6 +116,12 @@ namespace LibFopSLop.Client
                         _ = Task.Run(() => PumpInstantMessagesAsync(token), CancellationToken.None);
                         _ = Task.Run(() => PumpTeleportMessagesAsync(token), CancellationToken.None);
                         _ = Task.Run(() => MaintainAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpDetachesAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpActiveGroupAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpInventoryOffersAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpExperienceEventsAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpScriptPermissionsAsync(token), CancellationToken.None);
+                        _ = Task.Run(() => PumpSeatingAsync(token), CancellationToken.None);
                     }
                     else
                     {
@@ -118,14 +141,21 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Whether <c>@version</c> and <c>@getblacklist</c> sent as an instant message are answered. Off by default,
-        /// as in viewers that make it an opt-in setting.
+        /// Whether <c>@version</c>, <c>@getblacklist</c>, <c>@list</c>, <c>@except</c> and <c>@stopim</c> sent as an
+        /// instant message are answered. Off by default, as in viewers that make it an opt-in setting;
+        /// <c>@stopim</c> from a resident <c>@startim</c> forbids is answered either way.
         /// </summary>
         public bool AnswerInstantMessageQueries
         {
             get => Service.EnableInstantMessageProcessing;
             set => Service.EnableInstantMessageProcessing = value;
         }
+
+        /// <summary>
+        /// Whether chat redirected by <c>@redirchat</c> or <c>@rediremote</c> that is too long for one message is sent
+        /// as several, split at spaces, instead of cut (RLVaSplitRedirectChat, off by default as in the reference).
+        /// </summary>
+        public bool SplitRedirectedChat { get; set; }
 
         /// <summary>True when a nearby chat line is an RLV command this client consumes, so a host can hide it.</summary>
         public bool IsCommand(NearbyChatEvent chat)
@@ -152,27 +182,47 @@ namespace LibFopSLop.Client
             {
                 await ResetForNewSessionAsync().ConfigureAwait(false);
 
+                // One line's force wear and removal are sent together at its end, as the reference does
+                var ownsLine = Service.BeginLine();
                 var all = true;
-                foreach (var command in message[1..].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                var lineSent = false;
+                try
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var succeeded = false;
-                    Exception? error = null;
-                    try
+                    foreach (var command in message[1..].Split(',', StringSplitOptions.RemoveEmptyEntries))
                     {
-                        succeeded = await Service.ProcessMessage("@" + command, senderId, senderName, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception exception)
-                    {
-                        error = exception;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var succeeded = false;
+                        Exception? error = null;
+                        try
+                        {
+                            succeeded = IsBlockedCommand(senderId, command) == false
+                                && await Service.ProcessMessage("@" + command, senderId, senderName, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception exception)
+                        {
+                            error = exception;
+                        }
+
+                        all &= succeeded;
+                        CommandProcessed?.Invoke(new RlvCommandResult(DateTimeOffset.Now, senderId, senderName, command, succeeded) { Error = error });
                     }
 
-                    all &= succeeded;
-                    CommandProcessed?.Invoke(new RlvCommandResult(DateTimeOffset.Now, senderId, senderName, command, succeeded) { Error = error });
+                    if (ownsLine == true)
+                    {
+                        lineSent = true;
+                        await Service.EndLineAsync(true, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    if (ownsLine == true && lineSent == false)
+                    {
+                        await Service.EndLineAsync(false, cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
                 return all;
@@ -233,7 +283,8 @@ namespace LibFopSLop.Client
 
         private static bool IsCommandLine(NearbyChatEvent chat)
         {
-            return chat.Kind == NearbyChatKind.Owner && chat.Source == ChatSource.Object && chat.Text.Length > 1 && chat.Text[0] == '@';
+            // As in the reference, a line of three characters or fewer is not a command
+            return chat.Kind == NearbyChatKind.Owner && chat.Source == ChatSource.Object && chat.Text.Length > 3 && chat.Text[0] == '@';
         }
 
         private async Task ResetForNewSessionAsync()
@@ -247,8 +298,17 @@ namespace LibFopSLop.Client
 
             var first = _lastSession is null;
             _lastSession = session;
+            ForgetGroupState();
             if (first == false)
             {
+                lock (_gate)
+                {
+                    _blockedObjects.Clear();
+                }
+
+                ForgetWatchdogState();
+                ForgetRenameWatch();
+
                 await ClearAllRestrictionsAsync().ConfigureAwait(false);
                 InvalidateInventory();
             }
@@ -268,7 +328,14 @@ namespace LibFopSLop.Client
                             continue;
                         }
 
-                        await ProcessCommandAsync(chat.Text, chat.SourceId, chat.SenderName, token).ConfigureAwait(false);
+                        var sender = ResolveCommandSender(chat.SourceId);
+                        // Temporary attachments are heard only when the user allows them (llviewermessage.cpp:3179)
+                        if (Service.Settings.TemporaryAttachments == false && IsOwnTemporaryAttachment(sender) == true)
+                        {
+                            continue;
+                        }
+
+                        await ProcessCommandAsync(chat.Text, sender, chat.SenderName, token).ConfigureAwait(false);
                     }
 
                     // The event hub completed: the client was disposed
@@ -287,6 +354,125 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// The id a command is filed under: the root of the sender's linkset, as in the reference, so a command from a
+        /// child prim of an attachment locks and clears with the attachment (whose root is what detaches).
+        /// </summary>
+        /// <summary>One of the avatar's attachments whose attachment item id is its own id (LLViewerObject::isTempAttachment).</summary>
+        private bool IsOwnTemporaryAttachment(Guid rootId)
+        {
+            var session = _client.GetActiveSessionOrNull();
+            return session is not null
+                && session.Objects.TryGetObserved(rootId, out var root) == true
+                && root.ParentLocalId != 0
+                && root.ParentLocalId == session.SelfAvatarLocalId
+                && root.AttachmentItemId == rootId;
+        }
+
+        private Guid ResolveCommandSender(Guid senderId)
+        {
+            var session = _client.GetActiveSessionOrNull();
+            if (session is null || session.Objects.TryGetObserved(senderId, out var sender) == false)
+            {
+                return senderId;
+            }
+
+            return GetRoot(session, sender).Id;
+        }
+
+        /// <summary>
+        /// Drops an attachment's restrictions as soon as it detaches: the simulator kills the object while the avatar
+        /// stays in the region. The once-a-second sweep (<see cref="CollectGoneObjectsAsync"/>) still covers objects
+        /// that go away any other way.
+        /// </summary>
+        private async Task PumpDetachesAsync(CancellationToken token)
+        {
+            while (token.IsCancellationRequested == false)
+            {
+                try
+                {
+                    using var subscription = _client.Subscribe<WorldObjectChangedEvent>(4096).BufferOnOverflow();
+                    await foreach (var change in subscription.ReadAllAsync(token).ConfigureAwait(false))
+                    {
+                        if (change.Change != SceneChange.Removed || IsOwnDetach(change.Entity) == false)
+                        {
+                            continue;
+                        }
+
+                        ForgetBlockedObjects([change.Entity.Id]);
+                        _ = ConfirmLockedDetachAsync(change.Entity, token);
+
+                        if (Restrictions.GetTrackedPrimIds().Contains(change.Entity.Id) == false)
+                        {
+                            continue;
+                        }
+
+                        _ = ConfirmDetachAsync(change.Entity, token);
+                    }
+
+                    return;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    ActionFailed?.Invoke("detach", exception);
+                    await DelayQuietlyAsync(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Clears a detached attachment's restrictions after a second, unless it shows up again or the avatar changed
+        /// region meanwhile (a border crossing can kill attachments in the region being left).
+        /// </summary>
+        private async Task ConfirmDetachAsync(SceneEntity entity, CancellationToken token)
+        {
+            try
+            {
+                await Task.Delay(DetachConfirmDelay, token).ConfigureAwait(false);
+                var session = _client.GetActiveSessionOrNull();
+                if (session is null
+                    || session.CurrentLocation?.RegionHandle != entity.RegionHandle
+                    || session.Objects.TryGetObserved(entity.Id, out _) == true)
+                {
+                    return;
+                }
+
+                await _commandGate.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await Restrictions.RemoveRestrictionsForObjects([entity.Id], token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _commandGate.Release();
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                ActionFailed?.Invoke("detach", exception);
+            }
+        }
+
+        /// <summary>Whether a removed object was one of the agent's own attachments, detached while the avatar stayed.</summary>
+        private bool IsOwnDetach(SceneEntity entity)
+        {
+            var session = _client.GetActiveSessionOrNull();
+            if (session is null || session.SelfAvatarLocalId == 0 || entity.ParentLocalId != session.SelfAvatarLocalId)
+            {
+                return false;
+            }
+
+            // A region change drops the old region's objects; only a kill in the region the avatar is in is a detach
+            return session.CurrentLocation is { } location && location.RegionHandle == entity.RegionHandle;
+        }
+
         private async Task PumpInstantMessagesAsync(CancellationToken token)
         {
             while (token.IsCancellationRequested == false)
@@ -303,9 +489,11 @@ namespace LibFopSLop.Client
 
                         try
                         {
-                            if (message.Text.StartsWith('@') == true)
+                            // A query is eaten: answered, not shown and not refused (llimprocessing.cpp)
+                            if (IsInstantMessageQuery(message.Text, message.SenderId) == true)
                             {
-                                await Service.ProcessInstantMessage(message.Text, message.SenderId, token).ConfigureAwait(false);
+                                await AnswerInstantMessageQueryAsync(message, token).ConfigureAwait(false);
+                                continue;
                             }
 
                             await RefuseInstantMessageAsync(message, token).ConfigureAwait(false);
@@ -351,6 +539,9 @@ namespace LibFopSLop.Client
             while (token.IsCancellationRequested == false)
             {
                 await DelayQuietlyAsync(MaintenanceInterval, token).ConfigureAwait(false);
+                ForgetBlockedObjects([]);
+                await CheckStandTpAsync(token).ConfigureAwait(false);
+                await RunWatchdogAsync(token).ConfigureAwait(false);
                 if (token.IsCancellationRequested == true)
                 {
                     return;
@@ -375,6 +566,7 @@ namespace LibFopSLop.Client
                     }
 
                     await notifier.TickAsync(session, location.RegionHandle, token).ConfigureAwait(false);
+                    await WatchForRenameAsync(session, location.RegionHandle, token).ConfigureAwait(false);
 
                     if (++tick % CollectionEveryTicks == 0)
                     {
@@ -481,8 +673,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Watches the seat and the attachments once a second while a script asked for <c>@notify</c>, and reports
-        /// the changes so the service can send the sat/unsat and attached/detached notifications.
+        /// Watches the seat, the attachments and the worn clothing layers once a second while a script asked for
+        /// <c>@notify</c>, and reports the changes so the service can send the sat/unsat, attached/detached and
+        /// worn/unworn notifications. Layers are read again from the Current Outfit Folder when the outfit version in
+        /// the simulator's appearance message moves.
         /// </summary>
         private sealed class ChangeNotifier(RlvClient owner)
         {
@@ -490,10 +684,16 @@ namespace LibFopSLop.Client
             private bool _sitting;
             private Guid? _seat;
             private Dictionary<Guid, RlvWornAttachment> _attachments = [];
+            private int? _outfitVersion;
+            private Dictionary<Guid, WornLayer>? _layers;
+
+            private readonly record struct WornLayer(RlvWearableType Layer, Guid Folder, bool Shared);
 
             public void Reset()
             {
                 _primed = false;
+                _layers = null;
+                _outfitVersion = null;
             }
 
             public async Task TickAsync(ClientSession session, ulong regionHandle, CancellationToken token)
@@ -518,6 +718,8 @@ namespace LibFopSLop.Client
                     _sitting = sitting;
                     _seat = seat;
                     _attachments = attachments;
+                    _outfitVersion = session.SelfAppearanceSnapshot?.CofVersion;
+                    _layers = GetWornLayers(await owner.GetInventoryMapAsync(token).ConfigureAwait(false));
                     return;
                 }
 
@@ -558,13 +760,33 @@ namespace LibFopSLop.Client
                     }
                 }
 
-                if (added is null && removed is null)
+                var outfitVersion = session.SelfAppearanceSnapshot?.CofVersion;
+                var outfitMoved = outfitVersion != _outfitVersion;
+                if (added is null && removed is null && outfitMoved == false)
                 {
                     return;
                 }
 
                 owner.InvalidateOutfit();
                 var map = await owner.GetInventoryMapAsync(token).ConfigureAwait(false);
+                if (map is not null && added?.Any(attachment => attachment.ItemId != Guid.Empty && map.Items.ContainsKey(attachment.ItemId) == false) == true
+                    && owner.IsSharedTreeOlderThan(SharedTreeRecheckMilliseconds) == true)
+                {
+                    // An item just moved into #RLV can be missing from a tree read up to 15 s ago: read it again once
+                    owner.InvalidateSharedTree();
+                    map = await owner.GetInventoryMapAsync(token).ConfigureAwait(false);
+                }
+                if (outfitMoved == true && GetWornLayers(map) is { } layers)
+                {
+                    _outfitVersion = outfitVersion;
+                    var previousLayers = _layers;
+                    _layers = layers;
+                    if (previousLayers is not null)
+                    {
+                        await ReportLayerChangesAsync(service, previousLayers, layers, token).ConfigureAwait(false);
+                    }
+                }
+
                 foreach (var attachment in removed ?? [])
                 {
                     var (folder, shared) = FindFolder(map, attachment.ItemId);
@@ -576,6 +798,46 @@ namespace LibFopSLop.Client
                 {
                     var (folder, shared) = FindFolder(map, attachment.ItemId);
                     await service.ReportItemAttached(folder, shared, RlvInventoryMapBuilder.ToRlvPoint(attachment.Point), token).ConfigureAwait(false);
+                }
+            }
+
+            private static Dictionary<Guid, WornLayer>? GetWornLayers(InventoryMap? map)
+            {
+                if (map is null)
+                {
+                    return null;
+                }
+
+                var layers = new Dictionary<Guid, WornLayer>();
+                foreach (var item in map.Items.Values.SelectMany(items => items).Concat(map.ExternalItems.Values))
+                {
+                    if (item.WornOn is { } layer && layers.ContainsKey(item.Id) == false)
+                    {
+                        layers[item.Id] = item.Folder is not null
+                            ? new WornLayer(layer, item.Folder.Id, true)
+                            : new WornLayer(layer, item.FolderId ?? Guid.Empty, false);
+                    }
+                }
+
+                return layers;
+            }
+
+            private static async Task ReportLayerChangesAsync(RlvService service, Dictionary<Guid, WornLayer> previous, Dictionary<Guid, WornLayer> current, CancellationToken token)
+            {
+                foreach (var (itemId, worn) in previous)
+                {
+                    if (current.ContainsKey(itemId) == false)
+                    {
+                        await service.ReportItemUnworn(itemId, worn.Folder, worn.Shared, worn.Layer, token).ConfigureAwait(false);
+                    }
+                }
+
+                foreach (var (itemId, worn) in current)
+                {
+                    if (previous.ContainsKey(itemId) == false)
+                    {
+                        await service.ReportItemWorn(worn.Folder, worn.Shared, worn.Layer, token).ConfigureAwait(false);
+                    }
                 }
             }
 

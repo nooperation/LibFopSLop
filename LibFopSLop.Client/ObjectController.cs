@@ -108,6 +108,9 @@ namespace LibFopSLop.Client
         /// </summary>
         internal Action<ulong, uint>? CachedObjectRestored { get; set; }
 
+        /// <summary>A root attachment of the agent's own avatar left the object store (detached, dropped, or its region went).</summary>
+        internal Action<WorldObjectSnapshot>? OwnAttachmentRemoved { get; set; }
+
         internal long ObjectCacheMisses => Interlocked.Read(ref _objectCacheMisses);
 
         /// <summary>ObjectUpdateCached rows the simulator probed, including rows for objects already in memory.</summary>
@@ -3943,6 +3946,11 @@ namespace LibFopSLop.Client
             return Vector3.DistanceSquared(position, closest) <= 25;
         }
 
+        private bool IsOwnRootAttachment(WorldObjectSnapshot state)
+        {
+            return state.AttachmentItemId != Guid.Empty && state.ParentLocalId != 0 && _avatarLocalId?.Invoke() == state.ParentLocalId;
+        }
+
         /// <summary>Stores an object row and keeps the parent → children index in step. Call under <see cref="_gate"/>.</summary>
         private void SetObject(Guid id, WorldObjectSnapshot value)
         {
@@ -3955,6 +3963,12 @@ namespace LibFopSLop.Client
                 }
 
                 UnindexChild(id, previous);
+
+                // A drop keeps the object id and only re-parents it to the ground: it leaves the avatar as a detach does
+                if (previous.RegionHandle == value.RegionHandle && IsOwnRootAttachment(previous) == true)
+                {
+                    OwnAttachmentRemoved?.Invoke(previous);
+                }
             }
 
             _objects[id] = value;
@@ -4002,6 +4016,10 @@ namespace LibFopSLop.Client
             _mediaUrls.Remove(id);
             _cachedRequests.Remove((removed.RegionHandle, removed.LocalId));
             _objectRemoved?.Invoke(id);
+            if (IsOwnRootAttachment(removed) == true)
+            {
+                OwnAttachmentRemoved?.Invoke(removed);
+            }
 
             // LLViewerObject::markDead recursively marks child prims dead; seated avatars are detached by the
             // scene tracker, which carries their parent relation.

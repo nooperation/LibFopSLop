@@ -108,7 +108,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void SwitchToSharedEnvironmentAfterTeleport()
         {
-            if (_settings.SwitchToSharedEnvironmentAfterTeleport)
+            // A sky forced under @setenv stays (the reference keeps it in its locked environment)
+            if (_settings.SwitchToSharedEnvironmentAfterTeleport && RlvEnvironmentLocked == false)
             {
                 ResetPersonalLighting();
             }

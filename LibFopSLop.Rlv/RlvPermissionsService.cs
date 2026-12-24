@@ -57,22 +57,50 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            if (restrictions.FirstOrDefault(n => n.Args.Count == 0) != null)
-            {
-                val = defaultVal;
-            }
-            else
-            {
-                val = restrictions
-                    .Where(n => n.Args.Count > 0 && n.Args[0] is float)
-                    .Select(n => (float)n.Args[0])
-                    .Min();
-            }
+            // The smallest distance given wins; a restriction sent without one only means the default applies when no
+            // other restriction gives a distance (the reference's distance modifiers)
+            var limits = restrictions
+                .Where(n => n.Args.Count > 0 && n.Args[0] is float)
+                .Select(n => (float)n.Args[0])
+                .ToList();
+            val = limits.Count > 0 ? limits.Min() : defaultVal;
 
             return true;
         }
 
-        private bool CheckSecureRestriction(Guid? userId, string? groupName, RlvRestrictionType normalType, RlvRestrictionType? secureType, RlvRestrictionType? fromToType)
+        /// <summary>
+        /// Whether an avatar <paramref name="distance"/> metres away (null: not in view, as far as can be) lies in the
+        /// range the distance options of <paramref name="type"/> leave open: the largest minimum to the smallest maximum
+        /// across every object, as the reference's modifiers combine them.
+        /// </summary>
+        private bool IsInsideImDistanceRange(RlvRestrictionType type, float? distance)
+        {
+            var minimum = (float?)null;
+            var maximum = float.MaxValue;
+            foreach (var restriction in _restrictionProvider.GetRestrictionsByType(type))
+            {
+                if (restriction.Args.Count == 0 || restriction.Args[0] is not float low)
+                {
+                    continue;
+                }
+
+                minimum = MathF.Max(minimum ?? 0, low);
+                if (restriction.Args.Count > 1 && restriction.Args[1] is float high)
+                {
+                    maximum = MathF.Min(maximum, high);
+                }
+            }
+
+            if (minimum is not { } min)
+            {
+                return false;
+            }
+
+            var actual = distance ?? float.MaxValue;
+            return min < maximum && min <= actual && actual <= maximum;
+        }
+
+        private bool CheckSecureRestriction(Guid? userId, string? groupName, RlvRestrictionType normalType, RlvRestrictionType? secureType, RlvRestrictionType? fromToType, float? distance = null)
         {
             // Explicit restrictions
             if (fromToType != null)
@@ -80,7 +108,7 @@ namespace LibFopSLop.Rlv
                 var isRestrictedBySendImTo = _restrictionProvider.GetRestrictionsByType(fromToType.Value)
                     .Where(n => n.Args.Count == 1 &&
                         ((userId != null && n.Args[0] is Guid restrictedId && userId == restrictedId) ||
-                        (groupName != null && n.Args[0] is string restrictedGroupName && (restrictedGroupName == "allgroups" || restrictedGroupName == groupName)))
+                        (groupName != null && n.Args[0] is string restrictedGroupName && (string.Equals(restrictedGroupName, "allgroups", StringComparison.OrdinalIgnoreCase) || string.Equals(restrictedGroupName, groupName, StringComparison.OrdinalIgnoreCase))))
                     ).Any();
                 if (isRestrictedBySendImTo)
                 {
@@ -92,7 +120,7 @@ namespace LibFopSLop.Rlv
             var sendImExceptions = sendImRestrictions
                 .Where(n => n.IsException && n.Args.Count == 1 &&
                     ((userId != null && n.Args[0] is Guid restrictedId && userId == restrictedId) ||
-                    (groupName != null && n.Args[0] is string restrictedGroupName && (restrictedGroupName == "allgroups" || restrictedGroupName == groupName)))
+                    (groupName != null && n.Args[0] is string restrictedGroupName && (string.Equals(restrictedGroupName, "allgroups", StringComparison.OrdinalIgnoreCase) || string.Equals(restrictedGroupName, groupName, StringComparison.OrdinalIgnoreCase))))
                 ).ToList();
 
             // Secure restrictions
@@ -113,9 +141,16 @@ namespace LibFopSLop.Rlv
                 }
             }
 
-            // Normal restrictions
+            // Normal restrictions; an avatar inside the range the distance options leave open is let through
+            if (userId != null && groupName == null
+                && normalType is RlvRestrictionType.SendIm or RlvRestrictionType.RecvIm or RlvRestrictionType.StartIm
+                && IsInsideImDistanceRange(normalType, distance))
+            {
+                return true;
+            }
+
             var permissiveMode = IsPermissive();
-            foreach (var restriction in sendImRestrictions.Where(n => !n.IsException && n.Args.Count == 0))
+            foreach (var restriction in sendImRestrictions.Where(n => !n.IsException && (n.Args.Count == 0 || n.Args[0] is float)))
             {
                 var hasException = sendImExceptions
                     .Where(n => permissiveMode || n.Sender == restriction.Sender)
@@ -130,6 +165,119 @@ namespace LibFopSLop.Rlv
 
             return true;
         }
+
+        #region Issuer-exempt checks
+        // A force command is refused only when an object other than the one that sent it holds the blocking
+        // restriction; the issuer's own restriction never stops its own force command. These are the reference's
+        // "has behaviour except" checks.
+
+        /// <summary>Distance at which a local teleport stops being local: further than this on the ground plane is a location teleport.</summary>
+        public const float LocalTeleportMaxDistance = 256.0f;
+
+        /// <summary>Default limit of <c>@tplocal</c>, <c>@sittp</c> and <c>@fartouch</c> when no distance is given.</summary>
+        public const float DefaultDistanceLimit = 1.5f;
+
+        internal bool IsRestrictedExcept(RlvRestrictionType restrictionType, Guid exceptSender)
+        {
+            return _restrictionProvider
+                .GetRestrictionsByType(restrictionType)
+                .Any(n => n.IsException == false && n.Sender != exceptSender);
+        }
+
+        private bool TryGetOptionalRestrictionValueMinExcept(RlvRestrictionType restrictionType, float defaultVal, Guid exceptSender, out float val)
+        {
+            var restrictions = _restrictionProvider
+                .GetRestrictionsByType(restrictionType)
+                .Where(n => n.IsException == false && n.Sender != exceptSender)
+                .ToList();
+            val = defaultVal;
+            if (restrictions.Count == 0)
+            {
+                return false;
+            }
+
+            // As with the reference's distance modifiers: the smallest distance given wins, and a restriction sent
+            // without a distance only means the default applies when no other gives one
+            var limits = restrictions
+                .Where(n => n.Args.Count > 0 && n.Args[0] is float)
+                .Select(n => (float)n.Args[0])
+                .ToList();
+            if (limits.Count > 0)
+            {
+                val = limits.Min();
+            }
+
+            return true;
+        }
+
+        /// <summary>Whether a force command from <paramref name="exceptSender"/> may start flying.</summary>
+        public bool CanFly(Guid exceptSender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.Fly, exceptSender) == false;
+        }
+
+        /// <summary>Whether the avatar may stand up, ignoring <c>@unsit</c> held by <paramref name="exceptSender"/>.</summary>
+        public bool CanUnsit(Guid exceptSender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.Unsit, exceptSender) == false;
+        }
+
+        /// <summary>Whether the avatar may sit on the ground, ignoring <c>@sit</c> held by <paramref name="exceptSender"/>.</summary>
+        public bool CanSitGround(Guid exceptSender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.Sit, exceptSender) == false;
+        }
+
+        /// <summary>Whether a location teleport is allowed, ignoring <c>@tploc</c> held by <paramref name="exceptSender"/>.</summary>
+        public bool CanTpLoc(Guid exceptSender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.TpLoc, exceptSender) == false;
+        }
+
+        /// <summary>Whether the active group may change, ignoring <c>@setgroup</c> held by <paramref name="exceptSender"/>.</summary>
+        public bool CanSetGroup(Guid exceptSender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.SetGroup, exceptSender) == false;
+        }
+
+        /// <summary>Whether any object holds a restriction of this type (exceptions not counted).</summary>
+        public bool IsRestricted(RlvRestrictionType restrictionType)
+        {
+            return _restrictionProvider
+                .GetRestrictionsByType(restrictionType)
+                .Any(n => n.IsException == false);
+        }
+
+        /// <summary>Whether <paramref name="sender"/> itself holds a restriction of this type.</summary>
+        public bool IsRestrictedBy(RlvRestrictionType restrictionType, Guid sender)
+        {
+            return _restrictionProvider
+                .GetRestrictionsByType(restrictionType)
+                .Any(n => n.IsException == false && n.Sender == sender);
+        }
+
+        /// <summary>
+        /// Whether a teleport of this length is allowed as a local teleport (<c>@sittp</c> and <c>@tplocal</c>, both
+        /// measured in 3D), ignoring restrictions held by <paramref name="exceptSender"/> when it is given. Standing up
+        /// (<c>@unsit</c>) is checked separately.
+        /// </summary>
+        public bool CanTeleportLocally(float distance, Guid? exceptSender = null)
+        {
+            var sender = exceptSender ?? Guid.Empty;
+            if (TryGetOptionalRestrictionValueMinExcept(RlvRestrictionType.SitTp, DefaultDistanceLimit, sender, out var sitLimit) && distance >= sitLimit)
+            {
+                return false;
+            }
+
+            if (TryGetOptionalRestrictionValueMinExcept(RlvRestrictionType.TpLocal, DefaultDistanceLimit, sender, out var localLimit)
+                && distance >= Math.Min(localLimit, LocalTeleportMaxDistance))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        #endregion
 
         public bool CanFly()
         {
@@ -177,7 +325,8 @@ namespace LibFopSLop.Rlv
         }
         public bool CanTpLocal(out float maxDistance)
         {
-            return TryGetOptionalRestrictionValueMin(_restrictionProvider, RlvRestrictionType.TpLocal, 0.0f, out maxDistance);
+            // With no distance the limit is 1.5 m, as in the reference (it used to be 0 here)
+            return TryGetOptionalRestrictionValueMin(_restrictionProvider, RlvRestrictionType.TpLocal, DefaultDistanceLimit, out maxDistance);
         }
         public bool CanStandTp()
         {
@@ -307,19 +456,22 @@ namespace LibFopSLop.Rlv
         #endregion
 
         #region Chat
-        public bool CanStartIM(Guid userId)
+        /// <param name="distance">How far away the resident is, for the distance options; null when they are not in view.</param>
+        public bool CanStartIM(Guid userId, float? distance = null)
         {
-            return CheckSecureRestriction(userId, null, RlvRestrictionType.StartIm, null, RlvRestrictionType.StartImTo);
+            return CheckSecureRestriction(userId, null, RlvRestrictionType.StartIm, null, RlvRestrictionType.StartImTo, distance);
         }
 
-        public bool CanSendIM(string message, Guid? userId, string? groupName = null)
+        /// <param name="distance">How far away the resident is, for the distance options; null when they are not in view.</param>
+        public bool CanSendIM(string message, Guid? userId, string? groupName = null, float? distance = null)
         {
-            return CheckSecureRestriction(userId, groupName, RlvRestrictionType.SendIm, RlvRestrictionType.SendImSec, RlvRestrictionType.SendImTo);
+            return CheckSecureRestriction(userId, groupName, RlvRestrictionType.SendIm, RlvRestrictionType.SendImSec, RlvRestrictionType.SendImTo, distance);
         }
 
-        public bool CanReceiveIM(string message, Guid? userId, string? groupName = null)
+        /// <param name="distance">How far away the resident is, for the distance options; null when they are not in view.</param>
+        public bool CanReceiveIM(string message, Guid? userId, string? groupName = null, float? distance = null)
         {
-            return CheckSecureRestriction(userId, groupName, RlvRestrictionType.RecvIm, RlvRestrictionType.RecvImSec, RlvRestrictionType.RecvImFrom);
+            return CheckSecureRestriction(userId, groupName, RlvRestrictionType.RecvIm, RlvRestrictionType.RecvImSec, RlvRestrictionType.RecvImFrom, distance);
         }
 
         public bool CanReceiveChat(string message, Guid userId)
@@ -490,9 +642,29 @@ namespace LibFopSLop.Rlv
             return CheckSecureRestriction(userId, null, RlvRestrictionType.ShowNames, RlvRestrictionType.ShowNamesSec, null);
         }
 
-        public bool CanShowNameTags(Guid? userId)
+        /// <summary>
+        /// Whether an avatar's name tag shows: no <c>@shownametags</c>, an exception for the avatar, or the avatar
+        /// closer than the smallest <c>@shownametags:&lt;distance&gt;</c> (none given: no distance shows tags).
+        /// </summary>
+        /// <param name="distance">How far away the avatar is; null asks about tags in general.</param>
+        public bool CanShowNameTags(Guid? userId, float? distance = null)
         {
-            return CheckSecureRestriction(userId, null, RlvRestrictionType.ShowNameTags, null, null);
+            if (CheckSecureRestriction(userId, null, RlvRestrictionType.ShowNameTags, null, null))
+            {
+                return true;
+            }
+
+            if (distance is not { } actual)
+            {
+                return false;
+            }
+
+            var visible = _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.ShowNameTags)
+                .Where(n => n.Args.Count == 1 && n.Args[0] is float)
+                .Select(n => (float)n.Args[0])
+                .DefaultIfEmpty(0)
+                .Min();
+            return visible != 0 && actual < visible;
         }
 
         public bool CanShare(Guid? userId)
@@ -514,6 +686,42 @@ namespace LibFopSLop.Rlv
         public bool IsPermissive()
         {
             return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.Permissive).Count == 0;
+        }
+
+        /// <summary><c>@buy</c>: buying an object or its contents, and paying an object (RlvActions::canBuyObject, canPayObject).</summary>
+        public bool CanBuy()
+        {
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.Buy).Count == 0;
+        }
+
+        /// <summary><c>@pay</c>: paying a resident (RlvActions::canPayAvatar).</summary>
+        public bool CanPay()
+        {
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.Pay).Count == 0;
+        }
+
+        /// <summary><c>@viewtransparent</c>: the highlight-transparent view.</summary>
+        public bool CanViewTransparent()
+        {
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.ViewTransparent).Count == 0;
+        }
+
+        /// <summary><c>@viewwireframe</c>: the wireframe view.</summary>
+        public bool CanViewWireframe()
+        {
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.ViewWireframe).Count == 0;
+        }
+
+        /// <summary><c>@showself</c> hides your own avatar and its attachments; <c>@showselfhead</c> only the head.</summary>
+        public bool CanShowSelf()
+        {
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.ShowSelf).Count == 0;
+        }
+
+        /// <summary><c>@showselfhead</c>: your own head and what is worn on it (RLV_BHVR_SHOWSELFHEAD).</summary>
+        public bool CanShowSelfHead()
+        {
+            return CanShowSelf() && _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.ShowSelfHead).Count == 0;
         }
 
         public bool CanRez()
@@ -578,43 +786,18 @@ namespace LibFopSLop.Rlv
 
         private bool CanTouchHud(Guid objectId)
         {
-            if (!CanInteract())
-            {
-                return false;
-            }
-
+            // @touchhud:<uuid>=n blocks that one HUD, as the RLV specification says (RD1 in docs/rlv-todo.md)
             return !_restrictionProvider
                 .GetRestrictionsByType(RlvRestrictionType.TouchHud)
                 .Where(n => n.Args.Count == 0 || (n.Args[0] is Guid restrictedObjectId && restrictedObjectId == objectId))
                 .Any();
         }
 
-        private bool CanTouchAttachment(bool isAttachedToSelf, Guid? otherUserId)
+        private bool HasTouchAttachException(Guid id)
         {
-            if (_restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAttach).Count != 0)
-            {
-                return false;
-            }
-
-            if (isAttachedToSelf)
-            {
-                if (_restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAttachSelf).Count != 0)
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                var isForbiddenFromTouchingOthers = _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAttachOther)
-                    .Where(n => n.Args.Count == 0 || (n.Args[0] is Guid restrictedUserId && restrictedUserId == otherUserId))
-                    .Any();
-                if (isForbiddenFromTouchingOthers)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return _restrictionProvider
+                .GetRestrictionsByType(RlvRestrictionType.TouchAttach)
+                .Any(n => n.IsException && n.Args[0] is Guid allowedId && allowedId == id);
         }
 
         public enum TouchLocation
@@ -624,77 +807,102 @@ namespace LibFopSLop.Rlv
             AttachedOther,
             RezzedInWorld
         }
+
+        /// <summary>
+        /// Whether the user may touch an object, by the reference's rules. Touch restrictions apply to a whole linkset
+        /// and are tested on its root, so <paramref name="primId"/> is the root of the touched linkset.
+        /// </summary>
+        /// <param name="location">Where the object is</param>
+        /// <param name="primId">Root of the touched linkset</param>
+        /// <param name="userId">Wearer, for an attachment on another avatar</param>
+        /// <param name="distance">Distance from the avatar to the touched point, when known (for <c>@fartouch</c>)</param>
         public bool CanTouch(TouchLocation location, Guid primId, Guid? userId, float? distance)
         {
-            if (distance != null)
-            {
-                if (TryGetRestrictionValueMin(_restrictionProvider, RlvRestrictionType.FarTouch, out var maxTouchDistance))
-                {
-                    if (distance > maxTouchDistance)
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            if (!CanInteract())
-            {
-                return false;
-            }
-
+            // @touchme from the linkset itself overrides every other touch restriction
             if (_restrictionProvider
                 .GetRestrictionsByType(RlvRestrictionType.TouchMe)
-                .Where(n => n.Sender == primId)
-                .Any())
+                .Any(n => n.Sender == primId))
             {
                 return true;
             }
 
-            if (_restrictionProvider
-                .GetRestrictionsByType(RlvRestrictionType.TouchThis)
-                .Where(n => n.Args.Count == 1 && n.Args[0] is Guid restrictedItemId && restrictedItemId == primId)
-                .Any())
+            // @interact does not reach HUDs. The reference gates click actions with it rather than touch; here it
+            // also blocks touching, as the RLVa documentation describes it.
+            if (location != TouchLocation.Hud && !CanInteract())
             {
                 return false;
             }
 
-            if (location != TouchLocation.Hud)
+            // @touchall covers rezzed objects and attachments, not HUDs
+            if (location != TouchLocation.Hud && _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAll).Count != 0)
             {
-                if (_restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAll).Count != 0)
-                {
-                    return false;
-                }
+                return false;
             }
 
-            if (location == TouchLocation.RezzedInWorld)
+            if (_restrictionProvider
+                .GetRestrictionsByType(RlvRestrictionType.TouchThis)
+                .Any(n => n.Args.Count == 1 && n.Args[0] is Guid restrictedItemId && restrictedItemId == primId))
             {
-                var touchWorldRestrictions = _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchWorld);
-                var hasException = touchWorldRestrictions
-                    .Where(n => n.IsException && n.Args.Count == 1 && n.Args[0] is Guid allowedObjectId && allowedObjectId == primId)
-                    .Any();
-
-                if (!hasException && touchWorldRestrictions.Any(n => n.Args.Count == 0))
-                {
-                    return false;
-                }
-            }
-            else if (location is TouchLocation.AttachedSelf or TouchLocation.AttachedOther)
-            {
-                if (!CanTouchAttachment(location == TouchLocation.AttachedSelf, userId))
-                {
-                    return false;
-                }
+                return false;
             }
 
-            if (location == TouchLocation.Hud)
+            switch (location)
             {
-                if (!CanTouchHud(primId))
+                case TouchLocation.RezzedInWorld:
                 {
-                    return false;
+                    var touchWorldRestrictions = _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchWorld);
+                    var hasException = touchWorldRestrictions
+                        .Any(n => n.IsException && n.Args.Count == 1 && n.Args[0] is Guid allowedObjectId && allowedObjectId == primId);
+                    if (!hasException && touchWorldRestrictions.Any(n => n.Args.Count == 0))
+                    {
+                        return false;
+                    }
+
+                    return IsWithinFarTouch(distance);
+                }
+                case TouchLocation.AttachedOther:
+                {
+                    // @touchattach and a bare @touchattachother block other avatars' attachments unless the attachment
+                    // or its wearer is a @touchattach exception; @touchattachother:<wearer> blocks that wearer's
+                    var restricted = IsRestricted(RlvRestrictionType.TouchAttach)
+                        || _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.TouchAttachOther).Any(n => n.Args.Count == 0);
+                    var excepted = HasTouchAttachException(primId) || (userId is { } wearer && HasTouchAttachException(wearer));
+                    if (restricted && !excepted)
+                    {
+                        return false;
+                    }
+
+                    if (userId is { } wearerId && _restrictionProvider
+                        .GetRestrictionsByType(RlvRestrictionType.TouchAttachOther)
+                        .Any(n => n.Args.Count == 1 && n.Args[0] is Guid restrictedUserId && restrictedUserId == wearerId))
+                    {
+                        return false;
+                    }
+
+                    return IsWithinFarTouch(distance);
+                }
+                case TouchLocation.AttachedSelf:
+                {
+                    // Own attachments are never subject to @fartouch
+                    var restricted = IsRestricted(RlvRestrictionType.TouchAttach) || IsRestricted(RlvRestrictionType.TouchAttachSelf);
+                    return !restricted || HasTouchAttachException(primId);
+                }
+                case TouchLocation.Hud:
+                default:
+                {
+                    return CanTouchHud(primId);
                 }
             }
+        }
 
-            return true;
+        private bool IsWithinFarTouch(float? distance)
+        {
+            if (distance is not { } actual)
+            {
+                return true;
+            }
+
+            return !TryGetMaxFarTouchDistance(out var maxTouchDistance) || actual <= maxTouchDistance;
         }
         #endregion
 
@@ -781,6 +989,18 @@ namespace LibFopSLop.Rlv
                 .GetRestrictionsByType(RlvRestrictionType.AddAttach)
                 .Where(n => n.Args.Count == 0 || (n.Args[0] is RlvAttachmentPoint restrictedAttachmentPoint && attachmentPoint == restrictedAttachmentPoint))
                 .Any();
+        }
+
+        /// <summary>Whether anything may be worn on a layer at all (<c>@addoutfit</c>).</summary>
+        public bool CanWearOnLayer(RlvWearableType layer)
+        {
+            return CanAttachWearable(layer);
+        }
+
+        /// <summary>Whether anything may be attached to a point at all (<c>@addattach</c>).</summary>
+        public bool CanAttachToPoint(RlvAttachmentPoint point)
+        {
+            return CanAttachAttached(point);
         }
 
         public bool CanAttach(RlvInventoryItem item, bool isShared)

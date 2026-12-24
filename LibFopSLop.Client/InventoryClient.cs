@@ -733,6 +733,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
+            _client.Rlv.DemandShare(recipient);
             return GetConnectedSession().OfferInventoryFolderAsync(recipient, folderId, wornItemIds, cancellationToken);
         }
 
@@ -741,16 +742,24 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
+            _client.Rlv.DemandShare(recipient);
             return GetConnectedSession().OfferInventoryItemAsync(recipient, itemId, cancellationToken);
         }
 
         /// <summary>Handles a pending offer. Supply an ordinary personal inventory destination to accept, or null to decline.</summary>
         /// <remarks>Resident offers already identify delivered copies: acceptance verifies their destination and decline moves only that copy to Trash.
         /// Object/group responses are reliable submissions, not proof of delivery. Resident handling does not send legacy accept/decline IMs.</remarks>
-        public Task RespondToOfferAsync(Guid transactionId, Guid? destinationFolderId, CancellationToken cancellationToken = default)
+        /// <remarks>With RLV on, an accepted object offer of a folder named <c>#RLV/~name</c> goes under <c>#RLV</c> instead (see <see cref="RlvClient"/>).</remarks>
+        public async Task RespondToOfferAsync(Guid transactionId, Guid? destinationFolderId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(transactionId, Guid.Empty);
-            return GetConnectedSession().RespondToInventoryOfferAsync(transactionId, destinationFolderId, cancellationToken);
+            var session = GetConnectedSession();
+            var giveToRlv = await _client.Rlv.PrepareOfferResponseAsync(session, transactionId, destinationFolderId, cancellationToken).ConfigureAwait(false);
+            await session.RespondToInventoryOfferAsync(transactionId, giveToRlv?.Destination ?? destinationFolderId, cancellationToken).ConfigureAwait(false);
+            if (giveToRlv is not null)
+            {
+                _client.Rlv.CompleteOfferResponse(session, giveToRlv);
+            }
         }
 
         /// <summary>

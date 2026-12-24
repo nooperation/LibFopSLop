@@ -228,6 +228,18 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>Takes a gesture that was just deactivated out of <see cref="Active"/>, so it no longer plays.</summary>
+        public void ForgetActive(Guid itemId)
+        {
+            lock (_gate)
+            {
+                if (Array.Exists(_active, active => active.ItemId == itemId) == true)
+                {
+                    _active = Array.FindAll(_active, active => active.ItemId != itemId);
+                }
+            }
+        }
+
         /// <summary>Drops a gesture's parsed copy (its asset is being replaced).</summary>
         public void Forget(Guid itemId)
         {
@@ -485,6 +497,7 @@ namespace LibFopSLop.Client
         public async Task PlayAsync(ActiveGesture gesture, bool fromKeyPress = false, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(gesture);
+            _client.Rlv.DemandPlayGesture();
             var playback = new Playback(gesture, fromKeyPress);
             lock (_gate)
             {

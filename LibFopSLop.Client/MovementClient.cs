@@ -49,6 +49,7 @@ namespace LibFopSLop.Client
         public Task SetInputAsync(MovementControls controls, CancellationToken cancellationToken = default)
         {
             ValidateControls(controls);
+            controls = _client.Rlv.FilterMovementControls(controls);
             return GetConnectedSession().QueueMotionAsync(MotionCommand.Move, controls, null, false, cancellationToken);
         }
 
@@ -72,6 +73,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentOutOfRangeException(nameof(duration), "Use a movement hold between 100 milliseconds and five seconds.");
             }
 
+            controls = _client.Rlv.FilterMovementControls(controls);
             return GetConnectedSession().QueueMotionAsync(MotionCommand.Move, controls, duration, false, cancellationToken);
         }
 
@@ -176,8 +178,20 @@ namespace LibFopSLop.Client
             return GetConnectedSession().WalkToGlobalAsync(globalPosition, cancellationToken);
         }
 
+        /// <summary>Sets the simulator's walk/run state as always-run; turning it on is refused under <c>@alwaysrun</c>.</summary>
         public Task SetRunningAsync(bool running, CancellationToken cancellationToken = default)
         {
+            return SetRunningAsync(running, false, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sets the simulator's walk/run state. The simulator has one flag for always-run and a temporary run (tap-tap
+        /// and hold, analog stick); RLV refuses turning on always-run under <c>@alwaysrun</c> and a temporary run
+        /// under <c>@temprun</c>.
+        /// </summary>
+        public Task SetRunningAsync(bool running, bool temporary, CancellationToken cancellationToken = default)
+        {
+            _client.Rlv.DemandRun(running, temporary);
             return QueueMotionAsync(MotionCommand.Run, running, cancellationToken);
         }
 

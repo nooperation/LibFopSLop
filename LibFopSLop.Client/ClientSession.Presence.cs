@@ -46,10 +46,17 @@ namespace LibFopSLop.Client
             return QueueObjectPacketAsync(MessageId.ImprovedInstantMessage, SimMessages.InstantMessage(login.Agent, login.Session, reply), token);
         }
 
+        /// <summary>Whether a do-not-disturb reply may go to this sender; RLV <c>@recvim</c> answers it.</summary>
+        internal Func<Guid, bool>? AutoResponsePermitted { get; set; }
+
+        /// <summary>Whether an invitation to a chat session may be taken; RLV <c>@recvim</c> answers it for group chats.</summary>
+        internal Func<Guid, bool>? SessionInvitationPermitted { get; set; }
+
         private void SendDoNotDisturbReply(SimInstantMessage message, Guid ownAgent, Guid sessionId, bool oncePerSession)
         {
             if (_doNotDisturb == false
                 || message.Sender == Guid.Empty
+                || AutoResponsePermitted?.Invoke(message.Sender) == false
                 || message.Recipient != ownAgent
                 || (oncePerSession == true && sessionId == Guid.Empty)
                 || (oncePerSession == true && _doNotDisturbReplies.TryAdd(sessionId, 0) == false)

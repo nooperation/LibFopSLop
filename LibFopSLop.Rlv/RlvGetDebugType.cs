@@ -2,6 +2,7 @@
 {
     public enum RlvGetDebugType
     {
+        AspectRatio,
         AvatarSex,
         RenderResolutionDivisor,
         RestrainedLoveForbidGiveToRLV,

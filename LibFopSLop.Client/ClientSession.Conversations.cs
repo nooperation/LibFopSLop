@@ -1001,6 +1001,12 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            // RLV: a group chat that @recvim blocks is not joined at all (llimview.cpp, RLVa)
+            if (SessionInvitationPermitted?.Invoke(id) == false)
+            {
+                return;
+            }
+
             // The viewer returns before adding a DND invitation (llimview.cpp:4380-4388).
             if (hasInstantMessage && IsDoNotDisturb)
             {

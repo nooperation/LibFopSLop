@@ -509,6 +509,7 @@
                       AutomationProperties.HelpText="Typing a slash lists the active gesture triggers that start with what you typed." />
             <TextBlock Text="Do Not Disturb response" FontWeight="SemiBold" />
             <TextBox Text="{Binding DoNotDisturbResponse}" TextWrapping="Wrap" AcceptsReturn="False" MaxLength="1023"
+                     IsReadOnly="{Binding !CanEditDoNotDisturbResponse}"
                      AutomationProperties.Name="Do Not Disturb response"
                      AutomationProperties.HelpText="Sent once per conversation, and to inventory offers, while Do Not Disturb is on." />
             <TextBlock Text="RestrainedLove (RLV)" FontWeight="SemiBold" />
@@ -518,6 +519,34 @@
             <CheckBox Content="Show RLV command lines in nearby chat" IsChecked="{Binding RlvShowCommands}"
                       AutomationProperties.Name="Show RLV command lines"
                       AutomationProperties.HelpText="Shows the @ commands your objects send instead of hiding them." />
+            <CheckBox Content="Answer RLV queries other residents send by instant message" IsChecked="{Binding RlvAnswerInstantMessageQueries}"
+                      AutomationProperties.Name="Answer RLV instant message queries"
+                      AutomationProperties.HelpText="Replies to @version, @list, @except and @stopim sent to you by instant message. You are asked before your restriction list is sent." />
+            <CheckBox Content="Split long redirected chat over several messages" IsChecked="{Binding RlvSplitRedirectedChat}"
+                      AutomationProperties.Name="Split long redirected chat"
+                      AutomationProperties.HelpText="When a script redirects your chat to a channel, a line too long for one message is sent in parts instead of being cut." />
+            <CheckBox Content="Let ((double-bracketed)) chat through while chat is restricted" IsChecked="{Binding RlvAllowOocChat}"
+                      AutomationProperties.Name="Allow out-of-character chat"
+                      AutomationProperties.HelpText="While a script blocks your chat, a line written ((like this)) is still sent and shown." />
+            <CheckBox Content="Show &quot;...&quot; for chat I may not send or read" IsChecked="{Binding RlvShowEllipsis}"
+                      AutomationProperties.Name="Show ellipsis for blocked chat"
+                      AutomationProperties.HelpText="When off, blocked chat lines are left out instead of shown as three dots." />
+            <CheckBox Content="Let scripts wear #RLV objects that name no attachment point" IsChecked="{Binding RlvSharedWear}"
+                      AutomationProperties.Name="Shared wear"
+                      AutomationProperties.HelpText="An object under #RLV whose name and folder name have no attachment point is worn at its usual point. When off, such objects are skipped and the next option names the point for you." />
+            <CheckBox Content="Add the attachment point to #RLV items when I wear them" IsChecked="{Binding RlvRenameSharedItemsOnWear}"
+                      IsEnabled="{Binding !RlvSharedWear}"
+                      AutomationProperties.Name="Rename worn #RLV items"
+                      AutomationProperties.HelpText="Only while the option above is off: a worn item under #RLV whose name and folder name have no attachment point gets one, for example (chest), so scripts can put it back on the same point later." />
+            <CheckBox Content="Keep folders offered for #RLV in my normal inventory" IsChecked="{Binding RlvForbidGiveToRlv}"
+                      AutomationProperties.Name="Forbid give to #RLV"
+                      AutomationProperties.HelpText="Folders that objects offer for your #RLV folder are saved like any other offer instead." />
+            <CheckBox Content="Never let objects lock my environment settings" IsChecked="{Binding RlvNoSetEnv}"
+                      AutomationProperties.Name="No setenv"
+                      AutomationProperties.HelpText="Scripts cannot use @setenv to stop you changing your sky and water settings." />
+            <CheckBox Content="Accept RLV commands from temporary attachments" IsChecked="{Binding RlvTemporaryAttachments}"
+                      AutomationProperties.Name="Temporary attachments"
+                      AutomationProperties.HelpText="Objects an experience attaches for a while can restrict you like your own attachments." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />

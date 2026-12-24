@@ -192,12 +192,15 @@ namespace LibFopSLop.Rlv
             {
                 case RlvGetDebugType.AvatarSex:
                 case RlvGetDebugType.RestrainedLoveForbidGiveToRLV:
-                case RlvGetDebugType.WindLightUseAtmosShaders:
+                case RlvGetDebugType.RestrainedLoveNoSetEnv:
                     return Task.FromResult((true, "0"));
 
                 case RlvGetDebugType.RenderResolutionDivisor:
-                case RlvGetDebugType.RestrainedLoveNoSetEnv:
+                case RlvGetDebugType.WindLightUseAtmosShaders:
                     return Task.FromResult((true, "1"));
+
+                case RlvGetDebugType.AspectRatio:
+                    return Task.FromResult((true, "1.000"));
             }
 
             return Task.FromResult((false, string.Empty));
@@ -211,6 +214,16 @@ namespace LibFopSLop.Rlv
         public virtual Task<bool> IsSittingAsync(CancellationToken cancellationToken)
         {
             return Task.FromResult(false);
+        }
+
+        public virtual Task<(bool Success, double X, double Y, double Z)> TryGetGlobalPositionAsync(CancellationToken cancellationToken)
+        {
+            return Task.FromResult((false, 0.0, 0.0, 0.0));
+        }
+
+        public virtual Task<(bool Success, double Offset)> TryGetHeightOffsetAsync(CancellationToken cancellationToken)
+        {
+            return Task.FromResult((false, 0.0));
         }
 
         public virtual Task<(bool Success, Guid SitId)> TryGetSitIdAsync(CancellationToken cancellationToken)

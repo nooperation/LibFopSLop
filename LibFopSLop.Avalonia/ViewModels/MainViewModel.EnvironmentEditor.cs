@@ -23,8 +23,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Asks the main window to open the fixed sky/water editor (on an item, or a copy of the current one).</summary>
         public event EventHandler<(SettingsEditorKind Kind, InventoryItem? Item, InventorySource Source)>? EnvironmentEditorRequested;
 
-        public void RequestEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source) =>
+        public void RequestEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source)
+        {
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            {
+                return;
+            }
+
             EnvironmentEditorRequested?.Invoke(this, (kind, item, source));
+        }
 
         /// <summary>Asks the main window to open the day cycle editor (EV3) on an item, or a copy of the shared day.</summary>
         public event EventHandler<(InventoryItem? Item, InventorySource Source)>? DayCycleEditorRequested;

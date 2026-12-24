@@ -73,7 +73,7 @@ namespace LibFopSLop.Client
         public string FilterIncomingInstantMessage(string text, Guid senderId, string? groupName = null)
         {
             ArgumentNullException.ThrowIfNull(text);
-            if (Enabled == false || Permissions.CanReceiveIM(text, senderId, groupName) == true)
+            if (Enabled == false || Permissions.CanReceiveIM(text, senderId, groupName, groupName is null ? GetAvatarDistance(senderId) : null) == true)
             {
                 return text;
             }
@@ -82,18 +82,55 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// A line of nearby chat as the user may see it under <c>@recvchat</c> and <c>@recvemote</c>. Chat from
-        /// objects and from the user is never filtered.
+        /// A line of nearby chat as the user may see it under <c>@recvchat</c> and <c>@recvemote</c>. As in the
+        /// reference, other avatars and objects are filtered; the user's own chat, the user's own attachments, and
+        /// owner-say or region-say-to text are not.
         /// </summary>
         public string FilterIncomingChat(NearbyChatEvent chat)
         {
             ArgumentNullException.ThrowIfNull(chat);
-            if (Enabled == false || chat.Source != ChatSource.Agent || chat.SourceId == _client.Avatar.Id)
+            if (Enabled == false || IsFilteredChatSource(chat) == false)
             {
                 return chat.Text;
             }
 
             return Service.Chat.FilterIncoming(chat.Text, chat.SourceId);
+        }
+
+        private bool IsFilteredChatSource(NearbyChatEvent chat)
+        {
+            switch (chat.Source)
+            {
+                case ChatSource.Agent:
+                {
+                    return chat.SourceId != _client.GetActiveSessionOrNull()?.AgentId;
+                }
+                case ChatSource.Object:
+                {
+                    if (chat.Kind is NearbyChatKind.Owner or NearbyChatKind.Direct)
+                    {
+                        return false;
+                    }
+
+                    return IsOwnAttachment(chat.SourceId) == false;
+                }
+                default:
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>Whether an object is part of something the user wears, HUDs included. An unseen object is not.</summary>
+        private bool IsOwnAttachment(Guid objectId)
+        {
+            var session = _client.GetActiveSessionOrNull();
+            if (session is null || session.Objects.TryGetObserved(objectId, out var target) == false)
+            {
+                return false;
+            }
+
+            return Classify(session, GetRoot(session, target)) is RlvPermissionsService.TouchLocation.AttachedSelf or RlvPermissionsService.TouchLocation.Hud;
         }
 
         private async Task PumpTeleportMessagesAsync(CancellationToken token)
@@ -172,7 +209,7 @@ namespace LibFopSLop.Client
             if (EnforceRestrictions == false
                 || message.IsOffline == true
                 || message.NoticeId is not null
-                || Permissions.CanReceiveIM(message.Text, message.SenderId) == true
+                || Permissions.CanReceiveIM(message.Text, message.SenderId, null, GetAvatarDistance(message.SenderId)) == true
                 || _client.GetActiveSessionOrNull() is not { } session)
             {
                 return;

@@ -6396,6 +6396,143 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        private float? _rlvDistanceMin;
+        private float? _rlvDistanceMax;
+        private float? _rlvFieldOfViewMin;
+        private float? _rlvFieldOfViewMax;
+        private bool _rlvFocusLocked;
+        private bool _rlvSkipDistanceLimits;
+        private float _rlvSavedFieldOfView = DefaultFieldOfView;
+
+        /// <summary>
+        /// RLV camera limits (<c>@setcam_avdistmin/max</c>, <c>@setcam_fovmin/max</c>, <c>@setcam_unlock</c>). The eye is
+        /// kept within the distance limits of the avatar's head in third person, sit and follow views
+        /// (LLAgentCamera::calcCameraPositionTargetGlobal); the field of view is held inside its limits, the user's own
+        /// angle coming back when the last limit goes (RlvBehaviourSetCamFovHandler); a focus lock returns the camera to
+        /// the avatar and refuses focusing anything else.
+        /// </summary>
+        public void SetRlvLimits(WorldCameraRlvLimits limits)
+        {
+            lock (_gate)
+            {
+                var hadFieldOfViewLimit = _rlvFieldOfViewMin is not null || _rlvFieldOfViewMax is not null;
+                var hasFieldOfViewLimit = limits.FieldOfViewMin is not null || limits.FieldOfViewMax is not null;
+                if (hadFieldOfViewLimit == false && hasFieldOfViewLimit)
+                {
+                    _rlvSavedFieldOfView = _fieldOfView;
+                }
+                else if (hadFieldOfViewLimit && hasFieldOfViewLimit == false)
+                {
+                    _fieldOfView = _rlvSavedFieldOfView;
+                }
+
+                _rlvDistanceMin = PositiveOrNull(limits.DistanceMin);
+                _rlvDistanceMax = PositiveOrNull(limits.DistanceMax);
+                _rlvFieldOfViewMin = PositiveOrNull(limits.FieldOfViewMin);
+                _rlvFieldOfViewMax = PositiveOrNull(limits.FieldOfViewMax);
+                _fieldOfView = ClampRlvFieldOfView(_fieldOfView);
+
+                var focusLockArrived = limits.FocusLocked && _rlvFocusLocked == false;
+                _rlvFocusLocked = limits.FocusLocked;
+                if (focusLockArrived)
+                {
+                    // handle_reset_view when @setcam_unlock arrives.
+                    ResetView();
+                }
+            }
+        }
+
+        public WorldCameraRlvLimits RlvLimits
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return new WorldCameraRlvLimits(_rlvDistanceMin, _rlvDistanceMax, _rlvFieldOfViewMin, _rlvFieldOfViewMax, _rlvFocusLocked);
+                }
+            }
+        }
+
+        /// <summary>The eye's distance from the avatar's head, for <c>@getcam_avdist</c>.</summary>
+        public float AvatarDistance()
+        {
+            lock (_gate)
+            {
+                return RlvReferenceDistance(CapturePoseCore());
+            }
+        }
+
+        private static float? PositiveOrNull(float? value) =>
+            value is { } number && float.IsFinite(number) && number >= 0f ? number : null;
+
+        private float ClampRlvFieldOfView(float radians)
+        {
+            if (_rlvFieldOfViewMax is { } maximum && radians > maximum)
+            {
+                radians = maximum;
+            }
+
+            if (_rlvFieldOfViewMin is { } minimum && radians < minimum)
+            {
+                radians = minimum;
+            }
+
+            return ClampFieldOfView(radians);
+        }
+
+        private Vector3 RlvReferencePoint() => _position + new Vector3(0f, 0f, _mouselookEyeHeight);
+
+        private float RlvReferenceDistance(WorldCameraPose pose) => Vector3.Distance(pose.Eye, RlvReferencePoint());
+
+        private WorldCameraPose CaptureTargetPoseUnclamped()
+        {
+            _rlvSkipDistanceLimits = true;
+            try
+            {
+                return CaptureTargetPose();
+            }
+            finally
+            {
+                _rlvSkipDistanceLimits = false;
+            }
+        }
+
+        /// <summary>LLAgentCamera::clampCameraPosition against the avatar's head.</summary>
+        private WorldCameraPose ApplyRlvDistanceLimits(WorldCameraPose pose)
+        {
+            if (_rlvSkipDistanceLimits || (_rlvDistanceMin is null && _rlvDistanceMax is null))
+            {
+                return pose;
+            }
+
+            var reference = RlvReferencePoint();
+            var offset = pose.Eye - reference;
+            var distance = offset.Length();
+            float target;
+            if (_rlvDistanceMax is { } maximum && distance > maximum)
+            {
+                target = maximum;
+            }
+            else if (_rlvDistanceMin is { } minimum && distance < minimum)
+            {
+                target = minimum;
+            }
+            else
+            {
+                return pose;
+            }
+
+            if (distance < 0.0001f)
+            {
+                // The eye sits on the head: push it back behind the avatar.
+                var heading = new Vector3(_heading.X, _heading.Y, 0f);
+                offset = heading.LengthSquared() < 0.0001f ? -Vector3.UnitX : -Vector3.Normalize(heading);
+                distance = 1f;
+            }
+
+            return pose with { Eye = reference + offset * (target / distance) };
+        }
+
         private float FocusedZoomMinimum => _customizeZoom ? AppearanceMinimumZoom : MinimumFocusDistance;
 
         private float FocusedZoomMaximum => _customizeZoom ? AppearanceMaximumZoom : MaximumFocusDistance;
@@ -6557,7 +6694,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 lock (_gate)
                 {
-                    _fieldOfView = ClampFieldOfView(value);
+                    _fieldOfView = ClampRlvFieldOfView(ClampFieldOfView(value));
                 }
             }
         }
@@ -6593,7 +6730,7 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
-                return _flycam ? _flycamFieldOfView : _fieldOfView;
+                return ClampRlvFieldOfView(_flycam ? _flycamFieldOfView : _fieldOfView);
             }
         }
 
@@ -6641,7 +6778,7 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
-                _fieldOfView = ClampFieldOfView(_fieldOfView * multiplier);
+                _fieldOfView = ClampRlvFieldOfView(ClampFieldOfView(_fieldOfView * multiplier));
             }
         }
 
@@ -6650,7 +6787,7 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
-                _fieldOfView = DefaultFieldOfView;
+                _fieldOfView = ClampRlvFieldOfView(DefaultFieldOfView);
             }
         }
 
@@ -7266,6 +7403,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_rlvFocusLocked)
+                {
+                    return;
+                }
+
                 var pose = CapturePoseCore();
                 var offset = pose.Eye - position;
                 var length = offset.Length();
@@ -7303,6 +7445,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_rlvFocusLocked)
+                {
+                    return;
+                }
+
                 var pose = CapturePoseCore();
                 var offset = pose.Eye - position;
                 var length = offset.Length();
@@ -7361,6 +7508,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_rlvFocusLocked)
+                {
+                    return;
+                }
+
                 StartTransition(CapturePoseCore());
                 _focus = focus;
                 _focusOffset = offset;
@@ -7384,6 +7536,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_rlvFocusLocked)
+                {
+                    return;
+                }
+
                 _focus = focus;
                 _focusOffset = offset;
                 _smoothedOffset = offset;
@@ -7400,6 +7557,11 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
+                if (_rlvFocusLocked)
+                {
+                    return;
+                }
+
                 var pose = CapturePoseCore();
                 var forward = Vector3.Normalize(pose.Focus - pose.Eye);
                 var right = Vector3.Cross(forward, Vector3.UnitZ);
@@ -7467,6 +7629,30 @@ namespace LibFopSLop.Avalonia.World
 
         private void ApplyZoomFactor(float factor)
         {
+            if (_rlvDistanceMin is not null || _rlvDistanceMax is not null)
+            {
+                // At an RLV distance limit, zooming further past it is refused so the stored zoom does not run away
+                // behind the clamped eye (LLAgentCamera::allowFocusOffsetChange).
+                var before = RlvReferenceDistance(CaptureTargetPoseUnclamped());
+                var savedDistance = _distance;
+                var savedOffset = _focusOffset;
+                ApplyZoomFactorCore(factor);
+                var after = RlvReferenceDistance(CaptureTargetPoseUnclamped());
+                if ((_rlvDistanceMax is { } maximum && after > maximum && after > before)
+                    || (_rlvDistanceMin is { } minimum && after < minimum && after < before))
+                {
+                    _distance = savedDistance;
+                    _focusOffset = savedOffset;
+                }
+
+                return;
+            }
+
+            ApplyZoomFactorCore(factor);
+        }
+
+        private void ApplyZoomFactorCore(float factor)
+        {
             if (_focus is not null)
             {
                 var radius = _focusOffset.Length();
@@ -7530,6 +7716,11 @@ namespace LibFopSLop.Avalonia.World
                 {
                     target = ApplyConstraintPlane(target, plane);
                 }
+            }
+
+            if (_flycam == false && _mouselook == false)
+            {
+                target = ApplyRlvDistanceLimits(target);
             }
 
             return ApplyRoll(target);
@@ -7844,8 +8035,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 if (_focus is not null)
                 {
-                    var radius = _focusOffset.Length();
-                    _focusOffset *= Math.Clamp(radius * MathF.Pow(0.88f, amount), FocusedZoomMinimum, FocusedZoomMaximum) / radius;
+                    ApplyZoomFactor(MathF.Pow(0.88f, amount));
                     return;
                 }
 
@@ -7861,7 +8051,7 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                _distance = Math.Clamp(_distance * MathF.Pow(0.88f, amount), s_rearViewMinimumDistance, s_rearViewMaximumDistance);
+                ApplyZoomFactor(MathF.Pow(0.88f, amount));
             }
         }
 
