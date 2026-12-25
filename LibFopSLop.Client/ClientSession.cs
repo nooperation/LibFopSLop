@@ -69,6 +69,8 @@ namespace LibFopSLop.Client
 
         private IDatagramTransport? _transport;
         private LoginData? _login;
+        private LiveInventoryFolders? _personalFolders;
+        private LiveInventoryFolders? _libraryFolders;
         private readonly int _throttleBandwidthKbps;
 
         /// <summary>The accepted login, including the inventory root and standard folders; null before login.</summary>
@@ -175,6 +177,7 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken)
         {
             _services = services;
+            _nameCache = services.Names ?? new NameCache(services.Time);
             _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
             _throttleBandwidthKbps = Math.Clamp(services.ThrottleBandwidthKbps, 50, 10000);
             _scene = new SceneTracker(() => _login?.Agent ?? Guid.Empty, update => events.TryWrite(update));
@@ -416,12 +419,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Sends the viewer's empty typing-state row, suppressing a repeat of the current state.</summary>
-        public async Task SendTypingAsync(bool typing, CancellationToken cancellationToken)
+        public async Task SendTypingAsync(bool typing, bool animate, CancellationToken cancellationToken)
         {
             var desired = typing == true ? 1 : 0;
             if (Interlocked.Exchange(ref _typing, desired) == desired)
             {
                 return;
+            }
+
+            if (typing)
+            {
+                Volatile.Write(ref _typingAnimated, animate);
             }
 
             await SendChatAsync(string.Empty, (NearbyChatKind)(typing == true ? 4 : 5), Guid.Empty, false, 0, cancellationToken).ConfigureAwait(false);
@@ -501,6 +509,15 @@ namespace LibFopSLop.Client
                 await _stop.CancelAsync().ConfigureAwait(false);
                 _motion.CancelApproach();
                 _transport?.Dispose();
+                foreach (var departed in _departedRegions)
+                {
+                    departed.Transport?.Dispose();
+                    if (departed.Link is { } departedLink)
+                    {
+                        await departedLink.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+
                 _stop.Dispose();
 
                 while (_inbox.Reader.TryRead(out var pending))
@@ -564,6 +581,9 @@ namespace LibFopSLop.Client
             {
                 case LoggedIn result when !_closing:
                     _login = result.Login;
+                    _personalFolders = result.Login.Inventory is { } personal ? new LiveInventoryFolders(personal, () => _events.TryWrite(new InventoryFolderListChangedEvent())) : null;
+                    _libraryFolders = result.Login.Library is { } library ? new LiveInventoryFolders(library) : null;
+                    MultifactorHash = result.Login.MultifactorHash;
                     SeedBuddies(result.Login);
                     if (_services.Hub is { } hub)
                     {
@@ -601,7 +621,12 @@ namespace LibFopSLop.Client
                     else if (_ready == true && _movement is { } movement)
                     {
                         // A promoted region's seed may arrive after its circuit is already ready.
+                        var isLate = _regionContext is null;
                         StartCapabilities(movement);
+                        if (isLate == true)
+                        {
+                            InitializeOutfit();
+                        }
                     }
 
                     break;
@@ -653,10 +678,22 @@ namespace LibFopSLop.Client
                     }
 
                     break;
+                case DepartedLinkClosed departedLink:
+                    CloseDepartedLink(departedLink);
+                    break;
+                case NeighborPacket neighbor when TryObserveDepartedLink(neighbor) == true:
+                    break;
+                case NeighborQueueMessage departedQueue when IsDepartedLink(departedQueue.RegionHandle) == true:
+                    // What a region the agent teleported away from still queues is no longer about this agent.
+                    CloseDepartedOnGoodbye(departedQueue);
+                    break;
                 case NeighborPacket neighbor when _closing == false && _login is { } neighborLogin:
                     ObserveRegionChange(neighbor.Packet, neighborLogin);
                     ObserveRemoteTeleport(neighbor.Packet, neighborLogin);
                     HandleNeighborPayload(neighbor.Packet, neighbor.RegionHandle, neighborLogin);
+                    break;
+                case GroupEjectionConfirmed ejection when _closing == false:
+                    ApplyGroupMembershipEnded(ejection.Group);
                     break;
                 case NeighborQueueMessage neighborQueue when _closing == false && _login is { } neighborQueueLogin:
                     HandleNeighborQueueMessage(neighborQueue.RegionHandle, neighborQueue.Message, neighborQueueLogin);
@@ -690,6 +727,9 @@ namespace LibFopSLop.Client
                     break;
                 case ScriptDialogAnswer dialog:
                     HandleScriptDialogAnswer(dialog);
+                    break;
+                case ScriptDialogReopen reopen:
+                    HandleScriptDialogReopen(reopen);
                     break;
                 case MoneyBalanceQuery money:
                     HandleMoneyBalanceQuery(money);
@@ -750,9 +790,10 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            // A promoted link replaces the transport; late datagrams from the old simulator are ignored.
+            // A promoted link replaces the transport; the old simulator is only heard out until it says goodbye.
             if (ReferenceEquals(transport, _transport) == false)
             {
+                HandleDepartedDatagram(datagram, transport, login);
                 return;
             }
 
@@ -915,6 +956,7 @@ namespace LibFopSLop.Client
                     _regionId = handshake.RegionId;
                     Publish(ConnectionStage.RegionHandshakeReceived);
                     var hasObjectCache = _services.ObjectCache?.HasEntries(login.RegionHandle, handshake.CacheId) == true;
+                    _offeredObjectCache = hasObjectCache;
                     _handshake = _circuit.Send(
                         MessageId.RegionHandshakeReply,
                         SimMessages.HandshakeReply(login.Agent, login.Session, hasObjectCache),
@@ -1138,7 +1180,7 @@ namespace LibFopSLop.Client
                 case MessageId.ParcelOverlay when _circuitConfirmed == true:
                     ObserveParcelOverlay(packet, login.RegionHandle);
                     break;
-                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply when _circuitConfirmed == true:
+                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply or MessageId.ForceObjectSelect when _circuitConfirmed == true:
                     ObserveParcels(packet, login.RegionHandle);
                     break;
                 case MessageId.MuteListUpdate or MessageId.UseCachedMuteList when _circuitConfirmed == true:
@@ -1381,7 +1423,7 @@ namespace LibFopSLop.Client
             var objectSource = chat.SourceType == (byte)ChatSource.Object;
             var muted = IsMuted(chat.SourceId, chat.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
                 || IsMuted(chat.OwnerId, null, ObjectMuteFlags.DontMuteTextChat) == true;
-            var linden = objectSource == false && IsLindenName(chat.SenderName);
+            var linden = objectSource == false && LindenNames.IsLinden(chat.SenderName);
             if (muted == true && (objectSource == true || linden == false))
             {
                 return;
@@ -1452,6 +1494,7 @@ namespace LibFopSLop.Client
         private static readonly Guid TalkAnimation = new("5c682a95-6da4-a463-0bf6-0f5b7be129d1");
         private static readonly Guid WhisperAnimation = new("7693f268-06c7-ea71-fa21-2b30d6533f8f");
         private static readonly Guid ShoutAnimation = new("6bd01860-4ebd-127a-bb3d-d1427e8e0c42");
+        private bool _typingAnimated = true;
         private static readonly Guid TypingAnimation = new("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9");
 
         private void HandleChat(SendChat request)
@@ -1483,8 +1526,7 @@ namespace LibFopSLop.Client
                     NearbyChatKind.Normal => TalkAnimation,
                     NearbyChatKind.Whisper => WhisperAnimation,
                     NearbyChatKind.Shout => ShoutAnimation,
-                    (NearbyChatKind)4 => TypingAnimation,
-                    (NearbyChatKind)5 => TypingAnimation,
+                    (NearbyChatKind)4 or (NearbyChatKind)5 when Volatile.Read(ref _typingAnimated) => TypingAnimation,
                     _ => Guid.Empty,
                 };
                 animate = request.Kind != (NearbyChatKind)5;
@@ -1576,6 +1618,7 @@ namespace LibFopSLop.Client
             }
 
             _circuit.Tick(now);
+            TickDepartedRegions(now);
             if (_circuitHealthPublishedAt is not { } publishedAt || now - publishedAt >= s_circuitHealthInterval)
             {
                 // Published as one immutable snapshot (4 Hz) so callers on other threads never read torn values.
@@ -1601,6 +1644,8 @@ namespace LibFopSLop.Client
             {
                 return;
             }
+
+            ExpireAnnouncedTeleport();
 
             // A pending teleport legitimately stops simulator pings until the handoff completes.
             if (Volatile.Read(ref _teleportPending) == 0 && now - _lastPingReply >= s_idleTimeout)
@@ -1691,7 +1736,7 @@ namespace LibFopSLop.Client
         private void Fail(NetworkFailed failure)
         {
             ReportFailure(failure);
-            _connected.TrySetException(new ConnectionException(_stage, failure.Code));
+            _connected.TrySetException(new ConnectionException(_stage, failure.Code, failure.Cause));
             if (failure.CanLogout)
             {
                 BeginLogout();
@@ -1759,6 +1804,9 @@ namespace LibFopSLop.Client
             _events.TryWrite(new ConnectionEvent(stage));
         }
 
+        /// <summary>The login's mfa_hash; empty when the grid sent none.</summary>
+        public string MultifactorHash { get; private set; } = string.Empty;
+
         private async Task LoginAsync(string username, LoginCredential credential, string start, CancellationToken token)
         {
             try
@@ -1768,7 +1816,7 @@ namespace LibFopSLop.Client
             }
             catch (GridException error)
             {
-                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
+                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError) { Cause = error });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -1814,7 +1862,7 @@ namespace LibFopSLop.Client
             }
             catch (GridException error)
             {
-                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError));
+                WriteInbox(new NetworkFailed(error.Code.ToString(), true, error.HttpStatus, error.RequestError) { Cause = error });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -1973,7 +2021,11 @@ namespace LibFopSLop.Client
         private abstract record Input;
         private sealed record LoggedIn(LoginData Login) : Input;
         private sealed record SeedGranted(RegionCapabilities? Capabilities, AgentPreferences? SavedAgentPreferences) : Input;
-        private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null, HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input;
+        private sealed record NetworkFailed(string Code, bool CanLogout, int? HttpStatus = null, HttpRequestError? RequestError = null, SocketError? SocketError = null) : Input
+        {
+            public GridException? Cause { get; init; }
+        }
+
         private sealed record CancelConnect : Input;
         private sealed record Disconnect : Input;
         private sealed record Incoming(byte[] Datagram, IDatagramTransport Transport, SemaphoreSlim Window) : Input;

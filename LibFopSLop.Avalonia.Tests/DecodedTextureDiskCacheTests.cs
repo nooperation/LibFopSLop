@@ -30,6 +30,31 @@ public sealed class DecodedTextureDiskCacheTests
     }
 
     [Fact]
+    public async Task ARemovedTextureIsGoneInEverySize_AndTheOthersStay()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cache = new DecodedTextureDiskCache(root);
+            var (id, other) = (Guid.NewGuid(), Guid.NewGuid());
+            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256, CancellationToken.None);
+            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 512, CancellationToken.None);
+            await cache.WriteAsync(new WorldTextureAsset(other, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256, CancellationToken.None);
+
+            cache.Remove(id);
+
+            Assert.False(cache.MayContain(id));
+            Assert.Empty(cache.ListEntries(id));
+            Assert.Null(await cache.TryReadAsync(id, 256, CancellationToken.None));
+            Assert.NotNull(await cache.TryReadAsync(other, 256, CancellationToken.None));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task TheIndexSkipsReadsOfDimensionsThatWereNeverWritten()
     {
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));

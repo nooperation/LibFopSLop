@@ -36,7 +36,7 @@ namespace LibFopSLop.Client
             return await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
         }
 
-        private Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token)
+        internal Task<ObjectInventorySnapshot> ReadObjectInventoryAsync(Guid objectId, CancellationToken token)
         {
             return ReadObjectInventoryAsync(objectId, token, 0);
         }

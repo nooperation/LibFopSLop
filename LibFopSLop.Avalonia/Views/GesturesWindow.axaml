@@ -1,0 +1,55 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.GesturesWindow"
+        Title="Gestures"
+        Width="620"
+        Height="520"
+        MinWidth="440"
+        MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Gestures">
+  <DockPanel Margin="14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+      <TextBox x:Name="FilterBox" PlaceholderText="Filter by name or trigger" AutomationProperties.Name="Filter" />
+      <CheckBox x:Name="ActiveOnlyBox" Grid.Column="1" Content="Active only" />
+    </Grid>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90"
+              VerticalAlignment="Bottom" Margin="8,0,0,0" />
+      <WrapPanel ItemSpacing="8" LineSpacing="8">
+        <Button x:Name="PlayButton" Content="Play" Click="OnPlayClick" MinWidth="64"
+                ToolTip.Tip="People nearby see, hear and read what a gesture does. An inactive gesture becomes active." />
+        <Button x:Name="ActivateButton" Content="Activate" Click="OnActivateClick" MinWidth="96"
+                ToolTip.Tip="An active gesture plays when you type its trigger in nearby chat or press its key." />
+        <Button x:Name="EditButton" Content="Edit" Click="OnEditClick" />
+        <Button Content="New…" Click="OnNewClick" />
+        <Button x:Name="RenameButton" Content="Rename…" Click="OnRenameClick" />
+        <Button x:Name="DeleteButton" Content="Delete" Click="OnDeleteClick" />
+        <Button x:Name="CopyButton" Content="Copy UUID" Click="OnCopyClick" />
+      </WrapPanel>
+    </DockPanel>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="24,3*,2*,110" Margin="12,0,12,4">
+      <TextBlock Grid.Column="1" Text="Name" Classes="muted" FontSize="12" />
+      <TextBlock Grid.Column="2" Text="Trigger" Classes="muted" FontSize="12" />
+      <TextBlock Grid.Column="3" Text="Key" Classes="muted" FontSize="12" />
+    </Grid>
+    <ListBox x:Name="GestureList" Classes="roster" SelectionMode="Multiple" DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown"
+             AutomationProperties.Name="Your gestures"
+             AutomationProperties.HelpText="Enter plays the selected gesture, or stops it.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:GestureRow">
+          <Grid ColumnDefinitions="24,3*,2*,110">
+            <TextBlock Text="{Binding ActiveMark}" />
+            <TextBlock Grid.Column="1" Text="{Binding Label}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"
+                       AutomationProperties.Name="{Binding AccessibleName}" />
+            <TextBlock Grid.Column="2" Text="{Binding Trigger}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+            <TextBlock Grid.Column="3" Text="{Binding KeyText}" TextTrimming="CharacterEllipsis" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

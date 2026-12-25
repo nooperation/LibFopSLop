@@ -10,21 +10,15 @@ namespace LibFopSLop.Client
 
         public InventorySkeleton? GetInventorySkeleton(InventorySource source)
         {
-            var inventory = source switch
-            {
-                InventorySource.Personal => _login?.Inventory,
-                InventorySource.Library => _login?.Library,
-                _ => throw new ArgumentOutOfRangeException(nameof(source)),
-            };
-
-            if (inventory is null)
-            {
-                return null;
-            }
-
-            var folders = inventory.Folders.Select(folder => new InventoryFolder(folder.Id, folder.ParentId, folder.Name, folder.PreferredType, folder.Version >= 0 ? folder.Version : null)).ToArray();
-            return new InventorySkeleton(inventory.RootId, Array.AsReadOnly(folders));
+            return LiveFolders(source)?.Snapshot();
         }
+
+        private LiveInventoryFolders? LiveFolders(InventorySource source) => source switch
+        {
+            InventorySource.Personal => _personalFolders,
+            InventorySource.Library => _libraryFolders,
+            _ => throw new ArgumentOutOfRangeException(nameof(source)),
+        };
 
         /// <summary>The viewer caps recursive AIS folder requests at depth 50 (llaisapi.cpp:58,447-498).</summary>
         public const int MaximumInventoryDepth = 50;
@@ -132,7 +126,9 @@ namespace LibFopSLop.Client
         private async Task<InventoryContents> FetchInventoryContentsAsync(string capability, string resource, Guid expected, bool currentOutfit, CancellationToken token)
         {
             var reply = await SendCapabilityAsync(capability, HttpMethod.Get, token, null, null, resource).ConfigureAwait(false);
-            return InventoryAis.ReadContents(reply.ReadLlsdXml(), expected, currentOutfit);
+            var contents = InventoryAis.ReadContents(reply.ReadLlsdXml(), expected, currentOutfit);
+            (capability == AgentInventoryCapability ? _personalFolders : _libraryFolders)?.Observe(contents);
+            return contents;
         }
 
         public async Task<InventoryFolder> CreateInventoryFolderAsync(Guid parentId, string name, CancellationToken token)
@@ -177,12 +173,15 @@ namespace LibFopSLop.Client
             var folderName = InventoryAis.Field(response, "name") is LlsdXml.Scalar<string> text
                 ? text.Data
                 : throw InventoryAis.Invalid();
-            return new InventoryFolder(
+            var folder = new InventoryFolder(
                 InventoryAis.Id(response, "folder_id"),
                 InventoryAis.Id(response, "parent_id"),
                 folderName,
                 InventoryAis.Number(response, "type") ?? throw InventoryAis.Invalid(),
                 null);
+            _personalFolders?.Put(folder);
+            _personalFolders?.ForgetVersion(folder.ParentId);
+            return folder;
         }
 
         private async Task<InventoryFolder> CreateInventoryCategoryAsync(Guid parentId, string name, int type, CancellationToken token)
@@ -246,9 +245,9 @@ namespace LibFopSLop.Client
         public async Task<InventoryFolder> RenameInventoryFolderAsync(Guid folderId, string name, CancellationToken token)
         {
             var snapshot = await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false);
-            if (snapshot.Folder.PreferredType != InventoryAis.OrdinaryFolder || snapshot.Folder.ParentId == Guid.Empty || folderId == _login?.Inventory?.RootId)
+            if (snapshot.Folder.PreferredType is not (InventoryAis.OrdinaryFolder or InventoryAis.SavedOutfit) || snapshot.Folder.ParentId == Guid.Empty || folderId == _login?.Inventory?.RootId)
             {
-                throw new InvalidOperationException("Only ordinary personal folders can be renamed.");
+                throw new InvalidOperationException("Only ordinary personal folders and saved outfits can be renamed.");
             }
             if (snapshot.Folder.Name == name)
             {

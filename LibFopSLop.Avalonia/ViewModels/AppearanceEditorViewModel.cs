@@ -262,6 +262,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The names of the worn items with changes that are not saved, or null.</summary>
+        public string? DescribeUnsaved()
+        {
+            var names = Wearables.Where(entry => IsItemDirty(entry.Worn)).Select(static entry => entry.Worn.Item.Name).ToArray();
+            return names.Length == 0 ? null : string.Join(", ", names);
+        }
+
         public bool IsDirty => _selected is { } selected && IsItemDirty(selected.Worn);
 
         public bool CanSave => _busy == false && IsDirty && _selected?.Worn.CanModify == true && HasLocalTexture == false;
@@ -407,6 +414,60 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             return false;
         }
+
+        /// <summary>A thing its maker lets nobody copy or change does not leave in a file either.</summary>
+        public bool CanSaveNumbers => _busy == false && _selected?.Worn is { CanModify: true, CanCopy: true };
+
+        public bool CanLoadNumbers => _busy == false && _selected?.Worn.CanModify == true;
+
+        /// <summary>The slider numbers as they are now, unsaved changes included (<see cref="WearableNumbersFile"/>).</summary>
+        public string? WriteNumbers()
+        {
+            return CanSaveNumbers && _selected is { } selected
+                ? WearableNumbersFile.Write(SecondLifeAvatarGeometryBuilder.Definition, selected.Worn.Type, Name, Apply(selected.Worn).Parameters)
+                : null;
+        }
+
+        /// <summary>Sets the sliders to the numbers of a file. Nothing is saved yet.</summary>
+        /// <exception cref="InvalidDataException">The file has none for this wearable.</exception>
+        public int LoadNumbers(string text)
+        {
+            if (CanLoadNumbers == false || _selected is not { } selected)
+            {
+                return 0;
+            }
+
+            var worn = selected.Worn;
+            var definition = SecondLifeAvatarGeometryBuilder.Definition;
+            var numbers = WearableNumbersFile.Read(definition, worn.Type, text);
+            if (_edits.TryGetValue(worn.ItemId, out var edits) == false)
+            {
+                edits = [];
+                _edits[worn.ItemId] = edits;
+            }
+
+            foreach (var (id, value) in numbers)
+            {
+                var saved = worn.Wearable.Parameters.TryGetValue(id, out var original) ? original : definition.ParametersById[id].DefaultWeight;
+                if (MathF.Abs(saved - value) < 0.0005f)
+                {
+                    edits.Remove(id);
+                }
+                else
+                {
+                    edits[id] = value;
+                }
+            }
+
+            LoadSelected();
+            PushPreview(geometry: true, textures: true);
+            OnPropertyChanged(nameof(IsMale));
+            OnPropertyChanged(nameof(IsFemale));
+            Status = $"Took {numbers.Count} numbers from the file. Save to keep them.";
+            return numbers.Count;
+        }
+
+        internal void Tell(string status) => Status = status;
 
         public SecondLifeWearable? EditedWearable(Guid itemId)
         {
@@ -953,6 +1014,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(IsDirty));
             OnPropertyChanged(nameof(CanSave));
             OnPropertyChanged(nameof(CanSaveAs));
+            OnPropertyChanged(nameof(CanSaveNumbers));
+            OnPropertyChanged(nameof(CanLoadNumbers));
             OnPropertyChanged(nameof(CanRevert));
             OnPropertyChanged(nameof(PermissionNote));
             OnPropertyChanged(nameof(PendingEditCount));

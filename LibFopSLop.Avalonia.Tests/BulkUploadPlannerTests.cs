@@ -39,7 +39,7 @@ public sealed class BulkUploadPlannerTests
             ["broken.jpg"] = null,
         };
         string[] files = ["big.png", "small.tga", "broken.jpg", "beep.ogg", "wave.anim", "walk.bvh", "notes.txt", "click.wav"];
-        var plan = BulkUploadPlanner.Plan(files, Benefits, allow2k: true, path => sizes[path]);
+        var plan = BulkUploadPlanner.Plan(files, Benefits, allow2k: true, path => sizes[path], path => path != "click.wav");
 
         Assert.Equal(["big", "small", "beep", "wave"], plan.Entries.Select(entry => entry.AssetName));
         Assert.Equal(50 + 10 + 11 + 12, plan.TotalCost);
@@ -49,9 +49,26 @@ public sealed class BulkUploadPlannerTests
         Assert.Equal(BulkUploadPlanner.IncompatibleNotice, plan.Notice);
 
         // Scaling to 1024 px drops the 2K price.
-        var small = BulkUploadPlanner.Plan(files, Benefits, allow2k: false, path => sizes[path]);
+        var small = BulkUploadPlanner.Plan(files, Benefits, allow2k: false, path => sizes[path], path => path != "click.wav");
         Assert.Equal(10 + 10 + 11 + 12, small.TotalCost);
         Assert.Equal(0, small.LargeTextureCount);
+    }
+
+    [Fact]
+    public void MaterialsCountEachAndPayForASharedTextureOnce()
+    {
+        BulkMaterialTexture wood = new("wood", 10, false), metal = new("metal", 50, true);
+        var files = new Dictionary<string, BulkMaterials?>
+        {
+            ["a.glb"] = new(2, [wood, metal]),
+            ["b.GLTF"] = new(1, [wood]),
+            ["shape only.glb"] = null,
+        };
+        var plan = BulkUploadPlanner.Plan([.. files.Keys], Benefits, allow2k: true, _ => null, readMaterials: path => files[path]);
+
+        Assert.Equal([(BulkUploadKind.Materials, 2, 60), (BulkUploadKind.Materials, 1, 0)], plan.Entries.Select(entry => (entry.Kind, entry.ItemCount, entry.Cost)));
+        Assert.Equal((60, 1, 1), (plan.TotalCost, plan.LargeTextureCount, plan.SkippedCount));
+        Assert.Equal(BulkUploadPlanner.IncompatibleNotice, plan.Notice);
     }
 
     [Fact]
@@ -61,8 +78,8 @@ public sealed class BulkUploadPlannerTests
         Assert.Equal(BulkUploadPlanner.BvhNotice, BulkUploadPlanner.Plan(["a.anim", "b.bvh"], Benefits, true, _ => null).Notice);
         Assert.Equal(BulkUploadPlanner.BvhNotice, BulkUploadPlanner.Plan(["b.bvh"], Benefits, true, _ => null).Notice);
         Assert.Equal(BulkUploadPlanner.NoCompatibleNotice, BulkUploadPlanner.Plan(["b.bvh", "c.txt"], Benefits, true, _ => null).Notice);
-        Assert.Equal(AssetUploadKind.Texture, BulkUploadPlanner.Classify("X.JPEG"));
-        Assert.Null(BulkUploadPlanner.Classify("x.wav"));
+        Assert.Equal(BulkUploadKind.Texture, BulkUploadPlanner.Classify("X.JPEG"));
+        Assert.Equal(BulkUploadKind.Sound, BulkUploadPlanner.Classify("x.wav"));
     }
 
     [Fact]

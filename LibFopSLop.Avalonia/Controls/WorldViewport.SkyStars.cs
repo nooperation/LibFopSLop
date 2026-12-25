@@ -215,8 +215,8 @@ namespace LibFopSLop.Avalonia.Controls
             api.UniformMatrix4fv(_skyStarViewProjectionLocation, 1, false, MatrixToOpenGlColumnMajor(view * projection));
             // gGL.rotatef(gFrameTimeSeconds * 0.01f, 0, 0, 1) is in degrees; the shader clock keeps
             // freezeTime captures still. Twinkle uses sStarTime = elapsed * 0.5.
-            api.Uniform1f(_skyStarRotationLocation, _shaderTimeSeconds * 0.01f * (MathF.PI / 180f));
-            api.Uniform1f(_skyStarTwinkleTimeLocation, _shaderTimeSeconds * 0.5f);
+            api.Uniform1f(_skyStarRotationLocation, _sceneryTimeSeconds * 0.01f * (MathF.PI / 180f));
+            api.Uniform1f(_skyStarTwinkleTimeLocation, _sceneryTimeSeconds * 0.5f);
             api.Uniform1f(_skyStarPassVertexLocation, 1f);
             api.BindVertexArray(_starVertexArray);
             api.Enable(OpenGlApi.Blend);

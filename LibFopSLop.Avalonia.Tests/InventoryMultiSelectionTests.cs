@@ -66,6 +66,35 @@ public sealed class InventoryMultiSelectionTests
     }
 
     [Fact]
+    public void FoldersTakeWhatFitsThemOutOfAnObject()
+    {
+        const int Notecard = 7;
+        const int Landmark = 3;
+        var (root, notecards) = CreateTree();
+        InventoryTreeNodeViewModel Folder(int type, InventorySource source = InventorySource.Personal) =>
+            InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Folder", source, type, root);
+
+        Assert.True(InventoryViewModel.TakesFromObject([Notecard, Landmark], root));
+        Assert.True(InventoryViewModel.TakesFromObject([Landmark], notecards));
+        Assert.True(InventoryViewModel.TakesFromObject([Notecard, null], Folder(-1)));
+        Assert.False(InventoryViewModel.TakesFromObject([], notecards));
+        Assert.False(InventoryViewModel.TakesFromObject([Notecard], null));
+        Assert.False(InventoryViewModel.TakesFromObject([Notecard], Folder(-1, InventorySource.Library)));
+
+        // Outfits hold links, and the grid alone fills Received Items and Lost And Found
+        foreach (var type in new[] { 46, 47, 48, 50, 16 })
+        {
+            Assert.False(InventoryViewModel.TakesFromObject([Notecard], Folder(type)));
+        }
+
+        foreach (var type in new[] { 3, 23 })
+        {
+            Assert.True(InventoryViewModel.TakesFromObject([Landmark, Landmark], Folder(type)));
+            Assert.False(InventoryViewModel.TakesFromObject([Landmark, Notecard], Folder(type)));
+        }
+    }
+
+    [Fact]
     public void DropRulesFollowTheOfficialFolderGates()
     {
         var (root, notecards) = CreateTree();
@@ -89,6 +118,34 @@ public sealed class InventoryMultiSelectionTests
         Assert.True(InventoryViewModel.IsTrashTarget(plain));
         Assert.True(InventoryViewModel.IsProtectedFolderType(7));
         Assert.False(InventoryViewModel.IsProtectedFolderType(47));
+
+        // The grid alone fills these; items leave them freely.
+        foreach (var type in new[] { 16, 50 })
+        {
+            var arrivals = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Arrivals", InventorySource.Personal, type, root);
+            Assert.Null(InventoryViewModel.DropEffect([item], arrivals));
+        }
+
+        // A notecard is no landmark and cannot be worn; an outfit folder still moves into My Outfits.
+        var outfit = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Outfit", InventorySource.Personal, preferredType: 47, root);
+        var outfits = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "My Outfits", InventorySource.Personal, preferredType: 48, root);
+        var favorites = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), root.Id, "Favorites", InventorySource.Personal, preferredType: 23, root);
+        Assert.Null(InventoryViewModel.DropEffect([item], outfit));
+        Assert.Null(InventoryViewModel.DropEffect([item], outfits));
+        Assert.Null(InventoryViewModel.DropEffect([item], favorites));
+        Assert.False(InventoryViewModel.DropEffect([outfit], outfits));
+
+        // An ordinary folder becomes an outfit of links and stays; one with folders in it, or one already there, moves.
+        Assert.True(InventoryViewModel.DropEffect([plain], outfits));
+        Assert.Null(InventoryViewModel.DropEffect([plain, outfit], outfits));
+        var group = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), outfits.Id, "Summer", InventorySource.Personal, preferredType: -1, outfits);
+        Assert.True(InventoryViewModel.DropEffect([plain], group));
+        Assert.Null(InventoryViewModel.DropEffect([item], group));
+        Assert.False(InventoryViewModel.DropEffect([outfit], group));
+        var nested = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), group.Id, "Beach", InventorySource.Personal, preferredType: -1, group);
+        Assert.False(InventoryViewModel.DropEffect([nested], outfits));
+        plain.AddSubfolder(InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), plain.Id, "Inner", InventorySource.Personal, preferredType: -1, plain));
+        Assert.False(InventoryViewModel.DropEffect([plain], outfits));
 
         // Library rows copy and Library folders are never a destination.
         var library = InventoryTreeNodeViewModel.Folder(null!, Guid.NewGuid(), Guid.Empty, "Library", InventorySource.Library, preferredType: 8);

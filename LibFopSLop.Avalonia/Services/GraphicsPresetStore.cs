@@ -36,6 +36,8 @@ namespace LibFopSLop.Avalonia.Services
             nameof(ViewerSettings.WorldAvatarMaxAttachmentArea),
             nameof(ViewerSettings.WorldRenderAttachedLights),
             nameof(ViewerSettings.WorldRenderAttachedParticles),
+            nameof(ViewerSettings.WorldParticleLimit),
+            nameof(ViewerSettings.WorldHidePlants),
             nameof(ViewerSettings.NeighborRegionLimit),
         ];
 

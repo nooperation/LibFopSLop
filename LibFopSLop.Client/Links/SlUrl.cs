@@ -59,9 +59,12 @@ namespace LibFopSLop.Client
         public IReadOnlyDictionary<string, string> AppQueryMap { get; private set; } = new Dictionary<string, string>();
 
         /// <summary>"Region/x/y/z" with whole-number coordinates (<c>LLSLURL::getLocationString</c>).</summary>
-        public string LocationString => string.Create(
+        public string LocationString => FormatLocation(Region, Position);
+
+        /// <summary>"Region/x/y/z", as the start location of a sign-in is written.</summary>
+        public static string FormatLocation(string region, Vector3 position) => string.Create(
             CultureInfo.InvariantCulture,
-            $"{Region}/{(int)MathF.Round(Position.X)}/{(int)MathF.Round(Position.Y)}/{(int)MathF.Round(Position.Z)}");
+            $"{region}/{(int)MathF.Round(position.X)}/{(int)MathF.Round(position.Y)}/{(int)MathF.Round(position.Z)}");
 
         /// <summary>
         /// Parses <paramref name="text"/>. <paramref name="currentGridHost"/> is the logged-in grid's host: an http(s)

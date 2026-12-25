@@ -71,6 +71,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The list's first column: "*" for a non-default value (llfloatersettingsdebug.cpp:506).</summary>
         public string Marker => _isChanged ? "*" : string.Empty;
 
+        public override string ToString() => _isChanged ? $"{Name}, changed" : Name;
+
         public bool BoolValue => _valueText == "True";
 
         internal void Refresh(ViewerSettings settings)
@@ -166,8 +168,14 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// </summary>
     public sealed class DebugSettingsViewModel : ObservableObject
     {
-        /// <summary>Never listed: the DPAPI-protected password blob.</summary>
-        private static readonly HashSet<string> s_hidden = new(StringComparer.Ordinal) { nameof(ViewerSettings.ProtectedPassword) };
+        /// <summary>Never listed: the protected password and multi-factor proofs.</summary>
+        private static readonly HashSet<string> s_hidden = new(StringComparer.Ordinal)
+        {
+            nameof(ViewerSettings.ProtectedPassword),
+            nameof(ViewerSettings.ProtectedSocksProxyPassword),
+            nameof(ViewerSettings.ProtectedChatTranslationKey),
+            nameof(ViewerSettings.ProtectedMultifactorHashes),
+        };
 
         private static IReadOnlyDictionary<string, string>? s_comments;
 

@@ -12,7 +12,8 @@ namespace LibFopSLop.Client
         /// <c>{folders:[{folder_id, owner_id, sort_order, fetch_folders, fetch_items}]}</c> body; the reply's
         /// folder entry carries version/descendents plus flat categories/items arrays (llinventorymodelbackgroundfetch.cpp:1656-1700,1913-2035).
         /// Recursion is performed locally because the v1 request has no depth parameter; a flat descendant list is
-        /// returned exactly as the viewer applies each page to its inventory model.
+        /// returned exactly as the viewer applies each page to its inventory model. The service also sends the items the
+        /// folder's links point to, each with its own parent; the viewer files them there, and here they complete the link.
         /// </summary>
         private async Task<InventoryContents> FetchLegacyInventoryFolderAsync(Guid folderId, InventorySource source, int depth, CancellationToken token)
         {
@@ -38,6 +39,7 @@ namespace LibFopSLop.Client
             var folderOrder = new List<Guid>();
             var items = new List<InventoryItem>();
             var links = new List<InventoryLink>();
+            var targets = new Dictionary<Guid, InventoryItem>();
             var seenIds = new HashSet<Guid>();
             var requested = new HashSet<Guid>();
             var pending = new Queue<(Guid Id, int Level, Guid ParentId, bool HasParent)>();
@@ -99,7 +101,17 @@ namespace LibFopSLop.Client
                 foreach (var row in ReadLegacyItemRows(entry))
                 {
                     var childId = InventoryAis.Id(row, "item_id");
-                    if (InventoryAis.Id(row, "parent_id") != id || seenIds.Add(childId) == false)
+                    if (InventoryAis.Id(row, "parent_id") != id)
+                    {
+                        if (IsLegacyLinkRow(row) == false)
+                        {
+                            targets[childId] = InventoryAis.ReadItem(row);
+                        }
+
+                        continue;
+                    }
+
+                    if (seenIds.Add(childId) == false)
                     {
                         throw InventoryAis.Invalid();
                     }
@@ -120,9 +132,19 @@ namespace LibFopSLop.Client
                 throw InventoryAis.Invalid();
             }
 
+            for (var index = 0; index < links.Count; index++)
+            {
+                if (links[index].IsFolderLink == false && targets.TryGetValue(links[index].TargetId, out var target))
+                {
+                    links[index] = links[index] with { Item = target };
+                }
+            }
+
             // The requested folder itself is reported separately, matching AIS v3 contents.
             folderOrder.Remove(folderId);
-            return new InventoryContents(requestedFolder, folderOrder.Select(child => folderRecords[child]).ToList().AsReadOnly(), items.AsReadOnly(), links.AsReadOnly());
+            var contents = new InventoryContents(requestedFolder, folderOrder.Select(child => folderRecords[child]).ToList().AsReadOnly(), items.AsReadOnly(), links.AsReadOnly());
+            LiveFolders(source)?.Observe(contents);
+            return contents;
         }
 
         private async Task<LlsdXml.Map> FetchLegacyInventoryFolderEntryAsync(string capability, Guid folderId, Guid ownerId, CancellationToken token)

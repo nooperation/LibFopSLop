@@ -13,6 +13,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         // Guarded by _avatarStateLock, like the rest of the avatar animation state.
         private readonly Dictionary<Guid, int> _localSelfAnimations = new();
         private int _localAnimationGeneration;
+        private Guid _soloAnimation;
 
         /// <summary>True while a Play Locally animation is part of the own avatar's set.</summary>
         public bool IsLocalAnimationPlaying(Guid assetId)
@@ -39,6 +40,29 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var animation = await _worldAnimations.GetAsync(client, assetId, _sessionLifetime.Token).ConfigureAwait(true)
                 ?? throw new InvalidOperationException("AnimationUnavailable");
+            return StartLocalAnimation(assetId, animation);
+        }
+
+        /// <summary>
+        /// Plays an animation from a file on the own avatar. Nobody else sees it, it is on no server. With
+        /// <paramref name="alone"/> what worn things and seats play is left out here meanwhile.
+        /// </summary>
+        public Task<float?> TryAnimationAsync(Guid id, Character.SecondLifeAnimation animation, bool alone)
+        {
+            if (State != SessionState.Connected)
+            {
+                throw new InvalidOperationException("NotConnected");
+            }
+
+            // A held avatar would not show it
+            ReleaseAvatarPose(SelfId);
+            _worldAnimations.Install(id, animation);
+            _soloAnimation = alone ? id : Guid.Empty;
+            return Task.FromResult(StartLocalAnimation(id, animation));
+        }
+
+        private float? StartLocalAnimation(Guid assetId, Character.SecondLifeAnimation animation)
+        {
             var generation = ++_localAnimationGeneration;
             RunAvatarStateOrDefer(() =>
             {
@@ -129,6 +153,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             RequestAvatarAnimationsCore(_selfId, _avatarAnimationSignals.GetValueOrDefault(_selfId) ?? []);
         }
+
+        /// <summary>What the grid says an avatar plays, without the rest while a file is tried alone; caller holds _avatarStateLock.</summary>
+        private IReadOnlyList<LibFopSLop.Client.AvatarAnimationSignal> WithoutOthersLocked(Guid avatarId, IReadOnlyList<LibFopSLop.Client.AvatarAnimationSignal> signals) =>
+            avatarId == _selfId && _localSelfAnimations.ContainsKey(_soloAnimation) ? [] : signals;
 
         /// <summary>Adds the Play Locally ids to the self avatar's resolved set; caller holds _avatarStateLock.</summary>
         private void AppendLocalSelfAnimationsLocked(Guid avatarId, List<Guid> animationIds)

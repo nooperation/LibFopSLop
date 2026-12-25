@@ -27,6 +27,8 @@ namespace LibFopSLop.Avalonia.Views
             DataContext = _viewModel;
             Title = $"Object properties — {name}";
             Opened += async (_, _) => await _viewModel.LoadAsync();
+            GroupPanel.GroupChanged += async (_, _) => await _viewModel.LoadAsync();
+            _viewModel.DetailsChanged += (_, _) => GroupPanel.Show(owner, _viewModel.Properties, [objectId], _viewModel.IsRootInWorld, _viewModel.IsGroupOwned);
         }
 
         private async void OnCopyObjectIdClick(object? sender, RoutedEventArgs e)

@@ -9,6 +9,22 @@ namespace LibFopSLop.Tests
         private static readonly TimeSpan ReceiveTimeout = TimeSpan.FromSeconds(5);
 
         [Fact]
+        public void UsesTheWantedPortUntilItIsTaken()
+        {
+            using var any = new DatagramHub();
+            using var probe = new DatagramHub();
+            var wanted = probe.LocalEndPoint.Port;
+            probe.Dispose();
+
+            using var first = new DatagramHub(wanted);
+            using var second = new DatagramHub(wanted);
+
+            Assert.Equal(wanted, first.LocalEndPoint.Port);
+            Assert.NotEqual(wanted, second.LocalEndPoint.Port);
+            Assert.NotEqual(0, second.LocalEndPoint.Port);
+        }
+
+        [Fact]
         public void EndPointCacheReturnsOneInstancePerDistinctAddress()
         {
             var cache = new SocketAddressEndPointCache();

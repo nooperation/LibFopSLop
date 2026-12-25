@@ -479,15 +479,27 @@ namespace LibFopSLop.Client
         /// The capability row's <c>asset_id</c> for offline messages (processNewMessage's aux_id); live UDP messages have
         /// none (llviewermessage.cpp:2179-2195).
         /// </param>
-        private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle, Guid auxId = default)
+        /// <param name="offlineMetadata">The capability row's metadata, which the packet form of the row does not carry.</param>
+        private void PublishInstantMessage(byte[] body, Guid ownAgent, ulong regionHandle, Guid auxId = default, LlsdXml.Value? offlineMetadata = null)
         {
             if (!SimMessages.TryReadInstantMessage(body, out var message, out var bucket, out var metadataBytes))
             {
                 return;
             }
 
-            var metadata = DecodeImMetadata(metadataBytes);
+            var metadata = offlineMetadata ?? DecodeImMetadata(metadataBytes);
             var (noticeId, noticeData) = ReadImNotice(metadata);
+            if (message.Conversation == Guid.Empty && message.Dialog is InstantDialog.InventoryOffered or InstantDialog.TaskInventoryOffered)
+            {
+                // mTransactionID = session_id.notNull() ? session_id : aux_id (llimprocessing.cpp:943)
+                message = message with { Conversation = auxId };
+            }
+            else if (message.Conversation == Guid.Empty && message.IsOffline == true && message.Dialog == InstantDialog.FriendshipOffered)
+            {
+                // The grid keeps no transaction id for an offer made while signed out (live, 2026-12-24). It is answered by its
+                // sender (llviewermessage.cpp:208-307), so that is what names it here.
+                message = message with { Conversation = message.Sender };
+            }
 
             if (message.Sender == Guid.Empty)
             {
@@ -506,11 +518,24 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if (message.Dialog == InstantDialog.Direct && message.Recipient == ownAgent && message.IsOffline == false)
+            {
+                ObserveGroupEjection(message.Text);
+            }
+
             var objectMessage = message.Dialog is InstantDialog.ObjectMessage or InstantDialog.ObjectAlert;
-            var textMessage = objectMessage || message.Dialog is InstantDialog.Direct or InstantDialog.SessionMessage or InstantDialog.TypingStart or InstantDialog.TypingStop;
+            var textMessage = objectMessage || message.Dialog is InstantDialog.Direct or InstantDialog.SessionMessage or InstantDialog.TypingStart or InstantDialog.TypingStop
+                or InstantDialog.DoNotDisturb;
             if (textMessage == true
                 && (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == true
                     || (objectMessage == true && IsMuted(message.Conversation, null, ObjectMuteFlags.DontMuteTextChat) == true)))
+            {
+                return;
+            }
+
+            // Do Not Disturb drops what objects write, except the user's own (llimprocessing.cpp:1012-1018, 1181-1186)
+            if (objectMessage == true && _doNotDisturb == true && IsOwnObject(message.Conversation) == false
+                && (message.FromGroup == true || message.Sender != ownAgent))
             {
                 return;
             }
@@ -521,7 +546,7 @@ namespace LibFopSLop.Client
                 // The viewer suppresses invitations from muted groups or senders after sending any DND auto-response.
                 if (IsMuted(message.Sender, message.SenderName, ObjectMuteFlags.DontMuteTextChat) == false)
                 {
-                    PublishGroupInvitation(message, bucket, ownAgent);
+                    PublishGroupInvitation(message, bucket, ownAgent, auxId);
                 }
             }
             else if (message.Dialog is InstantDialog.GroupNotice or InstantDialog.GroupNoticeRequested)
@@ -564,6 +589,11 @@ namespace LibFopSLop.Client
             {
                 PublishResidentInstantMessage(message, bucket, regionHandle, metadata, noticeId, noticeData);
             }
+        }
+
+        private bool IsOwnObject(Guid id)
+        {
+            return id != Guid.Empty && Objects.TryGetObserved(id, out var item) == true && (item.Flags & ObjectFlags.OwnedByYou) != 0;
         }
 
         private static LlsdXml.Value? DecodeImMetadata(ReadOnlySpan<byte> metadata)
@@ -632,7 +662,7 @@ namespace LibFopSLop.Client
         private (bool Blocked, bool RequiresMaturityIncrease) EvaluateLureAccess(byte regionAccess)
         {
             var accessMax = MaturityValue(_login?.AgentAccessMax);
-            var preferred = MaturityValue(_login?.AgentRegionAccess);
+            var preferred = PreferredMaturityValue;
             var isTeen = accessMax < 21;
             var isAdult = accessMax >= 42;
             return regionAccess switch

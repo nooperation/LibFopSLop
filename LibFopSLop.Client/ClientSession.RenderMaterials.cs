@@ -100,7 +100,7 @@ namespace LibFopSLop.Client
             // LLMaterialMgr::processGetQueue leaves a region's queue alone until capabilitiesReceived
             // (llmaterialmgr.cpp:631). Failing here instead lost the materials of every object a new simulator sent
             // between a crossing and its capabilities: a few hundred requests per crossing, each remembered as "none".
-            await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
+            // The same goes for a request that the old region's end cuts off.
             var rows = materialIds
                 .Select(id => (LlsdXml.Value)new LlsdXml.Scalar<ReadOnlyMemory<byte>>(MaterialIdBytes(id)))
                 .ToArray();
@@ -109,9 +109,22 @@ namespace LibFopSLop.Client
             {
                 ["Zipped"] = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(payload),
             });
-            await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
-            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Post, token, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
-            return ReadLegacyMaterialResponse(reply.ReadLlsdXml(), reply.Status);
+            var content = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body));
+            for (var attempt = 1; ; attempt++)
+            {
+                await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
+                await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
+                var context = _regionContext;
+                try
+                {
+                    var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Post, token, content, LlsdXml.MediaType, null).ConfigureAwait(false);
+                    return ReadLegacyMaterialResponse(reply.ReadLlsdXml(), reply.Status);
+                }
+                catch (Exception error) when (error is OperationCanceledException or InvalidOperationException && attempt < 3
+                    && (context is null || context.Token.IsCancellationRequested) && token.IsCancellationRequested == false && _stopToken.IsCancellationRequested == false)
+                {
+                }
+            }
         }
 
         /// <summary>

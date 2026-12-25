@@ -1,5 +1,11 @@
 namespace LibFopSLop.Client
 {
+    /// <summary>
+    /// The Current Outfit Folder changed: by an edit, or because it followed an object that arrived on the avatar or left it,
+    /// some seconds after the request (or without one). Carries the folder as it now stands.
+    /// </summary>
+    public sealed record CurrentOutfitChangedEvent(InventoryContents CurrentOutfit) : ClientEvent;
+
     internal sealed partial class ClientSession
     {
         /// <summary>COF_LINK_BATCH_TIME-like wait for a requested attachment to arrive or leave before the link is touched.</summary>
@@ -70,10 +76,15 @@ namespace LibFopSLop.Client
                     var addition = OutfitEntry.FromItem(item, item.Name, item.Description);
                     // Decided inside the edit, which runs after any unlink still in progress: an object that has left
                     // again is not linked (that would wear it again), and an existing link is kept
-                    await EditOutfitWithRetryAsync((_, current, _) => Task.FromResult(
+                    var result = await EditOutfitWithRetryAsync((_, current, _) => Task.FromResult(
                         IsOwnAttachmentWorn(itemId) == false || current.Any(entry => entry.TargetId == itemId && entry.IsFolder == false)
                             ? current
                             : OutfitComposition.Normalize(current.Append(addition))), token).ConfigureAwait(false);
+                    if (result.LinksChanged == false)
+                    {
+                        // The object itself came or went, which a changed link has told already
+                        _events.TryWrite(new CurrentOutfitChangedEvent(result.CurrentOutfit));
+                    }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
@@ -101,12 +112,18 @@ namespace LibFopSLop.Client
                     var outfit = await FetchCurrentOutfitAsync(token).ConfigureAwait(false);
                     if (outfit.Links.Any(link => link.TargetId == itemId) == false)
                     {
+                        _events.TryWrite(new CurrentOutfitChangedEvent(outfit));
                         return;
                     }
 
                     // Checked again inside the edit: removing the link of an object worn again would take it off
-                    await EditOutfitWithRetryAsync((_, current, _) => Task.FromResult(
+                    var result = await EditOutfitWithRetryAsync((_, current, _) => Task.FromResult(
                         IsOwnAttachmentWorn(itemId) == true ? current : OutfitComposition.RemoveItems(current, [itemId])), token).ConfigureAwait(false);
+                    if (result.LinksChanged == false)
+                    {
+                        // The object itself came or went, which a changed link has told already
+                        _events.TryWrite(new CurrentOutfitChangedEvent(result.CurrentOutfit));
+                    }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
@@ -115,7 +132,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>An outfit edit retried twice when the folder changed under it (another edit, or the server).</summary>
-        private async Task EditOutfitWithRetryAsync(
+        private async Task<OutfitChangeResult> EditOutfitWithRetryAsync(
             Func<InventoryContents, IReadOnlyList<OutfitEntry>, CancellationToken, Task<IReadOnlyList<OutfitEntry>>> compose,
             CancellationToken token)
         {
@@ -123,8 +140,7 @@ namespace LibFopSLop.Client
             {
                 try
                 {
-                    await EditOutfitAsync(compose, token).ConfigureAwait(false);
-                    return;
+                    return await EditOutfitAsync(compose, token, origin: OutfitEditOrigin.Region).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException) when (attempt < 3)
                 {

@@ -70,6 +70,23 @@ public sealed class InventoryWorldDropTests
     }
 
     [Fact]
+    public void ARestrictionLocksADropThatWouldOtherwiseBeFine()
+    {
+        var (_, rows) = Tree();
+        WorldDropPlan Held(params InventoryTreeNodeViewModel[] dragged) =>
+            InventoryWorldDrop.Plan(dragged, WorldDropTargetKind.Self, null, None, step => step.Row.Name != "Shirt");
+
+        var shirt = Held(rows["Shirt"], rows["Pants"]);
+        Assert.False(shirt.CanDrop);
+        Assert.True(shirt.HeldByRlv);
+        Assert.Equal(WorldDropAcceptance.NoLocked, shirt.Acceptance);
+        Assert.True(Held(rows["Pants"]).CanDrop);
+
+        // What could not be dropped anyway is not blamed on RLV.
+        Assert.False(Held(rows["Note"]).HeldByRlv);
+    }
+
+    [Fact]
     public void SelfWearsClothingAttachesObjectsAndActivatesGestures()
     {
         var (folder, rows) = Tree();
@@ -87,14 +104,15 @@ public sealed class InventoryWorldDropTests
     }
 
     [Fact]
-    public void AvatarsReceiveOneTransferableCopyableItemOrAFolder()
+    public void AvatarsReceiveOneTransferableItemOrAFolder()
     {
         var (folder, rows) = Tree();
 
         Assert.Equal(WorldDropAction.Give, Assert.Single(Plan(WorldDropTargetKind.Avatar, null, None, rows["Note"]).Steps).Action);
         Assert.Equal(WorldDropAction.GiveFolder, Assert.Single(Plan(WorldDropTargetKind.Avatar, null, None, folder).Steps).Action);
         Assert.False(Plan(WorldDropTargetKind.Avatar, null, None, rows["NoTransferNote"]).CanDrop);
-        Assert.False(Plan(WorldDropTargetKind.Avatar, null, None, rows["NoCopyBox"]).CanDrop);
+        // It leaves the inventory, which is asked before it goes
+        Assert.True(Plan(WorldDropTargetKind.Avatar, null, None, rows["NoCopyBox"]).CanDrop);
         Assert.False(Plan(WorldDropTargetKind.Avatar, null, None, rows["Note"], rows["Wood"]).CanDrop);
 
         // Library rows cannot be given (they are not in your inventory).

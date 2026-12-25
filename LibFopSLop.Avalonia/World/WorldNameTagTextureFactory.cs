@@ -55,7 +55,7 @@ namespace LibFopSLop.Avalonia.World
         /// LLVOAvatar::idleUpdateNameTagText adds them. The bitmap includes the bubble, so the
         /// viewport draws it as a single textured screen-space quad.
         /// </summary>
-        public static WorldNameTagTextureData? Create(string primaryLine, string secondaryLine, string statusLine, string titleLine, double pixelScale)
+        public static WorldNameTagTextureData? Create(string primaryLine, string secondaryLine, string statusLine, string titleLine, double pixelScale, uint? nameRgb = null)
         {
             if (string.IsNullOrWhiteSpace(primaryLine))
             {
@@ -69,7 +69,8 @@ namespace LibFopSLop.Avalonia.World
             var title = string.IsNullOrWhiteSpace(titleLine)
                 ? null
                 : CreateText(titleLine.Trim(), UsernameFontSize * scale, UsernameBrush, scale);
-            var primary = CreateText(primaryLine.Trim(), DisplayFontSize * scale, DisplayNameBrush, scale);
+            var nameBrush = nameRgb is { } rgb ? new ImmutableSolidColorBrush(Color.FromUInt32(0xFF000000 | rgb)) : DisplayNameBrush;
+            var primary = CreateText(primaryLine.Trim(), DisplayFontSize * scale, nameBrush, scale);
             var secondary = string.IsNullOrWhiteSpace(secondaryLine)
                 ? null
                 : CreateText(secondaryLine.Trim(), UsernameFontSize * scale, UsernameBrush, scale);

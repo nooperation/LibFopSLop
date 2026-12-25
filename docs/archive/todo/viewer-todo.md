@@ -974,3 +974,1128 @@ Live Shermerville data (2026-12-10, badcoder):
   terrain and resident tags across the border. Sandbox Island (grid 992,0) is a void-edged south boundary and
   cannot exercise a handoff, which is why the 2026-12-11 attempt there failed.
 - [ ] Do not install packages/software; mark here and ask first.
+
+## Round 21: quality of life (2026-12-24)
+
+Deliberate additions the official viewer lacks. Everything that acts on its own is off by default except the taskbar flash.
+
+- [x] **QL1 Quick switcher (Ctrl+K).** Conversations, friends, people nearby, groups and menu commands by a few letters.
+  Live: opened a conversation by the resident's private label and cleared its unread count.
+- [x] **QL2 Attention.** The taskbar button flashes on an IM, mention or alert text while another program is in front (the
+  official viewer flashes only when minimized, `llimprocessing.cpp:1536`); the window title carries the unread count.
+- [x] **QL3 Automatic answers** to people who are not friends. Live with a second account: teleport and friendship offers
+  declined without a prompt, and one answer sent for two messages, shown by the peer as an automatic reply. Declining
+  items and group invitations uses the same path and was not tried live.
+- [x] **QL4 Search saved chat.** Live: 478 lines in 12 files; the selected line shows with the chat around it.
+- [x] **QL5 Arrival alerts.** Live: entering and leaving chat range each reported once.
+- [x] **QL6 Private labels and colours.** Live on the name tag, nearby list, map, chat sender and conversation tab.
+- [x] **QL7 Settings file.** Live: saved, changed, loaded. A test found the first version would have written the account
+  name and password digest, because the file uses camelCase names; the exclusion now follows the naming policy.
+- [x] **QL8 Lasting derender.** Live: both kinds vanish from the view; after a region change only the kept one is listed.
+  With a box in Sandbox Island: 8 of the sampled view points hit it, 0 once hidden, 0 after a trip to Dore and back,
+  8 again when shown.
+
+### Teleport faults found on the way (2026-12-24)
+
+- [x] **Silent event queue after returning to a far region.** `done: true` on the last poll ended the queue for good: no
+  parcel, no later teleport. Never sent now.
+- [x] **Stuck teleport.** A refused or unfinished teleport left every later one refused until relog. A move within
+  the region that the caller gives up opens the gate before the caller hears of it.
+- [x] **Empty region after returning within 50 s.** Everything the object cache accounts for was missing, neighbours
+  included. The regions left behind now keep their circuit and objects until their simulator lets go, and the renderer
+  takes known objects over again after it cleared its scene. Facts in `docs/protocol-notes.md`.
+
+### Mesh upload (2026-12-24)
+
+- [x] **MU1 Import, levels of detail, physics shape, price.** glTF, COLLADA and OBJ readers, a quadric edge-collapse
+  simplifier, convex hulls and a mesh asset writer, all in `LibFopSLop.Client/Models`; the window is File, Upload mesh
+  model. Offline: written assets read back through the viewer's own decoder at every level and with every physics kind.
+  Live: the region priced all five physics kinds (L$13-16) and, from the window, a 5,312-triangle vase with a texture
+  (L$29, land impact 9). The paid step is MU2.
+- [x] **MU4 Own files for the levels and the physics shape, textures in the preview.** Parts pair up by name with or
+  without `_LOD2`/`_LOD1`/`_LOD0`/`_PHYS`, else by order (`llmodelpreview.cpp:339-441`); `default_physics_shape` fits any
+  part; faces follow the full model's materials (`llmodel.cpp:1490`). Differences from the official window: a part without
+  a match gets a generated level instead of an error, a turn between the two files counts, and files beside the model with
+  those endings are found by themselves. Live in Dore: the region priced all nine physics kinds with own low and lowest
+  levels (free `model-quote` check), and from the window a textured vase with four files (L$12, land impact 1.7).
+  `ModelLevelFileTests`, `ModelUploadWindowTests`.
+- [x] **MU3 Rigged mesh upload.** Skins of glTF and COLLADA files with "Include skin weights", "Include joint positions" and
+  "Lock scale if joint position defined". `ModelRig` maps the file's bones to the avatar's; facts and differences from the
+  official loaders are in `docs/protocol-notes.md` (Mesh models). Offline: files with twisted bones, a scaled armature, y up,
+  another facing and a posed rest are written as assets, read by the viewer's own decoder and bent by its own skinning;
+  every corner lands where the file has it (`RiggedModelTests`). Live in Dore: the region priced a figure on 21 bones with
+  joint positions (L$17). Never worn on the grid, as both accounts lack the upload right (MU2).
+
+### Teleport strip and arrival faults (2026-12-24)
+
+- [x] **Teleport strip.** While a teleport to another region is under way a small panel over the view shows its stage and
+  "Cancel teleport"; the official viewer covers the screen instead (`llviewerdisplay.cpp:315-409`). Late messages after a
+  cancel are ignored for 10 s. Live: Dore to Ahern, and a cancel that kept the avatar in Dore. `TeleportStageTests`.
+- [x] **Teleport to a point in the current region** from the map, teleport history or "Teleport to…" ended in
+  "Use the same-region teleport for this handle". `ToRegionAsync` takes any region now. Live in Dore.
+- [x] **Inventory edits failing after a teleport to a neighbour.** The new region had not granted the inventory service yet
+  and was never asked again; the outfit check was skipped as well. Facts in `docs/protocol-notes.md`. Live: item moved to
+  Trash four seconds after arriving.
+- [x] **Disconnected a minute or two after hopping between neighbours.** An announcement of the agent's own region opened a
+  second circuit that took over its datagrams, and the main circuit timed out. Before: lost at hop 4 to 6 between Dore and
+  Ahern. After: 12 hops, no loss.
+
+### Favourite places, reconnecting, notification area (2026-12-24)
+
+- [x] **QL9 Favourite places.** Live in Dore: added from the menu's action, teleported from the menu and the quick switcher.
+- [x] **QL10 Reconnecting.** Live with a simulated loss: by hand, by itself after 5 s, and stopped. Not seen: a real network
+  loss, a refusal while the
+  grid still has the avatar signed in, and the grid's own words for a refused sign-in, which are now shown.
+- [x] **ST1. sitting through the right-click menu misplaces the avatar on objects with a sit target.**
+  Reported by the user 2026-12-18. The official placement comes from AvatarSitResponse
+  (`process_avatar_sit_response`, `llviewermessage.cpp:4218`): the sit position and rotation relative to the seat.
+  The simulator then sends the avatar's ObjectUpdate with ParentID set to the seat and a seat-local position. Our
+  library raises `AvatarSitResponseEvent` (`ClientSession.Seating.cs`). Check:
+  - that the rendered avatar uses the parent-relative position and rotation, including the seat's rotation and
+    linkset-child seats (the root versus the child prim);
+  - that the official sit-target offset applies to the pelvis, not the feet: the avatar's height and hover
+    adjustments (`LLVOAvatar::getVisualParamWeight`, `mPelvisToFoot`, `LLVOAvatar::sitOnObject`);
+  - that the sit animation override is not lost.
+  Reproduce on a known sit-target object in Ahern; compare against the official viewer or a peer's view.
+  Findings 2026-12-18:
+  - The sit flow matches `process_avatar_sit_response` and `near_sit_object`. Autopilot to seat position plus
+    rotated sit position, then AgentSit only when the approach ends within 0.5 m (`llagent.cpp:1824`). A blocked
+    approach fails in both viewers.
+  - The seated root is the rigid parent chain times the seat-local pose, as `LLVOAvatar::sitOnObject` slaves mRoot.
+    Pelvis fixup applies only to unseated roots.
+  - One divergence fixed: seated hover is now added in the avatar's frame, not world Z (`llvoavatar.cpp:4893-4899`).
+  - New diagnostics:
+    - `sitOn` reports the seat-local pose, parent, parent world position and rendered root, plus the last
+      AvatarSitResponse (the `seating` event);
+    - `walkTo`;
+    - `/objects` filters `click=Sit` and `near=x,y,z,r` (region-local, so neighbours' objects match too) and
+      reports `regionHandle`.
+  - Not reproduced: Ahern has no observed Sit-click objects, and sit targets are invisible to the viewer. The test
+    stools turned out to be in the southern neighbour, where the sit failed with RegionUnavailable.
+  - The user does not remember the object (2026-12-19). Keep this open; it needs a better way to reproduce, for
+    example a sit-target test object rezzed in Sandbox Island with a script that sets `llSitTarget`.
+  - Earlier next step: get the object the user used. The two other leads were fixed by US1 (2026-12-19, archive): a child
+    simulator refuses the sit, so a neighbour-region sit now walks into that region first, and AvatarSitResponse and
+    alerts arriving on neighbour circuits now reach the view model.
+  - Reproduced the setup in Sandbox Island (2026-12-19) with `--feature gui-peer-sit-targets` (NopBot rezzes, holds 420 s,
+    deletes; `gui-peer-sit-targets-cleanup` removes leftovers): seat A unrotated with `llSitTarget(<0,0,0.6>,
+    ZERO_ROTATION)`, seat B turned 90 degrees with `<0.4,0,0.6>` and a 90-degree target, seat C a two-prim linkset with
+    the target in the 45-degree child. badcoder sat on each through `sitOn` (the menu path). AvatarSitResponse gave
+    (0,0,0.95), (0.4,0,0.95) and, for the child, the root with (0,1.5,0.95); the rendered root landed at the seat-rotated
+    offset each time (B at y+0.4 facing 180 degrees, C over the child facing 45 degrees) and side captures show the
+    avatar sitting on each top surface. The self avatar is placed from `CurrentLocation` (seat world transform times the
+    seat-local offset, recomputed each read, so moving seats carry it) and `_selfSeatedRotation` (seat then local
+    rotation, per frame). Not reproduced; kept open by the user's decision (2026-12-19). Next: the user's object, or
+    a tilted seat (non-Z rotations) and a moving vehicle seat.
+  - **Found and fixed 2026-12-24.** Furniture with poses moves its sitter after the sit (`llSetLinkPrimitiveParamsFast` on
+    the avatar's link). The grid sends that as a terse update, and `ClientSession.ObserveAvatar` ignored terse updates while
+    seated: the avatar took the new rotation and stayed at the sit target's position. Now the seat-relative position follows.
+    Fixture seat D (`gui-peer-sit-targets`) moves its sitter by `<1,0,1.5>` and 90 degrees after 8 s: before the fix
+    (166,154,27.0), after it (167,154,27.55), seen in captures. Seat E, tilted 30 degrees, was right all along. The user's
+    own object was never named, so reopen this if it is still wrong there.
+- [x] **Folder dropped or pasted on My Outfits.** It makes an outfit of links and leaves the folder alone
+  (`AppearanceClient.CreateOutfitFromFolderAsync`; it moved or copied the folder before). Folders with something that is no
+  part of an outfit are refused with the item's name. Live: four items linked, source unchanged; a folder with a notecard
+  refused; copy and paste of the folder gave the same outfit.
+- [x] **LG1 Sign-in with an authenticator app, new terms, critical messages.** Accounts with multi-factor sign-in could not
+  use the viewer at all. Protocol and dialogue tested offline, the windows live through diagnostics. **Not proven against
+  the grid**: needs an account with multi-factor sign-in.
+- [x] **QL11 Notification area.** Live: minimised window gone from the taskbar, restored as it was. The icon itself was not
+  looked at.
+- [x] **Items in Lost And Found, Received Items, Favorites and outfits could not be moved, renamed, copied out or rezzed**:
+  the client library took only ordinary and asset-type folders. Now it does, with the official rules for what goes in
+  (`llinventorybridge.cpp:5848-5912`). A drop on an outfit links, a landmark dropped on Favorites is copied, and nothing is
+  dragged out of the current outfit. Live: an item in Lost And Found renamed and back, socks linked into an outfit, a
+  landmark copied to Favorites and moved from there to Trash. Not tried live: Received Items.
+- [x] **The inventory did not notice an object going on or coming off.** After "Wear" or "Attach To" the row kept offering "Wear"
+  until something else refreshed it: the outfit link is written seconds later, in the background. The session now reports it
+  (`CurrentOutfitChangedEvent`). Live: "Detach From Yourself" within 10 s; it was still "Wear" after a minute before.
+- [x] **Double-click on an object with "Wear (removes attachment at that point)" chosen** always failed ("Replace is only
+  supported for clothing"). It now sends a replacing attach. Not seen live.
+- [x] **Nearby left out everyone in this region beyond the draw distance.** `HandleCoarseLocations` dropped the current region's
+  coarse positions because "the active region already has full avatar updates", which holds only within the draw distance
+  (64 m in lite mode). `LLWorld::getAvatars` adds them too. The list, the local map's dots, and arrival alerts for the whole
+  region all miss nobody now. Live in Dore: five residents 97 to 180 m away listed, none before. Diagnostics: `/nearby`.
+- [x] **Adding people to a conversation** (`LLFloaterIMSession::onAddButtonClicked`, `llpanelpeople.cpp` multi-selection):
+  "Add people…" on an instant message (starts a conference with everyone) and on a conference (invites), "New…" over the
+  chat list, "Start conversation" and "Offer teleport" for several selected friends. The instant message stays open, where the
+  official viewer closes it. One picker (`ResidentPickerWindow`): friends and nearby at once, filtered while typing, everyone
+  else by search. Live with NopBot: conference started, both sides read each other, NopBot left, was invited back and got it.
+  The grid delivers an invitation with the next line said, so the transcript says so. Starting conferences too often answers
+  HTTP 429. Not seen live: the menu for several friends (the test account has one friend).
+- [x] **Group invitations for several people, with a role** (`llpanelgroupinvite.cpp`): the button asked for one name and always
+  used Everyone. Roles offered follow the assign powers; members are left out; inviting an owner asks first. Live: nine roles
+  of Bad Coders offered. No invitation with a role was sent.
+- [x] **Preferences pages ran under their scroll bar** on the right; they keep clear of it now. Seen in a picture.
+
+## Round 22: features other viewers have (2026-12-24)
+
+- [x] **QL12 Animation overrider.** Engine with 21 tests, sets per account, import from a notecard and from the folder other
+  forks use. Live in Dore and Sandbox Island: stands, a timed change every 8 s, next, walking, ground sit, a sit on a box
+  (built-in until "Replace sits" was on), still on after signing in again, everything stopped when turned off. Found live:
+  `IsSeated` is also true on the ground; a time set while its state plays was ignored; the own avatar counted as part of the
+  seat. Not seen live: a seat that animates the avatar, swimming, and the import from the `#AO` folder (the account has none).
+- [x] **QL13 Event reminders**, "Remind me" on an event, `secondlife:///app/event/<number>/details` and `notify`. Live in Dore:
+  set, still there after signing in again, cancelled, still gone after another sign-in. The notice was seen with a made-up
+  event; its Teleport was not tried.
+- [x] **Search never found an event.** It sent the bare word; the grid wants `date|category|text`. It also asked for General
+  only, for places and classifieds too. Now by day, with or without a word, in the ratings the account chose. Live: 0 before,
+  166 to 178 for "music" after.
+- [x] **Content ratings could not be chosen** in the viewer (`maturity_desired_combobox`). Live: General found no event for
+  "music", Adult 178; put back to Moderate.
+- [x] **QL14 Chat text size**, with Ctrl and the wheel. Live: 14 to 18 and back.
+- [x] **QL15 Nearby sounds.** Live in Sandbox Island with a box that loops one sound and triggers another: both listed, the loop
+  silenced and heard again in the mixer.
+- [x] **QL16 Quick settings:** dropped as a window. The world view already has quality, draw distance, frame rate and sky; the
+  missing part was the volume of each kind of sound, now "Levels" in the status bar.
+
+## Round 23: features other viewers have (2026-12-24)
+
+- [x] **QL17 Several saved accounts** (`llpanellogin.cpp` username combo). Seen with two made-up accounts: choosing, forgetting.
+  Keeping one after a real sign-in is covered by tests only.
+- [x] **QL18 Song title** (`ShowStreamMetadata` in other forks). Live with a public station: title shown beside the buttons, the
+  sound decoded on without a break.
+- [x] **QL19 Inventory search tab**, in place of the official Recent tab (Worn is our Current Outfit tab). Live: 0.5 to 2 ms per
+  search over the whole inventory. Deleted items filled the newest rows (155 of 257), so Trash is left out by default.
+- [x] **QL20 Back, `/height`, `/dd`, `/calc`.** Live: Dore to 492 m and back, Dore to Ahern and back.
+- [x] **QL21 My land** (`llfloaterlandholdings.cpp`). Live: the test account owns none, so only the empty window was seen.
+- [x] **QL22 Saved camera views** (`LLFloaterCameraPresets`). Live: saved, rear view, back to the same eye point.
+- [x] **QL23 Quiet group chat.** Live with NopBot in Bad Coders: no conversation while quiet, back with the next line once
+  switched on. Rejected: leaving the invitation unanswered; the grid did not ask again, and the group stayed silent.
+- [x] **An incoming group chat took the selection** and with it the chat box. Live: Nearby stays selected.
+- [x] **Cut-off buttons** in the side bar (Conversation log, Teleport history, Landmark here, Display exceptions): shorter words.
+
+## Round 24 (2026-12-24)
+
+- [x] **QL24 Friends coming online** (`FriendOnlineOffline`, `llcallingcard.cpp:700-787`) were never reported, although the
+  official viewer does so by default. Now a line in nearby chat and in the open conversation; Preferences > Chat. Live with
+  NopBot signing in and out. The two test accounts were friends for that only.
+- [x] **Script dialogs of one object piled up.** The official viewer shows only the newest (`llscriptfloater.cpp:453-477`), and
+  so do we now. Checked with made-up dialogs in the live viewer, not with a real script.
+- [x] **QL25 Floods.** Live: 100 made-up lines (30 shown, 70 counted), 20 dialogs from 20 objects (5 shown), and 30 real
+  instant messages from NopBot (hiding began after 12). Items, teleports, pages and permission questions use the same check
+  and were not flooded live.
+- [x] **QL26 Filter for friends and groups.** Live: 4 of 26 groups for "source".
+- [x] **QL27 Grid status** (`llfloatergridstatus.cpp`), without a browser. Read from the real feed before signing in. The button
+  beside a sign-in error was not seen.
+
+## Round 25 (2026-12-24)
+
+- [x] **QL28 Sent lines with Ctrl+Up and Ctrl+Down** (`llchatentry.cpp:132-240`). Live in the main chat box.
+- [x] **QL29 Windows remember place and size** (the floaters' `save_rect`). Live: a window closed and opened again, and the main
+  window maximised, closed, started again and restored, all to the pixel. A screen that is gone is covered by tests only.
+- [x] **QL30 Second Life time** (`llstatusbar.cpp:300-320`).
+- [x] **QL31 When a ban or an access entry ends**, in About Land (`llfloaterland.cpp:2500-2590`). Not seen live: it takes land
+  with such an entry. Our About Land still only lists the entries; adding and removing them is open (QL34).
+- [x] **QL32 Order of Nearby people** (`menu_people_nearby_view.xml`; recent speakers left out). Live.
+- [x] **QL33 Moderating text in a group chat** (`LLIMSpeakerMgr::toggleAllowTextChat`, `llfloaterimsession.cpp:1051-1069`), both
+  sides, live in Bad Coders with NopBot: the muted one's line never arrived. In one run the muted viewer did not notice the
+  first mute. It was not reproduced; the likely cause, a list written late over a newer one, is fixed. Voice moderation is
+  not in the menu.
+
+## Round 26 (2026-12-24)
+
+- [x] **QL34 Editing a parcel's rules, access and ban lists** (`LLPanelLandAccess`, `llfloaterbanduration.cpp`; a ban for 1 hour
+  to 1 year or always). Live in Dore only the read-only view: the account has no land, so no list was ever sent. Tests cover
+  the lists, the rules and the messages.
+- [x] **A long access list was cut to its first packet.** They come without a count; the viewer adds them up
+  (`llparcel.cpp:662-687`). Now read until none has come for 0.5 s. With editing, the rest would have been deleted.
+- [x] **QL35 Recent people** (`llrecentpeople.cpp`). Live with NopBot, by instant message and in Bad Coders.
+- [x] **QL36 Nearby people by who spoke last.** Chosen live; the order itself was not seen, nobody spoke.
+- [x] **QL37 Copy all / Paste all for position, rotation and size.** Live between two boxes in Sandbox Island.
+- [x] **The object window never turned an object that could be resized.** Found by QL37. The grid ignores a rotation in the
+  same row as a scale, and Apply sent both, then waited for a confirmation that never came. The rotation now goes by itself in
+  all three library paths (`llpanelobject.cpp:1611, 1642`). Live: 30 degrees and a new size in one Apply.
+
+## Round 27 (2026-12-24)
+
+- [x] **QL38 Payments list**, kept between sessions, with totals, a filter and copying as CSV. Live: L$1 to NopBot and an upload
+  fee, one line each, both still there after a restart. The first upload was missed: the grid sent a new balance and no
+  transaction, hence `BalanceReconciler`. Not seen live: money coming in.
+- [x] **QL39 Protected inventory folders.** Live on a test folder: Trash, Cut and Ungroup refused, allowed again afterwards.
+- [x] **QL40 Hidden chat.** Live with NopBot in Bad Coders, also for the first line, which comes with the invitation, and with
+  made-up object lines. An instant message with the same word was shown. Not tried: conferences.
+
+## Round 28 (2026-12-24)
+
+- [x] **QL41 Region watch** (`SIM_ACCESS_DOWN`, `llcommon/indra_constants.h:165`; `LLSimInfo::isDown`, `llworldmap.h:118`). Live:
+  adding Dore and Ahern, an unknown name refused, the check against the map. No region went down meanwhile; the notice was
+  seen with a made-up answer (`actOut`).
+- [x] **QL42 Snap to grid and Line up** (`LLToolsSnapObjectXY`, `llviewermenu.cpp:5951-5996`; lining up is not in the official
+  viewer). Live with three boxes in Sandbox Island: centres, even gaps, side by side and snap, positions read back. Not tried
+  live: turned prims (tested offline) and linksets (no test).
+- [x] **QL43 Playing animations.** Live: a worn sword's animation with the item's name, the built-in ground sit, and Stop, after
+  which the simulator no longer listed the animation. No name came for the worn object in the first run, so worn
+  objects are now named by their inventory item.
+
+## Round 29 (2026-12-24)
+
+- [x] **QL44 Own objects in a file** (`BlueprintsClient`, `ObjectBlueprint`). Not in the official viewer; other open viewer forks
+  have it. Live in Sandbox Island: a file with a hollow twisted lit box, a sculpt, a flexible prim, a child without physics
+  shape and a phantom prim; built, saved, recoloured with a bumpy and a PBR material, built again and saved again. Both files
+  were equal. Also live: the window, cancelling after the first part (nothing was left), refusing mesh and another
+  resident's object. Not tried: linksets of more than four parts, a build refused by the land, the two file dialogs.
+  - The region makes no prim in mid-air (`BypassRaycast` with an airborne point), so each part starts on the ground and moves.
+  - It reports only the physics shape type of linked children, no density or friction.
+  - Children are written by local id, which is taken to be link order. Only the order of names was compared, not `llGetLinkNumber`.
+- [x] **Zooming to an object threw while the World tab was hidden** (`FieldOfViewForAspect` with a view of no width).
+- The test peer can no longer send bursts of messages; floods are acted out with the `flood` action.
+
+## Round 30 (2026-12-24)
+
+Live in Sandbox Island and Dore with both smoke accounts, except where noted.
+
+- [x] **QL45 Keep trying a full region.** The strip, its three buttons, the countdown, a real repeat (Sandbox Island to Dore, arrived)
+  and another teleport ending the tries were seen after a made-up refusal. A real full region was not: the refusal and the
+  repeat are covered by a session test, a second refusal in a row by nothing.
+- [x] **QL46 Turn to someone.** The second viewer saw the avatar turn to two different people.
+- [x] **QL47 Delete Scripts…** Asks; No keeps the script, Yes removes it (contents read back); another object kept its own.
+  Tried with one script in one object, not with a linkset or several selected objects.
+- [x] **QL48 Restart everyone's animations.** 43 loops of 8 avatars restarted; no couple was there to look at.
+- [x] **QL49 Select only copyable or locked objects.** Filter covered by a unit test; the settings reach the view live.
+- [x] The `window` diagnostics action finds menu entries by their text, and prefers a control that is shown.
+
+## Round 31 (2026-12-24)
+
+Live in Sandbox Island with one smoke account.
+
+- [x] **QL50 Search inside scripts and notecards.** 1,763 items took 96 s the first time and 0.6 s the second; 17 scripts with
+  `llSay`, 15 unreadable (3 without permission, 12 the grid refused with "unknown source"). The grid hides the asset of a script
+  (null id), so texts are remembered by item and forgotten when the editor saves; that forgetting was not tried live.
+- [x] **QL51 Find dead landmarks.** 7 of 21, all of one region that is gone. The Trash button was tried on a copy: No kept it, Yes
+  moved it and took the row away. A region that is offline, and one without any answer, were not met.
+- [x] **QL52 Pinned chats.** A group and a resident opened at sign-in below Nearby, those of another account did not; pinning and
+  unpinning moved the row and kept the selection. The menu entry itself was not clicked.
+- [x] A region handle request without an answer no longer blocks later requests for the same region.
+
+## Round 32 (2026-12-24)
+
+Live in Sandbox Island with both smoke accounts, except where noted.
+
+- [x] **QL53 A chat in its own window.** Sending and receiving, unread count (counts behind another window, not in front), link
+  and name rows, unsent line there and back, `/close`, Keep on top (window style read back), and use while the main window
+  was minimised were seen. Not tried: a link question over the chat window, group and conference chats, the emoji picker.
+- [x] **QL54 Sit where I last sat.** Again after standing, and after a new sign-in; a deleted seat gives a message. The message
+  for a seat in another region was not seen.
+- [x] **QL55 Copy a link to this place.** Clipboard read back. Under `@showloc` not tried.
+- [x] **QL56 Fewer frames on battery power.** With a pretended battery the cap went to the chosen one and back; not on a real one.
+- [x] **QL57 Inventory list in a file.** 3,575 items. The account has a folder that is its own parent; paths end there.
+- [x] Library codes such as `InventoryItemNotFound` are put into words when shown.
+
+## Round 33 (2026-12-24)
+
+Found by going through the controls of the official `panel_preferences_*.xml` files. Live in Sandbox Island.
+
+- [x] **QL58 Away while the viewer is in front.** The avatar only went away when another program was in front; the official viewer
+  counts idle time (`llappviewer.cpp`). Pretended idle time, the six seconds and coming back were seen; not a real wait.
+- [x] **QL59 Name tag contents.** Usernames off was seen. No friend was near, so the friends' colour is only covered by a unit
+  test; group titles were not seen changing, because nobody near wore one.
+- [x] **QL60 Mouselook and view angle.** 100 pixels at 200% turned 28.6 degrees, inverted as well. The body showed the inside of the
+  neck until the eye moved forward as in `llagentcamera.cpp:1570`. The angle was kept over a sign-in. Jump without taking off was
+  not tried.
+- [x] **QL61 Sounds for messages.** Instant message, object chat and teleport offer were seen in the `audio` events. Group chat,
+  conference, item offer and voice call were not tried.
+- [x] **QL62 Space on disk.** Measured 668 MB and deleted 738 MB of a throwaway cache in use; the scene stayed. The smaller limit is
+  covered by a unit test.
+
+## Round 34 (2026-12-24)
+
+Found by going through the official floaters and the people and chat menus. Live in Sandbox Island with both test accounts.
+
+- [x] **QL63 Mentions while typing.** `llchatmentionhelper.cpp`, `llfloaterchatmentionpicker.cpp`. The second viewer received the
+  address and marked the chat as one that mentions it. Seen in an instant message and in the world view's box; not in a group.
+- [x] **QL64 Long lines in parts.** 1,504 characters arrived as 1,016 and 487. 6,000 characters were refused and stayed in the box.
+- [x] **QL65 Picks were in the wrong place.** "New pick" sent the position in the region as PosGlobal, and Teleport used the global
+  position of everybody's picks as one in the region, so it always asked for the corner at 255, 255. After the fix a pick at
+  60, 190 led to 60, 190. In Ahern the region chose its own landing point. New: a pick from a place, from here, and moving
+  one. Picks made here before have to be moved or made again. All test picks were deleted.
+- [x] **QL66 Favourites in the inventory search.** One item and one folder were found; both stars were taken off again.
+- [x] **QL67 Voices in a group call.** `llspeakers.cpp:841-960`. One person and everyone, off and on, in Bad Coders with two viewers.
+  A neighbouring region's server can no longer mark someone as stopped (`llvoicewebrtc.cpp:3522-3541`, unit test).
+  Moderating nearby voice (`SpatialVoiceModerationRequest`) needs a parcel or estate of one's own, so it was left out.
+
+## Round 35 (2026-12-24)
+
+Found by comparing the profile panels and the preference controls (`control_name`) with ours. Live in Sandbox Island.
+
+- [x] **QL68 Classified ads.** `llpanelprofileclassifieds.cpp`. Reading was checked on ads of the live search: window, link and profile
+  tab. The editor was followed up to the confirmation and cancelled there. Publishing, editing and deleting an ad cost L$ to try
+  and have only a unit test for what is sent; nobody was teleported to an ad's place either.
+- [x] **QL69 Pictures of picks.** Editing a pick could not touch its picture, and a new one had none. One was made with a picture from the
+  inventory, then edited to have none, then deleted. The read-back now waits for the text and picture, not only the name.
+- [x] **QL70 Classified search rows** said "expires 12/31/1969", and details were bare text without a way to go there.
+- [x] **QL71 Moving and writing.** `CameraOffsetScale`, `LetterKeysFocusChatBar`, `ArrowKeysAlwaysMove`, `PlayTypingAnim`. With key messages
+  posted to the window: "we" landed in the chat box, Up held for 1.5 s then moved the avatar 4.8 m and left the text alone. At
+  200% the camera stood 6 m behind instead of 3 m. The typing animation was in the list of playing ones only when switched on.
+
+## Round 36 (2026-12-24)
+
+Found by comparing the build floater, the block list and the gesture floaters with ours. Live in Sandbox Island on own boxes.
+
+- [x] **QL72 Features tab.** `llpanelvolume.cpp`. Projector, flexible softness and force, physics, reflection probe, animated mesh. The
+  region's values were read again after selecting another object. "Apply flexible" used to send a force of zero and so removed
+  one that was set. Animated mesh was not tried: the test account has no mesh of its own to switch.
+- [x] **QL73 Copy and paste of parts.** Light with projector, features, colour and texture. Tried: one face to all six, one to one, six to six,
+  features and light to another box. Not tried: a source with normal maps or PBR, and linked parts (unit tests only).
+- [x] **QL74 Mute list.** Each channel was switched on NopBot and the grid's flags read back; the last box removed the entry. Two faults:
+  muting text also silenced everything else from that resident, and allowing it again had no effect until the next sign-in.
+  Stopping particles has a unit test only.
+- [x] **QL75 Gestures window and editor.** Made, edited, played from the list and by Shift+F9, stopped, renamed, activated, moved to
+  Trash. The local inventory cache kept items that were gone from the grid (opening one gave HTTP 404); it now forgets them
+  when their folder is read again, and folders the sign-in list no longer has.
+- [x] **Property reads collided.** Opening the object window started two reads of one object and the second failed with
+  `ObjectPropertiesRequestInProgress`, so the face values stayed empty. Reads of one object now wait for each other. They are not
+  shared, because a running read may answer with values from before an edit.
+
+## Round 37 (2026-12-24)
+
+- [x] **QL76 Find objects.** The objects window searched names only. Ahern: 363 objects named in about 4 s; London City: 5,038 in about 50 s,
+  18,725 with parts. Refreshing held the UI for about 40 ms with 19,000 objects, now about 4 ms, as the work runs on another
+  thread. Tried: sorting, price range, creator search, CSV, beacon, look at, details. Not tried live: teleport, touch, edit, return,
+  delete and buy from the window. A "behind the camera" option was rejected: interest mode `360` brought no further objects.
+- [x] **QL77 Links from a web browser** (`llappviewer.cpp:3106`, `installer_template.nsi:530-535`). Tried live: a second start with a link handed
+  it to the running viewer in 0.3 s and the place window opened; before the sign-in the place became the start location. The
+  Windows registration was only tested below a scratch registry key, not with a real browser click.
+- [x] **QL78 Nearby map** (`llnetmap.cpp`): objects, parcel borders, view cone, camera at top, menu, hover text. Seen in Ahern with four regions,
+  both orientations. Frame interval while the camera turned: 16.7-17.1 ms average without layers, the same with them, 16.7-17.6 ms with
+  the map turning along. A refresh took 3-23 ms, painting on another thread. Hover text and picking a menu entry were not tried live.
+
+## Round 38 (2026-12-24)
+
+- [x] **QL79 360° pictures** (`llfloater360capture.cpp`). Ahern: 4096 wide took 115 ms to render, 0.5 s over `/snapshot`; no seams seen. In the
+  window 0.9-1.5 s for 4096 and 3.2 s for 8192. A PNG preview alone took 2.5 s, so previews are JPEG. Three 8192 pictures in a row
+  raised the working set from 3.0 to 4.2 GB, back to 2.9 GB 40 s later. The metadata has a unit test; no photo site was tried.
+- [x] **QL80 Start places on the sign-in form** (`llpanellogin.cpp:343`). A landmark was made in Dore, the viewer restarted without signing in,
+  and the menu put `Dore/128/128/42` in the field. The sign-in itself with a chosen place was not repeated.
+- [x] **QL81 Unsaved changes.** Four editors closed without a word. Tried live: Save, Don't Save and Cancel in the gesture editor; Discard and
+  Keep editing in the appearance editor; opening the day cycle editor over a changed sky.
+- [x] **QL82 Snapshot window.** Changing the size left the old picture, and Save took a new one instead of the one shown. Copy puts the picture on
+  the clipboard (read back at 1920 × 1080).
+
+## Round 39 (2026-12-24)
+
+- [x] **QL83 Particle editor.** Sandbox Island: all five templates and a hand-set system (ribbon, additive blend, glow, owner as target,
+  wind) came back from the region in 1.5-1.8 s; End particles removed them in about 2 s; a linked part works as well. Not
+  tried live: Copy script, the texture and colour pickers, the menu entry itself, attachments.
+- [x] **QL84 SOCKS 5 proxy** (`llproxy.cpp`, `llstartup.cpp:3527`). Signed in to Dore and teleported to Ahern through a small local proxy with a user
+  name and password: 1,880 datagrams in, 565 out, and login, capabilities, textures and map all through it. With the proxy
+  stopped the viewer noticed a lost connection after 107 s, and signing in again named the proxy as the reason. The proxy ran
+  on the same computer, so the delay of a distant one was not measured, and music through it was not tried.
+- [x] **Preferences, Network.** Nearby regions, bandwidth and the proxy moved out of the long World page.
+- [x] **Flaky selection tests.** `WorldViewport.EnsureUiThread` asked `Dispatcher.UIThread`, which belongs to whichever test thread touched it
+  first; nine tests failed in two of three full runs. It asks the control's own dispatcher now: eight full runs passed.
+- [x] The `window` diagnostics action printed the text of password boxes; it answers `(hidden)` now.
+
+## Round 40 (2026-12-24)
+
+- [x] **QL85 Camera controls window** (`llfloatercamera.cpp`). Each direction held for half a second and clicked once in Sandbox Island; Reset goes
+  back to the start. Held with the space bar through the new `hold` of the `window` action, not with a real mouse.
+- [x] **QL86 Size of worn HUDs** (`llagentcamera.cpp:854`). A box at Top Left covered 138, 66 and 282 px at 100, 50 and 200 %, in the picture and in
+  click tests alike, always from the corner. Two versions were rejected: scaling around the attachment point moved HUDs that hang
+  far from it (three icons halfway up the right edge, attached at Bottom Right), and placing each HUD by itself tore those three
+  apart. Hover text on a resized HUD was not looked at.
+- [x] **QL87 Particle limit.** One snow source: 384 particles as usual, 0 with None, 131 with 256, 960 after going back. The gain in frame time was
+  not measured.
+- [x] **QL88 Snapshots without avatars.** Ahern, flat and 360 degrees: no avatar, tag or shadow left, and all back in the next picture. Lamp and
+  projector shadows were not checked.
+
+## Round 41 (2026-12-24)
+
+- [x] **QL89 Chat translation** (`lltranslate.cpp`, `llviewermessage.cpp:2577`, `llimview.cpp:1809`). Tested live against a made-up Azure server on this
+  computer: wrong key, test button, lines translated by themselves, lines already in the language, only links, only digits, server gone.
+  **Never tested with a real service**, since there is no account: the requests for Google and DeepL are only checked against the
+  source and the public documentation in unit tests. The official Chinese code `zh-CHT` was replaced by `zh-Hans` and `zh-Hant`.
+- [x] **QL90 Several copies.** Four copies of a box by 0.5, 0, 0.25 m in Sandbox Island stood where they should. The full-parcel case was not
+  provoked.
+- [x] **QL91 On this parcel** in Find objects: 327 of 363 objects in Ahern.
+
+## Round 42 (2026-12-24)
+
+- [x] **QL92 Holding back strangers** (`VoiceCallsFriendsOnly`). Two test accounts that are not friends: two messages and the bot notice were held with one
+  line in nearby chat, shown on opening the chat, and the next message came through. Calls, conferences and teleport requests use the
+  same check but were not tried live.
+- [x] **QL93 No land plants.** Fixture with a tree and grass: both gone and back at once. The gain in frame time was not measured.
+- Diagnostics: `sendChat` and `say` refuse to speak in public while others are in the region. Checked in Ahern.
+- Checked and not missing: friends-only avatars, chat bubbles, name tag options, look-at privacy, typing animation, hover tips, land holdings.
+
+## Round 43 (2026-12-24)
+
+- [x] **QL94 Pay window.** `RequestPayPrice` was in the library, but the viewer never sent it: a price set by a script was not shown. Live with a scripted
+  prim of the second account (123, buttons 10/20/300/5000): prices and owner shown, 300 refused at a balance of 247, 10 asked first and was
+  cancelled. No money was moved, so the payment itself was not repeated.
+- [x] **QL95 Distance of floating text.** None, 8, 20, 50 and 100 m. Captures at 15 m: none at 0, readable at 50.
+- [x] **QL96 Sitting while away.** Ground sit with the away animation, up again on return; a seat is kept.
+- [x] **QL97 Permission of furniture.** `llGetPermissions` after standing up: 16 with the setting off (twice), 0 with it on.
+- Checked and not missing: contact labels, arrival alerts, silenced sounds, saved camera views, payments list, protected folders, region watch.
+
+## Round 44 (2026-12-24)
+
+All live checks in Bad Coders with both test accounts; everything was put back.
+
+- [x] **QL98 Group information.** Charter with two lines saved, read by the second account, and emptied again. Picture, search, rating, enrollment and fee
+  use the same message but were not changed.
+- [x] **QL99 Roles.** Made, changed (title and ban ability), copied and deleted; the second account read each step but the copy. New and Copy are off
+  at 10 roles. The warning and the unsaved-changes question were answered No.
+- [x] **QL100 Ban list.** The second account was banned, ejected, unbanned and invited back. Two faults found: the library reported every ban as failed
+  (HTTP 201 without LLSD), and Ban did not eject.
+- [x] **QL101 Income and payments.** The group has none, so only the empty weeks were seen; the wording of payments is checked in a unit test.
+- [x] **QL102 Ejected from a group.** The group left the ejected account's list within 2 s. A forged message changes nothing (`EjectionMessageCountsOnlyWhenTheRosterAgrees`).
+- Choosing the own title is coded and was not saved live.
+- Four roles named "Smoke ..." in Bad Coders are left over from early runs of our own live checks.
+
+## Round 45 (2026-12-24)
+
+Checked live in Sandbox Island with a scripted prim and both test accounts; all test prims were deleted.
+
+- [x] **QL103 Group of an object.** Set, shared and deeded to Bad Coders; the second account read each step. Faults found: the library waited for the
+  group as owner and so reported every deed as failed (the grid sends a null owner); `DeleteAsync` refused group-owned objects; "Created" in the
+  properties window was always blank (microseconds read as seconds).
+- [x] **QL104 Traffic.** 3,500 shown for the sandbox parcel.
+- [x] **QL105 Language for scripts.** `llGetAgentLanguage` gave en, then fr, then nothing when not shared.
+- [x] **QL106 View angle and window size.** `llGetCameraFOV` followed 60 and 40 degrees, `llGetCameraAspect` gave the window's 930/853. That the next
+  region is told too is a unit test only.
+- [x] **QL107 Touch again.** The script counted the second touch. The key itself was not pressed.
+- [x] **QL108 Quiet a group for a while.** Quiet for 6 s, then back by itself. No group message was sent for the check.
+
+## Round 46 (2026-12-24)
+
+Checked live in Sandbox Island with one account and a test prim, since deleted. A script in the prim read the values back.
+
+- [x] **QL109 Sums in number fields.** `2*0.5`, `=SX/2` and `pz+0.5` gave size 1 x 0.5 and 0.5 m more height.
+- [x] **QL110 Texture tab in official units.** It showed raw packed numbers before (offset -32768 to 32767, rotation likewise, glow 0-255). Offset 0.25,
+  rotation 45, half transparent and glow 0.2 read back the same. Repeats per metre 4 gave 4 x 2 on two faces of the 1 x 0.5 x 0.5 prim.
+- [x] **QL111 Scripts in another program.** A test program put a broken script in the file (saved, message in the `.log`), then a good one (compiled and
+  ran). With no program set, Windows asks what to open `.lsl` files with. Choosing the program with the file picker was not clicked through.
+- [x] **QL112 Lists of friends.** Made, renamed (a taken name is refused), shown, and "Online now". The right-click menus were not clicked through.
+- [x] **QL113 Notecards: Ctrl+S and Find.** Ctrl+S did nothing in a notecard before. Replace All could have broken the names of embedded items and so
+  dropped the items; now it passes them over. Saved with Ctrl+S and read back with both items.
+- Checked and not missing: chat on one line per message, a switch for the camera moving while editing (ours never moves).
+
+## Round 47 (2026-12-24)
+
+Checked live in Sandbox Island; the second account took part where people are involved. The test prims and probe items were deleted.
+
+- [x] **QL114 Normal and shine maps.** Before, only pasting a copied face could set them. A script read back map, scale 6 x 1, offset 0.25, rotation 45,
+  colour 0.2, glossiness 200 and environment 30; the same on every face; masking with cutoff 120 on a picture with alpha; and nothing after both maps
+  were taken off. Planar mapping shows doubled scale.
+- [x] **QL115 Lines in a chat.** "New messages" seen above missed lines in nearby chat and in a direct chat. The date line is a unit test only, because
+  all history at hand was of the same day.
+- [x] **QL116 Dropping items on people and objects.** Two notecards dropped on the second account's chat arrived as offers there; the same two went into a
+  prim through the Content tab; a texture went into the normal map field. Nearby chat and the Object tab refuse. The drags came from the diagnostics
+  action, not from a mouse. Fault found: giving an item showed "You paid ... L$0."
+- [x] **QL117 Undo change of outfit.** All clothes off, then undone: the three pieces were back in the current outfit (18 links). The Missing list and
+  several steps are session tests.
+- [x] **QL118 Data used.** 2.4 MB in, 278 kB out after a short stay. Not compared with a meter outside the viewer.
+- [x] **QL119 Friends told about.** Unit test only: neither test account has a friend who signs in.
+- Checked and not missing: undo and redo of object edits (Ctrl+Z, Ctrl+Y), events in search.
+- Still missing, found on the way: aligning planar faces, a picture in an abuse report (the library has it; a check would file a real report).
+
+## Round 48 (2026-12-24)
+
+Checked live in Sandbox Island; test prims deleted, the test outfit is in Trash.
+
+- [x] **QL120 Line up faces.** Two linked boxes, one turned by 90 degrees and moved: a texture at 3 x 2 repeats, turned 30 degrees, and a normal map turned
+  45 degrees went on over the seam (pictures before and after). Unit tests compare with the official projection at shared points for several turns.
+- [x] **QL121 Reload textures.** The first version came back after 21 ms: it had read the downloaded asset from the client's own disk cache. That copy goes
+  too now; both files were new after the reload.
+- [x] **QL122 Search by maker, id and permissions; saved searches.** 8,931 items to copy, 51 not; 133 names of makers came within a second; 2,017 items by the
+  account itself. Saved, changed, used again and deleted.
+- [x] **QL123 Inventory in the quick switcher.** A hat shown in its folder, a saved outfit worn. Teleporting by a landmark found this way was not run.
+- [x] **QL124 Mark all as read.** With messages from the second account; the action, and the menu entry.
+- [x] **Fault: worn marks stayed after Take off from the Avatar menu.** The viewer handled `CurrentOutfitChangedEvent` but never subscribed to it, and
+  ordinary edits did not publish it. Both fixed. All other handled events are subscribed. `InventoryObjectsRemovedEvent` was not handled at all and now
+  refreshes the inventory like its two relatives; the region did not send one during the check.
+
+## Round 49 (2026-12-24)
+
+Compared with the settings and menus of other open viewer forks. Selection filters for copyable and locked objects were already there.
+Checked live in Sandbox Island; the test object is deleted.
+
+- [x] **QL125 Emotes.** The transcript showed "Alex: /me waves". It now reads "Alex waves", also in logs, bubbles and spoken text; whispers lean and
+  shouts are bold as in the official viewer. Two emotes sent as instant messages between the test accounts arrived; the look was checked with
+  made-up lines (`hearChat`), because other people were in the region. Bubbles were not looked at. Lines in older logs stay as they were saved.
+- [x] **QL126 New objects.** A box of 2 x 1 x 0.25 m, metal, blank and phantom: all read back from the region. Physical and temporary were not run.
+- [x] **QL127 Distance in name tags.** "4 m" over the second account.
+- [x] **QL128 Recent songs.** One title from a public station's stream.
+- [x] **QL129 Open the last chats again.** An instant message and a group chat opened at sign-in, that of another account did not; closing one took it off the
+  list.
+
+## Round 50 (2026-12-24)
+
+Compared with the official preferences and context menus. Checked live in Sandbox Island; test objects deleted, test outfits in Trash, the original clothes on.
+
+- [x] **QL130 Outfits window.** Saved as new twice, took one off (19 links to 5) and wore it again (all 18 items back), favourite, rename, picture set and
+  removed, saved over, shown in the inventory, deleted. "Add" was not run, and saving over was only run without a difference.
+- [x] **QL131 The inventory window follows outside changes.** Fault: `InventoryVersion` was counted and never read. A deleted box reached Trash on the grid (214 to
+  215 rows), the open window kept 214. After the fix it follows, also when the window was closed meanwhile (219 to 220) and for a renamed and a deleted
+  outfit. The library's folder list was the one of the login for the whole session; it is live now. A gift from another person was not run.
+- [x] **QL132 Undo and redo of linked parts.** A child moved and stretched in the Object window: Ctrl+Z put it back, Ctrl+Y did it again, the root stayed.
+- [x] **QL133 Rename saved outfits.** The library refused type 47. The inventory menu no longer offers Rename for system folders, which the library refuses.
+- [x] **QL134 Search age "Since I last signed out".** With a time two days back: 122 items, between "Last day" (96) and "Last week" (178). Signing out writes the time.
+- Not done: Restore to Last Position. The official viewer has it commented out (llinventorybridge.cpp:7421) and `RezRestoreToWorld` is deprecated.
+
+## Round 51 (2026-12-24)
+
+Compared with the official pathfinding floaters, mute list and alert handling. Checked live in Sandbox Island; test objects deleted, the content rating back at
+Moderate.
+
+- [x] **QL135 Pathfinding window.** It was a text dump. Two test boxes: Walkable with A at 40, and an exclusion volume (asked, then phantom), both read back
+  from the region. "Rebuild the map" was not pressed, because it concerns the whole shared region. The list of characters was only seen empty.
+- [x] **QL136 Unblocked by itself.** The second account, blocked, was given a notecard: unblocked, and the chat said so. Payments and instant messages only
+  against the test grid.
+- [x] **QL137 Gestures that did not load** are named together. Only the text has a test; not seen live.
+- [x] **QL138 Region alerts, and places refused for their rating.** With the preference at General, London City (Moderate) refused the teleport. "Yes" saved
+  Moderate and arrived; "No" changed nothing. Refusals on foot and hidden alerts were made up with `regionAlert`. The adults-only text has only a unit test.
+- [x] **Fault: alert parameters of live regions were lost.** They come with the header `<? LLSD/XML ?>`, which the XML reader refused; a teleport refusal was
+  read as notation only. Found because the first version of QL138, written from the source alone, did nothing on the grid.
+- [x] **Fault: a refused move within the region could fail the next teleport.** Its caller heard of it before the state of the other teleport was read. Found
+  by a test that failed once.
+
+## Round 52 (2026-12-24)
+
+Checked live in Sandbox Island; the original clothes are on again. Two uploads were paid, L$10 each; `LFS crawl test` and `lfs-odd` stay in the test inventory.
+
+- [x] **QL139 Animation files.** Three real `.bvh` files opened, two unusable ones were refused with the reason. A front crawl played on the own avatar, looped,
+  with settings changed meanwhile. Uploaded with priority 3 and loop, then played from the grid: 19 joints, 1.4 s, priority 3, loop. "Save a copy" was not run,
+  and no second person looked on during a try.
+- [x] **QL140 Faces of the system head.** Teeth and tongue seen on the own avatar with the mesh body off; smile, surprise and tongue arrived from the second
+  account in order, whose mesh head shows nothing. A unit test moves the head with each of the 19.
+- [x] **QL141 Pictures in "Upload asset".** A PNG of 300 x 200 went up as 256 x 128. JPEG, BMP and TGA were not run in this window.
+- [x] **Fault: animation uploads never worked.** The asset type was `animation` instead of `animatn`, in all upload windows. The library also threw the grid's
+  reason away; it is shown now.
+- [x] **Fault: the own system body did not follow a change of clothes until the next sign-in.** The composed skin keeps its id and size, and the renderer compared
+  only sizes. An alpha taken off left the body invisible, one put on left it visible. `WorldTextureAsset.Revision` now tells them apart; both ways seen live.
+
+## Round 53 (2026-12-24)
+
+Checked live in Sandbox Island. L$20 was paid for two textures; `lfstest (Brick)` and `lfstest (Dark brick)` stay in the Materials folder, the test box is deleted.
+
+- [x] **QL142 Materials from a file.** A `.glb` with three materials, two of them sharing a picture: priced and paid as two textures, three items made. Read back
+  from the grid on a box, with the right textures and values, and seen on it (at night). Not run: a `.gltf` with pictures beside it (unit test only), normal and glow
+  pictures, an upload that fails half way.
+- [x] **QL143 Mute list to and from a file.** Two entries added from a file, one of them with a bar in its name; the own name in the file was refused. Both were
+  still there after a new sign-in, then removed. The system's file dialogs were passed over with `muteFile`.
+- [x] **QL144 More inventory windows.** An item moved from one window to a folder in the other; both showed it. With the first window closed, the second took its
+  place. The move was made with `inventoryWindows`; a real drag with the mouse between two windows was not run.
+- [x] **QL145 Fixed port.** The first viewer used the port that was set, a second one with the same setting took 13000 and said so.
+- [x] **Fault: muted names with a bar in them were cut short** when the list came from the server, so such an object was not muted after a new sign-in.
+- [x] **Fault: legacy materials could be lost at a region crossing** when the request fell between the start of the crossing and the end of the old region. Found by
+  a test that failed now and then; it is asked again now.
+
+## Round 54 (2026-12-24)
+
+Checked live in Sandbox Island, Dore and Ahern. Nothing was paid; the test box is deleted.
+
+- [x] **QL146 Age of accounts.** Real ages shown for four people. A made-up date for the second account gave the line in chat, once. No really new account
+  was met, and nobody whose profile hides the age.
+- [x] **QL147 Camera while editing.** From behind the avatar to a box 5 m away and back on closing. The appearance camera moved as before, and stayed with the
+  switch off. A camera the user had placed first, HUDs and RLV camera locks were not tried live.
+- [x] **QL148 Simulator version.** Sandbox Island to Dore, same version: silent. Dore to Ahern, a release candidate: said so.
+- [x] **QL149 Dropped files.** One picture, two pictures, a `.glb` both ways, an `.obj` and an unusable file, each to the right window or refused. Sent through the
+  toolkit's drag device with `dropFiles`; a real drag from the file manager, a folder, an animation and saved objects were not run.
+- Looked for and found present: lists of friends, following a person, earlier lines with Ctrl+Up, saving group members.
+
+## Round 55 (2026-12-24)
+
+- [x] **QL150 Sounds from `.wav`.** A Vorbis encoder of our own. Checked offline with the official viewer's libvorbis as decoder: 21 made and system sounds, no
+  gaps, right lengths. Compared with libvorbis at the official quality (0.05), noise is lower or equal in most bands of the five sounds measured by band.
+  Sizes: speech of 6.2 s 30 KB (33), a ring tone of 12.8 s 90 KB (70), pure tones about half. About 0.1 s of work for 13 s of sound.
+  - What mattered: more precision at low frequencies, where close tones look like noise (chord 13 to 22 dB, speech 9 to 12); a cautious threshold of hearing
+    (speech 12 to 17 dB); short blocks where a loud part stops, not only where it starts (4.8 times too loud after it, then 2.0 to 2.5); 4 dB more precision in
+    short blocks (then 1.5 to 1.8; libvorbis 1.8 to 2.2).
+  - Live: a chord of 2 s, 48 kHz stereo, uploaded for L$10; the second account got it from the grid and played it (2.0 s, mono, 44.1 kHz). That was before the last
+    change (precision of short blocks), which leaves the format as it was. Too long and wrong files were refused with the reason. A paid bulk upload of sounds and
+    playing one in the world were not run.
+- [x] **Fault: some sounds played up to 10 ms too long**, which leaves a gap in looped ones: the decoder package does not always cut the last block (39 of 400
+  files made with libvorbis, 56 of 400 of ours; libvorbis itself reads all of them right). `AudioClip` cuts to the length in the last Ogg page.
+- [x] **Fault: a second file chosen in "Upload asset" kept the name of the first** and would have been uploaded under it.
+
+## Round 56 (2026-12-24)
+
+- [x] **QL151 Paste into "Upload asset".** Live: an empty clipboard, a picture and a copied sound file; the temporary folder was gone after closing. Pasting from a
+  browser or a paint program was not run.
+- [x] **QL152 Materials in bulk upload.** Live, L$20: a folder with a `.glb` (two materials, one shared texture, paid once) and a sound in a subfolder that was taken
+  away before the upload. It failed with its reason, and "Try the failed ones again" uploaded only that one into the folder already made. Not run: loose `.glb`
+  files without a folder, a material that fails after its textures were paid for.
+- [x] **QL153 Names between sessions.** Live: names heard in one session were known right after the next sign-in, by sign-out and by closing the window.
+- [x] **Fault: one resident without a name cost all others theirs**, for instance in the friend list: the whole request failed after 20 s. Those that answer are used now.
+- [x] **Fault: a changed display name was not taken into the client's cache**, so the old one came back until it ran out.
+- [x] **Fault: textures of a material were paid for even where the region cannot store materials.** It is checked first now. Not met live.
+- Looked at and left as it is: `LocalImageDecoder.Scale` keeps the colours under alpha 0 (now with a test).
+
+## Round 57 (2026-12-24)
+
+- [x] **Fault: accepted items went to the top of the inventory**, also those the grid had already put in the folder of their type. They go to that folder now
+  (`InventoryClient.FindFolderForType`; `llimprocessing.cpp:776,941`). Live: a notecard and a texture from NopBot, a script from NopBot's object.
+- [x] **QL154 "Accept and open", and accepting without asking.** Live: the notecard and the script opened, the texture was taken without a question.
+  Not run live: a group notice's attachment, a folder from an object, landmarks, sounds and animations, the button in the notification list.
+- [x] **QL155 Detail of selected meshes.** Live in Ahern, one mesh: 3164 (high), 3164, 1639, 745 (lowest) triangles, and back by distance once deselected.
+  Left: prims and sculpts, whose detail is chosen when the static cells are built.
+- [x] **Diagnostics: `window` `click` ran a menu item's command twice** (two Preferences windows). The click event runs it already.
+- Checked and not gaps: undo and redo while building (Ctrl+Z, Ctrl+Y), the official main menu apart from what is left out on purpose.
+
+## Round 58 (2026-12-24)
+
+Compared `llimprocessing.cpp` with our message handling, and sent every kind of message to a signed-out account.
+
+- [x] **QL156 Messages from while signed out, blocking, Do Not Disturb.**
+  - **Fault: group invitations and friendship offers received while signed out were lost.** The grid sends them without the ids we required. Live: both
+    arrived, were accepted in their windows, and the group membership and the friendship were there on both sides. The friendship was removed again.
+  - **Fault: an invitation that came in during the sign-in lost its window and its place in the notification list**, which was cleared after it (seen once, in
+    the chat log's order). Such messages wait now. That order did not come up again in five more sign-ins, so the waiting itself was not seen live.
+  - An invitation kept from an earlier session can be answered; the client had forgotten it. Not run live.
+  - Do Not Disturb declines voice calls. Live, with the line in the chat and the answer to the caller, who keeps hearing it ring until it times out.
+  - Do Not Disturb drops what other people's objects write, and automatic answers of blocked people are hidden. Unit tests only.
+- [x] **QL157 Item with a group notice.** Live: chosen, dragged, removed and sent; the notice reached the other account while signed out. Taking the item out of
+  the received notice was not run.
+- [x] **QL158 Search in the item picker.** Live.
+- Looked for and found present: groups of people, a branch for every kind of instant message, offer windows that close when answered in the notification list.
+
+## Round 59 (2026-12-24)
+
+- [x] **QL159 Save an inventory folder on this computer.** Live: 1602 of 1615 scripts in 104 s, 31 notecards, 13 textures, landmarks, a sound and an animation of
+  one's own, subfolders, stopping half-way. 12 scripts are gone from the grid's database and 1 may not be read; all 13 are in the list. Not run: the folder
+  picker itself, an RLV lock, a whole inventory at once.
+- [x] **QL160 Home before a region restarts, and back.** Live with an announced restart made up by the diagnostics: left 60 s before, came back 92 s after the
+  time of the restart; "Stay here", "Go home now", and a home in the same region. Leaving home meanwhile (to Dore) called it off. Not run: a real restart.
+- [x] **QL161 Buy window.** Live up to the Buy button, with an object of the second account for its contents (L$5) and for itself at more than the balance.
+  Nothing was bought.
+- [x] **QL162 A group notice that is not sent** is asked about before the window closes. Live.
+- [x] **QL163 Time signed in**, in the tip of the clock. Live.
+- [x] **Fault: "Copy SLurl" of a landmark whose region is gone** gave an address with "grid 821, 1154" as the region. It says now that the map does not show it.
+- [x] **Fault: an item missing from the grid's database** gave an internal code as the reason.
+- Looked for and found present: reading chat aloud (self-voicing).
+
+## Round 60 (2026-12-24)
+
+- [x] **QL164 Translate what I wrote.** Live against a made-up Azure server on this computer: "/me" and a link kept, put back, a command left alone, a refused
+  key. Nothing was sent. **Never tested with a real service.** Words around a link or mention are translated on their own, so their order may be odd.
+- [x] **QL165 Distance between two selected objects.** Live: boxes 3 and 4 m apart gave 5 m. Across a region border only in a unit test.
+- Looked at and rejected: InterestList mode 360 while a 360° picture is taken (`llfloater360capture.cpp:71`). It brought no further objects in Ahern or
+  London City (`docs/protocol-notes.md`, InterestList).
+- Looked for and found present: 360° pictures, SOCKS proxy, fixed port, all controls of the official Preferences pages (round 33).
+
+## Round 61 (2026-12-25)
+
+- [x] **QL166 Unsent messages** for the next session. Live: nearby and an instant message were back after a restart with the saved settings; an emptied box
+  removed its text. A crash was not provoked; the text is in the file two seconds after typing.
+- [x] **QL167 Hold still.** Live: started, ended, ended by stopping all animations, and kept while the appearance editor was open and closed.
+- [x] **QL168 Friends in a file.** Live with the one friend of the account.
+- [x] **QL169 Translate what I wrote in the chat bar of the world view.** Live against the made-up server; nothing was sent.
+- [x] **Fault: after the appearance editor closed, `ANIM_AGENT_CUSTOMIZE_DONE` was signalled until something stopped it.** The viewer has to tell the region
+  when an animation that does not loop has ended (`llagent.cpp:2675`). Live: gone after 2 s.
+
+## Round 62 (2026-12-25)
+
+- [x] **QL170 Warnings before deleting or taking objects** (`llselectmgr.cpp:4155`, `llviewermenu.cpp:5376`). Live with an own locked object: named in both
+  questions, "No" kept it, "Yes" deleted it. Objects that cannot be copied or belong to somebody else, and several at once: unit tests only.
+- [x] **QL171 Links to what goes to Trash.** Live with a linked sound. The links of a folder that was never read are not known, and what is inside a folder
+  is not looked at. The official viewer has the question, but skips it with inventory linking on (`llinventorybridge.cpp:2237`).
+- [x] **Fault: own animations that do not loop never ended for the region**, so others and scripts saw them as playing, and a gesture that waits for one waited
+  30 s. Live: hello ended after 1.6 s (still signalled after 20 s before), a smile, `dance1` and the end of the appearance editor too; a looping one went on.
+  The animation overrider does not start one again that ran out (unit test only). A gesture with a waiting step was not run live.
+- [x] **Fault: the Locked box of the object editor never worked.** The library refused every change of the owner row. The box was also disabled on a locked
+  object, so nobody could have unlocked it, and showed the old state after a change. Live: locked, unlocked and locked again.
+- [x] **Fault: "Delete ?"** when the object's name had not arrived yet.
+- Looked at and left out: graying out "Create landmark" where one exists already (`llviewermenu.cpp:8730`); it needs every landmark's asset.
+
+## Round 63 (2026-12-25)
+
+The object editor was gone through control by control on boxes in Sandbox Island.
+
+- [x] **QL172 Contents window of an object** can change the contents (it only listed them). Live: new script, new notecard, rename, properties, filter, copy one,
+  copy all into a folder, add from inventory, open and save a notecard, open a script, delete with "No" and "Yes". Not run live: an item that
+  cannot be copied (move question), playing a sound, opening a texture, the Lua button.
+- [x] **Fault: PBR changes on an object were never shown when its message had a double-sided setting.** The region writes `0`, the reader took only
+  `true`/`false`, and the whole message was lost. Live: every field of the PBR tab came back.
+- [x] **Fault: a face without a PBR material could not be given one** (Assign was disabled). With it: Blank, Remove, Every face, and fields that are read again
+  after "Clear override".
+- [x] **Fault: PBR changes on objects with a local id above 2^31 were ignored.** Unit test only.
+- [x] **Fault: the number of parts stayed after an unlink.** Live, also after signing in again.
+- [x] **Fault: Search in the inventory did not find what had just arrived** in a folder the window had not opened. Live with items taken out of a box.
+- [x] **Fault: the item picker offered items from folders inside the Trash.** Live.
+- [x] **Fault: a notecard in an object that was never saved could not be opened.** Live.
+- Passed without a change: move, rotate, size, physical, temporary, phantom, name, description, click action, material, shape, light, projector, physics,
+  reflection probe, flexible, colour, transparency, glow, shine, bump, fullbright, mapping, repeats, normal and shine maps, media, copies, line up, link,
+  copy and paste, snap.
+
+## Round 64 (2026-12-25)
+
+Gestures, animation overrider, outfits, block list, default permissions and item properties were gone through control by control.
+
+- [x] **QL173 Give to…** with a picker, for several items, folders and people, and for items that cannot be copied. Live between both accounts: two
+  items at once, a no-copy item with its warning, accept and decline. Several people at once and folders with no-copy items: unit tests only.
+- [x] **Fault: a name that fitted nobody was taken for the first person the search found.** `/im` sent the message there at once. Live: "nopbo" finds nobody.
+- [x] **Fault: an item accepted from another resident did not show in the inventory** or its Search until the folder was read again. Live.
+- [x] **Fault: "Could not save item properties" at the first change of the next owner's rights**, although it was saved. Live.
+- [x] **Fault: an item that was purged or moved stayed in Search** under its old folder while the window had not opened that folder (often Trash): the
+  cache dropped it from the item index but not from the folder's own list (`InventoryCacheService.ForgetItem`, `RememberItemInFolder`). Unit test failed
+  before the fix; live, 12 purges with Trash unopened were gone from Search within about 2 s of the last one. Folder reads after outside changes also run
+  one after another now, as a precaution: overlapping reads were suspected first, but never shown to be a cause.
+- [x] **Fault: the block list got the shown name of a resident** instead of the account's.
+- [x] **Gestures:** a step that is not complete is named and selected when saving fails; text with a line break could not be saved; the carriage return
+  that old viewers left in animation names is dropped (`llmultigesture.cpp:270`). Live.
+- [x] **Opening an item twice** gave two editors that saved over each other. Live with a gesture and a notecard.
+- Passed without a change: new, rename, activate and delete a gesture; animation sets with their order and options; save, rename, favourite and delete an
+  outfit; block and unblock by name.
+
+## Round 65 (2026-12-25)
+
+The gift paths left open in round 64, then profile, search, map and snapshot windows control by control.
+
+- Gifts, live between both accounts: a folder (accepted), a folder with an item that cannot be copied (named in the question, gone from the giver, the rest
+  stays), drops on a nearby row and on an open chat, "Add friend" with the picker (offer sent and declined). With an item that cannot be copied only one
+  person can be picked, so a gift of it to several people does not come up.
+- [x] **QL174 Inventory Search** lists folders by name, reads folders that arrived during the session and follows changes. Before, the contents of a folder
+  that was given could not be found until it was opened, and deleted items stayed listed. Live.
+- [x] **QL175 More than 100 results** in the directory search; the 101st row was shown as a result. Live in every category.
+- [x] **QL176 People in a region** in the map's region list. It said "No agents" for every region. Live: London City 65.
+- [x] **Fault: People search called everybody offline.** Live with an account that was signed in.
+- [x] **Fault: the snapshot window waited 20 s and gave up** when the World tab was not open. It opens the tab now. Live. The first picture right after that
+  can show the sky only, since the world is still being built; Refresh preview takes another.
+- [x] **Fault: deleting a pick showed "Deleting…" for 20 s.** It goes at once and comes back if the grid still has it. Live (the way back: not seen).
+- [x] **Fault: each "My profile" or name click opened another window** of the same person. Live.
+- Passed without a change: new and edited picks. Only opened and read, not operated: attachments, chat log, saved chat search, region watch, region
+  details, beacons, display name, About Land without rights. Not tried: moving a pick.
+
+## Round 66 (2026-12-25)
+
+Chat logs, attachments, payments and group windows were gone through control by control; then the library's calls were compared with what the windows use.
+
+- [x] **QL177 Objects on land** (About Land): counts, owners, return time, Show and Return. Live without rights: the counts and "180 minutes" on a sandbox
+  that says it cleans every 3 hours. With rights: not tried, see LO1 in the active list.
+- [x] **QL178 Order of clothing layers.** Live with three alpha layers: moved, read back from the grid, moved back.
+- [x] **QL179 About** with support details and the page about the simulator version. It still said the viewer had no 3D view. Live.
+- [x] **QL180 Land of a group** with teleport and map. Live: 74 parcels of one group; the teleport button was not used.
+- [x] **QL181 Transcripts over several days**, with day headings. Live over three days.
+- [x] **Fault: chat with one person went to several files**, by whichever name was shown at the time. Live.
+- [x] **Fault: the attachments filter did not find own attachments** whose names were looked up. Live.
+- [x] **Fault: a payment reported again after sign-in became an invented fee** in the money log. Unit test only.
+- [x] **Fault: the group window showed an old title and other member and role counts** than its own lists; a member on two pages of the roster was listed
+  twice. Titles and member counts live, the rest by unit test.
+- [x] **Fault: a worn item lost its selection** whenever the outfit list was read again or filtered. Live.
+- Passed without a change: beacons, teleport history, payments list, my land, camera controls, find objects, my environments, region watch.
+
+## Round 67 (2026-12-25)
+
+The windows that no round had opened before were gone through, and the editors compared with the official ones.
+
+- [x] **Fault: saving a script in an object always sent "no experience"**, which should take away the one it had (not observed). The editor reads and keeps it now. Live: a script
+  without one, before and after a save. With one: see XP2 in the active list.
+- [x] **QL182 Use experience** in the script editor. The switch is off with a reason for an account without experiences. Live.
+- [x] **QL183 Land type and rating** in About Land, General. Live.
+- [x] **QL184 Colour swatches and texture pickers** in personal lighting and the sky, water and day cycle editors, which had three sliders for each colour
+  and ids typed by hand. Live: a picked, a cancelled and an accepted colour, the texture picker opening, a refused id.
+- [x] **QL185 Cloud and water image** in personal lighting. Live: the water image set.
+- [x] **QL186 Keyboard shortcuts** with headings and a search. The list had left out walking, the camera and most of building. Live.
+- [x] **QL187 Kept messages.** Live: kept, found, copied, there after a restart, removed.
+- [x] **Fault: scroll bars lay over the ends of lines** in scrolling pages and long texts, such as the numbers in personal lighting. One style for all. Live in
+  personal lighting, preferences and the shortcut list.
+- [x] **Fault: the particle editor kept showing a colour or id it had not taken.** It goes back to the one in use and says so. Unit test; leaving the box
+  was not tried live.
+- [x] The texture buttons of the appearance editor tell a screen reader which texture they are for.
+- Passed without a change: particle editor (all six templates, saving into an object, read back from the region), day cycle and fixed sky editors. Only opened
+  and read: recent people, nearby sounds, payments, teleport history, hidden objects, playing animations, camera controls, grid options, default
+  permissions, new objects, grid status, debug settings, RLV, quick switcher, display name, window size, script debug, recent songs, beacons, my land,
+  lag meter, auto-replace, experiences, bumps, exceptions, script info, emoji.
+
+## Round 68 (2026-12-25)
+
+More windows operated, with two boxes in Sandbox Island (deleted afterwards).
+
+- [x] **Fault: a screen reader read the rows of more than 20 lists as program text** (type names, or every field with its ids), among them script errors, the contents of an
+  object, buying, attachment points and settings. Every row has a text now, and a test looks through all lists. Live for the lists that had rows.
+- [x] **QL188 Exact numbers** beside the sliders of personal lighting and the sky, water and day cycle editors. Live in personal lighting: Enter, Escape,
+  out of range, no number, leaving the box.
+- [x] **QL189 Room on the land** in the edit window, after the land impact. Live.
+- [x] **QL190 Dragging out of an object** into an inventory folder. Live, also with the real mouse; outfits, Favorites and Landmarks refuse a notecard. Several
+  items at once and a no-copy item were not tried.
+- [x] **QL191 Copies on a surface.** Live: on the ground, on top of and beside a box, turned like a tilted box, and a point where nothing is. "Rotate Copy"
+  gives the copy the rotation of the object it is put on, not that of the surface.
+- [x] **Fault: auto-replace lost the entry being typed** with Enter or Save, which closed the window. Live.
+- [x] **Fault: bulk permissions cut off the line with the result.** Live.
+- [x] **Fault: object details cut off the creation date.** It and the teleport history use the computer's date format now, as other windows do. Live. The
+  events of experiences too, not seen live.
+- [x] Local textures says what to do while the list is empty. Live.
+- Passed without a change: object weights, pay (nothing paid), statistics, script queue, link rules, attach to a point, change thumbnail, item properties,
+  replace links (the last four opened and read only).
+
+## Round 69 (2026-12-25)
+
+- [x] **QL192 Color of a list of friends.** Live: name tag, nearby map, Nearby and the friends list. The menu entry itself was not clicked, the color was set through
+  diagnostics; the world map and chat were not looked at.
+- [x] **QL193 Tidy up** in the inventory search. Live: copies among 3,659 items in about 10 ms, two of them thrown away together; a link to something in Trash. A
+  link without any original could not be made, since the grid takes links away with their original; an unknown item answers 404, which is what counts as gone.
+- [x] **QL194 Size of notecards and scripts.** Live with notecards of 60,000, 65,536 (read back) and 70,000 bytes; scripts by unit test only.
+- [x] **Fault: a link to a folder could not be deleted**, since it was removed as a link to an item. Live.
+- [x] **Fault: deleting a link promised that it stays in Trash.** The grid removes links at once; the question says so. Live.
+- [x] **Fault: "Paste as link" of a notecard that was never saved failed without a reason.** The grid refuses it (400); the message says why. The refusal was seen
+  live, the new message was not.
+
+## Round 70 (2026-12-25)
+
+- [x] **QL195 Script preprocessor.** Live: an included inventory script, macros, `switch` and list brackets in a script in a box that then said the right values; the source
+  came back as written; a compiler error and a preprocessor error on the right line; a changed library through the recompile queue; a broken library left the script
+  running. Includes from a notecard and from the folder were not tried live.
+- [x] **QL196 Pose an avatar.** Live: arms out, hands on the hips, sitting, a joint on both sides, a pose kept and deleted, NopBot with the arms up, letting go.
+- [x] **QL197 Facing a direction.** Live: `/face 135` read back as (0.707, -0.707).
+- [x] **QL198 Dice.** Live in a message to NopBot, who got the emote.
+- [x] **QL199 Lines for pictures.** Live in the window: thirds and square.
+- [x] **Fault: scripts in objects had no colors, completion or Insert list**, since loading ended before the keywords were asked for. Live.
+
+## Round 71 (2026-12-25)
+
+- [x] **QL200 Try a model.** Live: an OBJ of three shapes on a box, whole and in parts, with both sizes; saved taller (followed), damaged (the shape stayed, the window
+  said why), mended; a rigged glTF on a worn item bent with the arms; both taken off again. The file picker and the object menu entry were not clicked.
+- [x] **QL201 People in the world view.** Live: "Only friends" hid NopBot with the name tag, "Everybody" brought both back. "Nobody but me" by unit test only.
+- [x] **QL202 Typing in the name tag.** Live, appearing and going.
+- [x] **QL203 `/map`, `/offer`, `/key`.** Live; NopBot got the offer. `/map` with a friend's name was not tried.
+
+## Round 72 (2026-12-25)
+
+- [x] **QL204 Camera path.** Live: three views, played once and looped, Escape with the window hidden, kept and deleted. The third-person smoothing first put the camera
+  2 m beside the path; it is off on a path. By unit test only: the shorter turn, equal places, the free camera kept afterwards. Not tried: a region crossing, "Look from there".
+- [x] **QL205 Teleport offers accepted for a list.** Live with NopBot on a test list, set by `rosterFilter along`; the menu entry was not clicked.
+- [x] **QL206 Closing brackets.** Live in an instant message to NopBot.
+- [x] **QL207 Music fade.** Live: 0 to 0.3 in half a second, and down and up with mute.
+- Not a gap: flying on after a teleport comes from the simulator's teleport flags (`ClientSession.Movement.cs`, llviewermessage.cpp:3110); seconds in chat times exist.
+
+## Round 73 (2026-12-25)
+
+- [x] **QL208 Film the world view.** Live, each file decoded again: 24 s along a camera path (718 pictures, none left out, 33 ms apart), name tags in and out, 480 lines at 60,
+  a sound of the interface, the world tab left for 3 s, the viewer closed while filming. First version hung: with the view hidden only sound came, the sink writer held it
+  back, and the one thread that writes both waited for ever. It repeats the last picture now, and a watchdog gives an encoder up after 15 s. Microsoft's software encoder
+  costs 2.8 s of processor time for 20 s at 930 x 852; Intel's hardware one 3.9 s, so it is not used. Not tried: a full disk, another graphics card, long films, the
+  folder picker, resizing the window meanwhile.
+
+## Round 74 (2026-12-25)
+
+- [x] **QL209 Parts of an object** with link numbers, renaming and editing several. Live: three prims selected C, A, B and linked gave B, A, C as 1, 2, 3; renamed to
+  Leaf 01 to 03 and two of them to Petal 1 and 2; a name of 80 characters was refused; "Edit part" opened the third part; list copied.
+- [x] **QL210 Copies in a ring.** Live: seven copies, 0.9 m on and 0.2 m up, 45 degrees each: positions and turns read back as a spiral; an object of three parts turned by 90.
+- [x] **QL211 Replace a texture in the whole object.** Live: 30 faces of 5 parts.
+- [x] **Linking made an arbitrary object the root.** The selection was handed over sorted by id. It keeps its order now, the last one first.
+- [x] **Link order was taken from local ids**, which is wrong for objects linked since they were rezzed: "Select next part" and object files used it. The live feature
+  `link-order` compares the library with a script for linked, joined, unlinked, duplicated and rezzed objects. Not measured: unlinking the root, what another resident links.
+- [x] **"3 gestures you made active could not be loaded"** at every sign-in: the login reply named them by their links. They load now, 24 instead of 21.
+
+## Round 75 (2026-12-25)
+
+- [x] **QL212 Reopen a closed chat.** Live from the menu: an instant message (87 lines back) and a group chat (its session and participants too). The key Ctrl+Shift+T was
+  not pressed live: the diagnostics cannot send a window-wide shortcut.
+- [x] **QL213 Moderators marked in group chat.** Live with made-up lines on one computer; the grid's list named badcoder as moderator of the test group.
+- [x] **QL214 Moving and scripted objects on the Nearby map.** Live: a physical box of ours, and the scripted buildings of Sandbox Island. A choice made while the map
+  was being painted showed only at the next round; it is painted again at once now, not timed live.
+- [x] **QL215 Time-lapse film.** Live: 21 pictures in 20.6 s at one a second, 0.7 s of film, none left out. By unit test: ten minutes at one every five seconds. Not tried: hours.
+- [x] **Link order after unlinking the root**, left open in round 74: measured with `link-order`, the library agrees with the script. What another resident links is still not measured.
+
+## Round 76 (2026-12-25)
+
+- [x] **QL216 Notes**, also about places. Live: written, found, deleted, `/note`; told once after signing in and once after a teleport from Dore with the note's own button.
+- [x] **QL217 Sign out when away.** Live with a pretended time: a regular logout, the notice, and signing in again from it.
+- [x] **QL218 Do Not Disturb by the clock.** Live with a pretended 22:05, and off again at the real time a second later. By unit test: changes by hand, midnight.
+- [x] **QL219 Script count.** Live: a made-up 9,000, then the simulator's real 476. No real jump was seen.
+- [x] **Away survived the session.** After reconnecting, the viewer still called itself away though the new session was not, until the next key or click.
+
+## Round 77 (2026-12-25)
+
+- [x] **QL220 Picture viewer.** Live: own, library and transparent textures; zoom keeps the middle, 16:9, saved as a 512 x 512 PNG, copied. The wheel, dragging and keys share that code
+  but were not tried by hand, nor was a texture without full permissions. The picture had no name for screen readers when its description was empty.
+- [x] **QL221 Recent searches.** Live: listed newest first and once, searched again from the menu, emptied.
+- [x] **QL222 Keeping the computer awake.** Live: Windows accepted it, and it ended with the session. No night was waited for.
+- [x] **QL223 Own beginning for new scripts.** Live: an inventory script had the text with name and date; one in an object ran at once, its floating text seen by the other account;
+  the usual text came back afterwards. Lua was not tried.
+
+## Round 78 (2026-12-25)
+
+- [x] **QL224 Category, ratings and order in the directory search.** Live for places, events, ads and groups: categories from the grid, no rating at all is refused, least and most
+  first, more pages. The account may not see Adult, so that box was not seen. Land for sale stays out: the grid does not answer `DirLandQuery`.
+- [x] **QL225 Menus and Enter in the search results.** Live: every kind's menu, the place window from Enter and from Details, a place on the map, a copied link.
+- [x] **QL226 Quote.** Live in the main window with a made-up group line; the chat windows share the code and were not tried.
+- [x] **QL227 Menu entries for what was only on the World tab**, and World, Environment. Live: all six windows, the five times by menu and shortcut.
+- [x] **The time of day ignored `@setenv=n`.** The box in the world view changed the sky although a script had locked it. Live: refused while locked, free afterwards.
+- [x] **A long description of a place** took the room of its picture; it scrolls now.
+- Tried without a fault: the experiences window with its search, the inventory folder window, the inventory settings.
+
+## Round 79 (2026-12-25)
+
+- [x] **QL228 Heavy objects.** Live in Sandbox Island: 256 objects measured in 25 ms (off the UI thread). Hiding the first three took the loaded textures from 274 to 226 MB
+  about two minutes later, showing them again brought them back.
+- [x] **Hidden objects still asked for textures and meshes.** They were left out of the drawing only, so their textures were loaded and kept in step with the distance. The demand
+  scan skips them now.
+- [x] **QL229 See-through chat windows.** Live: a capture of the screen shows the main window through the chat window, text at full strength; solid while in use. Two layers of
+  background showed only a quarter through at "half", so the inner one goes; that last change was built but not captured again.
+- [x] **QL230 Favourites to wear.** Live: a tail (attachment) and an undershirt (clothing) starred, worn and taken off from the menu. A body part was not tried.
+- Checked from round 78: Quote in a chat window works; the reminder entry of an event shows only while the event has not begun.
+
+## Round 80 (2026-12-25)
+
+- [x] **QL231 New chat lines over the world view.** The world view showed nothing of what was said. Live in Sandbox Island (capture of the screen): an instant message and an
+  object's line at the lower left, gone after 23 s, nothing new during Do Not Disturb.
+- [x] **QL232 Answer from the world view (Alt+R).** Live between the two test accounts: the answer arrived, the unread count went; a half-written nearby line and a half-written
+  answer each stayed where they belong.
+- [x] **`/reply` answered the wrong person.** It took the last chat of the list, not the one with the latest message. It also skipped the splitting of long lines. Live.
+- [x] **QL233 Recent script menus.** Live with a menu of a test cube: answered, opened again from the menu, answered with another button, and the script heard both.
+- [x] **Script menus and permission questions vanished after two minutes.** Now half an hour; the official viewer keeps them until answered. A full list (64) refused new ones, now
+  the oldest goes. Unit tests only. Each answered menu also left a line "A script dialog closed: ReplyQueued" in the chat; only one that ran out is told now.
+- [x] **QL234 Font of the interface.** Live with Georgia (capture of the screen), without a restart.
+
+## Round 81 (2026-12-25)
+
+- [x] **QL235 Own keys.** Live in Sandbox Island: walking with T and with Z, W doing nothing once given up, flying with E, mouselook with I, inventory with F6, "Teleport back" with F7
+  (refused with a notice when there is nowhere to go back to), the new key in the menu, a key taken from another action, typing in the chat box unchanged, keys read at the start.
+  All through the `key` action of the diagnostics; a French keyboard itself was not tried.
+- [x] **Ctrl+Shift+S did nothing.** The File menu showed it beside Snapshot, but nothing handled it. Live.
+- [x] **QL236 What they wear.** Live: the seven objects of the second test account with their makers.
+
+## Round 82 (2026-12-25)
+
+- [x] **QL237 Reading further up in a chat.** Every new line pulled the transcript to its end. Live with made-up lines: it stays, the button counts and names, the line in view did not move
+  while 20 of the oldest went at the limit of 1000, "New messages begin further up" leads to the line.
+- [x] **QL238 The transcript was laid out as a whole for every message.** Measured live with short made-up lines: 208 ms each at about 590 messages (12 ms with the chat hidden, 14 ms for a
+  request alone), now 14 ms at 622 (4 ms for a request alone). Live: links and badge, selection across lines, words and lines by double and triple click, Ctrl+A, a click on a
+  name, the menu, text size, a chat in its own window. All through the diagnostics, not with a hand on the mouse. Dragging past the edge to scroll was not tried.
+- [x] **QL239 Card of a person.** Live on a row of the nearby list (with picture) and on a name in the chat. On friends, participants and chats it is the same property, not tried.
+- [x] **The profile showed the birthday in local time**, a day early or late for some; the official one is in UTC (`panel_profile_secondlife.xml:17-21`).
+
+## Round 83 (2026-12-25)
+
+- [x] **QL240 Typing in a long script or notecard hung the window.** Measured live with `uiStalls` in a script of 63,782 characters, one character at line 500: 680 and 158 ms, now below the
+  15 ms the watch reports from; at the second line 21 ms. A notecard of 62,000: 330-410 ms, now at most 28. Two causes in the trace: the framework's text source goes through all colour spans for every run,
+  and nothing shaped was kept between the layouts. The layout equals the framework's, line by line with runs and widths, also after an opened and closed comment and with Hebrew, Arabic,
+  Chinese and tabs.
+- [x] **QL241 `uiStalls` and `tools/ui-thread-profile.py`.** All 33 windows of the menus opened twice in Sandbox Island: only the inventory (80-155 ms) and the first opening of Preferences (147 ms, mostly
+  JIT) are above 60 ms. Text size with 800 messages about 55 ms, first opening of an instant message 94 ms, first visit to the World tab 147 ms (JIT).
+- [x] **QL242 Repeated lines of objects as one with a count.** Live with made-up lines.
+- [x] **QL243 Ctrl+Tab and Ctrl+Shift+Tab** go through the list of chats (View menu; own keys `next-chat`, `previous-chat`). Live from the chat and from the world, through the diagnostics `key`.
+- [x] **A chat chosen after an instant message was not shown from its end** (a fault of round 82): the view grows without the row above it, its place moves up by that, and this counted as scrolling up.
+
+## Round 84 (2026-12-25)
+
+- [x] **QL244 What is this ID?** Live with a resident, a group, the plywood texture (also the objects with it), a mesh, a sound, an object's part, an inventory item, a link and an ID of nothing;
+  Profile, Group, View and Show in inventory opened the right window, "Look at" moved the camera to the object, 433 m away.
+- [x] **QL245 Less motion.** Test scene with particles and moving textures: 0 % of the pixels change in 2 s, 0.9-1.2 % without it. Live in Sandbox Island 2.3 % (the avatar) against 10 %. The held spin and the
+  calm of flexible objects are unit-tested only.
+- [x] **QL246 Save this chat to a file**, and "Copy this chat" in the menu, which only had a key. Live without the file picker.
+- [x] **QL247 Self-timer in the Snapshot window.** Live: started, stopped, taken once. Its width and height boxes cut off their numbers.
+
+Already there, so not to look for again: signing out after being away, saved camera views, saving a folder of scripts to disk.
+
+## Round 85 (2026-12-25)
+
+- [x] **QL248 Last seen online.** Unit tests of the file and the wording. Not seen live: the only friend of the test account was offline throughout.
+- [x] **QL249 Several groups at once.** Live with Bad Coders alone: notices off and on, profile listing on and off, still set after signing in again. Live with two groups: the menu and the question before
+  leaving, answered No. Changing or leaving several was not tried.
+- [x] **QL250 My stations.** Live: a wrong address refused, a station added, the move to another host asked about, played with title, stopped.
+- [x] **QL251 Fewer frames while another program is in front.** Live with Notepad in front: cap 5 and back. Minimised 5.0 a second.
+- [x] **The frame cap was not kept.** Live in Sandbox Island on a 60 Hz display: a cap of 20 drew 32-35 a second, since finished meshes and the 250 ms watch asked for frames between the paced ones. Now 10.0,
+  19.9, 29.9, 41.8 (cap 45) and 58.6 (cap 60). Pacing from the last frame alone gave 25.4 for 30: every wait for the display added up. The old rule of 4 FPS for a main window without the focus is
+  gone; it also slowed the view while a chat window of the viewer was in front.
+- [x] **QL252 Chat range rings on the Nearby map** (10, 20 and 100 m). Live, seen on a capture.
+
+## Round 86 (2026-12-25)
+
+- [x] **QL253 Empty folders.** Live: 24 found; those inside `#RLV` and another viewer's own folder are left out since, 12 remained. Three folders of our own old checks went to Trash through the button.
+- [x] **QL254 Compare two folders.** Live with saved outfits: two with the same 26 things, two with nothing in common; show in inventory, copy the list, the picker opened and cancelled.
+- [x] **QL255 Outfit by chance.** Live from the Outfits window with a filter. The Avatar menu entry shares the code and was not tried.
+- [x] **QL256 Data limit.** Live with pretended amounts: told at 8.2 of 10 GB and at 10.5, silent in between and after.
+- [x] **QL257 Own stations follow their own site.** Live: somafm.com went on to ice6.somafm.com without a question.
+- [x] **Things stayed on after a quick change of outfit.** The region ignores a detach for an object it has not attached yet. Live: undoing an outfit 5 s after wearing it left 8 of its things on. Such an
+  object is detached now when it arrives (`ClientSession.AttachmentsUnderWay.cs`). Live with 1, 5, 8 and 12 s: the earlier outfit exactly, though the last things can take over 15 s to go.
+- [x] **Undo during a change of outfit said that there was nothing to undo.** It waits for the change now. Live.
+
+## Round 87 (2026-12-25)
+
+- [x] **QL258 Side panels** can be hidden one by one and keep their widths. Live: both hidden and shown; hiding all controls and coming back leaves a hidden one hidden; widths and choice read from the settings
+  at the start. Writing the widths on closing was not tried (the live viewer throws its settings away).
+- [x] **QL259 Choice of side buttons**, seven new ones among them. Live: one off, two on.
+- [x] **QL260 What came in while away.** Live with made-up lines: group with a link, nearby chat, object lines left out, switched off in Preferences.
+- [x] **QL261 Copy the nearby list.** Live: three people, read back from the clipboard.
+- [x] **QL262 Camera views as text.** Live: copied, pasted twice, looked from there.
+- [x] **"Away from keyboard." stayed in the movement panel** after coming back. Live.
+- [x] Diagnostics: a click on a menu entry with a check mark did not switch it, unlike a real one (`InventoryWindow.SwitchCheckMark`).
+
+## Round 88 (2026-12-25)
+
+- [x] **QL263 Earlier versions of scripts and notecards**, with a comparison by lines. Live with a probe script: two saves and the text before them, compared, put back into the editor. The button for notecards
+  shares the code and was not tried.
+- [x] **QL264 Block for a while.** Live with NopBot: blocked for an hour, "until" in the mute list, ended by a pretended time; the list was empty after signing in again. The menu entry itself was not picked.
+- [x] **QL265 Shortcut that signs in to a saved account.** Live: made, started from it, name filled in and the password asked for. Signing in with a saved password is only in a unit test, as the smoke
+  accounts keep a digest.
+
+## Round 89 (2026-12-25)
+
+- [x] **QL266 Snapshot to disk** (llviewermenufile.cpp:1082). Live: by the menu and by Ctrl+` from the message box, two JPEG files; the snapshot window opens with the kept choices. The folder picker and the
+  sound were not checked.
+- [x] **QL267 Find a setting** (llfloaterpreference.cpp:3538). Live: words of names and explanations, Enter goes to the page and frames the setting, Escape empties the box without closing the window.
+- [x] **QL268 Another theme at night.** Live with pretended times: dark at 23:00, light at 12:00. A real evening was not waited for.
+- [x] Menus wrote Ctrl+` as "Ctrl+Oem3"; they now use the viewer's own key names.
+
+## Round 90 (2026-12-25)
+
+- [x] **QL269 World map: finding.** Every region a name begins (llfloaterworldmap.cpp:1394, 1708), addresses, friends (1082), landmarks (1109). Live: "Sandbox" 33 regions, "Dore" 2, an address to its point, a
+  landmark. No friend of the test account was online and shared their place, so only the empty friends menu was seen.
+- [x] **QL270 World map: the chosen point.** Show selection, Copy the address, distance and direction, the menu with "What is here" and watching the region, Home. Live, except Home and "Teleport here".
+- [x] **QL271 Places I have been** on the map. Live: marks from the teleport history, their names and dates, and a teleport to one in Ahern.
+- [x] The map hid everybody else's dot from the time a landmark was shown until it was closed.
+
+## Round 91 (2026-12-25)
+
+- [x] **QL272 Stretch both sides** (llmanipscale.cpp:1230, 1329). Live in Sandbox Island: the middle stayed for a face, a corner and a snapped face drag, and moved by half the growth with the choice off.
+- [x] **QL273 Stretch textures** (LLSelectMgr::adjustTexturesByScale, llselectmgr.cpp:3116). Live readback from the region: a cube resized from 0.5 m to 1 by 2 by 3 m went from 1 to 2, 4 and 6 repeats with the
+  choice off; planar faces went from 4 to 3.223 at 1.241 m with it on; both parts of a linkset; glTF placements. Not seen live: normal and specular maps, a worn object.
+- [x] **QL274 Inventory search by "Made by me" and "Made by others".** Live: 2,034 and 6,967 items; 83 + 6,060 of 6,143 with an "a".
+- [x] **QL275 World > Close all script windows** (menu_script_chiclet.xml). Live with a menu and a question for permissions, which counts as denied.
+- [x] A material override lost the repeats of a texture that came from the base material (PbrMaterialOverrideCodec); a denied question read "You denied for".
+
+## Round 92 (2026-12-25)
+
+- [x] **QL276 Animations from poses**, with a height for held poses. Live in Sandbox Island: "Arms up" and "Sitting" in a loop of 2.5 s (1,582 bytes) was uploaded for L$10, played from the inventory, and the
+  second account's viewer showed the avatar moving between the two. Trying a sitting pose with only its turned joints lowered the hips and left the back to the other animation. Not seen by a second viewer: the height.
+- [x] **QL277 Own notes on inventory items.** Live: typed in the properties, saved on closing, found by "harbour animation" (a word of the note and one of the name), and taken away by emptying the field.
+- [x] A held pose stood 1.067 m above the ground, because the skeleton's pelvis rested at the height in the file (llavatarappearance.cpp:878 sets it to 0). Avatars that play nothing with a pelvis position had
+  the same fault. Live: before and after pictures of a held pose; the fixture's six views are unchanged.
+
+## Round 93 (2026-12-25)
+
+- [x] **QL278 Slider numbers to and from a file** (LLVOAvatar::dumpArchetypeXML, llvoavatar.cpp:10553). Live: 83 numbers of the worn shape saved, the height changed in the file, loaded, the avatar grew in the
+  preview, and Revert took it back. The shape was not saved to the grid with it, and the file pickers were not used by hand. No file from the official viewer was at hand; its form is covered by a unit test.
+- [x] **QL279 Speed and mirror for animation files.** Live, on the own avatar only: a stance made with "Hold as now" played, then mirrored, and its length went from 1 to 2 and 10 seconds at 50 and 10 percent.
+  Not uploaded.
+- [x] **QL280 Participants: search and last speakers first** (LLSortRecentSpeakers, llspeakers.cpp:158). Live in Bad Coders with made-up local lines.
+- [x] Left over from QL276: animations from "Hold as now" poses, and Up, Down, Replace, Show and Remove in the animation maker, now used live.
+
+## Round 94 (2026-12-25)
+
+- [x] **QL281 Colours for colour-blindness.** Live in Sandbox Island, all six settings: without green the grass and the soil look the same, and the help for green takes them apart. 0.02 to 0.03 ms on the render
+  thread (the GPU's share was not measured), nothing when off. A snapshot taken meanwhile had the true colours; the HUD-only view changes too. A film was not tried. Nobody who is colour-blind has judged it.
+- [x] **QL282 Grid coordinates on the world map** (grid_coords_chk, floater_world_map.xml:289). Live.
+- [x] **QL283 Closing read instant messages.** Live with made-up chats: the chosen one and the one with half a line stayed. The menu entry itself was not clicked, only its command.
+- Looked at again and there already: help that follows the cursor in the script editor (`KeywordHelp`).
+
+## Round 95 (2026-12-25)
+
+- [x] **QL284 Lag history.** Live through three regions: the answer time jumped at each teleport (991 ms) and the chart shows it; light and dark looked at; the table saved. The file picker, the pointer over the chart
+  and the longer ranges were not tried live.
+- [x] **QL285 Nearby chat without objects.** Live with made-up lines and old ones from the log. The menu entry of Nearby was not clicked.
+- [x] **QL286 Parcel on entering.** Live in Sandbox Island, Dore and Ahern, once each. Only by teleport, not on foot across a border.
+- [x] Fixed: a reply about any parcel that was asked for (right-click on the ground, About Land) became the current parcel, with its name, music and environment, until the next refresh. Now only if the user stands on
+  it. Checked in Ahern and Dore by asking for parcels in the corners.
+
+## Round 96 (2026-12-25)
+
+- [x] **QL287 Who was here.** Live in Sandbox Island and Ahern: seven people in two regions, the table saved, the list emptied. The file picker and a person coming back were not seen live (unit tests).
+- [x] **QL288 Windows left out of screenshots and shared screens.** Live on Windows 10 19045: the same part of the screen, taken with the window left out and not, differed in 42 percent of the pixels (5 percent without
+  a change); menus follow their window. A menu that is open while the setting changes keeps the old state. Not tried with a program that shares the screen.
+- [x] **QL289 Move to favourite places, Move to Landmarks.** Live with one landmark, there and back.
+- Looked at again and there already: showing friends only (RenderAvatarComplexityMode), favourite outfits first, translating what one writes. "Restore to Last Position" is commented out upstream and its message is
+  blocked over UDP.
+
+## Review of rounds 21 to 96 (2026-12-25)
+
+- [x] A settings file could name the external editor (a program that is run) and where chat and the translation key are sent. Both, the web address rules and three folders are no longer written or read.
+- [x] `/im First Last text` sent the text to whoever was called "First" when the full name was not found. Now only to a friend or into an open chat. Live.
+- [x] Held messages of people who are not friends were gone after signing out unread. They go to the chat log at once, and the user is told when there is no more room (`HeldMessages`). Live with NopBot.
+- [x] A closed chat that was opened again did not show the messages held meanwhile. Live.
+- [x] Calling off the teleport back after a region restart only put it off. Not seen live: it takes a restart.
+- [x] Names in the object search were not asked for again after a failure. Now after 20 seconds, and with Refresh. Not seen live.

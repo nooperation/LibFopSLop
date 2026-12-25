@@ -193,8 +193,30 @@ public sealed class RlvClientTests
         Assert.False(client.Rlv.PermitsAutoResponse(stranger));
         Assert.True(client.Rlv.PermitsAutoResponse(friend));
         Assert.False(client.Rlv.PermitsTypingStart());
+        client.Rlv.Service.Settings.ShowRedirectedChatTyping = true;
+        Assert.True(client.Rlv.PermitsTypingStart());
         client.Rlv.Enabled = false;
         Assert.True(client.Rlv.PermitsAutoResponse(stranger));
+    }
+
+    [Fact]
+    public async Task ClicksPassThroughNamedObjectsOnlyWhenTheUserChoseIt()
+    {
+        await using var client = new SecondLifeClient();
+        client.Rlv.Enabled = true;
+        var door = Guid.NewGuid();
+        var collar = Guid.NewGuid();
+        Assert.True(await client.Rlv.ProcessCommandAsync($"@touchthis:{door}=add", collar, "Collar"));
+        Assert.False(client.Rlv.PassesClicksThrough(door));
+
+        client.Rlv.Service.Settings.TouchThisIgnoresClicks = true;
+        Assert.True(client.Rlv.PassesClicksThrough(door));
+        Assert.False(client.Rlv.PassesClicksThrough(Guid.NewGuid()));
+
+        // The blocked object asks to be touched after all
+        Assert.True(await client.Rlv.ProcessCommandAsync("@touchme=n", door, "Door"));
+        Assert.False(client.Rlv.PassesClicksThrough(door));
+        client.Rlv.Enabled = false;
     }
 
     [Fact]
@@ -349,7 +371,7 @@ public sealed class RlvClientTests
             Assert.Equal(parts, path.Length);
         }
 
-        // Only folders from objects count
+        // Only folders count, and an object's name is quoted
         Assert.False(RlvClient.TryParseGiveToRlvOffer(offer with { AssetType = 6 }, out _, out _));
         Assert.False(RlvClient.TryParseGiveToRlvOffer(offer with { Source = InventoryOfferSource.Resident }, out _, out _));
     }
@@ -488,10 +510,15 @@ public sealed class RlvClientTests
     {
         await using var client = new SecondLifeClient();
         var sender = Guid.NewGuid();
+        var refused = new List<string>();
+        client.Rlv.ActionBlocked += (behaviour, _) => refused.Add(behaviour);
         client.Rlv.Enabled = true;
         Assert.True(await client.Rlv.ProcessCommandAsync("@fly=n,tploc=n,tplm=n,rez=n,setgroup=n,sendim=n,sit=n,touchall=n", sender, "Collar"));
 
         Assert.Equal("fly", Assert.Throws<RlvRestrictedException>(() => { _ = client.Movement.SetFlyingAsync(true); }).Behaviour);
+        // Asking is not trying: only a refused action is announced
+        Assert.False(client.Rlv.CanSitOn(Guid.NewGuid()));
+        Assert.Equal(["fly"], refused);
         Assert.Equal("tploc", Assert.Throws<RlvRestrictedException>(() => { _ = client.Teleport.ToRegionAsync(1099511628032000UL, new(128, 128, 30), System.Numerics.Vector3.UnitX); }).Behaviour);
         Assert.Equal("tplm", Assert.Throws<RlvRestrictedException>(() => { _ = client.Teleport.ToLandmarkAsync(Guid.NewGuid()); }).Behaviour);
         // The teleport home has an empty landmark id and is shut once both kinds of teleport are

@@ -63,6 +63,45 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AnAnsweredScriptDialogCanBeOpenedAgainUnlessMuted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var objectId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ScriptDialog, 105, ScriptDialogBody(objectId, -1234, false));
+                var first = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+                await client.Scripts.ReplyDialogAsync(first.Id, 1, token);
+                await grid.Simulator.ExpectAsync(MessageId.ScriptDialogReply, token);
+                Assert.Empty(client.Scripts.PendingDialogs);
+
+                var again = await client.Scripts.ReopenDialogAsync(first, token);
+                Assert.NotEqual(first.Id, again.Id);
+                Assert.Equal(first.Buttons, again.Buttons);
+                Assert.Equal(again.Id, Assert.Single(client.Scripts.PendingDialogs).Id);
+                await client.Scripts.ReplyDialogAsync(again.Id, 0, token);
+                var answer = await grid.Simulator.ExpectAsync(MessageId.ScriptDialogReply, token);
+                Assert.Equal(objectId, new Guid(answer.Body.AsSpan(32, 16), bigEndian: true));
+                Assert.Equal(-1234, BinaryPrimitives.ReadInt32LittleEndian(answer.Body.AsSpan(48)));
+                Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(answer.Body.AsSpan(52)));
+
+                client.Chat.Mute(objectId);
+                Assert.Equal("ScriptDialogMuted", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReopenDialogAsync(first, token))).Code);
+                Assert.Empty(client.Scripts.PendingDialogs);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptPromptsReplyToTheDeliveringNeighbourCircuit()
         {
             using var deadline = Watchdog();

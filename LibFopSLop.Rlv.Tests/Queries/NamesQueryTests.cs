@@ -65,6 +65,30 @@ namespace LibFopSLop.Rlv.Tests.Queries
         }
 
         [Fact]
+        public async Task LockedLayersAndPointsCanBeHiddenFromOtherObjects()
+        {
+            SetupWorn();
+            await _rlv.ProcessMessage("@remattach:neck=n,remoutfit:shirt=n", OtherObject, "Other");
+            Assert.Equal("1", await QueryAsync("getattach:neck"));
+            Assert.Equal("00110000000010000", await QueryAsync("getoutfit"));
+
+            _rlv.Settings.HideLockedAttachments = true;
+            _rlv.Settings.HideLockedLayers = true;
+            Assert.Equal("0", await QueryAsync("getattach:neck"));
+            Assert.Equal("1", await QueryAsync("getattach:top left"));
+            // An item force detach never takes off counts as locked
+            Assert.Equal("0", await QueryAsync("getattach:skull"));
+            // The shape cannot be taken off either, but body parts are never hidden
+            Assert.Equal("00100000000010000", await QueryAsync("getoutfit"));
+
+            // The object that holds the only lock is told the truth
+            await _rlv.ProcessMessage("@clear", OtherObject, "Other");
+            await _rlv.ProcessMessage("@remattach:neck=n,remoutfit:shirt=n", _sender.Id, _sender.Name);
+            Assert.Equal("1", await QueryAsync("getattach:neck"));
+            Assert.Equal("00110000000010000", await QueryAsync("getoutfit"));
+        }
+
+        [Fact]
         public async Task OutfitNames()
         {
             SetupWorn();

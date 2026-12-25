@@ -9,9 +9,27 @@ namespace LibFopSLop.Client
     public sealed record RemoteTeleportAcceptedEvent(ulong DestinationHandle, Vector3 Position) : ClientEvent;
 
     public sealed record RemoteTeleportCancelledEvent(ulong DestinationHandle, string Code) : ClientEvent;
+    /// <summary>
+    /// A teleport of ours was refused because the region has no room. <see cref="TeleportClient.TryAgainAsync"/> repeats it.
+    /// The handle is 0 and the name null when they are not known, as for a landmark.
+    /// </summary>
+    public sealed record TeleportRegionFullEvent(ulong DestinationHandle, string? RegionName) : ClientEvent;
+
+    /// <summary>
+    /// A teleport was refused because the resident does not want to see content of the region's rating, or may not.
+    /// <paramref name="IsOurs"/> is false for one the simulator started by itself. The handle is 0 and the name null when
+    /// they are not known.
+    /// </summary>
+    public sealed record TeleportRatingRefusedEvent(ulong DestinationHandle, string? RegionName, MaturityPreference Rating, bool IsOurs) : ClientEvent;
 
     public sealed class RemoteTeleportException : Exception
     {
+        /// <summary>The <see cref="Code"/> of a teleport the user called off with <see cref="TeleportClient.CancelAsync"/>.</summary>
+        public const string Cancelled = "TeleportCancelled";
+
+        /// <summary>The <see cref="Code"/> of a teleport not sent, because it would be one too many for the grid's limit.</summary>
+        public const string RateLimited = "TeleportRateLimited";
+
         public RemoteTeleportException(string code, string detail) : base(code)
         {
             Code = code;
@@ -26,6 +44,31 @@ namespace LibFopSLop.Client
 
         /// <summary>The REGION_NAME substituted into the reason, when the alert supplied it.</summary>
         public string? RegionName { get; init; }
+
+        /// <summary>The AlertInfo parameters as the simulator sent them (LLSD, as XML or notation), empty when there were none.</summary>
+        public string AlertParameters { get; init; } = string.Empty;
+
+        /// <summary>The region's content rating, when that was the reason (RegionTPAccessBlocked, or TeleportEntryAccessBlocked, with _region_access).</summary>
+        public MaturityPreference? RefusedRating { get; init; }
+
+        /// <summary>A _region_access value: SIM_ACCESS_PG 13, SIM_ACCESS_MATURE 21, SIM_ACCESS_ADULT 42.</summary>
+        public static MaturityPreference? ReadRating(string? access) => int.TryParse(access, out var value)
+            ? value switch
+            {
+                >= 42 => MaturityPreference.Adult,
+                >= 21 => MaturityPreference.Mature,
+                >= 13 => MaturityPreference.Pg,
+                _ => null,
+            }
+            : null;
+
+        /// <summary>
+        /// Whether the region was full (notifications.xml FullRegionTryAgain, FullRegionCantEnter, NoEnterRegionMaybeFull), so
+        /// that the same teleport may work later. Older simulators send only the text.
+        /// </summary>
+        public bool IsRegionFull => AlertId is "FullRegionTryAgain" or "FullRegionCantEnter" or "NoEnterRegionMaybeFull"
+            || Detail.Contains("region is full", StringComparison.OrdinalIgnoreCase)
+            || Detail.Contains("currently full", StringComparison.OrdinalIgnoreCase);
     }
 
     internal sealed partial class ClientSession
@@ -38,20 +81,24 @@ namespace LibFopSLop.Client
         private ulong _pendingTeleportHandle;
         private int _teleportPending;
         private volatile bool _teleportMoving;
+
+        /// <summary>
+        /// How long a teleport the simulator announced may stay unfinished when no request of ours is waiting for it.
+        /// The viewer gives up after 15 s plus 3 s for each worn object (llviewerdisplay.cpp:122-124,280-287); this is
+        /// the limit <see cref="RunTeleportAsync"/> uses.
+        /// </summary>
+        private static readonly TimeSpan s_teleportExpiry = TimeSpan.FromSeconds(45);
+        private TimeSpan _teleportMovingSince;
         private TaskCompletionSource<RegionEnteredEvent>? _pendingTeleportCompletion;
 
         /// <summary>
-        /// Requests a teleport to another region with the viewer's TeleportLocationRequest body and waits for the
-        /// TeleportFinish promotion. Caller cancellation sends TeleportCancel; a deadline also cancels.
+        /// Requests a teleport to a region with the viewer's TeleportLocationRequest body and waits for the TeleportFinish
+        /// promotion, or for TeleportLocal when it is the region the agent is in. Caller cancellation sends
+        /// TeleportCancel; a deadline also cancels.
         /// </summary>
         public Task<RegionEnteredEvent> TeleportToRegionAsync(ulong regionHandle, Vector3 position, Vector3 lookAt, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(regionHandle, 0UL);
-            if (regionHandle == _login?.RegionHandle)
-            {
-                throw new ArgumentOutOfRangeException(nameof(regionHandle), "Use the same-region teleport for this handle.");
-            }
-
             if (IsFiniteTeleportVector(position) == false || IsFiniteTeleportVector(lookAt) == false)
             {
                 throw new ArgumentOutOfRangeException(nameof(position));
@@ -98,8 +145,12 @@ namespace LibFopSLop.Client
 
         private async Task<RegionEnteredEvent> RunTeleportAsync(MessageId kind, Func<byte[]> buildBody, bool zeroCode, ulong? destinationHandle, Vector3 position, CancellationToken token)
         {
-            if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0
-                || _teleportMoving == true)
+            if (Interlocked.CompareExchange(ref _teleportPending, 1, 0) != 0)
+            {
+                throw new InvalidOperationException("A teleport is already in progress.");
+            }
+
+            if (_teleportMoving == true)
             {
                 Interlocked.Exchange(ref _teleportPending, 0);
                 throw new InvalidOperationException("A teleport is already in progress.");
@@ -131,11 +182,13 @@ namespace LibFopSLop.Client
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
                     await CancelTeleportAsync(Volatile.Read(ref _pendingTeleportHandle), "TeleportCancelledByCaller").ConfigureAwait(false);
+                    _teleportMoving = false;
                     throw;
                 }
                 catch (OperationCanceledException)
                 {
                     await CancelTeleportAsync(Volatile.Read(ref _pendingTeleportHandle), "TeleportTimeout").ConfigureAwait(false);
+                    _teleportMoving = false;
                     throw new TimeoutException("The teleport did not finish in time.");
                 }
             }
@@ -159,7 +212,7 @@ namespace LibFopSLop.Client
 
             if (_teleportRequests.Count >= TeleportsPerMinute)
             {
-                throw new RemoteTeleportException("TeleportRateLimited", "The grid allows about six teleports per minute.");
+                throw new RemoteTeleportException(RemoteTeleportException.RateLimited, "The grid allows about six teleports per minute.");
             }
 
             _teleportRequests.Enqueue(now);
@@ -226,6 +279,10 @@ namespace LibFopSLop.Client
 
             await SendTeleportCancelAsync(Volatile.Read(ref _pendingTeleportHandle), "TeleportCancelledByCaller", token).ConfigureAwait(false);
             _teleportMoving = false;
+
+            // Whoever waits for this teleport learns now that it is off, not at the 45 s deadline
+            Volatile.Read(ref _pendingTeleportCompletion)?.TrySetException(
+                new RemoteTeleportException(RemoteTeleportException.Cancelled, "The teleport was cancelled."));
         }
 
         private async Task CancelTeleportAsync(ulong regionHandle, string code)
@@ -260,6 +317,7 @@ namespace LibFopSLop.Client
                     {
                         var wasMoving = _teleportMoving;
                         _teleportMoving = true;
+                        _teleportMovingSince = Now;
                         _events.TryWrite(new RemoteTeleportStartedEvent(flags));
                         if (wasMoving == false)
                         {
@@ -285,44 +343,84 @@ namespace LibFopSLop.Client
         /// <summary>Applies TeleportFailed from either the UDP form or its EventQueueGet LLSD form.</summary>
         internal void ObserveTeleportFailureLlsd(SimTeleportFailure failure, LoginData login)
         {
-            var handle = Volatile.Read(ref _pendingTeleportHandle);
-            if (Volatile.Read(ref _teleportPending) == 0 || failure.AgentId != login.Agent)
+            if (failure.AgentId != login.Agent)
             {
                 return;
             }
 
-            // EventQueueGet can deliver the failure without a UDP TeleportFailed, so clear the
-            // movement gate here as well or later teleports stay blocked.
+            // EventQueueGet can deliver the failure without a UDP TeleportFailed, so clear the movement gate here as
+            // well, whoever started the teleport: a move within the region and a script's teleport have no remote
+            // request waiting, and a gate left closed stops all movement and every later teleport.
+            var announced = _teleportMoving;
             _teleportMoving = false;
-            _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
+
+            // Read before the local teleport's caller hears of it: it may ask for another at once, which this is not about
+            var isPending = Volatile.Read(ref _teleportPending) != 0;
+            var handle = Volatile.Read(ref _pendingTeleportHandle);
+            var completion = Volatile.Read(ref _pendingTeleportCompletion);
+            if (_pendingLocalTeleport is { } local)
+            {
+                _pendingLocalTeleport = null;
+                local.Completion.TrySetException(new LocalTeleportException("LocalTeleportRejected"));
+            }
+
             var alert = failure.Alerts.FirstOrDefault(item => item.Message.Length > 0);
-            var regionName = alert is null ? null : TeleportAlertRegionName(alert.ExtraParameters);
+            var alertParameters = LlsdSerialized.ReadStringMap(System.Text.Encoding.UTF8.GetBytes(alert?.ExtraParameters ?? string.Empty));
+            var regionName = TeleportAlertValue(alertParameters, "REGION_NAME");
+            var rating = alert?.Message is "RegionTPAccessBlocked" or "TeleportEntryAccessBlocked" ? RemoteTeleportException.ReadRating(TeleportAlertValue(alertParameters, "_region_access")) : null;
+            if (rating is { } refused)
+            {
+                _events.TryWrite(new TeleportRatingRefusedEvent(isPending ? handle : 0, regionName, refused, isPending));
+            }
+
+            if (isPending == false)
+            {
+                if (announced)
+                {
+                    // One the simulator started by itself: nobody waits for it, but it was announced
+                    _events.TryWrite(new RemoteTeleportCancelledEvent(0, "TeleportFailed"));
+                }
+
+                return;
+            }
+
+            _events.TryWrite(new RemoteTeleportCancelledEvent(handle, "TeleportFailed"));
             var detail = failure.Reason;
             if (regionName is not null)
             {
                 detail = detail.Replace("[REGION_NAME]", regionName, StringComparison.Ordinal);
             }
 
-            Volatile.Read(ref _pendingTeleportCompletion)?.TrySetException(
-                new RemoteTeleportException("RemoteTeleportFailed", detail)
-                {
-                    AlertId = alert?.Message,
-                    RegionName = regionName,
-                });
-        }
-
-        private static string? TeleportAlertRegionName(string extraParameters)
-        {
-            if (string.IsNullOrWhiteSpace(extraParameters)
-                || LlsdNotation.TryRead(extraParameters, out var value) == false
-                || value is not LlsdXml.Map map
-                || map.Entries.GetValueOrDefault("REGION_NAME") is not LlsdXml.Scalar<string> name
-                || string.IsNullOrEmpty(name.Data))
+            var refusal = new RemoteTeleportException("RemoteTeleportFailed", detail)
             {
-                return null;
+                AlertId = alert?.Message,
+                RegionName = regionName,
+                RefusedRating = rating,
+                AlertParameters = alert?.ExtraParameters ?? string.Empty,
+            };
+            if (refusal.IsRegionFull)
+            {
+                _events.TryWrite(new TeleportRegionFullEvent(handle, regionName));
             }
 
-            return name.Data;
+            completion?.TrySetException(refusal);
         }
+
+        /// <summary>Reopens the movement gate when an announced teleport nobody waits for neither finished nor failed.</summary>
+        private void ExpireAnnouncedTeleport()
+        {
+            if (_teleportMoving == false
+                || Volatile.Read(ref _teleportPending) != 0
+                || Now - _teleportMovingSince < s_teleportExpiry)
+            {
+                return;
+            }
+
+            _teleportMoving = false;
+            _events.TryWrite(new RemoteTeleportCancelledEvent(0, "TeleportExpired"));
+        }
+
+        private static string? TeleportAlertValue(IReadOnlyDictionary<string, string> parameters, string name) =>
+            parameters.GetValueOrDefault(name) is { Length: > 0 } text ? text : null;
     }
 }

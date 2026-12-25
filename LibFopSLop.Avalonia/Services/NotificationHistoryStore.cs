@@ -31,7 +31,7 @@ namespace LibFopSLop.Avalonia.Services
             var rows = new List<StoredNotification>();
             foreach (var entry in newestFirst)
             {
-                if (entry.IsOffer)
+                if (entry.IsOffer || IsTip(entry.NotificationName))
                 {
                     continue;
                 }
@@ -67,7 +67,7 @@ namespace LibFopSLop.Avalonia.Services
             var result = new List<NotificationHistoryEntry>(Math.Min(data.Count, MaximumNotifications));
             foreach (var row in data)
             {
-                if (row.ToEntry() is { } entry)
+                if (row.ToEntry() is { } entry && IsTip(entry.NotificationName) == false)
                 {
                     result.Add(entry);
                     if (result.Count == MaximumNotifications)
@@ -78,6 +78,16 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// The complexity notices: tips without <c>persist</c> upstream, each replacing the one before. Kept, every login
+        /// left a few more of them in the list (117 rows on a much used account).
+        /// </summary>
+        private static bool IsTip(string name)
+        {
+            return name.StartsWith("AgentComplexity", StringComparison.Ordinal)
+                || string.Equals(name, "HUDComplexityWarning", StringComparison.Ordinal);
         }
 
         private sealed class StoredFile

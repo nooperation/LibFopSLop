@@ -43,6 +43,9 @@ namespace LibFopSLop.Avalonia.Audio
         }
     }
 
+    /// <summary>Gets a copyable view of interleaved stereo; it may not be kept.</summary>
+    public delegate void MixListener(ReadOnlySpan<float> stereo);
+
     /// <summary>
     /// Mixes the audible voices into 48 kHz stereo float on the output device's thread (the shared voice device layer,
     /// <see cref="IVoiceAudioDevice"/>, so world sounds and voice use one cross-platform backend). Allocation-free: a fixed
@@ -77,6 +80,12 @@ namespace LibFopSLop.Avalonia.Audio
         }
 
         public long FramesMixed => Interlocked.Read(ref _framesMixed);
+
+        /// <summary>
+        /// Hears everything the device gets, on the device's thread, for a film. The sounds of the world and the interface:
+        /// voices and parcel music do not come through this mixer.
+        /// </summary>
+        public MixListener? Listener { get; set; }
 
         /// <summary>Adds a voice; caller holds <see cref="Gate"/>.</summary>
         public void AddVoice(AudioVoice voice)
@@ -130,6 +139,7 @@ namespace LibFopSLop.Avalonia.Audio
             }
 
             Interlocked.Add(ref _framesMixed, frames);
+            Listener?.Invoke(buffer);
         }
 
         private static void MixVoice(AudioVoice voice, Span<float> buffer, int frames, float master)

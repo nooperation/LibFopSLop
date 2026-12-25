@@ -12,7 +12,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Water heights reported by child-region handshakes, keyed by region handle.</summary>
         public IReadOnlyDictionary<ulong, float> NeighborWaterHeights => new Dictionary<ulong, float>(_neighborWaterHeights);
-        private readonly Dictionary<ulong, DateTimeOffset> _coarseRegionUpdatedAt = [];
 
         /// <summary>The current and connected neighbouring regions as 256-metre grid cells.</summary>
         public IReadOnlySet<(int X, int Y)> ConnectedRegionGrids
@@ -162,30 +161,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// Child circuits publish coarse, named positions for everyone in their region. They are the
-        /// live source for neighbouring residents because full avatar updates stay on the parent circuit.
+        /// Every connected region publishes coarse positions for everyone in it. They are the source for neighbouring
+        /// residents and for those in this region beyond the draw distance, who get no full updates
+        /// (LLWorld::getAvatars, llworld.cpp: "region avatars added for situations where radius is greater than RenderFarClip").
         /// </summary>
         private void HandleCoarseLocations(CoarseLocationsUpdatedEvent updated)
         {
             var locations = updated.Locations;
-            if (locations.RegionHandle == 0 || State != SessionState.Connected || _session.Client is not { } client)
+            if (locations.RegionHandle == 0 || State != SessionState.Connected)
             {
-                return;
-            }
-
-            ulong currentRegion;
-            try
-            {
-                currentRegion = client.Regions.Current?.Handle ?? 0;
-            }
-            catch (InvalidOperationException)
-            {
-                return;
-            }
-
-            if (currentRegion != 0 && locations.RegionHandle == currentRegion)
-            {
-                // The active region already has full avatar updates from its own circuit.
                 return;
             }
 
@@ -195,7 +179,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .Where(avatar => avatar.AgentId != Guid.Empty)
                 .GroupBy(avatar => avatar.AgentId)
                 .ToDictionary(group => group.Key, group => group.First());
-            _coarseRegionUpdatedAt[locations.RegionHandle] = DateTimeOffset.UtcNow;
         }
 
         private void RefreshNeighborViews()
@@ -211,7 +194,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             _terrainMaterialsByRegion.Clear();
             RenderScene.SetTerrainMaterials(_terrainMaterialsByRegion);
             _coarseRegions.Clear();
-            _coarseRegionUpdatedAt.Clear();
             RefreshRenderWaterBodies();
             OnPropertyChanged(nameof(NearbyRegionsSummary));
             OnPropertyChanged(nameof(ConnectedRegionGrids));

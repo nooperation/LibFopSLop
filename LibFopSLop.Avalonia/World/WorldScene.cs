@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Input;
+using LibFopSLop.Rlv;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -1427,7 +1428,8 @@ namespace LibFopSLop.Avalonia.World
         public int AdvanceMovingObjectMotion(
             float deltaSeconds,
             Func<Guid, bool>? isSelected = null,
-            long? nowTimestamp = null)
+            long? nowTimestamp = null,
+            bool holdSpin = false)
         {
             if (float.IsFinite(deltaSeconds) == false || deltaSeconds <= 0f)
             {
@@ -1471,7 +1473,7 @@ namespace LibFopSLop.Avalonia.World
                     var angularVelocity = worldObject.AngularVelocity;
                     // applyAngularVelocity spins only above 0.00001 squared magnitude, so the
                     // quantisation noise of a zero omega (about 1e-3 rad/s per axis) stays still.
-                    var spins = angularVelocity.LengthSquared() > SpinThresholdSquared;
+                    var spins = holdSpin == false && angularVelocity.LengthSquared() > SpinThresholdSquared;
                     if (linearRoot == false && spins == false)
                     {
                         continue;
@@ -1759,11 +1761,20 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// The linkset holding <paramref name="memberId"/> for Select Next/Previous Part: the root first, then its
-        /// child prims by simulator local id (LLToolsSelectNextPartFace walks getRootEdit()'s child list with the root
+        /// child prims in link order (LLToolsSelectNextPartFace walks getRootEdit()'s child list with the root
         /// pushed in front; sitting avatars are skipped there, so they are left out here). Empty for avatars and
         /// unknown ids.
         /// </summary>
         public Guid[] CollectLinksetInOrder(Guid memberId)
+        {
+            var members = CollectLinksetByLocalId(memberId);
+            return members.Length > 2 && LinkSorter is { } sorter ? [members[0], .. sorter(members[0], members[1..])] : members;
+        }
+
+        /// <summary>Puts the children of a root, given by rising local id, in link order (<c>ObjectsClient.SortByLink</c>).</summary>
+        public Func<Guid, IReadOnlyList<Guid>, IReadOnlyList<Guid>>? LinkSorter { get; set; }
+
+        private Guid[] CollectLinksetByLocalId(Guid memberId)
         {
             lock (_gate)
             {
@@ -6348,7 +6359,7 @@ namespace LibFopSLop.Avalonia.World
             return ref s_shapes[(uint)index < (uint)s_shapes.Length ? index : 0];
         }
 
-        private static PresetShape Create(Vector3 camera, Vector3 focus)
+        public static PresetShape Create(Vector3 camera, Vector3 focus)
         {
             var local = camera + ThirdPersonHeadOffset - focus;
             var horizontal = MathF.Sqrt(local.X * local.X + local.Y * local.Y);
@@ -6400,6 +6411,9 @@ namespace LibFopSLop.Avalonia.World
         private float? _rlvDistanceMax;
         private float? _rlvFieldOfViewMin;
         private float? _rlvFieldOfViewMax;
+        private float? _rlvOriginDistanceMin;
+        private float? _rlvOriginDistanceMax;
+        private RlvCameraOffsets _rlvOffsets;
         private bool _rlvFocusLocked;
         private bool _rlvSkipDistanceLimits;
         private float _rlvSavedFieldOfView = DefaultFieldOfView;
@@ -6431,6 +6445,15 @@ namespace LibFopSLop.Avalonia.World
                 _rlvFieldOfViewMin = PositiveOrNull(limits.FieldOfViewMin);
                 _rlvFieldOfViewMax = PositiveOrNull(limits.FieldOfViewMax);
                 _fieldOfView = ClampRlvFieldOfView(_fieldOfView);
+                _rlvOriginDistanceMin = PositiveOrNull(limits.OriginDistanceMin);
+                _rlvOriginDistanceMax = PositiveOrNull(limits.OriginDistanceMax);
+                if (_rlvOffsets.IsEmpty != limits.Offsets.IsEmpty)
+                {
+                    // Entering or leaving the scripted view is a preset switch, which goes back to the avatar
+                    ResetView();
+                }
+
+                _rlvOffsets = limits.Offsets;
 
                 var focusLockArrived = limits.FocusLocked && _rlvFocusLocked == false;
                 _rlvFocusLocked = limits.FocusLocked;
@@ -6448,7 +6471,12 @@ namespace LibFopSLop.Avalonia.World
             {
                 lock (_gate)
                 {
-                    return new WorldCameraRlvLimits(_rlvDistanceMin, _rlvDistanceMax, _rlvFieldOfViewMin, _rlvFieldOfViewMax, _rlvFocusLocked);
+                    return new WorldCameraRlvLimits(_rlvDistanceMin, _rlvDistanceMax, _rlvFieldOfViewMin, _rlvFieldOfViewMax, _rlvFocusLocked)
+                    {
+                        OriginDistanceMin = _rlvOriginDistanceMin,
+                        OriginDistanceMax = _rlvOriginDistanceMax,
+                        Offsets = _rlvOffsets,
+                    };
                 }
             }
         }
@@ -6500,20 +6528,33 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>LLAgentCamera::clampCameraPosition against the avatar's head.</summary>
         private WorldCameraPose ApplyRlvDistanceLimits(WorldCameraPose pose)
         {
-            if (_rlvSkipDistanceLimits || (_rlvDistanceMin is null && _rlvDistanceMax is null))
+            if (_rlvSkipDistanceLimits)
             {
                 return pose;
             }
 
-            var reference = RlvReferencePoint();
+            // Limits from the default camera position stand in for the ones from the avatar, unless those pin the
+            // distance to one value (LLAgentCamera::calcCameraPositionTargetGlobal).
+            var pinned = _rlvDistanceMin is not null && _rlvDistanceMin == _rlvDistanceMax;
+            if (pinned == false && (_rlvOriginDistanceMin is not null || _rlvOriginDistanceMax is not null))
+            {
+                var home = CalculateViewPose((_position, _heading, 0f, s_defaultPitch, s_defaultDistance), CurrentShape()).Eye;
+                return ClampEye(pose, home, _rlvOriginDistanceMin, _rlvOriginDistanceMax);
+            }
+
+            return ClampEye(pose, RlvReferencePoint(), _rlvDistanceMin, _rlvDistanceMax);
+        }
+
+        private WorldCameraPose ClampEye(WorldCameraPose pose, Vector3 reference, float? least, float? most)
+        {
             var offset = pose.Eye - reference;
             var distance = offset.Length();
             float target;
-            if (_rlvDistanceMax is { } maximum && distance > maximum)
+            if (most is { } maximum && distance > maximum)
             {
                 target = maximum;
             }
-            else if (_rlvDistanceMin is { } minimum && distance < minimum)
+            else if (least is { } minimum && distance < minimum)
             {
                 target = minimum;
             }
@@ -6524,7 +6565,7 @@ namespace LibFopSLop.Avalonia.World
 
             if (distance < 0.0001f)
             {
-                // The eye sits on the head: push it back behind the avatar.
+                // The eye sits on the reference point: push it back behind the avatar.
                 var heading = new Vector3(_heading.X, _heading.Y, 0f);
                 offset = heading.LengthSquared() < 0.0001f ? -Vector3.UnitX : -Vector3.Normalize(heading);
                 distance = 1f;
@@ -6657,12 +6698,19 @@ namespace LibFopSLop.Avalonia.World
                         return;
                     }
 
+                    StopPathCore();
                     _mouselook = value;
                     _focus = null;
                     _hasSmoothedOffset = false;
                 }
             }
         }
+
+        /// <summary>
+        /// How far before the neck the first person eye is, in metres. Not zero while the own body is drawn, which is seen from
+        /// inside otherwise (llagentcamera.cpp:1570-1574 puts the head 0.08 + 0.1 m forward).
+        /// </summary>
+        public float MouselookEyeForward { get; set; }
 
         private float _pixelsPerRadian;
 
@@ -6734,6 +6782,18 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// The user's own choice of view angle: under an RLV limit it is what comes back when the limit goes.
+        /// </summary>
+        public void SetUsualFieldOfView(float radians)
+        {
+            lock (_gate)
+            {
+                _rlvSavedFieldOfView = ClampFieldOfView(radians);
+                _fieldOfView = ClampRlvFieldOfView(_rlvSavedFieldOfView);
+            }
+        }
+
         /// <summary>Clamps a field of view to the official 5..175 degree range (llcamera.h:51-52).</summary>
         public static float ClampFieldOfView(float radians)
         {
@@ -6762,7 +6822,8 @@ namespace LibFopSLop.Avalonia.World
             var maximum = aspectRatio > 1f
                 ? MaximumFieldOfView / aspectRatio
                 : MaximumFieldOfView;
-            return Math.Clamp(fieldOfView, minimum, maximum);
+            // A view narrower than 1:35, such as a hidden one, would ask for more than the widest angle
+            return Math.Clamp(fieldOfView, MathF.Min(minimum, maximum), maximum);
         }
 
         /// <summary>
@@ -6834,6 +6895,8 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                // The free camera takes over where a path has brought it
+                _path = null;
                 if (_flycam)
                 {
                     return;
@@ -6850,6 +6913,97 @@ namespace LibFopSLop.Avalonia.World
                 _focus = null;
                 _hasSmoothedOffset = false;
             }
+        }
+
+        private CameraPath? _path;
+        private (double X, double Y) _pathOrigin;
+        private double _pathSeconds;
+        private bool _pathLeavesFlycam;
+        private float _pathFieldOfView;
+
+        /// <summary>Raised on the thread that advances the camera when a path came to its end by itself.</summary>
+        public event Action? PathEnded;
+
+        /// <summary>How far along its path the camera is, or null while it is not on one.</summary>
+        public (double Seconds, double Duration)? PathProgress
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _path is { } path ? (path.IsLoop ? _pathSeconds % path.Duration : _pathSeconds, path.Duration) : null;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Takes the camera along a path, in place of the free camera or the one behind the avatar.
+        /// <paramref name="origin"/> is where the scene's region is on the grid.
+        /// </summary>
+        public void StartPath(CameraPath path, (double X, double Y) origin)
+        {
+            lock (_gate)
+            {
+                StopPathCore();
+                _pathLeavesFlycam = _flycam == false;
+                _pathFieldOfView = _flycamFieldOfView;
+                _path = path;
+                _pathOrigin = origin;
+                _pathSeconds = 0;
+                _flycam = true;
+                _flycamOrbitEngaged = false;
+                _mouselook = false;
+                _transitionElapsed = -1f;
+                FollowPath(0);
+            }
+        }
+
+        /// <summary>Gives the camera back to whoever had it.</summary>
+        public void StopPath()
+        {
+            lock (_gate)
+            {
+                StopPathCore();
+            }
+        }
+
+        private void StopPathCore()
+        {
+            if (_path is null)
+            {
+                return;
+            }
+
+            _path = null;
+            _flycamFieldOfView = _pathFieldOfView;
+            _hasSmoothedOffset = false;
+            if (_pathLeavesFlycam)
+            {
+                _flycam = false;
+            }
+        }
+
+        /// <summary>True when the path ended with this step.</summary>
+        private bool FollowPath(float deltaSeconds)
+        {
+            if (_path is not { } path)
+            {
+                return false;
+            }
+
+            _pathSeconds += deltaSeconds;
+            if (path.IsOver(_pathSeconds))
+            {
+                StopPathCore();
+                return true;
+            }
+
+            var place = path.At(_pathSeconds);
+            _flycamEye = new Vector3((float)(place.X - _pathOrigin.X), (float)(place.Y - _pathOrigin.Y), (float)place.Z);
+            _flycamYaw = (float)place.Yaw;
+            _flycamPitch = (float)place.Pitch;
+            _flycamFieldOfView = (float)place.FieldOfView;
+            return false;
         }
 
         /// <summary>True while the flycam orbits a fixed focal point (LLFlycam::isOrbitEngaged).</summary>
@@ -6975,6 +7129,7 @@ namespace LibFopSLop.Avalonia.World
         {
             lock (_gate)
             {
+                StopPathCore();
                 if (_flycam == false)
                 {
                     return;
@@ -6996,7 +7151,7 @@ namespace LibFopSLop.Avalonia.World
 
             lock (_gate)
             {
-                if (_flycam == false)
+                if (_flycam == false || _path is not null)
                 {
                     return;
                 }
@@ -7037,7 +7192,7 @@ namespace LibFopSLop.Avalonia.World
             var roll = Math.Clamp(float.IsFinite(analog.Roll) ? analog.Roll : 0f, -1f, 1f);
             lock (_gate)
             {
-                if (_flycam == false)
+                if (_flycam == false || _path is not null)
                 {
                     return;
                 }
@@ -7260,6 +7415,45 @@ namespace LibFopSLop.Avalonia.World
             (Vector3 Position, Vector3 Heading, float OrbitYaw, float OrbitPitch, float Distance) camera,
             WorldCameraPreset preset = WorldCameraPreset.Rear)
         {
+            return CalculateViewPose(camera, WorldCameraPresets.Shape(preset));
+        }
+
+        /// <summary>The preset's shape, with the offsets RLV scripts have set in place of its own.</summary>
+        private WorldCameraPresets.PresetShape CurrentShape()
+        {
+            var shape = _ownShape ?? WorldCameraPresets.Shape(_preset);
+            // The resident's own view already has the distance it was saved with
+            var scale = _rlvOffsets.EyeScale ?? (_ownShape is null ? _followDistanceScale : 1f);
+            return _rlvOffsets.IsEmpty && scale == 1f
+                ? shape
+                : WorldCameraPresets.Create((_rlvOffsets.Eye ?? shape.Camera) * scale, _rlvOffsets.Focus ?? shape.Focus);
+        }
+
+        private float _followDistanceScale = 1f;
+
+        /// <summary>CameraOffsetScale: lengthens the preset's camera offset (llagentcamera.cpp:1920).</summary>
+        public float FollowDistanceScale
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _followDistanceScale;
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    _followDistanceScale = float.IsFinite(value) ? Math.Clamp(value, 0.5f, 3f) : 1f;
+                }
+            }
+        }
+
+        public static WorldCameraPose CalculateViewPose(
+            (Vector3 Position, Vector3 Heading, float OrbitYaw, float OrbitPitch, float Distance) camera,
+            in WorldCameraPresets.PresetShape shape)
+        {
             var heading = new Vector3(camera.Heading.X, camera.Heading.Y, 0);
             if (heading.LengthSquared() < 0.0001f)
             {
@@ -7272,7 +7466,6 @@ namespace LibFopSLop.Avalonia.World
 
             // The preset's FocusOffsetRearView/CameraOffsetRearView are in the agent frame (x forward, y left, z up).
             // Orbit yaw/pitch and the zoom distance act relative to the preset's own camera direction and length.
-            ref readonly var shape = ref WorldCameraPresets.Shape(preset);
             var left = new Vector3(-heading.Y, heading.X, 0f);
             var focus = camera.Position + heading * shape.Focus.X + left * shape.Focus.Y + Vector3.UnitZ * shape.Focus.Z;
             var orbitRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, camera.OrbitYaw);
@@ -7280,10 +7473,66 @@ namespace LibFopSLop.Avalonia.World
             var viewLeft = new Vector3(-viewHeading.Y, viewHeading.X, 0f);
             var horizontal = viewHeading * shape.Direction.X + viewLeft * shape.Direction.Y;
             var elevation = shape.Elevation + camera.OrbitPitch - s_defaultPitch;
-            var radius = shape.Length * camera.Distance / s_defaultDistance;
+            // Scripts can put the eye on its focus; a view needs some distance between them.
+            var radius = MathF.Max(shape.Length * camera.Distance / s_defaultDistance, MinimumFocusDistance);
             var offset = horizontal * (MathF.Cos(elevation) * radius) + Vector3.UnitZ * (MathF.Sin(elevation) * radius);
             var eye = focus + offset;
             return new WorldCameraPose(eye, focus);
+        }
+
+        /// <summary>How far the eye and the focus of an own view may be from the avatar.</summary>
+        public const float OwnViewReach = 40f;
+
+        private WorldCameraPresets.PresetShape? _ownShape;
+
+        /// <summary>
+        /// Follows the avatar from the resident's own eye and focus offsets instead of the preset's, or from the preset's
+        /// again for null. Starts it without orbit or zoom.
+        /// </summary>
+        public void SetOwnView((Vector3 Eye, Vector3 Focus)? offsets)
+        {
+            lock (_gate)
+            {
+                _ownShape = offsets is { } own ? WorldCameraPresets.Create(own.Eye, own.Focus) : null;
+                ResetFollowView();
+            }
+        }
+
+        /// <summary>
+        /// The offsets that make the present view the one the camera follows with; null when it is not a view of the
+        /// avatar (mouselook, the free camera, a scripted or seat camera) or is too far off.
+        /// </summary>
+        public (Vector3 Eye, Vector3 Focus)? MeasureOwnView()
+        {
+            lock (_gate)
+            {
+                if (_mouselook || _flycam || (_focus is null && (_following || _sitCamera is not null)))
+                {
+                    return null;
+                }
+
+                var pose = CaptureTargetPose();
+                var heading = new Vector2(_heading.X, _heading.Y);
+                heading = heading.LengthSquared() < 0.0001f ? Vector2.UnitX : Vector2.Normalize(heading);
+                var eye = ToAgentFrame(pose.Eye - _position, heading) - WorldCameraPresets.ThirdPersonHeadOffset;
+                var focus = ToAgentFrame(pose.Focus - _position, heading);
+                return eye.Length() <= OwnViewReach && focus.Length() <= OwnViewReach ? (eye, focus) : null;
+            }
+        }
+
+        private static Vector3 ToAgentFrame(Vector3 offset, Vector2 heading)
+        {
+            return new Vector3(offset.X * heading.X + offset.Y * heading.Y, offset.Y * heading.X - offset.X * heading.Y, offset.Z);
+        }
+
+        private void ResetFollowView()
+        {
+            _focus = null;
+            _focusHeightOffset = 0;
+            _cameraHeightOffset = 0;
+            _orbitYaw = 0;
+            _orbitPitch = s_defaultPitch;
+            _distance = s_defaultDistance;
         }
 
         /// <summary>
@@ -7333,8 +7582,10 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
+            var pathEnded = false;
             lock (_gate)
             {
+                pathEnded = FollowPath(deltaSeconds);
                 if (_transitionElapsed >= 0f)
                 {
                     _transitionElapsed += deltaSeconds;
@@ -7379,6 +7630,11 @@ namespace LibFopSLop.Avalonia.World
                     _smoothedOffset = offset;
                 }
                 _hasSmoothedOffset = true;
+            }
+
+            if (pathEnded)
+            {
+                PathEnded?.Invoke();
             }
         }
 
@@ -7682,6 +7938,11 @@ namespace LibFopSLop.Avalonia.World
                 // First person: eye at the animated head, looking along the avatar heading (yaw and pitch).
                 var heading = _heading.LengthSquared() < 0.0001f ? Vector3.UnitX : Vector3.Normalize(_heading);
                 var eye = _position + new Vector3(0f, 0f, _mouselookEyeHeight);
+                if (MouselookEyeForward > 0 && new Vector2(heading.X, heading.Y) is var ahead && ahead.LengthSquared() > 0.0001f)
+                {
+                    eye += new Vector3(Vector2.Normalize(ahead) * MouselookEyeForward, 0f);
+                }
+
                 target = new WorldCameraPose(eye, eye + heading);
             }
             else if (_following && _focus is null)
@@ -7699,7 +7960,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 target = _focus is { } focus
                     ? new WorldCameraPose(focus + _focusOffset, focus)
-                    : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance), _preset);
+                    : CalculateViewPose((_position, _heading, _orbitYaw, _orbitPitch, _distance), CurrentShape());
                 if (_focus is null && (_focusHeightOffset != 0 || _cameraHeightOffset != 0))
                 {
                     // Shift+wheel raises the focus point and Ctrl+wheel raises the camera, the viewer's
@@ -7884,8 +8145,8 @@ namespace LibFopSLop.Avalonia.World
         private WorldCameraPose CapturePoseCore()
         {
             var target = CaptureTargetPose();
-            // The follow camera carries its own lag, so it skips the third-person offset smoothing.
-            var pose = _hasSmoothedOffset && (_following == false || _focus is not null)
+            // The follow camera carries its own lag, so it skips the third-person offset smoothing. A path is smooth already.
+            var pose = _hasSmoothedOffset && _path is null && (_following == false || _focus is not null)
                 ? new WorldCameraPose(target.Focus + _smoothedOffset, target.Focus)
                 : target;
             if (_transitionElapsed >= 0f)

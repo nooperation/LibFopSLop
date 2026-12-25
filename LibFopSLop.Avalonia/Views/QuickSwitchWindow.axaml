@@ -1,0 +1,38 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.QuickSwitchWindow"
+        x:DataType="vm:QuickSwitchViewModel"
+        Title="Quick switcher"
+        Width="460"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowDecorations="BorderOnly"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Quick switcher">
+  <StackPanel Margin="10" Spacing="6">
+    <TextBox x:Name="QueryBox" Text="{Binding Query}" PlaceholderText="Go to a conversation, person, group or command"
+             AutomationProperties.Name="Go to"
+             AutomationProperties.HelpText="Type a few letters, choose with the up and down arrows, and press Enter. Escape closes." />
+    <ListBox x:Name="ResultList" ItemsSource="{Binding Results}" SelectedIndex="{Binding SelectedIndex}" MaxHeight="420"
+             Focusable="False" Tapped="OnResultTapped" AutomationProperties.Name="Matches">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="8,4" />
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:QuickSwitchEntry">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" AutomationProperties.Name="{Binding AccessibleName}">
+            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding Kind}" Opacity="0.65" FontSize="12" VerticalAlignment="Center" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </StackPanel>
+</Window>

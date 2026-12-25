@@ -79,6 +79,44 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task CancellingEndsTheWaitOfTheCallThatStartedTheTeleport()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var teleporting = client.Teleport.ToLandmarkAsync(Guid.NewGuid(), token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+                Assert.False(client.Teleport.IsForced);
+
+                var cancel = client.Teleport.CancelAsync(token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportCancel, token);
+                await cancel;
+                var error = await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting);
+                Assert.Equal(RemoteTeleportException.Cancelled, error.Code);
+
+                // One a script forces stays: RLV answers for the user
+                client.Rlv.Enabled = true;
+                var forced = client.Rlv.RunAsForceCommandAsync(() => client.Teleport.ToLandmarkAsync(Guid.NewGuid(), token));
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLandmarkRequest, token);
+                Assert.True(client.Teleport.IsForced);
+                await Assert.ThrowsAsync<RlvRestrictedException>(() => client.Teleport.CancelAsync(token));
+
+                grid.Simulator.Send(MessageId.TeleportFailed, 111, TeleportFailedBody(GridFixture.Agent, "done"), PacketFlags.Reliable);
+                await Assert.ThrowsAsync<RemoteTeleportException>(() => forced);
+                Assert.False(client.Teleport.IsForced);
+                client.Rlv.Enabled = false;
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task RemoteTeleportFinishesByPromotingTheDestinationSimulator()
         {
             using var deadline = Watchdog();

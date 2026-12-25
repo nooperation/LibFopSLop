@@ -43,6 +43,31 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private async void OnMeasureDiskCache(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not null)
+            {
+                await _viewModel.MeasureDiskCacheAsync();
+            }
+        }
+
+        private async void OnTestProxyClick(object? sender, RoutedEventArgs e) => await _viewModel.TestProxyAsync();
+
+        private async void OnTestTranslationClick(object? sender, RoutedEventArgs e) => await _viewModel.TestTranslationAsync();
+
+        private async void OnClearDiskCache(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not null
+                && await new ConfirmWindow(
+                    "Delete stored pictures and shapes?",
+                    "Everything you see is fetched from Second Life again, which takes a while after this. Your inventory, chat logs and preferences stay.",
+                    "Delete",
+                    "Cancel").ShowDialog<bool>(this))
+            {
+                await _viewModel.ClearDiskCacheAsync();
+            }
+        }
+
         private void OnPlayChatAlertSample(object? sender, RoutedEventArgs e) => _viewModel?.PlayChatAlertSample();
 
         private async void OnUrlRulesClick(object? sender, RoutedEventArgs e)

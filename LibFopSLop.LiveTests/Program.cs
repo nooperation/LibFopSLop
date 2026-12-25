@@ -61,6 +61,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "inventory-notecards"] or ["--bots", "2", "--feature", "inventory-notecards"] => (2, "inventory-notecards"),
                 ["--feature", "inventory-scripts"] or ["--bots", "2", "--feature", "inventory-scripts"] => (2, "inventory-scripts"),
                 ["--feature", "inventory-offers"] or ["--bots", "2", "--feature", "inventory-offers"] => (2, "inventory-offers"),
+                ["--feature", "inventory-folder-offers"] or ["--bots", "2", "--feature", "inventory-folder-offers"] => (2, "inventory-folder-offers"),
                 ["--feature", "object-take-copy"] or ["--bots", "2", "--feature", "object-take-copy"] => (2, "object-take-copy"),
                 ["--feature", "object-rez-inventory"] or ["--bots", "2", "--feature", "object-rez-inventory"] => (2, "object-rez-inventory"),
                 ["--feature", "inventory-attach"] or ["--bots", "2", "--feature", "inventory-attach"] => (2, "inventory-attach"),
@@ -124,6 +125,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "gui-peer-neighbor"] => (1, "gui-peer-neighbor"),
                 ["--feature", "gui-peer-teleport-request"] => (1, "gui-peer-teleport-request"),
                 ["--feature", "gui-peer-friend-offer"] => (1, "gui-peer-friend-offer"),
+                ["--feature", "gui-peer-console"] => (1, "gui-peer-console"),
                 ["--feature", "gui-group-chat"] => (1, "gui-group-chat"),
                 ["--feature", "gui-script-fixture"] => (1, "gui-script-fixture"),
                 ["--feature", "gui-debug-chat-fixture"] => (1, "gui-debug-chat-fixture"),
@@ -131,6 +133,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "cleanup-gui-fixtures"] => (2, "cleanup-gui-fixtures"),
                 ["--feature", "notecard-recovery"] => (1, "notecard-recovery"),
                 ["--feature", "chat-conference"] or ["--bots", "2", "--feature", "chat-conference"] => (2, "chat-conference"),
+                ["--feature", "link-order"] or ["--bots", "2", "--feature", "link-order"] => (2, "link-order"),
                 ["--feature", "object-hover-text"] or ["--bots", "2", "--feature", "object-hover-text"] => (2, "object-hover-text"),
                 ["--feature", "mute-chat"] or ["--bots", "2", "--feature", "mute-chat"] => (2, "mute-chat"),
                 ["--feature", "name-cache"] or ["--bots", "2", "--feature", "name-cache"] => (2, "name-cache"),
@@ -181,6 +184,9 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "xfer-abort"] => (1, "xfer-abort"),
                 ["--feature", "parcel-object-owners"] => (1, "parcel-object-owners"),
                 ["--feature", "parcel-after-teleport"] => (1, "parcel-after-teleport"),
+                ["--feature", "model-quote"] => (2, "model-quote"),
+                ["--feature", "parcel-after-far-teleport"] => (1, "parcel-after-far-teleport"),
+                ["--feature", "neighbours-after-far-teleport"] => (1, "neighbours-after-far-teleport"),
                 ["--feature", "camera-constraint"] or ["--bots", "2", "--feature", "camera-constraint"] => (2, "camera-constraint"),
                 ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
                 ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
@@ -248,7 +254,7 @@ namespace LibFopSLop.LiveTests
             {
                 Console.Error.WriteLine("Usage: LibFopSLop.LiveTests [--bots 1|2] | --feature objects|object-editing|object-linking|object-inventory|object-scripts|object-script-upload|object-script-control"
                     + "|object-inventory-removal|object-touch|object-seating|parity-audit|object-seat-approach|resident-search|resident-profile|resident-profile-edit|resident-firstlife-edit|resident-notes"
-                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|outfit-update|inventory-links|inventory-flags-folders|inventory-detach-inv|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|rlv|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-sculpt-base|object-duplicate|object-derez-reject|render-materials|script-metadata|attachment-resources|interest-list|object-detach|object-group|object-duplicate-ray|agent-pause|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|friend-tracking|friend-offline|set-always-run|teleport-failed|teleport-cancel|teleport-landmark|teleport-lure|object-metrics|persistent-chat|viewer-effects|viewer-asset|agent-profile|region-reads|task-notecard-save|gesture-save|gesture-inspect|gesture-trigger|agent-settings|agent-preferences|pathfinding-reads|inventory-thumbnail|library-copy|environment-legacy|notecard-copy|group-reads|group-mutations|group-role-changes|experiences|group-invite-offline|offline-friendship|offline-friendship-live|offline-friendship-decline|use-cached-mute-list|xfer-abort|parcel-object-owners|camera-constraint|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-bump|gui-peer-bump-maps|gui-peer-sit-targets|gui-peer-sit-targets-cleanup|gui-peer-sound|gui-peer-watch|gui-peer-walk|gui-peer-away|gui-peer-title|gui-peer-pointat|gui-peer-pointat-send|gui-peer-reset|gui-peer-effects|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
+                    + "|resident-hide-age|resident-search-visibility|animations|object-script-source|map-region|map-layers|outfit-links|outfit-update|inventory-links|inventory-flags-folders|inventory-detach-inv|active-group|group-chat|neighbor-observation|script-permissions|script-dialogs|rlv|script-permission-revoke|money-balance|inventory-notecards|inventory-scripts|inventory-offers|inventory-folder-offers|object-take-copy|object-rez-inventory|inventory-attach|task-inventory-insert|object-inventory-metadata|object-sale-info|object-drag|object-surface|object-shape-parameters|object-extra-params|object-sculpt-base|object-duplicate|object-derez-reject|render-materials|script-metadata|attachment-resources|interest-list|object-detach|object-group|object-duplicate-ray|agent-pause|object-ownership|object-properties-family|sound-observation|object-attach-drop|simulator-features|profile-image|profile-picks-classifieds|environment-eep|group-account|object-media|pbr-material|teleport-remote|object-buy|object-pay-price|object-camera|object-undo|smoke-simulators|coarse-location|region-diagnostics|region-extras|avatar-legacy-profile|directory-search|money-gift|calling-card|friendship|friend-tracking|friend-offline|set-always-run|teleport-failed|teleport-cancel|teleport-landmark|teleport-lure|object-metrics|persistent-chat|viewer-effects|viewer-asset|agent-profile|region-reads|model-quote|task-notecard-save|gesture-save|gesture-inspect|gesture-trigger|agent-settings|agent-preferences|pathfinding-reads|inventory-thumbnail|library-copy|environment-legacy|notecard-copy|group-reads|group-mutations|group-role-changes|experiences|group-invite-offline|offline-friendship|offline-friendship-live|offline-friendship-decline|use-cached-mute-list|xfer-abort|parcel-object-owners|camera-constraint|capability-audit|capability-extras|mute-list|parcel-read|parcel-info|offline-messages|asset-upload|asset-upload-sound|object-physics|object-click-action|task-inventory-copy|personal-script-upload|personal-task-script|personal-task-notecard|script-controls|teleport-local|self-appearance|chat-conference|gui-peer-chat|gui-peer-bump|gui-peer-bump-maps|gui-peer-sit-targets|gui-peer-sit-targets-cleanup|gui-peer-sound|gui-peer-watch|gui-peer-walk|gui-peer-away|gui-peer-title|gui-peer-pointat|gui-peer-pointat-send|gui-peer-reset|gui-peer-effects|gui-peer-neighbor|gui-peer-teleport-request|gui-peer-friend-offer|gui-group-chat|flight-movement|walk-to|cross-region-walk|inventory-skeleton"
                     + " [--location REGION/X/Y/Z] [--start-profile first|second] [--mute UUID]");
                 return 2;
             }
@@ -262,7 +268,7 @@ namespace LibFopSLop.LiveTests
             // accounts can have dozens (the sandbox account has 22), so that feature needs headroom on
             // top of the ordinary per-bot budget.
             using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(
-                65 * botCount + (feature == "baseline" ? 0 : 120) + (feature == "gesture-trigger" ? 180 : 0) + (feature is "gui-peer-bump-maps" or "gui-peer-sit-targets" ? 480 : 0)));
+                65 * botCount + (feature == "baseline" ? 0 : 120) + (feature == "gesture-trigger" ? 180 : 0) + (feature is "gui-peer-bump-maps" or "gui-peer-sit-targets" ? 660 : 0) + (feature == "gui-peer-console" ? 1200 : 0)));
 
             void Cancel(object? sender, ConsoleCancelEventArgs args)
             {
@@ -289,7 +295,7 @@ namespace LibFopSLop.LiveTests
         [SupportedOSPlatform("windows")]
         private static async Task<int> RunAsync(int botCount, string feature, Guid? mutedId, Guid? targetId, bool useSecondStart, string? locationOverride, CancellationToken token)
         {
-            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat" or "gui-script-fixture";
+            var needsSecondProfile = botCount == 2 || feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-peer-console" or "gui-group-chat" or "gui-script-fixture";
             var settings = await SmokeCredentials.ReadSmokeProfilesAsync(needsSecondProfile, false, token);
             var simulators = settings.Simulators ?? Array.Empty<SmokeSimulatorProfile>();
             if (settings.Error is not null)
@@ -318,7 +324,7 @@ namespace LibFopSLop.LiveTests
             }
 
             SmokeClientProfile[] profiles = second is null ? [first] : [first, second];
-            if (feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-group-chat")
+            if (feature is "gui-peer-chat" or "gui-peer-mention-im" or "gui-peer-bump" or "gui-peer-bump-maps" or "gui-peer-sit-targets" or "gui-peer-sit-targets-cleanup" or "gui-peer-sound" or "gui-peer-voice" or "gui-peer-voice-hear" or "gui-peer-voice-call" or "gui-peer-watch" or "gui-peer-walk" or "gui-peer-away" or "gui-peer-title" or "gui-peer-pointat" or "gui-peer-pointat-send" or "gui-peer-reset" or "gui-peer-effects" or "gui-peer-neighbor" or "gui-peer-teleport-request" or "gui-peer-friend-offer" or "gui-peer-console" or "gui-group-chat")
             {
                 // The GUI window owns the first account; this mode is only the peer that talks to it.
                 profiles = [second!];
@@ -336,8 +342,13 @@ namespace LibFopSLop.LiveTests
             }
 
             // Nearby chat is off by default to keep logs quiet; the chat-sensitive features opt back in.
-            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit" or "gui-peer-chat" or "gui-peer-watch" or "gesture-trigger" or "rlv";
-            var clients = profiles.Select(_ => new SecondLifeClient(receiveNearbyChat: receiveChat)).ToArray();
+            var receiveChat = feature is "baseline" or "nearby-chat" or "mute-list" or "mute-chat" or "parity-audit" or "gui-peer-chat" or "gui-peer-watch" or "gui-peer-console" or "gesture-trigger" or "rlv";
+            var clients = profiles.Select(_ => new SecondLifeClient(
+                receiveNearbyChat: receiveChat, enableDisplayNames: false,
+                // A simulator treats a client with a stored scene differently on a second visit, so the far route needs one.
+                objectCacheOptions: feature is "parcel-after-far-teleport" or "neighbours-after-far-teleport"
+                    ? new ObjectCacheOptions { Directory = Path.Combine(Path.GetTempPath(), "libfopslop-live-object-cache") }
+                    : null)).ToArray();
             if (mutedId is { } muted)
             {
                 foreach (var client in clients)
@@ -509,7 +520,15 @@ namespace LibFopSLop.LiveTests
                 }
                 else if (feature == "parcel-after-teleport")
                 {
-                    await ParcelAfterTeleportChecks.RunAsync(clients[0], token);
+                    await ParcelAfterTeleportChecks.RunAsync(clients[0], ParcelAfterTeleportChecks.NeighborRoute, token);
+                }
+                else if (feature == "neighbours-after-far-teleport")
+                {
+                    await ParcelAfterTeleportChecks.RunAsync(clients[0], ParcelAfterTeleportChecks.FarAndBackRoute, token);
+                }
+                else if (feature == "parcel-after-far-teleport")
+                {
+                    await ParcelAfterTeleportChecks.RunAsync(clients[0], ParcelAfterTeleportChecks.FarRoute, token);
                 }
                 else if (feature == "land-query")
                 {
@@ -594,6 +613,10 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "task-notecard-save")
                 {
                     await TaskNotecardSaveChecks.RunAsync(clients[0], token);
+                }
+                else if (feature == "model-quote")
+                {
+                    await ModelQuoteChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "region-reads")
                 {
@@ -691,6 +714,10 @@ namespace LibFopSLop.LiveTests
                 {
                     await MuteChatChecks.RunAsync(clients[0], clients[1], token);
                 }
+                else if (feature == "link-order")
+                {
+                    await LinkOrderChecks.RunAsync(clients[0], clients[1], token);
+                }
                 else if (feature == "object-hover-text")
                 {
                     await ObjectHoverTextChecks.RunAsync(clients[0], clients[1], token);
@@ -745,6 +772,10 @@ namespace LibFopSLop.LiveTests
                     {
                         throw new LiveCheckException("OutboundGUI chat was not received by the peer.");
                     }
+                }
+                else if (feature == "gui-peer-console")
+                {
+                    await GuiPeerConsole.RunAsync(clients[0], targetId ?? throw new LiveCheckException("RequestTargetMissing"), token);
                 }
                 else if (feature == "gui-peer-sit-targets-cleanup")
                 {
@@ -1653,6 +1684,10 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "inventory-offers")
                 {
                     await InventoryOfferChecks.RunAsync(clients[0], clients[1], token);
+                }
+                else if (feature == "inventory-folder-offers")
+                {
+                    await FolderOfferChecks.RunAsync(clients[0], clients[1], token);
                 }
                 else if (feature == "teleport-local")
                 {

@@ -34,7 +34,20 @@
                   ToolTip.Tip="Next owner can give away or resell this object." />
       </StackPanel>
     </Grid>
-    <ListBox x:Name="OutputList" Height="120" AutomationProperties.Name="Permission change progress" />
+    <ListBox x:Name="OutputList" Height="120" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+             AutomationProperties.Name="Permission change progress">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="8,3" />
+          <Setter Property="MinHeight" Value="0" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="x:String">
+          <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
       <Button x:Name="OkButton" Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="80" />
       <Button x:Name="ApplyButton" Content="Apply" Click="OnApplyClick" MinWidth="80" />

@@ -173,14 +173,22 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task DeRezTrashAllowsGroupOwnedObjectsOnlyWithObjectManipulatePower(bool hasPower)
+        [InlineData(true, false)]
+        [InlineData(false, false)]
+        [InlineData(true, true)]
+        [InlineData(false, true)]
+        public async Task DeRezTrashAllowsGroupOwnedObjectsOnlyWithObjectManipulatePower(bool hasPower, bool viaDelete)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
-            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var root = Guid.Parse("dddd0000-0000-0000-0000-000000000001");
+            var trash = Guid.Parse("dddd0000-0000-0000-0000-0000000000ff");
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                Inventory = new LoginInventory(root, [new LoginInventoryFolder(trash, root, "Trash", 14, 1)]),
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
             using var changes = client.Subscribe<ObjectChangedEvent>();
             await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
             var group = Guid.Parse("eeee0000-0000-0000-0000-000000000002");
@@ -203,13 +211,20 @@ namespace LibFopSLop.Tests
 
                 grid.Simulator.Send(MessageId.ObjectUpdate, 122, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
-                var deleting = client.Objects.DeRezAsync([s_objectId], ObjectDeRezDestination.Trash, cancellationToken: token);
+                Task deleting = viaDelete
+                    ? client.Objects.DeleteAsync(s_objectId, token)
+                    : client.Objects.DeRezAsync([s_objectId], ObjectDeRezDestination.Trash, cancellationToken: token);
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 123, ObjectPropertiesBody(s_objectId, Guid.Empty, "Group object", group: group, ownerMask: 0));
                 if (hasPower == true)
                 {
                     var packet = await grid.Simulator.ExpectAsync(MessageId.DeRezObject, token);
                     Assert.Equal((byte)ObjectDeRezDestination.Trash, packet.Body[48]);
+                    if (viaDelete)
+                    {
+                        grid.Simulator.Send(MessageId.KillObject, 124, [1, 43, 0, 0, 0], PacketFlags.None);
+                    }
+
                     await deleting;
                 }
                 else

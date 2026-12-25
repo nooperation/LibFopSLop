@@ -90,6 +90,39 @@ namespace LibFopSLop.Tests
             }
         }
 
+        /// <summary>The grid answers "Invalid asset type: animation" to any other name; its words reach the caller.</summary>
+        [Fact]
+        public async Task AnimationUploadNamesTheAssetTypeAsTheGridDoesAndPassesARefusalOn()
+        {
+            using var deadline = Watchdog();
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot", benefits: TestBenefits());
+            var posts = 0;
+            grid.AssetUploadHandler = async (request, ct) =>
+            {
+                Assert.Equal("/asset-upload", request.RequestUri!.AbsolutePath);
+                var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
+                Assert.Equal("animatn", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["asset_type"]).Data);
+                Assert.Equal("animation", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["inventory_type"]).Data);
+                posts++;
+                return GridFixture.Ok("<llsd><map><key>error</key><map><key>message</key><string>Not today.</string></map><key>state</key><string>error</string></map></llsd>");
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, deadline.Token);
+                await SetObservedBalanceAsync(grid, client, 500, deadline.Token);
+                var refusal = await Assert.ThrowsAsync<AssetUploadException>(() =>
+                    client.Uploads.UploadAnimationAsync(new byte[] { 1, 0, 0, 0 }, "Walk", folderId: Guid.NewGuid(), cancellationToken: deadline.Token));
+                Assert.Equal("AssetUploadRefused", refusal.Code);
+                Assert.Equal("Not today.", refusal.Detail);
+                Assert.Equal(1, posts);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task LargeTextureUsesThePublishedLargeUploadPrice()
         {
@@ -697,11 +730,11 @@ namespace LibFopSLop.Tests
             return ViewerBenefits.Read(LlsdXml.Read(XDocument.Parse(BenefitsDocument)));
         }
 
-        private static async Task SetObservedBalanceAsync(NameGrid grid, SecondLifeClient client, int amount, CancellationToken token)
+        private static async Task SetObservedBalanceAsync(NameGrid grid, SecondLifeClient client, int amount, CancellationToken token, uint sequence = 1000)
         {
             using var balances = client.Subscribe<MoneyBalanceUpdatedEvent>();
             await using var reader = balances.ReadAllAsync(token).GetAsyncEnumerator(token);
-            grid.Simulator.Send(MessageId.MoneyBalanceReply, 1000, MoneyReplyBody(GridFixture.Agent, Guid.Empty, amount));
+            grid.Simulator.Send(MessageId.MoneyBalanceReply, sequence, MoneyReplyBody(GridFixture.Agent, Guid.Empty, amount));
             await ExpectEventAsync<MoneyBalanceUpdatedEvent>(reader, _ => true);
         }
 

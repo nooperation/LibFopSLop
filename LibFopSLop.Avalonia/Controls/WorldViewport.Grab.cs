@@ -827,6 +827,12 @@ namespace LibFopSLop.Avalonia.Controls
                             root.Id == pickedObject.Id ? ObjectClickAction.Touch : root.ClickAction),
                         BuyClickActionsBlocked);
                     kind = ResolveHoverCursor(action, pickedObject.Flags, root.Flags, isHud);
+                    if (kind == StandardCursorType.Hand && ClickPermit is { } permit
+                        && permit(objectId, action == ObjectClickAction.Sit) == false)
+                    {
+                        // A click RLV refuses shows no hand (LLToolPie::handleHover)
+                        kind = StandardCursorType.Arrow;
+                    }
                 }
             }
             else if (worldPicked && isHud == false && IsLandPickPosition(hit))

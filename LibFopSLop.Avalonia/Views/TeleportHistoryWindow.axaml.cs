@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -36,9 +37,14 @@ namespace LibFopSLop.Avalonia.Views
         {
             _owner = owner;
             _timer.Tick += (_, _) => Refresh();
+            owner.PropertyChanged += OnOwnerPropertyChanged;
             FilterBox.TextChanged += (_, _) => Refresh();
             EntryList.SelectionChanged += (_, _) => UpdateButtons();
-            Closed += (_, _) => _timer.Stop();
+            Closed += (_, _) =>
+            {
+                _timer.Stop();
+                owner.PropertyChanged -= OnOwnerPropertyChanged;
+            };
             Refresh();
             _timer.Start();
         }
@@ -69,8 +75,8 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 var local = entry.LocalPosition;
-                var detail = string.Create(CultureInfo.InvariantCulture,
-                    $"{entry.Date.ToLocalTime():yyyy-MM-dd HH:mm}  ({local.X:0}, {local.Y:0}, {local.Z:0})");
+                var detail = string.Create(CultureInfo.CurrentCulture,
+                    $"{entry.Date.ToLocalTime():g}  ({local.X:0}, {local.Y:0}, {local.Z:0})");
                 rows.Add(new TeleportHistoryRow(entry, entry.Title, detail));
             }
 
@@ -82,12 +88,22 @@ namespace LibFopSLop.Avalonia.Views
             UpdateButtons();
         }
 
+        private void OnOwnerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(MainViewModel.RlvAllowsTeleportToLocation) or nameof(MainViewModel.RegionName))
+            {
+                UpdateButtons();
+            }
+        }
+
         private TeleportHistoryEntry? Selected => (EntryList.SelectedItem as TeleportHistoryRow)?.Entry;
 
         private void UpdateButtons()
         {
             var entry = Selected;
-            TeleportButton.IsEnabled = entry is not null;
+            // A place in this region is a local teleport, which @tploc does not cover
+            TeleportButton.IsEnabled = entry is not null
+                && (_owner?.RlvAllowsTeleportToLocation != false || string.Equals(entry.RegionName, _owner.RegionName, StringComparison.OrdinalIgnoreCase) == true);
             MapButton.IsEnabled = entry is not null;
             CopyButton.IsEnabled = entry is { RegionName.Length: > 0 };
             RemoveButton.IsEnabled = entry is not null;

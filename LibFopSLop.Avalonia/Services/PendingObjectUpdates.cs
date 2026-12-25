@@ -39,6 +39,21 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>Queues a change unless one is waiting for that object already, which is then at least as new.</summary>
+        public bool EnqueueMissing(ObjectChangedEvent change, ObjectUpdatePriority priority)
+        {
+            lock (_gate)
+            {
+                if (_byId.ContainsKey(change.Object.Id))
+                {
+                    return false;
+                }
+
+                _byId.Add(change.Object.Id, _queues[(int)priority].AddLast(change));
+                return true;
+            }
+        }
+
         public ObjectChangedEvent? Dequeue()
         {
             lock (_gate)

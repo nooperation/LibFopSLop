@@ -54,6 +54,13 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void GestureCodecDropsTheCarriageReturnOldViewersLeftInAnimationNames()
+        {
+            var gesture = GestureCodec.Decode("2\n255\n0\n/hey\nHey!\n1\n0\nWave\r\n9b29cd61-c45b-5689-ded2-91756b8d76a9\n0\n\0"u8.ToArray());
+            Assert.Equal("Wave", Assert.IsType<GestureAnimationStep>(Assert.Single(gesture.Steps)).AnimationName);
+        }
+
+        [Fact]
         public void GestureCodecRejectsMalformedOrUnsupportedAssets()
         {
             Assert.Throws<ArgumentException>(() => GestureCodec.Encode(new GestureFile(255, 0, "bad\ntrigger", string.Empty, [])));

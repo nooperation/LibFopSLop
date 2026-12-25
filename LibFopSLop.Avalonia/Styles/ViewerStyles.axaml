@@ -1,11 +1,16 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:keys="using:LibFopSLop.Avalonia.Input">
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
   </Style>
   <Style Selector="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
+  </Style>
+  <!-- A scroll bar that hides itself lies over the ends of the lines -->
+  <Style Selector="ScrollViewer">
+    <Setter Property="AllowAutoHide" Value="False" />
   </Style>
   <Style Selector="ListBox">
     <Setter Property="Background" Value="{DynamicResource ViewerPanelBackground}" />
@@ -35,6 +40,10 @@
   </Style>
   <Style Selector="TextBlock.muted">
     <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
+  </Style>
+  <Style Selector="TextBlock.accent">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TextBlock.error">
     <Setter Property="Foreground" Value="{DynamicResource ViewerErrorForeground}" />
@@ -221,5 +230,10 @@
   </Style>
   <Style Selector="ScrollBar:horizontal /template/ Thumb">
     <Setter Property="MinWidth" Value="42" />
+  </Style>
+
+  <!-- A condition, always met, puts the style above the text the menu's own template gives -->
+  <Style Selector="MenuItem:not(.plainKeys) /template/ TextBlock#PART_InputGestureText">
+    <Setter Property="Text" Value="{Binding $parent[MenuItem].InputGesture, Converter={x:Static keys:MenuKeyText.Converter}}" />
   </Style>
 </Styles>

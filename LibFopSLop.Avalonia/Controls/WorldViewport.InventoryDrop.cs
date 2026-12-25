@@ -50,6 +50,12 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void OnInventoryDragOver(object? sender, DragEventArgs e)
         {
+            if (e.DataTransfer.Contains(DataFormat.File))
+            {
+                // The main window takes files
+                return;
+            }
+
             if (InventoryDragEvaluator is not { } evaluate)
             {
                 e.DragEffects = DragDropEffects.None;
@@ -81,6 +87,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void OnInventoryDrop(object? sender, DragEventArgs e)
         {
+            if (e.DataTransfer.Contains(DataFormat.File))
+            {
+                return;
+            }
+
             // The drop always picks again at the release point so it acts on what is under the pointer now.
             var pick = PickForInventoryDrop(e.GetPosition(this), e.KeyModifiers);
             ResetInventoryDragPick();

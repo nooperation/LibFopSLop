@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -42,6 +43,32 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             DiagnosticsHub.Record("privacy", "Account privacy read.", new { visibility, allowPublish });
             return (string.IsNullOrEmpty(visibility) ? null : visibility, allowPublish);
+        }
+
+        /// <summary>
+        /// Saves which content ratings the resident wants to see (PreferredMaturity,
+        /// LLAgent::sendMaturityPreferenceToServer). Teleports and searches follow it.
+        /// </summary>
+        public async Task ApplyContentRatingAsync(MaturityPreference preference)
+        {
+            if (Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var saved = await client.Agent.SetMaturityPreferenceAsync(preference, _sessionLifetime.Token).ConfigureAwait(true);
+                DiagnosticsHub.Record("privacy", "Content rating saved.", new { requested = preference.ToString(), saved = saved.ToString() });
+                if (saved != preference)
+                {
+                    AddSystemMessage("The grid did not accept the content rating.", ChatMessageKind.Error);
+                }
+            }
+            catch (Exception exception) when (exception is RegionException or InvalidOperationException or System.Net.Http.HttpRequestException)
+            {
+                AddSystemMessage($"Could not save the content rating: {ErrorText.Describe(exception)}", ChatMessageKind.Error);
+            }
         }
 
         /// <summary>

@@ -65,6 +65,7 @@ namespace LibFopSLop.Avalonia.Services
             localX = Math.Clamp(localX, 0, 255.999f);
             localY = Math.Clamp(localY, 0, 255.999f);
             localZ = Math.Max(0, localZ);
+            var isRegionKnown = false;
             var regionName = $"grid {gridX}, {gridY}";
             try
             {
@@ -72,6 +73,7 @@ namespace LibFopSLop.Avalonia.Services
                 if (region is { Exists: true })
                 {
                     regionName = region.Name;
+                    isRegionKnown = true;
                 }
             }
             catch (Exception) when (token.IsCancellationRequested == false)
@@ -82,25 +84,24 @@ namespace LibFopSLop.Avalonia.Services
             return new LandmarkTarget(name, regionName, handle, gridX, gridY, localX, localY, localZ)
             {
                 RegionId = landmark.LocalPosition is null ? Guid.Empty : landmark.RegionId,
+                IsRegionKnown = isRegionKnown,
             };
         }
 
-        public static async Task<string> TeleportAsync(
-            SecondLifeClient client,
-            LandmarkTarget target,
-            CancellationToken token)
+        /// <summary>
+        /// Teleports by a landmark item: the request names the landmark's asset and the grid finds the place
+        /// (LLAgent::teleportViaLandmark). RLV treats it apart from a teleport to a location (<c>@tplm</c>, <c>@tploc</c>).
+        /// </summary>
+        public static async Task<string> TeleportAsync(SecondLifeClient client, Guid itemId, InventorySource source, CancellationToken token)
         {
-            ArgumentNullException.ThrowIfNull(target);
-            if (target.RegionHandle == 0)
+            var details = await client.Inventory.FetchItemDetailsAsync(itemId, source, token).ConfigureAwait(false);
+            if (details.AssetId is not { } assetId || assetId == Guid.Empty)
             {
+                // An empty asset id would mean the teleport home
                 throw new InvalidOperationException("LandmarkRegionUnavailable");
             }
 
-            var entered = await client.Teleport.ToRegionAsync(
-                target.RegionHandle,
-                new Vector3(target.LocalX, target.LocalY, target.LocalZ),
-                Vector3.UnitX,
-                token).ConfigureAwait(false);
+            var entered = await client.Teleport.ToLandmarkAsync(assetId, token).ConfigureAwait(false);
             return entered.Name;
         }
     }

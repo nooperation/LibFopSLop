@@ -122,6 +122,35 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task OneNameWithoutAnswerDoesNotCostTheOthers()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var known = new Guid("77777777-aaaa-bbbb-cccc-000000000001");
+            var gone = new Guid("77777777-aaaa-bbbb-cccc-000000000002");
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var resolving = client.Names.ResolveAgentNamesAsync([gone, known], token);
+                await grid.Simulator.ExpectAsync(MessageId.UUIDNameRequest, token);
+                grid.Simulator.Send(MessageId.UUIDNameReply, 130, NameReplyBody([(known, "Known", "Resident")]), PacketFlags.Reliable);
+                for (var attempt = 0; attempt < 60 && resolving.IsCompleted == false; attempt++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                    await Task.Delay(5, token);
+                }
+
+                Assert.Equal(known, Assert.Single(await resolving).AgentId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] NameReplyBody((Guid Id, string First, string Last)[] rows)
         {
             var body = new System.Collections.Generic.List<byte> { checked((byte)rows.Length) };

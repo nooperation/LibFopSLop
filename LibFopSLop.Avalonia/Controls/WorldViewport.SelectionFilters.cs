@@ -26,6 +26,12 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<bool> SelectMovableOnlyProperty =
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(SelectMovableOnly));
 
+        public static readonly StyledProperty<bool> SelectCopyableOnlyProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(SelectCopyableOnly));
+
+        public static readonly StyledProperty<bool> SelectLockedOnlyProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(SelectLockedOnly));
+
         public static readonly StyledProperty<bool> SelectInvisibleObjectsProperty =
             AvaloniaProperty.Register<WorldViewport, bool>(nameof(SelectInvisibleObjects), defaultValue: true);
 
@@ -53,6 +59,20 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(SelectMovableOnlyProperty);
             set => SetValue(SelectMovableOnlyProperty, value);
+        }
+
+        /// <summary>Only objects the agent may copy. This client's addition.</summary>
+        public bool SelectCopyableOnly
+        {
+            get => GetValue(SelectCopyableOnlyProperty);
+            set => SetValue(SelectCopyableOnlyProperty, value);
+        }
+
+        /// <summary>Only objects the agent cannot move. This client's addition.</summary>
+        public bool SelectLockedOnly
+        {
+            get => GetValue(SelectLockedOnlyProperty);
+            set => SetValue(SelectLockedOnlyProperty, value);
         }
 
         /// <summary>SelectInvisibleObjects (persisted, default on).</summary>
@@ -88,21 +108,19 @@ namespace LibFopSLop.Avalonia.Controls
                 return false;
             }
 
-            if (SelectMovableOnly)
+            if (SelectCopyableOnly && worldObject.Flags.HasFlag(ObjectFlags.CanCopy) == false)
             {
-                if (worldObject.Flags.HasFlag(ObjectFlags.CanMove) == false)
-                {
-                    return false;
-                }
+                return false;
+            }
 
+            if (SelectMovableOnly || SelectLockedOnly)
+            {
                 var permanentEnforced = worldObject.Flags.HasFlag(ObjectFlags.AffectsNavigation)
                     && ActiveRegionHandle != 0
                     && worldObject.RegionHandle != 0
                     && worldObject.RegionHandle != ActiveRegionHandle;
-                if (permanentEnforced)
-                {
-                    return false;
-                }
+                var movable = worldObject.Flags.HasFlag(ObjectFlags.CanMove) && permanentEnforced == false;
+                return movable ? SelectLockedOnly == false : SelectMovableOnly == false;
             }
 
             return true;

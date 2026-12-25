@@ -16,6 +16,47 @@ public sealed class ChatMessageTests
         Assert.Equal("Alex said: hello", message.AccessibleText);
     }
 
+    [Theory]
+    [InlineData("/me waves", ChatMessageKind.Nearby, ChatSenderKind.Agent, "Alex waves", "Alex waves")]
+    [InlineData("/me's hat falls", ChatMessageKind.Shout, ChatSenderKind.Agent, "Alex's hat falls", "Alex's hat falls")]
+    [InlineData("/me waves", ChatMessageKind.Direct, ChatSenderKind.Agent, "Alex waves", "instant message: Alex waves")]
+    [InlineData("/me opens", ChatMessageKind.Nearby, ChatSenderKind.Object, "Alex (object) opens", "object Alex opens")]
+    [InlineData("/me opens", ChatMessageKind.Notice, ChatSenderKind.Object, "Alex (object) opens", "object Alex opens")]
+    public void AnEmoteReadsOnFromTheName(string text, ChatMessageKind kind, ChatSenderKind sender, string shown, string spoken)
+    {
+        var message = ChatMessage.Create(DateTimeOffset.Now, Guid.NewGuid(), "Alex", text, kind, false, PlainSettings, senderKind: sender);
+
+        Assert.True(message.IsEmote);
+        Assert.Equal(shown, message.DisplayText);
+        Assert.Equal(shown, message.CopyText);
+        Assert.Equal(spoken, message.AccessibleText);
+        Assert.Equal(text, message.Text);
+        Assert.Equal(shown + " (winkt)", message.WithTranslation("hola").WithTranslation("winkt").DisplayText);
+    }
+
+    [Theory]
+    [InlineData("/me", ChatMessageKind.Nearby)]
+    [InlineData("/Me waves", ChatMessageKind.Nearby)]
+    [InlineData("/menu", ChatMessageKind.Nearby)]
+    [InlineData("/me waves", ChatMessageKind.Error)]
+    public void OtherLinesAreNoEmotes(string text, ChatMessageKind kind)
+    {
+        var message = ChatMessage.Create(DateTimeOffset.Now, Guid.NewGuid(), "Alex", text, kind, false, PlainSettings);
+
+        Assert.False(message.IsEmote);
+        Assert.EndsWith(": " + text, message.DisplayText);
+    }
+
+    [Fact]
+    public void LinksOfAnEmoteAreFoundWhereTheTextShowsThem()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now, Guid.NewGuid(), "Alex", "/me likes http://secondlife.com", ChatMessageKind.Nearby, false, PlainSettings);
+
+        var link = Assert.Single(message.Links);
+        Assert.Equal("http://secondlife.com", message.MessageText[link.Start..link.End]);
+    }
+
     [Fact]
     public void OwnWhisperNamesTheSpeakerNaturally()
     {
@@ -215,6 +256,17 @@ public sealed class ChatMessageTests
             DateTimeOffset.Now, Guid.NewGuid(), "Alex", "hi", ChatMessageKind.Group, false, PlainSettings, "Builders");
         Assert.Equal("[Builders] Alex: hi", message.DisplayText);
         Assert.Equal("Alex said in group Builders: hi", message.AccessibleText);
+    }
+
+    [Fact]
+    public void AModeratorIsMarkedOnScreenAndAloudButNotInTheLog()
+    {
+        var message = ChatMessage.Create(
+            DateTimeOffset.Now, Guid.NewGuid(), "Alex", "hi", ChatMessageKind.Group, false, PlainSettings, "Builders", isModerator: true);
+        Assert.Equal(" (moderator):", message.SenderSuffix);
+        Assert.Equal("[Builders] Alex: hi", message.CopyText);
+        Assert.Equal("moderator Alex said in group Builders: hi", message.AccessibleText);
+        Assert.Equal(" (moderator):", message.WithTranslation("salut").SenderSuffix);
     }
 
     [Fact]

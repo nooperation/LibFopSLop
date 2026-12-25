@@ -175,7 +175,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             SitGroundCommand = new AsyncRelayCommand(SitGroundAsync, () => IsConnected && RlvAllowsSitting, ReportError);
             SitStandCommand = new AsyncRelayCommand(ToggleSitStandAsync, () => IsConnected && (IsSeated == false || RlvAllowsStanding), ReportError);
             LocalTeleportCommand = new AsyncRelayCommand(LocalTeleportAsync, () => IsConnected, ReportError);
-            RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected, ReportError);
+            RegionTeleportCommand = new AsyncRelayCommand(RegionTeleportAsync, () => IsConnected && RlvAllowsTeleportToLocation, ReportError);
             HomeCommand = new AsyncRelayCommand(GoHomeAsync, () => IsConnected && RlvAllowsTeleportHome, ReportError);
             SetHomeCommand = new AsyncRelayCommand(SetHomeToHereAsync, () => IsConnected, ReportError);
             ReleaseKeysCommand = new AsyncRelayCommand(ReleaseKeysAsync, () => IsConnected && AnyScriptControlGrabbed, ReportError);
@@ -386,6 +386,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            name = RlvContactName(agentId, name);
             if (TryGetResidentGlobalPosition(agentId, out _) == false)
             {
                 Announcer.Announce($"The position of {name} is not known yet.", AnnouncementPriority.Polite);
@@ -615,7 +616,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void StopResidentPursuitForManualMovement()
+        internal void StopResidentPursuitForManualMovement()
         {
             RenderCamera.FollowAvatar();
             if (_residentPursuit is not { } pursuit)
@@ -980,10 +981,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            _mouselookYaw = MathF.IEEERemainder(_mouselookYaw - deltaX * MouselookRadiansPerPixel, MathF.Tau);
-            // Official direction (InvertMouse off, llviewerinput.cpp/LLAgent::pitch): pointer up looks up. The user asked
+            var radiansPerPixel = MouselookRadiansPerPixel * (float)_settings.MouselookSensitivity;
+            _mouselookYaw = MathF.IEEERemainder(_mouselookYaw - deltaX * radiansPerPixel, MathF.Tau);
+            // Official direction (with InvertMouse off, llviewerinput.cpp/LLAgent::pitch): pointer up looks up. The user asked
             // for this again on 2026-12-18; third-person orbit and flycam keep their earlier user-requested inversion.
-            _mouselookPitch = Math.Clamp(_mouselookPitch - deltaY * MouselookRadiansPerPixel, -MaximumMouselookPitch, MaximumMouselookPitch);
+            var pitch = _settings.MouselookInvert ? -deltaY * radiansPerPixel : deltaY * radiansPerPixel;
+            _mouselookPitch = Math.Clamp(_mouselookPitch - pitch, -MaximumMouselookPitch, MaximumMouselookPitch);
             var client = _session.Client;
             if (client is null)
             {
@@ -1323,6 +1326,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private const string AwayStatus = "Away from keyboard.";
         private bool _isAway;
 
         /// <summary>True while the viewer reports the idle AFK state (AGENT_CONTROL_AWAY).</summary>
@@ -1348,11 +1352,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Movement.SetAwayAsync(away, _sessionLifetime.Token).ConfigureAwait(true);
                 IsAway = away;
+                SummarizeAway(away);
                 if (away)
                 {
-                    MovementStatus = "Away from keyboard.";
-                    Announcer.Announce("Away from keyboard.", AnnouncementPriority.Polite);
+                    MovementStatus = AwayStatus;
+                    Announcer.Announce(AwayStatus, AnnouncementPriority.Polite);
                 }
+                else if (MovementStatus == AwayStatus)
+                {
+                    MovementStatus = "Movement controls are ready.";
+                }
+
+                await SitWhileAwayAsync(away).ConfigureAwait(true);
             }
             catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
             {
@@ -1478,6 +1489,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            name = RlvContactName(agentId, name);
             if (!_avatarPositions.TryGetValue(agentId, out var entity) || entity.Position is not { } position)
             {
                 MovementStatus = $"{name} is not in this region. Offer a teleport or request one instead.";

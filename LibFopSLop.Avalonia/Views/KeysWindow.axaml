@@ -1,0 +1,51 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.KeysWindow"
+        Title="Change keys"
+        Width="680"
+        Height="600"
+        MinWidth="560"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Change keys">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,8">
+      <TextBlock Text="Choose an action, then Change, then press the new key. Entries of the main menu can have a key too. The arrow keys, Page Up, Page Down and Home always work as usual."
+                 Classes="muted" TextWrapping="Wrap" />
+      <TextBox x:Name="SearchBox" PlaceholderText="Find an action or a key" TextChanged="OnSearchChanged" AutomationProperties.Name="Find an action or a key" />
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button x:Name="ChangeButton" Content="Change" Click="OnChangeClick" />
+        <Button x:Name="NoKeyButton" Content="No key" Click="OnNoKeyClick" />
+        <Button x:Name="UsualButton" Content="Usual key" Click="OnUsualClick" />
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button x:Name="FrenchButton" Content="Walk with Z Q S D (French keyboard)" Click="OnFrenchClick" />
+        <Button x:Name="ResetButton" Content="All usual keys" Click="OnResetClick" />
+        <Button x:Name="CloseButton" Content="Close" Click="OnCloseClick" MinWidth="90" />
+      </StackPanel>
+    </StackPanel>
+    <ListBox x:Name="ActionList" AutomationProperties.Name="Actions and their keys">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="6,4" />
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:KeyRow">
+          <Grid ColumnDefinitions="150,*,170" Margin="0,0,10,0">
+            <TextBlock Text="{Binding Section}" Classes="muted" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+            <TextBlock Grid.Column="2" Text="{Binding KeyText}" Classes.accent="{Binding IsChanged}" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

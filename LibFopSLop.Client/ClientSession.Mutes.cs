@@ -28,8 +28,15 @@ namespace LibFopSLop.Client
 
     public sealed record MuteListEntryUpdatedEvent(ObjectMuteEntry Entry) : ClientEvent;
 
-    /// <summary>The viewer auto-removed a mute because this agent was IM'd, paid, or given an item.</summary>
-    public sealed record MuteListAutoRemovedEvent(Guid AgentId, string Reason) : ClientEvent;
+    public enum MuteAutoRemoval
+    {
+        InstantMessage,
+        Money,
+        Inventory,
+    }
+
+    /// <summary>The viewer auto-removed a mute because this agent was IM'd, paid, or given an item. A <see cref="MuteListEntryRemovedEvent"/> comes with it.</summary>
+    public sealed record MuteListAutoRemovedEvent(Guid AgentId, MuteAutoRemoval Reason, string Name = "") : ClientEvent;
 
     public sealed record MuteListEntryRemovedEvent(Guid Id) : ClientEvent;
 
@@ -50,6 +57,27 @@ namespace LibFopSLop.Client
 
     /// <summary>The server said its mute list is empty through the emptymutelist generic method.</summary>
     public sealed record MuteListClearedEvent : ClientEvent;
+
+    /// <summary>
+    /// A mute list as a text file, in the format the official viewer keeps its own copy in ("cached_mute"), so that one can
+    /// be read here and the other way round.
+    /// </summary>
+    public static class MuteListFile
+    {
+        public static string Write(IReadOnlyList<ObjectMuteEntry> entries)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+            return ClientSession.FormatMuteList(entries);
+        }
+
+        /// <summary>The entries of a file. Lines that are none are passed over.</summary>
+        public static IReadOnlyList<ObjectMuteEntry> Read(ReadOnlySpan<byte> bytes)
+        {
+            var usable = bytes.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? bytes[3..] : bytes;
+            return [.. ClientSession.ParseMuteList(usable).Where(static entry => entry.Type is >= ObjectMuteType.ByName and <= ObjectMuteType.Group
+                && (entry.Flags & ~ObjectMuteFlags.All) == 0 && (entry.Id == Guid.Empty) == (entry.Type == ObjectMuteType.ByName))];
+        }
+    }
 
     public sealed class MuteListException : Exception
     {
@@ -128,10 +156,9 @@ namespace LibFopSLop.Client
         internal IReadOnlyList<ObjectMuteEntry> AppliedMutes
             => _appliedMutes.Values.Concat(_appliedNameMutes.Values).ToArray();
 
-        /// <summary>
-        /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
-        /// channel bit is set does not suppress that channel, and legacy by-name mutes match the supplied name.
-        /// </summary>
+        /// <summary><c>LLMuteList::isMuted(id, LLMute::flagTextChat)</c>: text from this resident or object is muted.</summary>
+        internal bool IsTextMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.DontMuteTextChat);
+
         /// <summary><c>LLMuteList::isMuted(id, LLMute::flagObjectSounds)</c>: sounds from this avatar or object are muted.</summary>
         internal bool IsSoundMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.MuteObjectSounds);
 
@@ -139,6 +166,10 @@ namespace LibFopSLop.Client
         /// <remarks>Reads only the mute list, not the local text filter, as the official check does.</remarks>
         internal bool IsVoiceMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.DontMuteVoiceChat, includeTextFilter: false);
 
+        /// <summary>
+        /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
+        /// channel bit is set does not suppress that channel, and legacy by-name mutes match the supplied name.
+        /// </summary>
         private bool IsMuted(Guid id, string? name = null, uint flags = 0, bool includeTextFilter = true)
         {
             if (includeTextFilter && _isChatMuted(id) == true)
@@ -384,7 +415,8 @@ namespace LibFopSLop.Client
             var name = server?.Name ?? applied?.Name ?? string.Empty;
             _ = _circuit.Send(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(login.Agent, login.Session, agentId, name), true, false, Now);
             CacheCurrentMutes();
-            _events.TryWrite(new MuteListAutoRemovedEvent(agentId, "IM"));
+            _events.TryWrite(new MuteListEntryRemovedEvent(agentId));
+            _events.TryWrite(new MuteListAutoRemovedEvent(agentId, MuteAutoRemoval.InstantMessage, name));
         }
 
         public async Task RemoveMuteAsync(Guid id, string name, CancellationToken token)
@@ -404,8 +436,17 @@ namespace LibFopSLop.Client
             _events.TryWrite(new MuteListEntryRemovedEvent(id));
         }
 
-        private async Task AutoRemovePayMuteAsync(Guid ownerId)
+        /// <summary>
+        /// LLMuteList::autoRemove for money (llfloaterpay.cpp:599, llselectmgr.cpp:6183) and inventory given
+        /// (llgiveinventory.cpp:423, 585). Does nothing for someone who is not muted.
+        /// </summary>
+        private async Task AutoRemoveMuteAsync(Guid ownerId, MuteAutoRemoval reason)
         {
+            if (ownerId == Guid.Empty)
+            {
+                return;
+            }
+
             var server = _serverMutes.FirstOrDefault(entry => entry.Id == ownerId);
             var hasApplied = _appliedMutes.TryRemove(ownerId, out var applied);
             if (server is null && hasApplied == false)
@@ -419,13 +460,14 @@ namespace LibFopSLop.Client
             }
 
             CacheCurrentMutes();
+            var name = server?.Name ?? applied?.Name ?? string.Empty;
             _events.TryWrite(new MuteListEntryRemovedEvent(ownerId));
+            _events.TryWrite(new MuteListAutoRemovedEvent(ownerId, reason, name));
             if (_login is not { } login)
             {
                 return;
             }
 
-            var name = server?.Name ?? applied?.Name ?? string.Empty;
             try
             {
                 await Objects.SendAsync(MessageId.RemoveMuteListEntry, SimMessages.RemoveMuteListEntry(login.Agent, login.Session, ownerId, name), CancellationToken.None)
@@ -594,34 +636,39 @@ namespace LibFopSLop.Client
                     Directory.CreateDirectory(directory);
                 }
 
-                // Same line format as LLMuteList::saveToFile: legacy by-name entries carry a null id and no
-                // flags field ("0 0000... Name|"), regular entries carry "type uuid name|flags". The order is
-                // the viewer's and the server's: legacy mutes by upper-case name, then regular mutes by the
-                // raw big-endian UUID bytes (LLUUID::operator<), so the cache file stays byte-identical to the
-                // server copy and its CRC keeps matching.
-                var text = new System.Text.StringBuilder();
-                var legacy = entries.Where(entry => entry.Type == ObjectMuteType.ByName || entry.Id == Guid.Empty)
-                    .Where(entry => entry.Type != ObjectMuteType.External)
-                    .OrderBy(entry => entry.Name.ToUpperInvariant(), StringComparer.Ordinal);
-                foreach (var entry in legacy)
-                {
-                    text.Append((int)ObjectMuteType.ByName).Append(' ').Append(Guid.Empty.ToString("D")).Append(' ').Append(entry.Name).Append("|\n");
-                }
-
-                var regular = entries.Where(entry => entry.Type != ObjectMuteType.ByName && entry.Id != Guid.Empty)
-                    .Where(entry => entry.Type != ObjectMuteType.External)
-                    .OrderBy(entry => entry.Id.ToString("N"), StringComparer.Ordinal);
-                foreach (var entry in regular)
-                {
-                    text.Append((int)entry.Type).Append(' ').Append(entry.Id.ToString("D")).Append(' ').Append(entry.Name)
-                        .Append('|').Append(entry.Flags).Append('\n');
-                }
-
-                File.WriteAllText(path, text.ToString(), new System.Text.UTF8Encoding(false));
+                File.WriteAllText(path, FormatMuteList(entries), new System.Text.UTF8Encoding(false));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
             }
+        }
+
+        /// <summary>The mute file as LLMuteList::saveToFile writes it.</summary>
+        internal static string FormatMuteList(IReadOnlyList<ObjectMuteEntry> entries)
+        {
+            // Same line format as LLMuteList::saveToFile: legacy by-name entries carry a null id and no
+            // flags field ("0 0000... Name|"), regular entries carry "type uuid name|flags". The order is
+            // the viewer's and the server's: legacy mutes by upper-case name, then regular mutes by the
+            // raw big-endian UUID bytes (LLUUID::operator<), so the cache file stays byte-identical to the
+            // server copy and its CRC keeps matching.
+            var text = new System.Text.StringBuilder();
+            var legacy = entries.Where(entry => entry.Type == ObjectMuteType.ByName || entry.Id == Guid.Empty)
+                .Where(entry => entry.Type != ObjectMuteType.External)
+                .OrderBy(entry => entry.Name.ToUpperInvariant(), StringComparer.Ordinal);
+            foreach (var entry in legacy)
+            {
+                text.Append((int)ObjectMuteType.ByName).Append(' ').Append(Guid.Empty.ToString("D")).Append(' ').Append(entry.Name).Append("|\n");
+            }
+
+            var regular = entries.Where(entry => entry.Type != ObjectMuteType.ByName && entry.Id != Guid.Empty)
+                .Where(entry => entry.Type != ObjectMuteType.External)
+                .OrderBy(entry => entry.Id.ToString("N"), StringComparer.Ordinal);
+            foreach (var entry in regular)
+            {
+                text.Append((int)entry.Type).Append(' ').Append(entry.Id.ToString("D")).Append(' ').Append(entry.Name)
+                    .Append('|').Append(entry.Flags).Append('\n');
+            }
+            return text.ToString();
         }
 
         /// <summary>LLCRC (standard reflected CRC-32) over the cache file bytes, matching the viewer's MuteCRC.</summary>
@@ -686,7 +733,8 @@ namespace LibFopSLop.Client
                     continue;
                 }
 
-                var bar = line.IndexOf('|');
+                // The last one: an object's name may have a bar in it (the official sscanf cuts such a name short).
+                var bar = line.LastIndexOf('|');
                 if (bar < 0)
                 {
                     continue;
@@ -760,7 +808,7 @@ namespace LibFopSLop.Client
                     throw new MuteListException("MuteListSelfUnsupported");
                 }
 
-                if (IsLindenName(entry.Name) == true && (entry.Flags == 0 || (entry.Flags & ObjectMuteFlags.DontMuteTextChat) != 0))
+                if (LindenNames.IsLinden(entry.Name) == true && (entry.Flags == 0 || (entry.Flags & ObjectMuteFlags.DontMuteTextChat) != 0))
                 {
                     throw new MuteListException("MuteListLindenUnsupported");
                 }
@@ -777,11 +825,5 @@ namespace LibFopSLop.Client
         }
 
         private const int MuteListLimit = 1000;
-
-        private static bool IsLindenName(string name)
-        {
-            var parts = name.Replace('.', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return parts.Length >= 2 && string.Equals(parts[1], "linden", StringComparison.OrdinalIgnoreCase);
-        }
     }
 }

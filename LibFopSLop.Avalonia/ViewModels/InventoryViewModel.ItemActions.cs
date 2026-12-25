@@ -151,6 +151,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             return $"https://maps.secondlife.com/secondlife/{Uri.EscapeDataString(target.RegionName)}/{(int)MathF.Round(target.LocalX)}/{(int)MathF.Round(target.LocalY)}/{(int)MathF.Round(target.LocalZ)}";
         }
 
+        /// <summary>The landmark's address, for giving it on.</summary>
+        /// <exception cref="InvalidOperationException">The map does not know the region, so there is no address.</exception>
+        public static string RequireLandmarkSlurl(LandmarkTarget target)
+        {
+            return target.IsRegionKnown
+                ? LandmarkSlurl(target)
+                : throw new InvalidOperationException("The map does not show the region of this landmark.");
+        }
+
         /// <summary>The item grants you modify rights (get_is_item_editable / isWearableModifiable).</summary>
         public static bool CanModifyItem(InventoryTreeNodeViewModel node)
         {

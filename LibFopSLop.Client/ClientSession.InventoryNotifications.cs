@@ -48,6 +48,12 @@ namespace LibFopSLop.Client
     /// <summary>Published for each folder row carried by BulkUpdateInventory.</summary>
     public sealed record InventoryFolderNotifiedEvent(Guid FolderId, Guid ParentId, int PreferredType, string Name, Guid TransactionId, bool Bulk) : ClientEvent;
 
+    /// <summary>
+    /// Published when the personal folder list of <see cref="InventoryClient.GetSkeleton"/> changed: a folder appeared, went away or
+    /// got another name, place, picture or favourite flag. One event covers every change until the list is read again.
+    /// </summary>
+    public sealed record InventoryFolderListChangedEvent : ClientEvent;
+
     /// <summary>One row of a server-pushed MoveInventoryItem; NewName is empty when the name is unchanged.</summary>
     public sealed record InventoryMovedItem(Guid ItemId, Guid FolderId, string NewName);
 
@@ -81,6 +87,11 @@ namespace LibFopSLop.Client
                 .ToArray();
             if (rows.Length > 0)
             {
+                foreach (var row in rows)
+                {
+                    _personalFolders?.ForgetVersion(row.FolderId);
+                }
+
                 _events.TryWrite(new InventoryItemsMovedEvent(Array.AsReadOnly(rows)));
             }
         }
@@ -91,6 +102,7 @@ namespace LibFopSLop.Client
         {
             foreach (var folder in batch.Folders)
             {
+                _personalFolders?.Notify(folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name);
                 _events.TryWrite(new InventoryFolderNotifiedEvent(folder.FolderId, folder.ParentId, folder.PreferredType, folder.Name, batch.TransactionId, bulk));
                 if (folder.FolderId != Guid.Empty && _inventoryFolderRefreshes.Count < 256
                     && _inventoryFolderRefreshes.TryAdd(folder.FolderId, 0) == true)
@@ -101,6 +113,7 @@ namespace LibFopSLop.Client
 
             foreach (var reply in batch.Items)
             {
+                _personalFolders?.ForgetVersion(reply.FolderId);
                 _events.TryWrite(new InventoryItemNotifiedEvent(reply.ItemId, reply.FolderId, reply.AssetId, reply.Callback, batch.TransactionId, bulk)
                 {
                     SimApproved = batch.SimApproved,
@@ -200,6 +213,7 @@ namespace LibFopSLop.Client
                     if (SimMessages.TryReadRemoveInventoryFolder(packet.Body, out var folderAgent, out var folderIds) == true
                         && folderAgent == login.Agent)
                     {
+                        _personalFolders?.Remove(folderIds);
                         _events.TryWrite(new InventoryFoldersRemovedEvent(folderIds));
                     }
 
@@ -208,6 +222,7 @@ namespace LibFopSLop.Client
                     if (SimMessages.TryReadRemoveInventoryObjects(packet.Body, out var objectsAgent, out var removed) == true
                         && objectsAgent == login.Agent)
                     {
+                        _personalFolders?.Remove(removed.FolderIds);
                         _events.TryWrite(new InventoryObjectsRemovedEvent(removed.FolderIds, removed.ItemIds));
                     }
 
@@ -261,6 +276,10 @@ namespace LibFopSLop.Client
 
             var login = _login!;
             await SendRawAsync(MessageId.MoveInventoryFolder, SimMessages.MoveInventoryFolder(login.Agent, login.Session, stamp, folders), true, true, token).ConfigureAwait(false);
+            foreach (var (folderId, parentId) in folders)
+            {
+                _personalFolders?.Move(folderId, parentId);
+            }
         }
     }
 }

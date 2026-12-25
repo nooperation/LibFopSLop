@@ -58,6 +58,26 @@ namespace LibFopSLop.Client
             return Task.FromResult(false);
         }
 
+        /// <summary>A force command changed the camera offsets in <c>Permissions.GetCameraRestrictions()</c>.</summary>
+        void CameraOffsetsChanged()
+        {
+        }
+
+        /// <summary>
+        /// <c>@setcam_focus</c>: look at an object, an avatar's head or a region-local place. Without a distance it is the
+        /// target's size; without a direction (from the focus to the camera) the present one stays.
+        /// </summary>
+        Task<bool> SetCameraFocusAsync(Guid? target, Vector3? position, float? distance, Vector3? direction, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(false);
+        }
+
+        /// <summary><c>@setcam_mode</c>.</summary>
+        Task<bool> SetCameraModeAsync(RlvCameraMode mode, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(false);
+        }
+
         /// <summary>
         /// <c>@adjustheight</c>: set the hover offset to <c>(distance - pelvis to foot) * factor + delta</c>, clamped to
         /// the hover range, when the region allows hover offsets. Without a host only a plain offset (factor 0) is set.

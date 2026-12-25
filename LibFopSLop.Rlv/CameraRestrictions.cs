@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Numerics;
@@ -53,11 +54,44 @@ namespace LibFopSLop.Rlv
 
         public Guid? Texture { get; }
 
+        /// <summary><c>@setcam</c>: the object whose camera commands are the only ones that count.</summary>
+        public Guid? ExclusiveHolder { get; }
+
+        /// <summary>The smallest and largest distance of the eye from its default place (<c>@setcam_origindistmin/max</c>).</summary>
+        public float? OriginDistMin { get; }
+        public float? OriginDistMax { get; }
+
+        /// <summary>The default camera's offsets as scripts set them; a null part is the user's own.</summary>
+        public RlvCameraOffsets Offsets { get; }
+
+        /// <summary>
+        /// Whether the user may choose another camera view (RlvActions::isCameraPresetLocked): not while an object holds
+        /// <c>@setcam</c> or one of the offsets.
+        /// </summary>
+        public bool IsPresetLocked { get; }
+
         private const float MinColorValue = 0.0f;
         private const float MaxColorValue = 1.0f;
 
-        internal CameraRestrictions(IRestrictionProvider restrictionProvider)
+        internal CameraRestrictions(IRestrictionProvider restrictionProvider, RlvCameraOffsets forced = default)
         {
+            var exclusive = restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SetCam);
+            if (exclusive.Count != 0)
+            {
+                ExclusiveHolder = exclusive[0].Sender;
+                restrictionProvider = new HolderRestrictions(restrictionProvider, exclusive[0].Sender);
+            }
+
+            OriginDistMin = GetRestrictionValueMax(restrictionProvider, RlvRestrictionType.SetCamOriginDistMin);
+            OriginDistMax = GetRestrictionValueMin(restrictionProvider, RlvRestrictionType.SetCamOriginDistMax);
+            Offsets = new RlvCameraOffsets(
+                Oldest(restrictionProvider, RlvRestrictionType.SetCamEyeOffset) is RlvOffset eye ? eye.ToVector() : forced.Eye,
+                Oldest(restrictionProvider, RlvRestrictionType.SetCamEyeOffsetScale) is float scale ? scale : forced.EyeScale,
+                Oldest(restrictionProvider, RlvRestrictionType.SetCamFocusOffset) is RlvOffset focus ? focus.ToVector() : forced.Focus);
+            IsPresetLocked = exclusive.Count != 0
+                || restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SetCamEyeOffset).Count != 0
+                || restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SetCamEyeOffsetScale).Count != 0
+                || restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SetCamFocusOffset).Count != 0;
             ZoomMin = GetRestrictionValueMax(restrictionProvider, RlvRestrictionType.CamZoomMin);
             FovMin = GetRestrictionValueMax(restrictionProvider, RlvRestrictionType.SetCamFovMin);
             AvDistMin = GetRestrictionValueMax(restrictionProvider, RlvRestrictionType.SetCamAvDistMin);
@@ -83,6 +117,35 @@ namespace LibFopSLop.Rlv
             MouselookBlocked = restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SetCamMouselook).Count != 0;
             FieldOfViewMin = CombineFieldOfView(restrictionProvider, RlvRestrictionType.SetCamFovMin, RlvRestrictionType.CamZoomMin, true);
             FieldOfViewMax = CombineFieldOfView(restrictionProvider, RlvRestrictionType.SetCamFovMax, RlvRestrictionType.CamZoomMax, false);
+        }
+
+        private static object? Oldest(IRestrictionProvider restrictionProvider, RlvRestrictionType restrictionType)
+        {
+            return restrictionProvider.GetRestrictionsByType(restrictionType).MinBy(restriction => restriction.Order)?.Args[0];
+        }
+
+        /// <summary>The restrictions of one object only, for exclusive camera control.</summary>
+        private sealed class HolderRestrictions(IRestrictionProvider inner, Guid holder) : IRestrictionProvider
+        {
+            public IReadOnlyList<RlvRestriction> GetRestrictionsByType(RlvRestrictionType restrictionType)
+            {
+                return inner.GetRestrictionsByType(restrictionType).Where(restriction => restriction.Sender == holder).ToList();
+            }
+
+            public IReadOnlyList<RlvRestriction> FindRestrictions(string behaviorNameFilter = "", Guid? senderFilter = null)
+            {
+                return inner.FindRestrictions(behaviorNameFilter, holder);
+            }
+
+            public bool TryGetLockedFolder(Guid folderId, [NotNullWhen(true)] out LockedFolderPublic? lockedFolder)
+            {
+                return inner.TryGetLockedFolder(folderId, out lockedFolder);
+            }
+
+            public IReadOnlyDictionary<Guid, LockedFolderPublic> GetLockedFolders()
+            {
+                return inner.GetLockedFolders();
+            }
         }
 
         private static float? GetRestrictionValueMax(IRestrictionProvider restrictionProvider, RlvRestrictionType restrictionType)
@@ -183,7 +246,7 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            var lastRestriction = restrictions[restrictions.Count - 1];
+            var lastRestriction = restrictions.MaxBy(restriction => restriction.Order)!;
             if (lastRestriction.Args.Count == 0)
             {
                 textureUUID = Guid.Empty;

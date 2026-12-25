@@ -32,6 +32,18 @@ namespace LibFopSLop.Client
 
         private bool IsEnforcing => EnforceRestrictions == true && ForceDepth.Value == 0 && Enabled == true;
 
+        /// <summary>Whether the running code carries out a script's force command.</summary>
+        internal bool IsInForceCommand => Enabled == true && ForceDepth.Value != 0;
+
+        /// <summary>Refuses to call off a teleport a script forced (the reference hides the cancel button).</summary>
+        internal void DemandCancelTeleport()
+        {
+            if (IsEnforcing == true)
+            {
+                throw Blocked("tpto", "Cancelling this teleport is blocked: a script forced it.");
+            }
+        }
+
         /// <summary>Runs a script's force command; the user's restrictions do not apply inside.</summary>
         private static async Task RunForcedAsync(Func<Task> work)
         {
@@ -83,6 +95,31 @@ namespace LibFopSLop.Client
         public bool CanTouch(Guid objectId)
         {
             return Enabled == false || IsTouchAllowed(objectId) == true;
+        }
+
+        /// <summary>
+        /// Whether clicks and the pointer pass through this object: the user chose that for objects <c>@touchthis</c>
+        /// names, and nothing in the linkset holds <c>@touchme</c> (RlvActions::isTouchThisIgnored).
+        /// </summary>
+        public bool PassesClicksThrough(Guid objectId)
+        {
+            if (Enabled == false || Service.Settings.TouchThisIgnoresClicks == false)
+            {
+                return false;
+            }
+
+            var blocked = Restrictions.GetRestrictionsByType(RlvRestrictionType.TouchThis);
+            if (blocked.Count == 0)
+            {
+                return false;
+            }
+
+            var session = _client.GetActiveSessionOrNull();
+            var root = session is not null && session.Objects.TryGetObserved(objectId, out var target) == true
+                ? GetRoot(session, target).Id
+                : objectId;
+            return blocked.Any(restriction => restriction.Args.Count == 1 && restriction.Args[0] is Guid id && id == root) == true
+                && Restrictions.GetRestrictionsByType(RlvRestrictionType.TouchMe).Any(restriction => restriction.Sender == root) == false;
         }
 
         /// <summary>Whether the user may edit this object (<c>@edit</c>, <c>@editobj</c>, <c>@editworld</c>, <c>@editattach</c>).</summary>
@@ -288,7 +325,7 @@ namespace LibFopSLop.Client
         {
             if (IsEnforcing == true && GetSitBlock(objectId) is { } block)
             {
-                throw block;
+                throw Announce(block);
             }
 
             RecordSitSource();
@@ -348,7 +385,7 @@ namespace LibFopSLop.Client
         {
             if (IsEnforcing == true && GetLocalTeleportBlock(regionPosition) is { } block)
             {
-                throw block;
+                throw Announce(block);
             }
         }
 
@@ -426,6 +463,18 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Everyone asked into a conference must be someone the user may start a conversation with (llavataractions.cpp
+        /// startConference). The reference leaves later invitations unchecked, which would get around it.
+        /// </summary>
+        internal void DemandStartConference(IEnumerable<Guid> residents)
+        {
+            if (IsEnforcing == true && residents.Any(resident => CanStartConversation(resident) == false))
+            {
+                throw Blocked("startim", "Starting a conversation with one or more of these residents is blocked by an RLV restriction.");
+            }
+        }
+
+        /// <summary>
         /// A conference line goes out only when every other participant may be sent an IM (llfloaterimsession.cpp;
         /// with no participant list known, it does not).
         /// </summary>
@@ -466,7 +515,7 @@ namespace LibFopSLop.Client
         /// <summary>Whether a typing start may be sent: not while nearby chat is redirected (RlvActions::canSendTypingStart).</summary>
         internal bool PermitsTypingStart()
         {
-            return IsEnforcing == false || Permissions.TryGetRedirChatChannels(out _) == false;
+            return IsEnforcing == false || Service.Settings.ShowRedirectedChatTyping == true || Permissions.TryGetRedirChatChannels(out _) == false;
         }
 
         /// <summary>The do-not-disturb reply goes only to senders <c>@recvim</c> lets through (llimview.cpp).</summary>
@@ -546,69 +595,81 @@ namespace LibFopSLop.Client
             };
         }
 
-        /// <summary>Refuses to wear or attach items a lock forbids (<c>@addoutfit</c>, <c>@addattach</c>, locked folders).</summary>
-        internal async Task DemandWearAsync(IReadOnlyCollection<Guid> itemIds, AttachmentPoint? point, CancellationToken cancellationToken)
+        /// <summary>
+        /// Refuses to wear or attach items a lock forbids (<c>@addoutfit</c>, <c>@addattach</c>, locked folders), or, with
+        /// <paramref name="replace"/>, items that would take the place of a locked one.
+        /// </summary>
+        internal async Task DemandWearAsync(IReadOnlyCollection<Guid> itemIds, AttachmentPoint? point, bool replace, CancellationToken cancellationToken)
         {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false)
+            if (IsEnforcing == false || HasOutfitRestrictions == false)
             {
                 return;
             }
 
-            var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
-            if (map is null)
+            if (await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is not { } locks)
             {
                 return;
             }
 
             foreach (var id in itemIds)
             {
-                var shared = map.GetItemsById(id).FirstOrDefault(item => item.Folder is not null);
-                RlvWearableType? wearable = null;
-                RlvAttachmentPoint? attachment = point is { } chosen && chosen != AttachmentPoint.Default
-                    ? RlvInventoryMapBuilder.ToRlvPoint(chosen)
-                    : null;
                 if (TryGetKnownItem(id, out var known) == false && _client.GetActiveSessionOrNull() is { } session)
                 {
                     // An item outside the shared folder: its type decides which layer lock applies
                     known = await session.FetchInventoryItemAsync(id, cancellationToken).ConfigureAwait(false);
                 }
 
-                if (known is not null && known.AssetType is RlvInventoryMapBuilder.ClothingAsset or RlvInventoryMapBuilder.BodyPartAsset)
-                {
-                    wearable = RlvInventoryMapBuilder.ToRlvWearable(known);
-                }
-
-                if (Permissions.CanAttach(shared?.FolderId, shared is not null, attachment, wearable) == false)
+                if (locks.CanWear(id, known, point) == false)
                 {
                     throw Blocked("addoutfit", "Wearing this item is blocked by an RLV restriction.");
                 }
+
+                if (replace == true && locks.CanReplace(id, known, point) == false)
+                {
+                    throw Blocked("remoutfit", "An RLV restriction keeps something on that this item would replace. Add it instead of wearing it.");
+                }
+            }
+        }
+
+        /// <summary>Whether clothing just made or received may be put on by itself, in place of what is worn.</summary>
+        internal async Task<bool> PermitsWearNewClothingAsync(Guid itemId, CancellationToken cancellationToken)
+        {
+            if (IsEnforcing == false || _client.GetActiveSessionOrNull() is not { } session
+                || await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is not { } locks)
+            {
+                return true;
+            }
+
+            return locks.CanReplace(await session.FetchInventoryItemAsync(itemId, cancellationToken).ConfigureAwait(false));
+        }
+
+        /// <summary>Refuses to copy and wear a Library item the locks would keep off; it would arrive outside <c>#RLV</c>.</summary>
+        internal async Task DemandWearLibraryItemAsync(InventoryItem item, CancellationToken cancellationToken)
+        {
+            if (IsEnforcing == true
+                && await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is { } locks
+                && locks.CanWear(item) == false)
+            {
+                throw Blocked("addoutfit", "Wearing this item is blocked by an RLV restriction.");
             }
         }
 
         /// <summary>Refuses to take off or detach items a lock holds (<c>@remoutfit</c>, <c>@remattach</c>, <c>@detach</c>, locked folders).</summary>
         internal async Task DemandRemoveAsync(IReadOnlyCollection<Guid> itemIds, CancellationToken cancellationToken)
         {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false)
+            if (IsEnforcing == false || HasOutfitRestrictions == false)
             {
                 return;
             }
 
-            var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
-            if (map is null)
+            if (await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is not { } locks)
             {
                 return;
             }
 
             foreach (var id in itemIds)
             {
-                var items = map.GetItemsById(id);
-                if (items.Count == 0)
-                {
-                    // Not worn as far as RLV can see, so there is nothing a lock could hold
-                    continue;
-                }
-
-                if (items.Any(item => Permissions.CanDetach(item) == false) == true)
+                if (locks.CanRemoveItem(id) == false)
                 {
                     throw Blocked("remoutfit", "Removing this item is blocked by an RLV restriction.");
                 }
@@ -627,25 +688,14 @@ namespace LibFopSLop.Client
         /// <summary>The first of these worn attachments a lock holds on, or null.</summary>
         private async Task<Guid?> FindLockedAttachmentAsync(IReadOnlyCollection<Guid> objectIds, CancellationToken cancellationToken)
         {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false)
-            {
-                return null;
-            }
-
-            var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
-            if (map is null)
+            if (IsEnforcing == false || await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is not { } locks)
             {
                 return null;
             }
 
             foreach (var id in objectIds)
             {
-                var items = map.GetItemsByPrimId(id);
-                var held = items.Count != 0
-                    ? items.Any(item => Permissions.CanDetach(item) == false)
-                    // The attachment is not matched to an inventory item yet; the object-level locks still apply
-                    : Permissions.CanDetach(null, id, null, false, null, null) == false;
-                if (held == true)
+                if (locks.CanDetachObject(id) == false)
                 {
                     return id;
                 }
@@ -682,7 +732,7 @@ namespace LibFopSLop.Client
         /// <summary>Refuses to remove an outfit link whose item a lock holds.</summary>
         internal async Task DemandRemoveLinkAsync(Guid linkId, CancellationToken cancellationToken)
         {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false || _client.GetActiveSessionOrNull() is not { } session)
+            if (IsEnforcing == false || HasOutfitRestrictions == false || _client.GetActiveSessionOrNull() is not { } session)
             {
                 return;
             }
@@ -695,7 +745,7 @@ namespace LibFopSLop.Client
         /// <summary>Refuses to take off a folder while a lock holds one of the worn items in it.</summary>
         internal async Task DemandTakeOffFolderAsync(Guid folderId, CancellationToken cancellationToken)
         {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false)
+            if (IsEnforcing == false || HasOutfitRestrictions == false)
             {
                 return;
             }
@@ -716,29 +766,6 @@ namespace LibFopSLop.Client
             if (worn.Any(item => Permissions.CanDetach(item) == false) == true)
             {
                 throw Blocked("remoutfit", "Taking off this folder is blocked by an RLV restriction.");
-            }
-        }
-
-        /// <summary>Refuses to replace the whole outfit while a lock holds anything that is worn.</summary>
-        internal async Task DemandReplaceOutfitAsync(CancellationToken cancellationToken)
-        {
-            if (IsEnforcing == false || HasOutfitRestrictions() == false)
-            {
-                return;
-            }
-
-            var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
-            if (map is null)
-            {
-                return;
-            }
-
-            var worn = new List<RlvInventoryItem>();
-            CollectWorn(map.Root, worn);
-            worn.AddRange(map.ExternalItems.Values.Where(item => IsWorn(item) == true));
-            if (worn.Any(item => Permissions.CanDetach(item) == false) == true)
-            {
-                throw Blocked("remoutfit", "Replacing the outfit is blocked while an RLV restriction locks something you wear.");
             }
         }
 
@@ -769,13 +796,20 @@ namespace LibFopSLop.Client
         /// <summary>Whether a worn inventory item may be taken off, for hosts that grey out their menus.</summary>
         public async Task<bool> CanRemoveItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
-            if (Enabled == false || HasOutfitRestrictions() == false)
+            return await GetOutfitLocksAsync(cancellationToken).ConfigureAwait(false) is not { } locks || locks.CanRemoveItem(itemId);
+        }
+
+        /// <summary>What the outfit locks forbid right now, or null when nothing is locked (or no session is connected).</summary>
+        public async Task<RlvOutfitLocks?> GetOutfitLocksAsync(CancellationToken cancellationToken = default)
+        {
+            if (Enabled == false || HasOutfitRestrictions == false)
             {
-                return true;
+                return null;
             }
 
-            var map = await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
-            return map is null || map.GetItemsById(itemId).All(item => Permissions.CanDetach(item) == true);
+            return await GetInventoryMapAsync(cancellationToken).ConfigureAwait(false) is { } map
+                ? new RlvOutfitLocks(Permissions, map)
+                : null;
         }
 
         private void RememberTeleportOffer(TeleportMessageEvent offer)
@@ -795,16 +829,14 @@ namespace LibFopSLop.Client
             }
         }
 
-        private bool HasOutfitRestrictions()
-        {
-            return Restrictions.FindRestrictions().Any(restriction => restriction.Behavior is
+        /// <summary>Whether anything in force can lock worn or wearable items.</summary>
+        public bool HasOutfitRestrictions => Restrictions.FindRestrictions().Any(restriction => restriction.Behavior is
                 RlvRestrictionType.Detach or RlvRestrictionType.AddAttach or RlvRestrictionType.RemAttach
                 or RlvRestrictionType.AddOutfit or RlvRestrictionType.RemOutfit
                 or RlvRestrictionType.DetachThis or RlvRestrictionType.DetachAllThis
                 or RlvRestrictionType.AttachThis or RlvRestrictionType.AttachAllThis
                 or RlvRestrictionType.UnsharedWear or RlvRestrictionType.UnsharedUnwear
                 or RlvRestrictionType.SharedWear or RlvRestrictionType.SharedUnwear);
-        }
 
         private void DemandLeaveSeatForTeleport()
         {
@@ -818,7 +850,7 @@ namespace LibFopSLop.Client
         {
             if (IsHeldInSeat == true)
             {
-                return Blocked("unsit", "Teleporting is blocked while an RLV restriction keeps you seated.");
+                return Restricted("unsit", "Teleporting is blocked while an RLV restriction keeps you seated.");
             }
 
             var session = _client.GetActiveSessionOrNull();
@@ -835,18 +867,18 @@ namespace LibFopSLop.Client
             {
                 return Permissions.CanTpLoc() == true
                     ? null
-                    : Blocked("tploc", "Teleporting to a location is blocked by an RLV restriction.");
+                    : Restricted("tploc", "Teleporting to a location is blocked by an RLV restriction.");
             }
 
             var distance = offset.Length();
             if (Permissions.CanSitTp(out var sitLimit) == true && distance >= sitLimit)
             {
-                return Blocked("sittp", "Teleporting that far is blocked by an RLV restriction.");
+                return Restricted("sittp", "Teleporting that far is blocked by an RLV restriction.");
             }
 
             if (Permissions.CanTpLocal(out var localLimit) == true && distance >= MathF.Min(localLimit, RlvPermissionsService.LocalTeleportMaxDistance))
             {
-                return Blocked("tplocal", "Teleporting that far is blocked by an RLV restriction.");
+                return Restricted("tplocal", "Teleporting that far is blocked by an RLV restriction.");
             }
 
             return null;
@@ -856,7 +888,7 @@ namespace LibFopSLop.Client
         {
             if (Permissions.CanSit() == false)
             {
-                return Blocked("sit", "Sitting is blocked by an RLV restriction.");
+                return Restricted("sit", "Sitting is blocked by an RLV restriction.");
             }
 
             var session = _client.GetActiveSessionOrNull();
@@ -868,7 +900,7 @@ namespace LibFopSLop.Client
             // Sitting somewhere else is a way out of the seat, so the seat locks cover it too
             if (IsSitting(session) == true && (Permissions.CanUnsit() == false || Permissions.CanStandTp() == false))
             {
-                return Blocked("unsit", "Changing seats is blocked by an RLV restriction.");
+                return Restricted("unsit", "Changing seats is blocked by an RLV restriction.");
             }
 
             if (session.CurrentLocation is not { } location || session.Objects.TryGetObserved(objectId, out var target) == false)
@@ -884,12 +916,12 @@ namespace LibFopSLop.Client
             var distance = Vector3.Distance(location.Position, position);
             if (Permissions.CanSitTp(out var sitLimit) == true && distance > sitLimit)
             {
-                return Blocked("sittp", "Sitting on something that far away is blocked by an RLV restriction.");
+                return Restricted("sittp", "Sitting on something that far away is blocked by an RLV restriction.");
             }
 
             if (Permissions.TryGetMaxFarTouchDistance(out var touchLimit) == true && distance > touchLimit)
             {
-                return Blocked("fartouch", "Sitting on something that far away is blocked by an RLV restriction.");
+                return Restricted("fartouch", "Sitting on something that far away is blocked by an RLV restriction.");
             }
 
             return null;
@@ -1037,13 +1069,28 @@ namespace LibFopSLop.Client
             }
 
             RlvAttachmentPoint? target = point == AttachmentPoint.Default ? null : RlvInventoryMapBuilder.ToRlvPoint(point);
-            if (Permissions.CanAttach(null, false, target, null) == false)
+            if (Permissions.CanAttachObject(null, false, target) == false)
             {
                 throw Blocked("addattach", "Attaching this object is blocked by an RLV restriction.");
             }
         }
 
-        private static RlvRestrictedException Blocked(string behaviour, string message)
+        /// <summary>The user tried something a restriction forbids: the behaviour and a sentence that says so.</summary>
+        public event Action<string, string>? ActionBlocked;
+
+        /// <summary>A refusal the user hears about.</summary>
+        private RlvRestrictedException Blocked(string behaviour, string message)
+        {
+            return Announce(Restricted(behaviour, message));
+        }
+
+        internal RlvRestrictedException Announce(RlvRestrictedException refusal)
+        {
+            ActionBlocked?.Invoke(refusal.Behaviour, refusal.Message);
+            return refusal;
+        }
+
+        private static RlvRestrictedException Restricted(string behaviour, string message)
         {
             return new RlvRestrictedException(behaviour, message);
         }

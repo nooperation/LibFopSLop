@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ObjectPropertiesWindow"
         x:DataType="vm:ObjectPropertiesViewModel"
@@ -58,7 +59,7 @@
         </StackPanel>
 
         <Border Classes="panel" Padding="10">
-          <Grid ColumnDefinitions="145,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+          <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Grid.Row="0" Text="Kind" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="1" Text="Object UUID" Classes="muted" Margin="0,0,8,4" />
@@ -84,7 +85,7 @@
                     Margin="0,0,0,4"
                     AutomationProperties.Name="Open creator profile" />
             <TextBlock Grid.Row="5" Text="Group" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding GroupText}" Margin="0,0,0,4" />
+            <views:ObjectGroupPanel x:Name="GroupPanel" Grid.Row="5" Grid.Column="1" Margin="0,0,0,4" />
             <TextBlock Grid.Row="6" Text="Region" Classes="muted" Margin="0,0,8,4" />
             <SelectableTextBlock Grid.Row="6" Grid.Column="1" Text="{Binding RegionText}" Margin="0,0,0,4" />
             <TextBlock Grid.Row="7" Text="Position" Classes="muted" Margin="0,0,8,4" />

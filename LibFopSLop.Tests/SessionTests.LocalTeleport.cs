@@ -81,6 +81,89 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ALocalTeleportThatNeverArrivesDoesNotHoldTheAgent(bool refusedByQueue)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(1));
+                var queue = await grid.Polls.Reader.ReadAsync(token);
+                using var started = client.Subscribe<RemoteTeleportStartedEvent>();
+                await using var startedReader = started.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var caller = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var pending = client.Movement.TeleportWithinRegionAsync(new Vector3(130, 132, 25), Vector3.UnitY, caller.Token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Ack(205, request.Sequence);
+                grid.Simulator.Send(MessageId.TeleportStart, 206, new byte[4], PacketFlags.Reliable);
+                await ExpectEventAsync<RemoteTeleportStartedEvent>(startedReader, _ => true);
+
+                if (refusedByQueue == true)
+                {
+                    queue.Batch.SetResult(Batch(2, $"""
+                        <map><key>message</key><string>TeleportFailed</string><key>body</key><map><key>Info</key><array><map>
+                        <key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid><key>Reason</key><string>no</string>
+                        </map></array></map></map>
+                        """));
+                    var refused = await Assert.ThrowsAsync<LocalTeleportException>(() => pending.WaitAsync(token));
+                    Assert.Equal("LocalTeleportRejected", refused.Code);
+                }
+                else
+                {
+                    await caller.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+                }
+
+                // The gate TeleportStart closed is open again: a teleport elsewhere is sent instead of refused.
+                var next = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(10, 10, 30), Vector3.UnitX, token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(10, 10, 30), Vector3.UnitX, token));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(10, 10, 30), Vector3.UnitX, token));
+                Assert.False(next.IsCompleted);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ALocationInTheCurrentRegionTeleportsLocally()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var here = client.Regions.Current!.Handle;
+                var target = new Vector3(130, 132, 25);
+
+                // @tploc is about other places; one this close is up to @tplocal
+                client.Rlv.Enabled = true;
+                Assert.True(await client.Rlv.ProcessCommandAsync("@tploc=n", Guid.NewGuid(), "Collar", token));
+                Assert.Throws<RlvRestrictedException>(() => { _ = client.Teleport.ToRegionAsync(NeighborHandle, target, Vector3.UnitY, token); });
+                var pending = client.Teleport.ToRegionAsync(here, target, Vector3.UnitY, token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Send(MessageId.TeleportLocal, 207, LocalTeleportBody(GridFixture.Agent, target));
+                var entered = await pending;
+                Assert.Equal(here, entered.RegionHandle);
+                Assert.Equal(target, client.Avatar.Location!.Position);
+                client.Rlv.Enabled = false;
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task LocalTeleportAfterTeleportStartKeepsMovementUpdatesFlowing()
         {

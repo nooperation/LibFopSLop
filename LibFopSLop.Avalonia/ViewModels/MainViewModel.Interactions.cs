@@ -183,8 +183,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// process_money_balance_reply_extended: waits for the other party's name, then posts the payment line to chat
         /// and the Transactions list. NotifyMoneySpend / NotifyMoneyReceived gate the two directions.
         /// </summary>
-        private async Task NotifyPaymentAsync(MoneyTransaction transaction, bool success)
+        private async Task NotifyPaymentAsync(MoneyBalance balance, MoneyTransaction transaction)
         {
+            var when = DateTimeOffset.Now;
+            var success = balance.Success;
             if (_session.Client is not { } client
                 || (transaction.SourceId == Guid.Empty && transaction.DestinationId == Guid.Empty))
             {
@@ -192,11 +194,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var youPaid = transaction.SourceId == _selfId;
-            if (youPaid ? _settings.NotifyMoneySpend == false : _settings.NotifyMoneyReceived == false)
-            {
-                return;
-            }
-
             var partyId = youPaid ? transaction.DestinationId : transaction.SourceId;
             var partyIsGroup = youPaid ? transaction.DestinationIsGroup : transaction.SourceIsGroup;
             var partyName = partyIsGroup ? "a group" : "Someone";
@@ -214,6 +211,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     // The line still posts with a generic name, as the official SLURL would show its id.
                 }
+            }
+
+            if (success && ReferenceEquals(_session.Client, client))
+            {
+                AddPayment(balance, transaction, partyName, when);
+            }
+
+            if (youPaid ? _settings.NotifyMoneySpend == false : _settings.NotifyMoneyReceived == false)
+            {
+                return;
             }
 
             var muted = youPaid == false && transaction.SourceId != Guid.Empty && client.Chat.IsMuted(transaction.SourceId);
@@ -283,7 +290,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Scripts.ReplyDialogAsync(request.Id, buttonIndex, _sessionLifetime.Token).ConfigureAwait(true);
                 _pendingScriptDialogs.Remove(request.Id);
-                AddSystemMessage($"Answered \"{request.ObjectName}\" with button {request.Buttons[buttonIndex]}.", ChatMessageKind.System);
+                AddSystemMessage($"Answered \"{request.ObjectName}\" with button {request.Buttons[buttonIndex]}.", ChatMessageKind.System, overWorld: false);
             }
             catch (Exception exception)
             {
@@ -331,7 +338,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task DismissScriptDialogAsync(ScriptDialogRequest request)
+        public Task DismissScriptDialogAsync(ScriptDialogRequest request) => DropScriptDialogAsync(request, $"Dismissed the dialog from \"{request.ObjectName}\".");
+
+        /// <summary>Takes a dialog away without an answer to the script.</summary>
+        internal async Task DropScriptDialogAsync(ScriptDialogRequest request, string? say = null)
         {
             var client = _session.Client;
             if (client is null)
@@ -343,7 +353,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Scripts.DismissDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
                 _pendingScriptDialogs.Remove(request.Id);
-                AddSystemMessage($"Dismissed the dialog from \"{request.ObjectName}\".", ChatMessageKind.System);
+                if (say is not null)
+                {
+                    AddSystemMessage(say, ChatMessageKind.System);
+                }
+            }
+            catch (Exception) when (say is null)
+            {
+                // It ran out in the meantime, which is as good
+                _pendingScriptDialogs.Remove(request.Id);
             }
             catch (Exception exception)
             {
@@ -369,8 +387,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                         _sessionLifetime.Token)
                     .ConfigureAwait(true);
                 _pendingScriptPermissions.Remove(request.Id);
-                var answer = granted == ScriptPermissions.None ? "denied" : $"granted {DescribePermissions(granted)}";
-                AddSystemMessage($"You {answer} for \"{request.ObjectName}\".", ChatMessageKind.System);
+                var answer = granted == ScriptPermissions.None
+                    ? $"You gave \"{request.ObjectName}\" no permission."
+                    : $"You granted {DescribePermissions(granted)} for \"{request.ObjectName}\".";
+                AddSystemMessage(answer, ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -589,54 +609,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                if (invitation.IsOffline == true)
-                {
-                    await client.Groups.RespondToOfflineInvitationAsync(invitation.GroupId, accept, _sessionLifetime.Token).ConfigureAwait(true);
-                }
-                else
-                {
-                    var pending = invitation.PendingId == Guid.Empty ? invitation.InvitationId : invitation.PendingId;
-                    await client.Groups.RespondToInvitationAsync(pending, accept, _sessionLifetime.Token).ConfigureAwait(true);
-                }
+                await client.Groups.RespondToInvitationAsync(invitation, accept, _sessionLifetime.Token).ConfigureAwait(true);
 
                 Notifications.RemoveInvitation(invitation);
                 AddSystemMessage(accept ? "Group invitation accepted." : "Group invitation declined.", ChatMessageKind.Notice);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        public async Task RespondToInventoryOfferAsync(InventoryOfferEvent offer, bool accept)
-        {
-            var client = _session.Client;
-            if (client is null)
-            {
-                return;
-            }
-
-            try
-            {
-                Guid? folder = null;
-                if (accept)
-                {
-                    folder = client.Inventory.GetSkeleton()?.RootId;
-                    if (folder is null)
-                    {
-                        throw new InvalidOperationException("The inventory root is not available yet.");
-                    }
-                }
-
-                await client.Inventory.RespondToOfferAsync(offer.TransactionId, folder, _sessionLifetime.Token).ConfigureAwait(true);
-                _pendingInventoryOffers.Remove(offer.TransactionId);
-                AddSystemMessage(
-                    accept ? $"Accepted the inventory offer from {offer.SenderName}." : $"Declined the inventory offer from {offer.SenderName}.",
-                    ChatMessageKind.Notice);
-                if (accept)
-                {
-                    Announcer.Announce($"Accepted the inventory offer from {offer.SenderName}.", AnnouncementPriority.Polite);
-                }
             }
             catch (Exception exception)
             {
@@ -737,12 +713,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleScriptDialog(ScriptDialogRequestEvent dialog)
         {
             var request = dialog.Request;
+            if (IsFlood(FloodKind.Request, FloodSourceOf(request), request.ObjectName))
+            {
+                return;
+            }
+
             PruneExpiredScriptPrompts();
             _pendingScriptDialogs[request.Id] = request;
+            _recentScriptMenus.Note(request);
             var buttons = string.Join(", ", request.Buttons.Where(button => button != SimMessages.ScriptTextBoxMarker));
             var text = $"Script dialog from \"{request.ObjectName}\" by {request.OwnerFirstName} {request.OwnerLastName}: {request.Message}"
                 + (string.IsNullOrEmpty(buttons) ? string.Empty : $" Buttons: {buttons}.");
-            AddSystemMessage(text, ChatMessageKind.Notice);
+            AddSystemMessage(text, ChatMessageKind.Notice, overWorld: false);
             ScriptDialogReceived?.Invoke(this, request);
         }
 
@@ -750,9 +732,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _pendingScriptDialogs.Remove(closed.RequestId);
             ScriptDialogClosed?.Invoke(this, closed.RequestId);
-            if (closed.Code is not ("answered" or "dismissed" or "muted"))
+            if (closed.Code == "Expired")
             {
-                AddSystemMessage($"A script dialog closed: {closed.Code}.", ChatMessageKind.System);
+                AddSystemMessage("A script menu ran out without an answer. Avatar, Recent script menus opens it again.", ChatMessageKind.System);
             }
         }
 
@@ -771,10 +753,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 request = request with { Requested = request.Requested & ~rlv.BlockedScriptPermissions(request) };
             }
 
+            if (IsFlood(FloodKind.Request, request.ObjectId, request.ObjectName))
+            {
+                return;
+            }
+
             PruneExpiredScriptPrompts();
+            request = request with { OwnerName = RlvFilterText(request.OwnerName, filterLocation: false) };
             _pendingScriptPermissions[request.Id] = request;
             var text = $"\"{request.ObjectName}\" owned by {request.OwnerName} requests: {DescribePermissions(request.Requested)}.";
-            AddSystemMessage(text, ChatMessageKind.Notice);
+            AddSystemMessage(text, ChatMessageKind.Notice, overWorld: false);
             Announcer.Announce($"A script named {request.ObjectName} requests {DescribePermissions(request.Requested)}.", AnnouncementPriority.Assertive);
             ScriptPermissionReceived?.Invoke(this, request);
         }
@@ -825,7 +813,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var confirmed = await ConfirmAsync(
                     "Teleport request",
-                    $"The object \"{request.ObjectName}\" wants to teleport you to {request.SimName} at {request.Position.X:0}, {request.Position.Y:0}, {request.Position.Z:0}. Teleport?").ConfigureAwait(true);
+                    $"The object \"{request.ObjectName}\" wants to teleport you to {RlvFilterText(request.SimName, filterNames: false)} at {request.Position.X:0}, {request.Position.Y:0}, {request.Position.Z:0}. Teleport?").ConfigureAwait(true);
                 if (confirmed == false)
                 {
                     AddSystemMessage("Script teleport declined.", ChatMessageKind.System);
@@ -836,7 +824,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var region = await client.Map.GetRegionAsync(request.SimName, _sessionLifetime.Token).ConfigureAwait(true);
                 var handle = RegionsClient.HandleFromGlobal(region.X * 256.0, region.Y * 256.0);
                 await client.Teleport.ToRegionAsync(handle, request.Position, request.LookAt, _sessionLifetime.Token).ConfigureAwait(true);
-                Announcer.Announce($"Teleported to {request.SimName}.", AnnouncementPriority.Polite);
+                Announcer.Announce($"Teleported to {RlvLocationText(request.SimName)}.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -851,8 +839,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (IsFlood(FloodKind.Request, request.OwnerId == Guid.Empty ? request.ObjectId : request.OwnerId, request.ObjectName))
+            {
+                return;
+            }
+
             var text = $"{request.ObjectName} requests that you open {request.Url}. {request.Message}";
-            AddSystemMessage(text, ChatMessageKind.Notice);
+            AddSystemMessage(text, ChatMessageKind.Notice, overWorld: false);
             Announcer.Announce($"{request.ObjectName} requests that you open a web page. {request.Message}", AnnouncementPriority.Polite);
             LoadUrlReceived?.Invoke(this, request);
         }
@@ -877,12 +870,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var text = $"The region requests you open {request.Url}.";
-            AddSystemMessage(text, ChatMessageKind.Notice);
+            AddSystemMessage(text, ChatMessageKind.Notice, overWorld: false);
             Announcer.Announce("The region requests that you open a web page.", AnnouncementPriority.Polite);
             UrlFloaterReceived?.Invoke(this, request);
         }
 
-        private void HandleSimulatorAlert(SimulatorAlertEvent alert)
+        internal void HandleSimulatorAlert(SimulatorAlertEvent alert)
         {
             if (HandleRegionRestartAlert(alert))
             {
@@ -894,12 +887,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ShowBanLinesForRefusedEntry();
             }
 
-            // @showloc/@shownames: region, parcel and nearby names inside system alerts (llviewermessage.cpp process_alert_core)
-            var shownText = RlvFilterText(alert.Message);
-            if (ReferenceEquals(shownText, alert.Message) == false)
+            if (RegionAlertText.RefusedRating(alert) is { } refusedRating)
             {
-                alert = alert with { Message = shownText };
+                _ = OfferRatingChangeAsync(null, refusedRating, canTeleport: false);
+                return;
             }
+
+            var isInGroup = alert.Information.Any(info => Guid.TryParse(info.Parameters.GetValueOrDefault("group_id"), out var groupId)
+                && Groups.Any(group => group.GroupId == groupId));
+            if (RegionAlertText.Read(alert, isInGroup) is not { } text)
+            {
+                DiagnosticsHub.Record("alert", "Not shown.", new { alert.Message, names = alert.Information.Select(static info => info.Name).ToArray() });
+                return;
+            }
+
+            // @showloc/@shownames: region, parcel and nearby names inside system alerts (llviewermessage.cpp process_alert_core)
+            alert = alert with { Message = RlvFilterText(text) };
 
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
             Notifications.Add(new NotificationHistoryEntry(
@@ -927,6 +930,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (HoldsBack(invitation))
+            {
+                return;
+            }
+
             // RLV: a conference is not blocked, but its first line from a sender @recvim hides is censored (llimview.cpp)
             if (string.IsNullOrEmpty(invitation.InitialText) == false)
             {
@@ -937,7 +945,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _conferenceTitles[invitation.ConferenceId] = title;
             var text = $"{invitation.SenderName} invites you to the conference \"{title}\"."
                 + (string.IsNullOrWhiteSpace(invitation.InitialText) ? string.Empty : $" {invitation.InitialText}");
-            AddSystemMessage(text, ChatMessageKind.Notice);
+            AddSystemMessage(text, ChatMessageKind.Notice, overWorld: false);
             Announcer.Announce(text, AnnouncementPriority.Polite);
             ConferenceInvitationReceived?.Invoke(this, invitation);
         }
@@ -991,20 +999,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _groupChatSessionIds[invitation.ConferenceId] = groupId;
-            var conversation = GetOrCreateGroupConversation(groupId, select: true, groupName: groupName);
-            if (string.IsNullOrWhiteSpace(invitation.InitialText) == false)
+            var isNewConversation = HasConversation(ConversationKind.Group, groupId) == false;
+            // The first line comes with the invitation
+            var isHidden = invitation.InitialText is { Length: > 0 } first && IsHiddenChat(first, invitation.SenderName, fromObject: false);
+            // The group is joined all the same: the grid asks only once, and its chat may be wanted again later
+            var isClosed = isNewConversation && (isHidden || IsGroupQuiet(groupId));
+            if (isClosed)
+            {
+                DiagnosticsHub.Record("group-chat", "Group chat left closed.", new { groupId });
+            }
+            else
+            {
+                // The conversation stays in the background: someone may be typing to another one
+                _ = GetOrCreateGroupConversation(groupId, select: false, groupName: groupName);
+                PlayNewConversationSound(isNewConversation, invitation.InitialText ?? string.Empty);
+            }
+
+            if (isClosed == false && isHidden == false && string.IsNullOrWhiteSpace(invitation.InitialText) == false)
             {
                 AddMessageTo(
-                    conversation,
+                    GetOrCreateGroupConversation(groupId, select: false, groupName: groupName),
                     string.IsNullOrWhiteSpace(invitation.SenderName) ? groupName : invitation.SenderName,
                     invitation.SenderId,
                     invitation.InitialText,
                     ChatMessageKind.Group,
-                    markUnread: false,
+                    markUnread: true,
                     isOwn: false);
             }
 
-            FocusComposerRequested?.Invoke(this, EventArgs.Empty);
             try
             {
                 await client.Groups.StartChatAsync(groupId, _sessionLifetime.Token).ConfigureAwait(true);
@@ -1026,7 +1048,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            Announcer.Announce($"Group chat for {groupName}.", AnnouncementPriority.Polite);
+            if (isClosed == false)
+            {
+                Announcer.Announce($"Group chat for {groupName}.", AnnouncementPriority.Polite);
+            }
         }
 
         private string ConferenceTitleFor(ConferenceInvitationEvent invitation)

@@ -10,7 +10,7 @@ namespace LibFopSLop.Protocol.Http
     {
         public const string ViewerVersion = ViewerIdentity.Version;
 
-        public static string CreateRequest(string username, LoginCredential credential, string start)
+        public static string CreateRequest(string username, LoginCredential credential, string start, LoginAnswers answers)
         {
             (var first, var last) = SplitUsername(username);
             var startLocation = NormalizeStart(start);
@@ -24,11 +24,11 @@ namespace LibFopSLop.Protocol.Http
                 // The login service gates modern fields (including agent_appearance_service) on the viewer
                 // version. This client implements the matching viewer generation's protocol surface.
                 Member("version", new XElement("string", ViewerVersion)),
-                Member("agree_to_tos", new XElement("boolean", "0")),
-                Member("read_critical", new XElement("boolean", "0")),
+                Member("agree_to_tos", new XElement("boolean", answers.AgreesToTerms ? "1" : "0")),
+                Member("read_critical", new XElement("boolean", answers.HasReadCriticalMessage ? "1" : "0")),
                 Member("extended_errors", new XElement("boolean", "1")),
-                Member("token", new XElement("string")),
-                Member("mfa_hash", new XElement("string")),
+                Member("token", new XElement("string", answers.Token)),
+                Member("mfa_hash", new XElement("string", answers.MultifactorHash)),
                 Member("options", new XElement("array", new XElement("data", s_loginOptions.Select(option => new XElement("value", new XElement("string", option)))))));
 
             var request = new XElement("methodCall", new XElement("methodName", "login_to_simulator"), new XElement("params", new XElement("param", new XElement("value", fields))));
@@ -119,6 +119,7 @@ namespace LibFopSLop.Protocol.Http
             return new LoginData(agent, session, circuitCode, new IPEndPoint(address, (int)port), regionHandle, seed)
             {
                 SecureSession = fields.ContainsKey("secure_session_id") ? ReadGuid(fields, "secure_session_id") : Guid.Empty,
+                MultifactorHash = fields.ContainsKey("mfa_hash") ? RequireScalar(fields, "mfa_hash", "string") : string.Empty,
                 AppearanceService = appearanceService,
                 AppearanceServiceStatus = appearanceStatus,
                 AppearanceServiceHost = appearanceHost,
@@ -137,6 +138,8 @@ namespace LibFopSLop.Protocol.Http
             };
         }
 
+        private const int MaximumLoginMessage = 20_000;
+
         private static void EnsureLoginSucceeded(Dictionary<string, XElement> fields)
         {
             var status = RequireScalar(fields, "login", "string", "boolean");
@@ -151,6 +154,9 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var reason = fields.ContainsKey("reason") ? RequireScalar(fields, "reason", "string") : string.Empty;
+            var message = fields.ContainsKey("message") ? RequireScalar(fields, "message", "string").Trim() : string.Empty;
+            message = message.Length > MaximumLoginMessage ? message[..MaximumLoginMessage] : message;
+            var hash = fields.ContainsKey("mfa_hash") ? RequireScalar(fields, "mfa_hash", "string") : null;
             GridErrorCode? challenge = reason switch
             {
                 "mfa_challenge" => GridErrorCode.MfaRequired,
@@ -162,7 +168,7 @@ namespace LibFopSLop.Protocol.Http
 
             if (challenge is GridErrorCode code)
             {
-                throw new GridException(code);
+                throw new GridException(code) { LoginReason = reason, ServerMessage = message, MultifactorHash = hash };
             }
             if (status == "indeterminate" || HasContinuationField(fields, "next_url") || HasContinuationField(fields, "next_method"))
             {
@@ -170,7 +176,7 @@ namespace LibFopSLop.Protocol.Http
             }
             if (status == "false")
             {
-                throw new GridException(GridErrorCode.LoginRejected);
+                throw new GridException(GridErrorCode.LoginRejected) { LoginReason = reason, ServerMessage = message, MultifactorHash = hash };
             }
             if (status != "true")
             {

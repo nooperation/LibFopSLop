@@ -44,6 +44,29 @@ namespace LibFopSLop.Avalonia.ViewModels
             MyEnvironmentsRequested?.Invoke(this, EventArgs.Empty);
         }
 
+        /// <summary>
+        /// World, Environment (menu_viewer.xml:940-1007): the shared environment (0), sunrise, midday, sunset or midnight (4).
+        /// Each replaces a sky, water or day cycle of one's own, as they are all the local environment there.
+        /// </summary>
+        public void ChooseEnvironment(int time)
+        {
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            {
+                return;
+            }
+
+            ResetPersonalLighting();
+            WorldEnvironmentTime = time;
+            Announcer.Announce(time switch
+            {
+                1 => "Sunrise.",
+                2 => "Midday.",
+                3 => "Sunset.",
+                4 => "Midnight.",
+                _ => "Shared environment.",
+            }, AnnouncementPriority.Polite);
+        }
+
         public void RequestPersonalLighting()
         {
             if (RlvPermits(RlvViewerFeature.Environment) == false)
@@ -73,15 +96,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         public async Task<bool> ApplyLocalEnvironmentAsync(InventoryItem item, InventorySource source)
         {
             ArgumentNullException.ThrowIfNull(item);
-            var name = item.Name;
             var assetId = item.AssetId ?? Guid.Empty;
-            if (_session.Client is not { } client || (assetId == Guid.Empty && source != InventorySource.Personal))
+            if (_session.Client is null || (assetId == Guid.Empty && source != InventorySource.Personal))
             {
                 return false;
             }
 
             // @setenv: only the restricting scripts change the environment
-            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            return RlvPermits(RlvViewerFeature.Environment)
+                && await LoadLocalEnvironmentAsync(item.Id, assetId, item.Name).ConfigureAwait(true);
+        }
+
+        /// <summary>Loads a settings asset, or with no asset id a personal settings item, into the local environment.</summary>
+        private async Task<bool> LoadLocalEnvironmentAsync(Guid itemId, Guid assetId, string name)
+        {
+            if (_session.Client is not { } client)
             {
                 return false;
             }
@@ -92,7 +121,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // A cached row can lack its asset id; a personal item is then read through its item id.
                 var bytes = assetId != Guid.Empty
                     ? await client.Inventory.GetAssetAsync(assetId, ViewerAssetType.Settings, _sessionLifetime.Token).ConfigureAwait(true)
-                    : (await client.Inventory.GetSettingsAssetAsync(item.Id, _sessionLifetime.Token).ConfigureAwait(true)).Asset;
+                    : (await client.Inventory.GetSettingsAssetAsync(itemId, _sessionLifetime.Token).ConfigureAwait(true)).Asset;
                 if (generation != _localEnvironmentGeneration)
                 {
                     return false;
@@ -267,6 +296,48 @@ namespace LibFopSLop.Avalonia.ViewModels
             _personalSky = WorldPersonalSky.Set(sky, id, value);
             // An edit is not a document change: no transition, texture queue or immediate probe recapture.
             RefreshLocalEnvironmentLive();
+        }
+
+        /// <summary>The controls of the personal lighting window for its sky or its water, showing what is there now.</summary>
+        internal EnvironmentFieldSet CreatePersonalFields(SettingsEditorKind kind)
+        {
+            var isSky = kind == SettingsEditorKind.Sky;
+            var fields = isSky
+                ? WorldPersonalSky.Fields.Select(static field => new SettingsEditorField(field.Id, field.Label, string.Empty, field.Minimum, field.Maximum)).ToArray()
+                : [];
+            var texture = isSky ? new SettingsEditorTexture("cloud_id", "Cloud image", string.Empty) : new SettingsEditorTexture("normal_map", "Water image", string.Empty);
+            var set = new EnvironmentFieldSet(kind, fields, [texture], SetPersonalSkyValue, (key, id) => SetPersonalTexture(kind, key, id));
+            if (CurrentPersonalFrame(kind) is { } frame)
+            {
+                set.Load(frame);
+            }
+
+            return set;
+        }
+
+        private LlsdXml.Map? CurrentPersonalFrame(SettingsEditorKind kind)
+        {
+            if (GetEditedEnvironmentFrame(kind) is { } own)
+            {
+                return own;
+            }
+
+            var shown = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
+            return kind == SettingsEditorKind.Sky || shown is null ? null
+                : WorldSettingsEditorFields.CaptureWater(shown, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition);
+        }
+
+        /// <summary>onCloudMapChanged and onWaterMapChanged; the water stays the shared one until its image is changed.</summary>
+        private void SetPersonalTexture(SettingsEditorKind kind, string key, Guid id)
+        {
+            // Nothing after a reset
+            if (_personalSky is null || CurrentPersonalFrame(kind) is not { } frame)
+            {
+                return;
+            }
+
+            SetEditedEnvironmentFrame(kind, WorldSettingsEditorFields.SetTexture(frame, key, id), texturesChanged: true);
+            DiagnosticsHub.Record("personal-lighting", "Personal texture set.", new { key, id });
         }
 
         /// <summary>

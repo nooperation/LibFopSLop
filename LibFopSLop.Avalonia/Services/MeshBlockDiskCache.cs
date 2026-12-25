@@ -20,6 +20,8 @@ namespace LibFopSLop.Avalonia.Services
         internal static readonly TimeSpan TouchInterval = TimeSpan.FromHours(12);
 
         private readonly SemaphoreSlim _trimGate = new(1, 1);
+        // Writes of one asset run one at a time (each merges with the entry on disk); stripes bound the count.
+        private readonly SemaphoreSlim[] _writeGates = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
         private readonly Lock _indexGate = new();
         private readonly string _directory;
         private HashSet<Guid>? _index;
@@ -33,6 +35,18 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         public long MaximumBytes { get; init; } = DefaultMaximumBytes;
+
+        public long Measure() => DiskCacheFolder.Measure(_directory, "*.meshblocks");
+
+        public long Clear()
+        {
+            lock (_indexGate)
+            {
+                _index?.Clear();
+            }
+
+            return DiskCacheFolder.Clear(_directory, "*.meshblocks");
+        }
 
         /// <summary>
         /// Reads an asset's cached blocks, or null. One file open on a hit and none on a miss: the entries
@@ -65,7 +79,12 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 var blockSet = ReadFile(path, meshLod, out var lastWrite);
-                if (blockSet is not null)
+                if (blockSet is null)
+                {
+                    // Entries are renamed into place whole, so one that does not parse never will.
+                    DeleteInvalid(assetId, path);
+                }
+                else
                 {
                     Touch(path, lastWrite);
                 }
@@ -78,7 +97,13 @@ namespace LibFopSLop.Avalonia.Services
                 Forget(assetId);
                 return Task.FromResult<SecondLifeMeshBlockSet?>(null);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception exception) when (exception is EndOfStreamException or FormatException or ArgumentException or InvalidDataException)
+            {
+                // A damaged name prefix (BinaryReader.ReadString) or a file that ends early.
+                DeleteInvalid(assetId, path);
+                return Task.FromResult<SecondLifeMeshBlockSet?>(null);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 DiagnosticsHub.Record("mesh-blocks", "Mesh block cache read failed.", new
                 {
@@ -88,6 +113,20 @@ namespace LibFopSLop.Avalonia.Services
                 });
                 return Task.FromResult<SecondLifeMeshBlockSet?>(null);
             }
+        }
+
+        private void DeleteInvalid(Guid assetId, string path)
+        {
+            Forget(assetId);
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+
+            DiagnosticsHub.Record("mesh-blocks", "Deleted an unreadable mesh block cache entry.", new { assetId });
         }
 
         private static FileStream OpenTimed(string path)
@@ -237,6 +276,10 @@ namespace LibFopSLop.Avalonia.Services
             return index;
         }
 
+        /// <summary>
+        /// Adds the given blocks to the asset's entry. Two levels of detail of one mesh load at the same time and each
+        /// brings its own blocks, so the entry on disk is read again under the asset's gate and kept.
+        /// </summary>
         public async Task WriteAsync(Guid assetId, SecondLifeMeshBlockSet blockSet, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(blockSet);
@@ -245,10 +288,29 @@ namespace LibFopSLop.Avalonia.Services
                 return;
             }
 
-            var blocks = blockSet.Blocks.Take(MaximumBlocks).ToArray();
+            var gate = _writeGates[(uint)assetId.GetHashCode() % (uint)_writeGates.Length];
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            string? temporary = null;
             try
             {
                 Directory.CreateDirectory(_directory);
+                var merged = new Dictionary<string, byte[]>(blockSet.Blocks, StringComparer.Ordinal);
+                if (await TryReadAsync(assetId, token).ConfigureAwait(false) is { } existing
+                    && existing.Header.AsSpan().SequenceEqual(blockSet.Header) == true)
+                {
+                    foreach (var pair in existing.Blocks)
+                    {
+                        merged.TryAdd(pair.Key, pair.Value);
+                    }
+
+                    if (merged.Count == existing.Blocks.Count)
+                    {
+                        // An asset never changes, so there is nothing new to write.
+                        return;
+                    }
+                }
+
+                var blocks = merged.Take(MaximumBlocks).ToArray();
                 using var buffer = new MemoryStream();
                 using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
                 {
@@ -269,9 +331,10 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
-                var temporary = GetPath(assetId) + ".tmp";
+                temporary = GetPath(assetId) + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 await File.WriteAllBytesAsync(temporary, buffer.ToArray(), token).ConfigureAwait(false);
                 File.Move(temporary, GetPath(assetId), overwrite: true);
+                temporary = null;
                 lock (_indexGate)
                 {
                     _index?.Add(assetId);
@@ -287,6 +350,20 @@ namespace LibFopSLop.Avalonia.Services
                     type = exception.GetType().Name,
                     message = exception.Message,
                 });
+            }
+            finally
+            {
+                gate.Release();
+                if (temporary is not null)
+                {
+                    try
+                    {
+                        File.Delete(temporary);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
             }
         }
 
@@ -329,6 +406,7 @@ namespace LibFopSLop.Avalonia.Services
             await _trimGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
+                DiskCacheTrimSchedule.DeleteAbandonedTemporaryFiles(_directory, DateTime.UtcNow);
                 var files = new DirectoryInfo(_directory)
                     .EnumerateFiles("*.meshblocks", SearchOption.TopDirectoryOnly)
                     .Select(file => (File: file, Length: file.Length))

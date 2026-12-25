@@ -14,6 +14,15 @@ namespace LibFopSLop.Avalonia.Services
         Custom,
     }
 
+    /// <summary>Which new chat lines appear for a moment over the world view.</summary>
+    public enum WorldChatLineChoice
+    {
+        None,
+        Nearby,
+        NearbyAndMessages,
+        Everything,
+    }
+
     public enum ViewerNameFormat
     {
         Legacy,
@@ -41,6 +50,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool RememberPassword { get; set; }
         public string? ProtectedPassword { get; set; }
 
+        /// <summary>The accounts the sign-in form offers, the last used first.</summary>
+        public List<SavedAccount> SavedAccounts { get; set; } = [];
+
+        /// <summary>Per account, the protected proof that lets a sign-in skip the authenticator code for 30 days.</summary>
+        public Dictionary<string, string> ProtectedMultifactorHashes { get; set; } = new(StringComparer.Ordinal);
+
         // Appearance
         public ViewerTheme Theme { get; set; } = ViewerTheme.System;
 
@@ -51,10 +66,70 @@ namespace LibFopSLop.Avalonia.Services
         public ViewerColorPalette CustomColors { get; set; } = ViewerColorPalette.CreateCustom();
         public ViewerNameFormat NameFormat { get; set; } = ViewerNameFormat.DisplayNameWithUsername;
         public double UiScale { get; set; } = 1.0;
+
+        /// <summary>Groups whose chat opens no conversation and counts, sounds and flashes for nothing.</summary>
+        public List<Guid> QuietGroups { get; set; } = [];
+
+        /// <summary>Groups that are quiet until a time.</summary>
+        public Dictionary<Guid, DateTimeOffset> PausedGroups { get; set; } = [];
+
+        /// <summary>The language scripts are told with llGetAgentLanguage. Empty is that of the computer.</summary>
+        public string ScriptLanguage { get; set; } = string.Empty;
+
+        /// <summary>LanguageIsPublic (settings.xml:4284): whether scripts are told the language at all.</summary>
+        public bool ScriptLanguageIsPublic { get; set; } = true;
+
+        /// <summary>ExternalEditor (settings.xml:14190): the command that opens a script file, with %s for the file. Empty is Windows' choice.</summary>
+        public string ExternalEditor { get; set; } = string.Empty;
+
+        /// <summary>What each account sat on last.</summary>
+        public List<LastSeat> LastSeats { get; set; } = [];
+
+        /// <summary>When each account was last signed in here, for the inventory search "Since I last signed out".</summary>
+        public Dictionary<Guid, DateTimeOffset> LastSignedOut { get; set; } = [];
+
+        /// <summary>The chats each account keeps at the top of its list.</summary>
+        public List<PinnedChat> PinnedChats { get; set; } = [];
+
+        /// <summary>Opens the chats of the last session again at sign-in.</summary>
+        public bool ReopenChats { get; set; }
+
+        /// <summary>The chats each account has open, noted only while <see cref="ReopenChats"/> is on.</summary>
+        public List<PinnedChat> OpenChats { get; set; } = [];
+
+        /// <summary>Keeps what was typed and not sent for the next session.</summary>
+        public bool KeepDrafts { get; set; }
+
+        /// <summary>The unsent texts, only while <see cref="KeepDrafts"/> is on.</summary>
+        public List<ChatDraft> ChatDrafts { get; set; } = [];
+
+        /// <summary>How objects made with Build start out.</summary>
+        public NewObjectDefaults NewObjects { get; set; } = new();
+
+        /// <summary>Whether a chat in its own window stays above the windows of other programs.</summary>
+        public bool ChatWindowsOnTop { get; set; }
+
+        /// <summary>How solid chat windows are while they are not in use, in percent; 100 is solid.</summary>
+        public int ChatWindowSolidity { get; set; } = 100;
+
+        /// <summary>The size of chat text; 0 follows the interface's text size.</summary>
+        public double ChatFontSize { get; set; }
+
+        /// <summary>The font of the interface and the chat by name; empty is the usual one.</summary>
+        public string InterfaceFont { get; set; } = string.Empty;
         public bool ShowTimestamps { get; set; } = true;
+
+        /// <summary>Lines in a chat where another day begins and where the messages you have not seen begin.</summary>
+        public bool ShowChatDividers { get; set; } = true;
         public bool Use24HourClock { get; set; }
         public bool ShowSeconds { get; set; }
         public bool AutoScrollTranscript { get; set; } = true;
+
+        /// <summary>A card about a resident when the pointer rests on their name in the chat and in lists.</summary>
+        public bool ShowPersonCards { get; set; } = true;
+
+        /// <summary>One line with a count for what an object says again and again.</summary>
+        public bool JoinRepeatedChat { get; set; } = true;
 
         /// <summary>Official ShowScriptErrors: show your own objects' debug-channel messages at all (default on).</summary>
         public bool ShowScriptErrors { get; set; } = true;
@@ -66,6 +141,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool ScriptErrorsInWindow { get; set; } = true;
         public double WindowWidth { get; set; } = 1180;
         public double WindowHeight { get; set; } = 760;
+
+        /// <summary>Where each kind of window was last, by class name.</summary>
+        public Dictionary<string, WindowPlacement> WindowPlacements { get; set; } = [];
+
+        /// <summary>The order of Nearby people: 0 nearest first, 1 by name, 2 newest first, 3 who spoke last.</summary>
+        public int NearbySort { get; set; }
 
         /// <summary>
         /// RestrainedLove (RLV): scripts in objects you own may restrict and control the viewer with @commands.
@@ -101,6 +182,18 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Folders offered for #RLV go to the normal inventory (RestrainedLoveForbidGiveToRLV).</summary>
         public bool RlvForbidGiveToRlv { get; set; }
 
+        /// <summary>@getoutfit leaves out clothing layers that are locked (RLVaHideLockedLayers).</summary>
+        public bool RlvHideLockedLayers { get; set; }
+
+        /// <summary>@getattach leaves out attach points that are locked (RLVaHideLockedAttachments).</summary>
+        public bool RlvHideLockedAttachments { get; set; }
+
+        /// <summary>Others see the user typing while chat is redirected (RLVaShowRedirectChatTyping).</summary>
+        public bool RlvShowRedirectedChatTyping { get; set; }
+
+        /// <summary>Clicks pass through objects @touchthis blocks (RLVaTouchThisIgnoreClicks).</summary>
+        public bool RlvTouchThisIgnoresClicks { get; set; }
+
         /// <summary>No object may hold @setenv (RestrainedLoveNoSetEnv).</summary>
         public bool RlvNoSetEnv { get; set; }
 
@@ -127,6 +220,12 @@ namespace LibFopSLop.Avalonia.Services
         public bool NotifyMoneyReceived { get; set; } = true;
         public bool AnnounceOnlyWhenUnfocused { get; set; }
         public bool AnnounceRegionPresence { get; set; }
+
+        /// <summary>The name of a parcel as a line in nearby chat, and read aloud, when the user enters it.</summary>
+        public bool AnnounceParcels { get; set; }
+
+        /// <summary>Whose lines nearby chat shows: 0 everyone's, 1 people's, 2 objects'.</summary>
+        public int NearbyChatShows { get; set; }
         public bool AnnounceTypingIndicators { get; set; }
         public bool SelfVoicing { get; set; }
         public string SelfVoicingVoice { get; set; } = string.Empty;
@@ -160,6 +259,54 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Frame-rate cap for the 3D view in frames per second; 0 renders uncapped.</summary>
         public int WorldMaximumFrameRate { get; set; }
+
+        /// <summary>A lower cap for the 3D view while on the battery; 0 changes nothing.</summary>
+        public int BatteryFrameRate { get; set; }
+
+        /// <summary>
+        /// A lower cap while another program is in front; 0 changes nothing. The official viewer waits 40 ms after each frame then
+        /// (BackgroundYieldTime, llappviewer.cpp:1655), which comes to about 20 a second; the default here is easier on a laptop.
+        /// </summary>
+        public int BackgroundFrameRate { get; set; } = 5;
+
+        /// <summary>Blocks that end by themselves, of every account that has used this computer.</summary>
+        public List<TimedBlock> TimedBlocks { get; set; } = [];
+
+        /// <summary>The panels at the sides of the main window, and their widths; 0 is the usual width.</summary>
+        public bool HideChatsPanel { get; set; }
+
+        public bool HidePeoplePanel { get; set; }
+
+        public double ChatsPanelWidth { get; set; }
+
+        public double PeoplePanelWidth { get; set; }
+
+        /// <summary>What differs from the usual buttons under the list of chats (<see cref="SideButtons"/>).</summary>
+        public List<string> SideButtonChanges { get; set; } = [];
+
+        /// <summary>One line on coming back to the keyboard, with what was missed.</summary>
+        public bool TellsWhatCameWhileAway { get; set; } = true;
+
+        /// <summary>The data the user allows for a month, in thousands of millions of bytes; 0 for no limit. Only a warning.</summary>
+        public int MonthlyDataLimitGigabytes { get; set; }
+
+        /// <summary>The month, limit and share of the last warning (<see cref="DataLimit"/>).</summary>
+        public string DataLimitWarned { get; set; } = string.Empty;
+
+        /// <summary>The Nearby map shows how far whispers, chat and shouts carry.</summary>
+        public bool LocalMapShowRanges { get; set; }
+
+        /// <summary>The grid coordinates under the names of the regions on the world map (grid_coords_chk, floater_world_map.xml:289).</summary>
+        public bool MapShowCoordinates { get; set; }
+
+        /// <summary>Changes the colours of the world for people who see some of them badly.</summary>
+        public LibFopSLop.Avalonia.Models.ColorVisionMode ColorVisionMode { get; set; }
+
+        /// <summary>How much <see cref="ColorVisionMode"/> changes, in percent.</summary>
+        public int ColorVisionStrength { get; set; } = 100;
+
+        /// <summary>The places of the teleport history on the world map.</summary>
+        public bool MapShowVisited { get; set; }
 
         /// <summary>
         /// HUD-only World view for text-client use: the World tab draws only the worn HUD attachments, and world
@@ -274,8 +421,27 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public bool WorldBriefNameTags { get; set; }
 
+        /// <summary>The new chat lines that show for a moment over the world view.</summary>
+        public WorldChatLineChoice WorldChatLines { get; set; } = WorldChatLineChoice.NearbyAndMessages;
+
+        /// <summary>The metres to everyone else in their name tags. This client's addition.</summary>
+        public bool WorldNameTagDistance { get; set; }
+
         /// <summary>Official UseChatBubbles (default off): nearby chat and the typing "..." under name tags.</summary>
         public bool WorldUseChatBubbles { get; set; }
+
+        /// <summary>Objects on the Nearby map, as the official minimap always shows them.</summary>
+        public bool LocalMapShowObjects { get; set; } = true;
+
+        /// <summary>Marks what moves by physics (also small things) and what has scripts. This client's addition.</summary>
+        public bool LocalMapMarkPhysical { get; set; }
+        public bool LocalMapMarkScripted { get; set; }
+
+        /// <summary>The official MiniMapShowPropertyLines.</summary>
+        public bool LocalMapShowParcels { get; set; } = true;
+
+        /// <summary>The official MiniMapRotate, but off by default: north stays at the top.</summary>
+        public bool LocalMapCameraAtTop { get; set; }
 
         /// <summary>
         /// The official ShowPropertyLines preference (default off): draws ownership-coloured parcel
@@ -311,6 +477,12 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Build > Options > Select Only Movable Objects (SelectMovableOnly, official default off).</summary>
         public bool SelectMovableOnly { get; set; }
+
+        /// <summary>Only objects the agent may copy. This client's addition.</summary>
+        public bool SelectCopyableOnly { get; set; }
+
+        /// <summary>Only objects the agent cannot move. This client's addition.</summary>
+        public bool SelectLockedOnly { get; set; }
 
         /// <summary>Build > Options > Select Invisible Objects (SelectInvisibleObjects, official default on).</summary>
         public bool SelectInvisibleObjects { get; set; } = true;
@@ -363,6 +535,15 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The official RenderAttachedParticles preference (default on): particle sources on attachments emit.</summary>
         public bool WorldRenderAttachedParticles { get; set; } = true;
 
+        /// <summary>The most particles at one time (RenderMaxPartCount), 0 for none.</summary>
+        public int WorldParticleLimit { get; set; } = WorldParticleSimulator.UsualLimit;
+
+        /// <summary>Do not draw the trees and grass of the land tools. Plants made of prims or mesh stay.</summary>
+        public bool WorldHidePlants { get; set; }
+
+        /// <summary>Holds the scenery still: no particles, moving textures, waves, drifting clouds, spinning objects or wind.</summary>
+        public bool WorldLessMotion { get; set; }
+
         /// <summary>The official "sunbeacon" setting: a 50 m marker toward the sun (default off).</summary>
         public bool WorldSunBeacon { get; set; }
 
@@ -375,8 +556,29 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The official ShowSelectionBeam preference (default on): grab beam dots.</summary>
         public bool WorldShowSelectionBeam { get; set; } = true;
 
+        /// <summary>The lines over the 3D view for composing a picture (<see cref="Controls.PictureGuide"/>).</summary>
+        public int PictureGuide { get; set; }
+
         /// <summary>LSLFindCaseInsensitivity (default off): the script editor's Search / Replace ignores case.</summary>
         public bool LslFindCaseInsensitive { get; set; }
+
+        /// <summary>_NACL_LSLPreprocessor: #include, #define, switch and the rest work in LSL scripts. A script that uses none of them is stored as it is.</summary>
+        public bool ScriptPreprocessor { get; set; } = true;
+
+        /// <summary>_NACL_PreProcLSLSwitch: switch, case and break.</summary>
+        public bool ScriptSwitches { get; set; } = true;
+
+        /// <summary>_NACL_PreProcLSLLazyLists: (integer)list[index] and list[index] = value.</summary>
+        public bool ScriptLazyLists { get; set; } = true;
+
+        /// <summary>_NACL_PreProcLSLOptimizer: leave out functions and global variables nothing uses.</summary>
+        public bool ScriptRemoveUnused { get; set; } = true;
+
+        /// <summary>_NACL_PreProcLSLTextCompress: as little space as possible in what the compiler gets.</summary>
+        public bool ScriptCompact { get; set; }
+
+        /// <summary>_NACL_PreProcHDDIncludeLocation: the folder #include takes files from after the inventory. Empty is none.</summary>
+        public string ScriptIncludeFolder { get; set; } = string.Empty;
 
         /// <summary>The script editor's zoomed font size (0 = the theme's default); every editor window opens at it.</summary>
         public double ScriptEditorFontSize { get; set; }
@@ -416,6 +618,15 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>GridOpacity (default 0.7): alpha of the snap guides.</summary>
         public float GridOpacity { get; set; } = 0.7f;
+
+        /// <summary>ScaleStretchTextures (default on): textures grow with the object instead of repeating more often.</summary>
+        public bool StretchTextures { get; set; } = true;
+
+        /// <summary>ScaleUniform (default off): a stretch moves both sides instead of holding the other one.</summary>
+        public bool StretchBothSides { get; set; }
+
+        /// <summary>Who spoke last comes first in the list of who is in a group chat, instead of the order by name.</summary>
+        public bool ShowsSpeakersFirst { get; set; }
 
         /// <summary>GridMode (default 0): 0 world, 1 local, 2 reference.</summary>
         public int GridMode { get; set; }
@@ -517,11 +728,96 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public int NetworkBandwidthKbps { get; set; } = 3000;
 
+        /// <summary>The official viewer's own port (ConnectionPort).</summary>
+        public const int UsualConnectionPort = 13000;
+
+        /// <summary>Use one fixed local port for the simulators, from the next sign-in (ConnectionPortEnabled).</summary>
+        public bool ConnectionPortEnabled { get; set; }
+
+        public int ConnectionPort { get; set; } = UsualConnectionPort;
+
+        /// <summary>The usual port of a SOCKS proxy (Socks5ProxyPort).</summary>
+        public const int UsualSocksPort = 1080;
+
+        /// <summary>Send the simulator traffic through a SOCKS 5 proxy from the next sign-in (Socks5ProxyEnabled).</summary>
+        public bool SocksProxyEnabled { get; set; }
+
+        public string SocksProxyHost { get; set; } = string.Empty;
+
+        public int SocksProxyPort { get; set; } = UsualSocksPort;
+
+        /// <summary>Empty for a proxy without authentication (Socks5AuthType).</summary>
+        public string SocksProxyUserName { get; set; } = string.Empty;
+
+        public string? ProtectedSocksProxyPassword { get; set; }
+
+        /// <summary>
+        /// Web requests take the proxy as well. HttpProxyType is None by default, which leaves the sign-in outside; here the
+        /// one switch covers both unless this is off.
+        /// </summary>
+        public bool SocksProxyForWeb { get; set; } = true;
+
+        /// <summary>The service that translates chat, with the user's own account (TranslationService).</summary>
+        public ChatTranslationService ChatTranslationService { get; set; }
+
+        public string? ProtectedChatTranslationKey { get; set; }
+
+        /// <summary>The language chat is translated into, or empty for the one of this computer (TranslateLanguage).</summary>
+        public string ChatTranslationLanguage { get; set; } = string.Empty;
+
+        /// <summary>The address of an Azure resource, or empty for the usual one.</summary>
+        public string ChatTranslationAddress { get; set; } = string.Empty;
+
+        /// <summary>The region of an Azure resource, or empty for a global one.</summary>
+        public string ChatTranslationRegion { get; set; } = string.Empty;
+
+        /// <summary>Translate what people say nearby, in groups and in conferences without asking (TranslateChat).</summary>
+        public bool TranslateChat { get; set; }
+
+        /// <summary>With <see cref="TranslateChat"/>, instant messages too.</summary>
+        public bool TranslateInstantMessages { get; set; }
+
+        /// <summary>With <see cref="TranslateChat"/>, what objects say too.</summary>
+        public bool TranslateObjectChat { get; set; }
+
         /// <summary>Camera view preset: 0 Rear (default), 1 Front, 2 Side (official CameraPreset).</summary>
         public int CameraPreset { get; set; }
 
+        /// <summary>Camera views the resident saved, and the name of the one in use; empty for the presets above.</summary>
+        public List<SavedCameraView> CameraViews { get; set; } = [];
+        public string CameraView { get; set; } = string.Empty;
+
+        /// <summary>The most lines a film's picture has (0: as many as the view), its pictures a second, and what is in it.</summary>
+        public int FilmHeight { get; set; } = 1080;
+        public int FilmRate { get; set; } = 30;
+        public bool FilmSound { get; set; } = true;
+        public bool FilmInterface { get; set; }
+
+        /// <summary>Seconds from one picture to the next in a time-lapse film; 0 films at real speed.</summary>
+        public int FilmLapse { get; set; }
+
+        /// <summary>Where films go; empty for the user's videos.</summary>
+        public string FilmFolder { get; set; } = string.Empty;
+
+        /// <summary>The last choices of the snapshot window, which Snapshot to disk uses too; the folder is empty for the user's pictures.</summary>
+        public int SnapshotSize { get; set; }
+        public int SnapshotWidth { get; set; } = 1920;
+        public int SnapshotHeight { get; set; } = 1080;
+        public int SnapshotFormat { get; set; }
+        public int SnapshotQuality { get; set; } = 75;
+        public bool SnapshotInterface { get; set; }
+        public bool SnapshotHud { get; set; }
+        public bool SnapshotHideAvatars { get; set; }
+        public string SnapshotFolder { get; set; } = string.Empty;
+
+        /// <summary>Camera paths the resident kept (<see cref="World.CameraPath"/>).</summary>
+        public List<SavedCameraPath> CameraPaths { get; set; } = [];
+
         // Chat
         public bool SendTypingIndicators { get; set; } = true;
+
+        /// <summary>Closes the (( of a line that forgot to.</summary>
+        public bool CloseBrackets { get; set; }
         /// <summary>
         /// Keep nearby/IM transcripts and the conversation log on disk. On by default, as the official per-account
         /// defaults are (<c>KeepConversationLogTranscripts</c> 2, <c>LogNearbyChat</c> 1).
@@ -552,6 +848,111 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>PlaySoundNewConversation (default on): a new incoming conversation plays UISndNewIncomingIMSession.</summary>
         public bool PlaySoundNewConversation { get; set; } = true;
 
+        /// <summary>The PlaySound* settings: what else makes a sound when it arrives (all off by default).</summary>
+        public MessageSounds MessageSounds { get; set; }
+
+        /// <summary>NameTagShowFriends (default off): the names of friends stand out in name tags.</summary>
+        public bool NameTagFriends { get; set; }
+
+        /// <summary>GroupTitlesTagMode: 0 no group titles in name tags, 1 only the user's own, 2 all (the default).</summary>
+        public int NameTagTitles { get; set; } = 2;
+
+        /// <summary>NameTagShowUsernames (default on).</summary>
+        public bool NameTagUsernames { get; set; } = true;
+
+        /// <summary>RenderNameShowSelf (default on): the user's own name tag.</summary>
+        public bool NameTagSelf { get; set; } = true;
+
+        /// <summary>MouseSensitivity in mouselook, as a multiple of the usual speed.</summary>
+        public double MouselookSensitivity { get; set; } = 1;
+
+        /// <summary>InvertMouse (default off): in mouselook, moving the mouse up looks down.</summary>
+        public bool MouselookInvert { get; set; }
+
+        /// <summary>FirstPersonAvatarVisible (default off): the own body below the neck is drawn in mouselook.</summary>
+        public bool MouselookShowBody { get; set; }
+
+        /// <summary>The camera goes to an object when its edit window opens, and back when it closes (EditCameraMovement).</summary>
+        public bool EditCameraMovement { get; set; }
+
+        /// <summary>The camera shows the part of the body that is being changed (AppearanceCameraMovement).</summary>
+        public bool AppearanceCameraMovement { get; set; } = true;
+
+        /// <summary>CameraAngle: the vertical view angle in degrees. The Zoom shortcuts change it.</summary>
+        public double ViewAngle { get; set; } = 60;
+
+        /// <summary>Factor for worn HUDs, each at its own place on the screen (HUDScaleFactor).</summary>
+        public double WorldHudSize { get; set; } = 1;
+
+        /// <summary>CameraOffsetScale: how far the camera follows behind, as a multiple of the usual distance.</summary>
+        public double CameraDistanceScale { get; set; } = 1;
+
+        /// <summary>LetterKeysFocusChatBar (default off): a letter typed in the world starts a chat line instead of moving.</summary>
+        public bool LetterKeysStartChat { get; set; }
+
+        /// <summary>ArrowKeysAlwaysMove (default off): the arrow keys move the avatar while the world's chat box has the focus.</summary>
+        public bool ArrowKeysAlwaysMove { get; set; }
+
+        /// <summary>PlayTypingAnim (default on): the avatar types in the air while the user writes nearby chat.</summary>
+        public bool PlayTypingAnimation { get; set; } = true;
+
+        /// <summary>AutomaticFly (default on): holding Jump takes off.</summary>
+        public bool JumpTakesOff { get; set; } = true;
+
+        /// <summary>AFKTimeout: seconds without any input until the avatar goes away; 0 is never.</summary>
+        public int AwaySeconds { get; set; } = 300;
+
+        /// <summary>Minutes of being away after which the viewer signs out; 0 is never.</summary>
+        public int SignOutAfterAwayMinutes { get; set; }
+
+        /// <summary>Keep the computer from going to sleep by itself during a session.</summary>
+        public bool KeepComputerAwake { get; set; }
+
+        /// <summary>Which windows are left out of screenshots and shared screens.</summary>
+        public ScreenPrivacyMode ScreenPrivacy { get; set; }
+
+        /// <summary>Another theme between two times of this computer's day, in minutes after midnight.</summary>
+        public bool ThemeByClock { get; set; }
+        public ViewerTheme NightTheme { get; set; } = ViewerTheme.Dark;
+        public int NightFromMinutes { get; set; } = 20 * 60;
+        public int NightToMinutes { get; set; } = 7 * 60;
+
+        /// <summary>The theme for a time of the day.</summary>
+        public ViewerTheme ThemeAt(TimeOnly now)
+        {
+            var isNight = ThemeByClock && Services.QuietHours.IsWithin(now, TimeOnly.MinValue.AddMinutes(NightFromMinutes), TimeOnly.MinValue.AddMinutes(NightToMinutes));
+            return isNight ? NightTheme : Theme;
+        }
+
+        /// <summary>Do Not Disturb by itself between two times of this computer's day, in minutes after midnight.</summary>
+        public bool QuietHours { get; set; }
+        public int QuietFromMinutes { get; set; } = 22 * 60;
+        public int QuietToMinutes { get; set; } = 7 * 60;
+
+        /// <summary>Say so when the number of running scripts in the region changes by this much; 0 is never.</summary>
+        public int ScriptCountJump { get; set; }
+
+        /// <summary>Sit down on the ground while away, and stand up again afterwards.</summary>
+        public bool SitWhenAway { get; set; }
+
+        /// <summary>Teleport home a minute before the region restarts, which would sign the avatar out.</summary>
+        public bool LeaveBeforeRestart { get; set; }
+
+        /// <summary>Go back to the same place once a region left this way is up again.</summary>
+        public bool ReturnAfterRestart { get; set; }
+
+        /// <summary>Take the permission to animate the avatar back from other people's furniture when standing up.</summary>
+        public bool RevokeAnimationsOnStand { get; set; }
+
+        /// <summary>Metres at which floating text over objects starts to fade; 0 for none.</summary>
+        public int FloatingTextDistance { get; set; } = 8;
+
+        /// <summary>Ask again before a payment of more L$ than this; <see cref="PayChoices.NeverConfirm"/> for never.</summary>
+        public int PayConfirmAbove { get; set; } = PayChoices.UsualConfirmation;
+
+        /// <summary>The space that downloaded assets and decoded textures may take on disk together (<see cref="DiskSpace"/>).</summary>
+        public int DiskCacheMegabytes { get; set; } = DiskSpace.DefaultMegabytes;
+
         /// <summary>
         /// PlaySoundChatMention (default off): a message that mentions you plays UISndChatMention instead of the
         /// new-message chime (llimview.cpp:202-286).
@@ -569,6 +970,104 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Highlight alert texts in the chat transcript.</summary>
         public bool ChatAlertHighlight { get; set; } = true;
+
+        /// <summary>Chat lines holding one of these texts are left out; instant messages from people never are.</summary>
+        public List<string> HiddenChatTexts { get; set; } = [];
+
+        /// <summary>Leave out only what objects say, not residents.</summary>
+        public bool HiddenChatObjectsOnly { get; set; } = true;
+
+        /// <summary>Regions whose going down and coming back is reported.</summary>
+        public List<string> WatchedRegions { get; set; } = [];
+
+        /// <summary>Inventory folders that cannot be moved or deleted in this viewer.</summary>
+        public List<Guid> ProtectedFolders { get; set; } = [];
+
+        /// <summary>The keys the user changed, by action (<see cref="Input.KeyMap"/>); empty text is no key.</summary>
+        public Dictionary<string, string> Keys { get; set; } = [];
+
+        /// <summary>Flash the taskbar button on an instant message, mention or alert text while another program is in front.</summary>
+        public bool FlashTaskbar { get; set; } = true;
+
+        /// <summary>A minimised viewer is an icon in the notification area instead of a taskbar button (QL11).</summary>
+        public bool MinimizeToNotificationArea { get; set; }
+
+        /// <summary>Sign in again by itself when the connection is lost (QL10).</summary>
+        public bool ReconnectAutomatically { get; set; }
+
+        /// <summary>Say when a friend signs in or out (ChatOnlineNotification).</summary>
+        public bool FriendOnlineNotices { get; set; } = true;
+
+        /// <summary>The list of friends whose coming and going is told; empty for all of them.</summary>
+        public string FriendNoticeList { get; set; } = string.Empty;
+
+        /// <summary>The list of friends whose teleport offers are accepted at once; empty for none.</summary>
+        public string TeleportAcceptList { get; set; } = string.Empty;
+
+        /// <summary>Hide chat, messages and requests of one person or their objects while they come as a flood.</summary>
+        public bool FloodProtection { get; set; } = true;
+
+        /// <summary>Whose coming and going nearby chat reports (QL5).</summary>
+        public ArrivalAlertRange ArrivalAlertRange { get; set; }
+
+        /// <summary>Nearby chat names accounts in the region that are younger than this many days; 0 for never.</summary>
+        public int NewAccountDays { get; set; }
+
+        /// <summary>Say when the region entered runs another simulator version than the last one.</summary>
+        public bool SimulatorVersionNotices { get; set; }
+
+        /// <summary>Report people leaving as well as arriving.</summary>
+        public bool ArrivalAlertDepartures { get; set; } = true;
+
+        /// <summary>Play UISndAlert when someone arrives.</summary>
+        public bool ArrivalAlertSound { get; set; }
+
+        /// <summary>Decline these without asking when they come from someone who is not a friend (QL3).</summary>
+        public bool AutoDeclineTeleportOffers { get; set; }
+        public bool AutoDeclineFriendshipOffers { get; set; }
+        public bool AutoDeclineGroupInvitations { get; set; }
+        public bool AutoDeclineInventoryOffers { get; set; }
+
+        /// <summary>AutoAcceptNewInventory: notecards, landmarks and textures are taken without asking.</summary>
+        public bool AutoAcceptInventoryOffers { get; set; }
+
+        /// <summary>
+        /// Hold back instant messages, calls, conferences and teleport requests of people who are not friends, until the user opens
+        /// a chat with them (VoiceCallsFriendsOnly).
+        /// </summary>
+        public bool HideStrangerMessages { get; set; }
+
+        /// <summary>Answer the first instant message of someone who is not a friend with <see cref="AutoResponseText"/>.</summary>
+        public bool AutoResponseEnabled { get; set; }
+        public string AutoResponseText { get; set; } = string.Empty;
+
+        /// <summary>The user's own names and colours for residents (QL6).</summary>
+        public Dictionary<Guid, PersonLabel> PersonLabels { get; set; } = [];
+
+        /// <summary>The user's own lists of people (<see cref="Services.PeopleLists"/>).</summary>
+        public Dictionary<string, List<Guid>> PeopleLists { get; set; } = [];
+
+        /// <summary>The colours of those lists that have one, by the list's name (<see cref="PersonLabel.Colors"/>).</summary>
+        public Dictionary<string, string> PeopleListColors { get; set; } = [];
+
+        /// <summary>The last searches of the directory (<see cref="Services.RecentSearches"/>).</summary>
+        public List<RecentSearch> RecentSearches { get; set; } = [];
+
+        /// <summary>What new LSL and Lua scripts begin with (<see cref="Scripting.NewScriptText"/>); empty is the grid's own beginning.</summary>
+        public string NewScriptLsl { get; set; } = string.Empty;
+        public string NewScriptLua { get; set; } = string.Empty;
+
+        /// <summary>Searches of the inventory window kept by name.</summary>
+        public List<SavedInventorySearch> InventorySearches { get; set; } = [];
+
+        /// <summary>Objects that stay hidden on this computer (QL8).</summary>
+        public List<HiddenObject> HiddenObjects { get; set; } = [];
+
+        /// <summary>The user's own internet radio stations.</summary>
+        public List<Models.MusicStation> MusicStations { get; set; } = [];
+
+        /// <summary>Sounds the user silenced on this computer.</summary>
+        public List<Audio.SilencedSound> SilencedSounds { get; set; } = [];
 
         /// <summary>Remembered answers about addresses that residents, objects and parcels supply (UF1).</summary>
         public List<UrlRule> UrlRules { get; set; } = [];
@@ -649,6 +1148,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Official <c>ChatAutocompleteGestures</c> (settings.xml, default on): list matching gesture triggers while typing '/' in nearby chat.</summary>
         public bool ChatAutocompleteGestures { get; set; } = true;
 
+        /// <summary>The mute list is sorted by kind, then name (BlockPeopleSortOrder), instead of by name.</summary>
+        public bool MuteListByKind { get; set; }
+
         /// <summary>Official <c>AutoReplace</c> (settings.xml, default off): replace keywords while typing chat.</summary>
         public bool AutoReplace { get; set; }
         public string ChatLogDirectory { get; set; } = string.Empty;
@@ -683,17 +1185,54 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>The bytes used by day (<see cref="DataUse"/>).</summary>
+        [JsonIgnore]
+        public static string DataUsePath => SettingsPath == ViewerPaths.SettingsPath
+            ? Path.Combine(Path.GetDirectoryName(SettingsPath)!, "data-use.json")
+            : SettingsPath + ".data-use.json";
+
         [JsonIgnore]
         public string ResolvedChatLogDirectory =>
             string.IsNullOrWhiteSpace(ChatLogDirectory)
                 ? ViewerPaths.LogsDirectory(PathAccountName)
                 : ChatLogDirectory;
 
-        public static ViewerSettings Load()
+        /// <summary>
+        /// Where <see cref="Load"/> put a settings file it could not read, so the next save does not replace it; null
+        /// when the file was read. Shown to the user once the window is up.
+        /// </summary>
+        [JsonIgnore]
+        internal static string? UnreadableCopyPath { get; private set; }
+
+        /// <summary>Moves an unreadable settings file aside and returns its new path, or null when that failed.</summary>
+        internal static string? MoveAside(string path, DateTime now)
         {
+            var target = $"{path}.bad-{now:yyyyMMdd-HHmmss}";
             try
             {
-                var path = File.Exists(SettingsPath)
+                File.Move(path, target, overwrite: true);
+                return target;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine($"Could not move the unreadable settings aside: {exception}");
+                return null;
+            }
+        }
+
+        /// <summary>Reads settings from JSON text, with every value brought into its range; null when the text is "null".</summary>
+        internal static ViewerSettings? Parse(string json)
+        {
+            var settings = JsonSerializer.Deserialize<ViewerSettings>(json, SerializerOptions);
+            return settings is null ? null : Sanitize(settings);
+        }
+
+        public static ViewerSettings Load()
+        {
+            string? path = null;
+            try
+            {
+                path = File.Exists(SettingsPath)
                     ? SettingsPath
                     : File.Exists(ViewerPaths.LegacySettingsPath) ? ViewerPaths.LegacySettingsPath : null;
                 if (path is null)
@@ -702,10 +1241,15 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var json = File.ReadAllText(path);
-                var settings = JsonSerializer.Deserialize<ViewerSettings>(json, SerializerOptions);
-                return settings is null ? new ViewerSettings() : Sanitize(settings);
+                return Parse(json) ?? new ViewerSettings();
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+            catch (JsonException exception)
+            {
+                Debug.WriteLine($"Could not parse viewer settings: {exception}");
+                UnreadableCopyPath = MoveAside(path!, DateTime.Now) ?? UnreadableCopyPath;
+                return new ViewerSettings();
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 Debug.WriteLine($"Could not read viewer settings: {exception}");
                 return new ViewerSettings();
@@ -728,6 +1272,9 @@ namespace LibFopSLop.Avalonia.Services
                 Debug.WriteLine($"Could not write viewer settings: {exception}");
             }
         }
+
+        public const double MinimumChatFontSize = 9;
+        public const double MaximumChatFontSize = 40;
 
         public double EffectiveUiScale => Math.Clamp(UiScale, 0.8, 2.5);
 
@@ -782,8 +1329,17 @@ namespace LibFopSLop.Avalonia.Services
             MigrateRenderDefaults(settings);
             settings.GameControl ??= new GameControlSettings();
             settings.UrlRules = Services.UrlRules.Sanitize(settings.UrlRules);
+            settings.WindowPlacements ??= [];
+            settings.NearbySort = Math.Clamp(settings.NearbySort, 0, 4);
             settings.ChatAlertTexts = [.. ChatAlertMatcher.Clean(settings.ChatAlertTexts)];
+            settings.HiddenChatTexts = [.. ChatAlertMatcher.Clean(settings.HiddenChatTexts)];
+            settings.ProtectedFolders ??= [];
+            settings.Keys ??= [];
+            settings.WatchedRegions = [.. (settings.WatchedRegions ?? []).Where(static name => string.IsNullOrWhiteSpace(name) == false)];
             settings.UiScale = settings.EffectiveUiScale;
+            settings.InterfaceFont = settings.InterfaceFont?.Trim() ?? string.Empty;
+            settings.WorldChatLines = (WorldChatLineChoice)Math.Clamp((int)settings.WorldChatLines, 0, (int)WorldChatLineChoice.Everything);
+            settings.ChatFontSize = settings.ChatFontSize > 0 ? Math.Clamp(settings.ChatFontSize, MinimumChatFontSize, MaximumChatFontSize) : 0;
             settings.SelfVoicingRate = Math.Clamp(settings.SelfVoicingRate, -10, 10);
             settings.SelfVoicingVolume = Math.Clamp(settings.SelfVoicingVolume, 0, 100);
             settings.NeighborRegionLimit = Math.Clamp(settings.NeighborRegionLimit, 0, 8);
@@ -804,10 +1360,86 @@ namespace LibFopSLop.Avalonia.Services
             settings.WorldAvatarComplexityMode = (WorldAvatarComplexityMode)Math.Clamp((int)settings.WorldAvatarComplexityMode, 0, 2);
             settings.WorldEnvironmentTime = Math.Clamp(settings.WorldEnvironmentTime, 0, 4);
             settings.NetworkBandwidthKbps = Math.Clamp(settings.NetworkBandwidthKbps, 50, 10000);
+            settings.ConnectionPort = settings.ConnectionPort is >= 1024 and <= 65535 ? settings.ConnectionPort : UsualConnectionPort;
+            settings.SocksProxyHost ??= string.Empty;
+            settings.ChatTranslationLanguage ??= string.Empty;
+            settings.ChatTranslationAddress ??= string.Empty;
+            settings.ChatTranslationRegion ??= string.Empty;
+            settings.ChatTranslationService = Enum.IsDefined(settings.ChatTranslationService) ? settings.ChatTranslationService : ChatTranslationService.None;
+            settings.SocksProxyUserName ??= string.Empty;
+            settings.SocksProxyPort = settings.SocksProxyPort is > 0 and <= 65535 ? settings.SocksProxyPort : UsualSocksPort;
             settings.WindowWidth = Math.Clamp(settings.WindowWidth, 800, 10000);
             settings.WindowHeight = Math.Clamp(settings.WindowHeight, 600, 10000);
             settings.StartLocation = string.IsNullOrWhiteSpace(settings.StartLocation) ? "last" : settings.StartLocation.Trim();
             settings.RlvLoginLastLocation ??= [];
+            settings.PersonLabels ??= [];
+            settings.PeopleLists = Services.PeopleLists.Repair(settings.PeopleLists);
+            settings.PeopleListColors ??= [];
+            settings.InventorySearches = [.. (settings.InventorySearches ?? []).Where(static search => search is { Name.Length: > 0, Text: not null })];
+            settings.RecentSearches = Services.RecentSearches.Repair(settings.RecentSearches);
+            settings.NewScriptLsl ??= string.Empty;
+            settings.NewScriptLua ??= string.Empty;
+            settings.ExternalEditor ??= string.Empty;
+            settings.ScriptIncludeFolder ??= string.Empty;
+            settings.HiddenObjects = [.. (settings.HiddenObjects ?? []).Where(entry => entry is { Parts: not null })];
+            settings.SavedAccounts = [.. (settings.SavedAccounts ?? []).Where(static account => string.IsNullOrWhiteSpace(account?.Name) == false)];
+            if (settings.SavedAccounts.Count == 0 && settings.RememberAccount && string.IsNullOrWhiteSpace(settings.AccountName) == false)
+            {
+                // Remembered before the form knew more than one account
+                settings.SavedAccounts.Add(new SavedAccount(settings.AccountName, settings.RememberPassword ? settings.ProtectedPassword : null));
+            }
+
+            settings.CameraViews = [.. (settings.CameraViews ?? []).Where(static view => view?.IsUsable() == true)];
+            settings.CameraView ??= string.Empty;
+            settings.FilmRate = settings.FilmRate == 60 ? 60 : 30;
+            settings.FilmFolder ??= string.Empty;
+            settings.SnapshotFolder ??= string.Empty;
+            settings.SnapshotFormat = Math.Clamp(settings.SnapshotFormat, 0, 2);
+            settings.SnapshotQuality = Math.Clamp(settings.SnapshotQuality, 1, 100);
+            settings.SnapshotWidth = Math.Clamp(settings.SnapshotWidth, 16, 7680);
+            settings.SnapshotHeight = Math.Clamp(settings.SnapshotHeight, 16, 7680);
+            settings.NightFromMinutes = Math.Clamp(settings.NightFromMinutes, 0, 1439);
+            settings.NightToMinutes = Math.Clamp(settings.NightToMinutes, 0, 1439);
+            settings.NightTheme = Enum.IsDefined(settings.NightTheme) ? settings.NightTheme : ViewerTheme.Dark;
+            settings.FilmLapse = Math.Clamp(settings.FilmLapse, 0, 3600);
+            settings.CameraPaths = [.. (settings.CameraPaths ?? []).Where(static path => path?.IsUsable() == true)];
+            settings.TeleportAcceptList ??= string.Empty;
+            settings.QuietGroups ??= [];
+            settings.PausedGroups = (settings.PausedGroups ?? [])
+                .Where(static pause => pause.Value > DateTimeOffset.UtcNow)
+                .ToDictionary();
+            settings.ScriptLanguage ??= string.Empty;
+            settings.MessageSounds &= MessageSounds.All;
+            settings.NameTagTitles = Math.Clamp(settings.NameTagTitles, 0, 2);
+            settings.MouselookSensitivity = double.IsFinite(settings.MouselookSensitivity) ? Math.Clamp(settings.MouselookSensitivity, 0.1, 5) : 1;
+            settings.WorldHudSize = double.IsFinite(settings.WorldHudSize) ? Math.Clamp(settings.WorldHudSize, 0.5, 2) : 1;
+            settings.WorldParticleLimit = Math.Clamp(settings.WorldParticleLimit, 0, 8192);
+            settings.ViewAngle = double.IsFinite(settings.ViewAngle) ? Math.Clamp(settings.ViewAngle, 10, 170) : 60;
+            settings.SignOutAfterAwayMinutes = settings.SignOutAfterAwayMinutes <= 0 ? 0 : Math.Clamp(settings.SignOutAfterAwayMinutes, 5, 1440);
+            settings.QuietFromMinutes = Math.Clamp(settings.QuietFromMinutes, 0, 1439);
+            settings.QuietToMinutes = Math.Clamp(settings.QuietToMinutes, 0, 1439);
+            settings.ScriptCountJump = Math.Max(settings.ScriptCountJump, 0);
+            settings.AwaySeconds = settings.AwaySeconds <= 0 ? 0 : Math.Clamp(settings.AwaySeconds, 60, 86400);
+            settings.FloatingTextDistance = Math.Clamp(settings.FloatingTextDistance, 0, 256);
+            settings.PayConfirmAbove = Math.Max(settings.PayConfirmAbove, PayChoices.NeverConfirm);
+            settings.DiskCacheMegabytes = Math.Clamp(settings.DiskCacheMegabytes, 512, 262144);
+            settings.LastSignedOut ??= [];
+            settings.LastSeats = [.. (settings.LastSeats ?? []).Where(static seat => seat is { Name: not null, RegionName: not null })];
+            settings.BackgroundFrameRate = settings.BackgroundFrameRate <= 0 ? 0 : Math.Clamp(settings.BackgroundFrameRate, 5, 360);
+            settings.MonthlyDataLimitGigabytes = Math.Clamp(settings.MonthlyDataLimitGigabytes, 0, 100_000);
+            settings.DataLimitWarned ??= string.Empty;
+            settings.SideButtonChanges ??= [];
+            settings.TimedBlocks = [.. (settings.TimedBlocks ?? []).Where(static block => block is { Name: not null } && block.AgentId != Guid.Empty)];
+            settings.BatteryFrameRate = settings.BatteryFrameRate <= 0 ? 0 : Math.Clamp(settings.BatteryFrameRate, 10, 360);
+            settings.PinnedChats = [.. (settings.PinnedChats ?? []).Where(static chat => chat is not null && chat.TargetId != Guid.Empty)];
+            settings.OpenChats = [.. (settings.OpenChats ?? []).Where(static chat => chat is not null && chat.TargetId != Guid.Empty)];
+            settings.ChatDrafts = [.. (settings.ChatDrafts ?? []).Where(static draft => draft is { Text: not null })];
+            settings.NewObjects = (settings.NewObjects ?? new NewObjectDefaults()).Checked();
+            settings.MusicStations = [.. (settings.MusicStations ?? []).Where(static station => station is { Name: not null, Url: not null })];
+            settings.SilencedSounds = [.. (settings.SilencedSounds ?? []).Where(static sound => sound is not null && sound.Id != Guid.Empty)];
+            settings.NewAccountDays = Math.Clamp(settings.NewAccountDays, 0, 365);
+            settings.ArrivalAlertRange = (ArrivalAlertRange)Math.Clamp((int)settings.ArrivalAlertRange, 0, (int)ArrivalAlertRange.Region);
+            settings.AutoResponseText ??= string.Empty;
             settings.LightColors = ViewerColorPalette.Fill(settings.LightColors, ViewerColorPalette.CreateLight());
             settings.DarkColors = ViewerColorPalette.Fill(settings.DarkColors, ViewerColorPalette.CreateDark());
             settings.HighContrastColors = ViewerColorPalette.Fill(settings.HighContrastColors, ViewerColorPalette.CreateHighContrast());

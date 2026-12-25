@@ -12,22 +12,24 @@
         AutomationProperties.Name="Bulk upload">
   <StackPanel Margin="24" Spacing="10">
     <TextBlock Text="Bulk upload" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-    <TextBlock Text="{Binding CountText}" AutomationProperties.Name="Number of items to upload" />
+    <TextBlock Text="{Binding CountText}" IsVisible="{Binding !IsFinished}" AutomationProperties.Name="Number of items to upload" />
     <StackPanel Spacing="6" IsVisible="{Binding ShowLargeTextureOptions}">
       <TextBlock Text="By default, one or more selected textures will be scaled to 2048px." Classes="warning" TextWrapping="Wrap" />
       <CheckBox Content="Scale textures to a maximum of 1024px" IsChecked="{Binding ScaleTo1024, Mode=TwoWay}"
                 AutomationProperties.Name="Scale textures to a maximum of 1024px" />
     </StackPanel>
     <TextBlock Text="{Binding FolderText}" Classes="muted" TextWrapping="Wrap" />
-    <TextBlock Text="{Binding CostText}" FontWeight="SemiBold" AutomationProperties.Name="Upload cost" />
+    <TextBlock Text="{Binding CostText}" IsVisible="{Binding !IsFinished}" FontWeight="SemiBold" AutomationProperties.Name="Upload cost" />
     <TextBlock Text="{Binding Notice}" IsVisible="{Binding HasNotice}" Classes="warning" TextWrapping="Wrap"
                AutomationProperties.Name="Bulk upload notice" />
+    <TextBlock Text="{Binding FailureText}" IsVisible="{Binding HasFailures}" Classes="error" TextWrapping="Wrap"
+               AutomationProperties.Name="Files that failed" />
     <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap"
                AutomationProperties.LiveSetting="Polite"
                AutomationProperties.Name="Bulk upload status" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
       <Button x:Name="CloseButton" Content="Cancel" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
-      <Button Content="Upload" Command="{Binding UploadCommand}" MinWidth="100" IsDefault="True"
+      <Button Content="{Binding UploadLabel}" Command="{Binding UploadCommand}" MinWidth="100" IsDefault="True"
               AutomationProperties.HelpText="Uploads every listed file and spends the cost shown." />
     </StackPanel>
   </StackPanel>

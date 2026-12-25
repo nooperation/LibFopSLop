@@ -33,21 +33,26 @@ namespace LibFopSLop.Tests
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
                 grid.Simulator.Send(MessageId.ObjectProperties, 106, ObjectPropertiesBody(s_objectId, GridFixture.Agent, "Root"));
                 var update = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
-                Assert.Equal(75, update.Body.Length);
+                Assert.Equal(63, update.Body.Length);
                 Assert.Equal((byte)1, update.Body[32]);
                 Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(update.Body.AsSpan(33)));
-                Assert.Equal((byte)7, update.Body[37]);
-                Assert.Equal((byte)36, update.Body[38]);
+                Assert.Equal((byte)5, update.Body[37]);
+                Assert.Equal((byte)24, update.Body[38]);
                 Assert.Equal(position.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(39)));
                 Assert.Equal(position.Y, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(43)));
                 Assert.Equal(position.Z, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(47)));
-                Assert.Equal(rotation.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(51)));
-                Assert.Equal(rotation.Y, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(55)));
-                Assert.Equal(rotation.Z, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(59)));
-                Assert.Equal(scale.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(63)));
-                Assert.Equal(scale.Y, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(67)));
-                Assert.Equal(scale.Z, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(71)));
+                Assert.Equal(scale.X, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(51)));
+                Assert.Equal(scale.Y, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(55)));
+                Assert.Equal(scale.Z, BinaryPrimitives.ReadSingleLittleEndian(update.Body.AsSpan(59)));
                 grid.Simulator.Ack(107, update.Sequence);
+
+                // The grid ignores a rotation that comes with a scale, so it goes by itself
+                var turn = await grid.Simulator.ExpectAsync(MessageId.MultipleObjectUpdate, token);
+                Assert.Equal(51, turn.Body.Length);
+                Assert.Equal((byte)2, turn.Body[37]);
+                Assert.Equal(rotation.X, BinaryPrimitives.ReadSingleLittleEndian(turn.Body.AsSpan(39)));
+                Assert.Equal(rotation.Y, BinaryPrimitives.ReadSingleLittleEndian(turn.Body.AsSpan(43)));
+                Assert.Equal(rotation.Z, BinaryPrimitives.ReadSingleLittleEndian(turn.Body.AsSpan(47)));
                 var refresh = await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
                 Assert.Equal(44u, BinaryPrimitives.ReadUInt32LittleEndian(refresh.Body.AsSpan(34)));
                 Assert.False(edit.IsCompleted);

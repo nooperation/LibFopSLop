@@ -5,6 +5,8 @@ namespace LibFopSLop.Client
     public sealed record AvatarAnimationState(Guid AvatarId, uint PacketSequence, IReadOnlyList<AvatarAnimationSignal> Animations);
 
     public sealed record AvatarAnimationStateEvent(AvatarAnimationState State) : ClientEvent;
+    /// <summary>One of the own avatar's animations that do not loop has run out, and the simulator was asked to stop it.</summary>
+    public sealed record OwnAnimationEndedEvent(Guid AnimationId, TimeSpan Length) : ClientEvent;
 
     /// <summary>Local packet counters for avatar animation broadcasts; they describe reception, not playback.</summary>
     public sealed record AvatarAnimationDiagnostics(
@@ -158,6 +160,18 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
             return _client.GetConnectedSession().SetAnimationPlayingAsync(animationId, playing, () => _client.Subscribe<AvatarAnimationStateEvent>(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Queues starts and stops in one AgentAnimation message, without waiting for the simulator's echo. A message holds up
+        /// to 255 of them.
+        /// </summary>
+        public Task RequestAsync(IReadOnlyList<(Guid Animation, bool Playing)> requests, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(requests);
+            return requests.Count == 0
+                ? Task.CompletedTask
+                : _client.GetConnectedSession().SendAnimationRequestsAsync(requests, cancellationToken);
         }
 
         /// <summary>

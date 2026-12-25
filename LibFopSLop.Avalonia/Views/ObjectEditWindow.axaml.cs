@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -156,17 +157,23 @@ namespace LibFopSLop.Avalonia.Views
             ShinyBox.ItemsSource = s_shiny;
             BumpBox.ItemsSource = s_bump;
             MappingBox.ItemsSource = s_mapping;
+            PhysicsShapeBox.ItemsSource = s_physicsShapes;
+            ProbeVolumeBox.ItemsSource = s_probeVolumes;
+            ProbeUpdateBox.ItemsSource = s_probeUpdates;
             PbrAlphaModeBox.ItemsSource = s_pbrAlphaModes;
             PbrBaseColorTextureStateBox.ItemsSource = s_pbrTextureStates;
             PbrNormalTextureStateBox.ItemsSource = s_pbrTextureStates;
             PbrMetallicTextureStateBox.ItemsSource = s_pbrTextureStates;
             PbrEmissiveTextureStateBox.ItemsSource = s_pbrTextureStates;
+            InitializeMaps();
+            InitializeNumberFields();
             Opened += async (_, _) =>
             {
                 RefreshFromScene();
                 await LoadPropertiesAsync();
                 await LoadFaceAsync();
                 await LoadPbrFaceAsync();
+                await LoadPhysicsAsync();
             };
         }
 
@@ -181,6 +188,7 @@ namespace LibFopSLop.Avalonia.Views
             _objectId = objectId;
             _name = name;
             _rootIds = NormalizeRoots(objectId, rootIds);
+            GroupPanel.GroupChanged += (_, _) => _ = LoadPropertiesAsync();
         }
 
         private void OnObjectWeightsClick(object? sender, RoutedEventArgs e) => (Owner as MainWindow)?.ShowObjectWeights(_rootIds);
@@ -203,6 +211,7 @@ namespace LibFopSLop.Avalonia.Views
                 _ = LoadFaceAsync();
                 _ = LoadPbrFaceAsync();
                 _ = LoadMediaAsync();
+                _ = LoadPhysicsAsync();
             }
         }
 
@@ -240,6 +249,97 @@ namespace LibFopSLop.Avalonia.Views
                 _ = LoadPbrFaceAsync();
                 _ = LoadMediaAsync();
             }
+        }
+
+        private ObjectPositionSpace PositionSpaceOf(WorldObjectSnapshot snapshot)
+        {
+            if (snapshot.ParentLocalId == 0)
+            {
+                return ObjectPositionSpace.Region;
+            }
+
+            return _owner?.IsWornRoot(snapshot) == true ? ObjectPositionSpace.AttachmentPoint : ObjectPositionSpace.Linkset;
+        }
+
+        private int WornPointOf(WorldObjectSnapshot snapshot)
+        {
+            return _owner?.RenderScene.TryGetObject(snapshot.Id, out var current) == true ? current?.AttachmentPoint ?? 0 : 0;
+        }
+
+        private (TextBox X, TextBox Y, TextBox Z) VectorBoxes(object? sender)
+        {
+            return ((sender as Control)?.Tag as string) switch
+            {
+                "rotation" => (RotationXBox, RotationYBox, RotationZBox),
+                "size" => (ScaleXBox, ScaleYBox, ScaleZBox),
+                _ => (PositionXBox, PositionYBox, PositionZBox),
+            };
+        }
+
+        /// <summary>LLPanelObject::onCopyPos/onCopySize/onCopyRot: the row as a vector on the clipboard.</summary>
+        private async void OnCopyVectorClick(object? sender, RoutedEventArgs e)
+        {
+            var (x, y, z) = VectorBoxes(sender);
+            var text = ObjectTransformFields.FormatVector(x.Text, y.Text, z.Text);
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(text);
+                SetStatus($"Copied {text}.");
+            }
+        }
+
+        /// <summary>
+        /// LLPanelObject::onPastePos/onPasteSize/onPasteRot, which also apply at once. The value comes from the system
+        /// clipboard, so one copied from a script or another viewer works too.
+        /// </summary>
+        private async void OnPasteVectorClick(object? sender, RoutedEventArgs e)
+        {
+            var (x, y, z) = VectorBoxes(sender);
+            var text = TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard ? await clipboard.TryGetTextAsync() : null;
+            if (ObjectTransformFields.TryParseVector(text, out var value) == false)
+            {
+                SetStatus("The clipboard does not hold a vector such as <1, 2, 3>.");
+                return;
+            }
+
+            x.Text = FormatTransform(value.X);
+            y.Text = FormatTransform(value.Y);
+            z.Text = FormatTransform(value.Z);
+            OnApplyClick(sender, e);
+        }
+
+        private async void OnCopyTransformClick(object? sender, RoutedEventArgs e)
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(ObjectTransformFields.FormatTransform(
+                    ObjectTransformFields.FormatVector(PositionXBox.Text, PositionYBox.Text, PositionZBox.Text),
+                    ObjectTransformFields.FormatVector(RotationXBox.Text, RotationYBox.Text, RotationZBox.Text),
+                    ObjectTransformFields.FormatVector(ScaleXBox.Text, ScaleYBox.Text, ScaleZBox.Text)));
+                SetStatus("Copied position, rotation and size.");
+            }
+        }
+
+        private async void OnPasteTransformClick(object? sender, RoutedEventArgs e)
+        {
+            var text = TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard ? await clipboard.TryGetTextAsync() : null;
+            if (ObjectTransformFields.TryParseTransform(text, out var position, out var rotation, out var size) == false)
+            {
+                SetStatus("The clipboard does not hold a position, a rotation and a size.");
+                return;
+            }
+
+            foreach (var (box, value) in new[]
+            {
+                (PositionXBox, position.X), (PositionYBox, position.Y), (PositionZBox, position.Z),
+                (RotationXBox, rotation.X), (RotationYBox, rotation.Y), (RotationZBox, rotation.Z),
+                (ScaleXBox, size.X), (ScaleYBox, size.Y), (ScaleZBox, size.Z),
+            })
+            {
+                box.Text = FormatTransform(value);
+            }
+
+            OnApplyClick(sender, e);
         }
 
         private void RefreshFromScene()
@@ -305,8 +405,15 @@ namespace LibFopSLop.Avalonia.Views
             else
             {
                 TargetText.Text = displayName;
+                var kind = PositionSpaceOf(snapshot) switch
+                {
+                    ObjectPositionSpace.AttachmentPoint =>
+                        $"Worn on {AttachmentPoints.DisplayName((AttachmentPoint)WornPointOf(snapshot))} (position is the offset from that point)",
+                    ObjectPositionSpace.Linkset => "Linked part (position is the offset from its root)",
+                    _ => "Linkset root",
+                };
                 InfoText.Text =
-                    $"Linkset root {_objectId:D} · local ID {snapshot.LocalId}"
+                    $"{kind} · {_objectId:D} · local ID {snapshot.LocalId}"
                     + (prims is { } count ? $" · {count} prim{(count == 1 ? string.Empty : "s")}" : string.Empty);
             }
 
@@ -317,23 +424,30 @@ namespace LibFopSLop.Avalonia.Views
             var position = snapshot.Position ?? Vector3.Zero;
             var rotation = snapshot.Rotation ?? Quaternion.Identity;
             var scale = snapshot.Scale ?? Vector3.One;
-            PositionXBox.Text = Format(position.X);
-            PositionYBox.Text = Format(position.Y);
-            PositionZBox.Text = Format(position.Z);
+            PositionXBox.Text = FormatTransform(position.X);
+            PositionYBox.Text = FormatTransform(position.Y);
+            PositionZBox.Text = FormatTransform(position.Z);
             var euler = SecondLifeRotation.ToDisplayEulerDegrees(rotation);
-            RotationXBox.Text = Format(euler.X);
-            RotationYBox.Text = Format(euler.Y);
-            RotationZBox.Text = Format(euler.Z);
-            ScaleXBox.Text = Format(scale.X);
-            ScaleYBox.Text = Format(scale.Y);
-            ScaleZBox.Text = Format(scale.Z);
+            RotationXBox.Text = FormatTransform(euler.X);
+            RotationYBox.Text = FormatTransform(euler.Y);
+            RotationZBox.Text = FormatTransform(euler.Z);
+            ScaleXBox.Text = FormatTransform(scale.X);
+            ScaleYBox.Text = FormatTransform(scale.Y);
+            ScaleZBox.Text = FormatTransform(scale.Z);
 
             RefreshObjectOptions(snapshot);
             RefreshFeatures(snapshot);
             RefreshIdentity(snapshot);
             SetEditable();
+            var way = observedRoots.Count == 2 ? ObjectDistance.Between(observedRoots[0], observedRoots[1]) : null;
+            DistanceText.IsVisible = way is not null;
+            DistanceText.Text = way is { } known ? ObjectDistance.Describe(known) : string.Empty;
             _ = LoadLandImpactAsync(observedRoots);
         }
+
+        private string DescribeRoom() => _owner?.CurrentParcel is { } parcel
+            ? ObjectWeightsViewModel.DescribeRoom(parcel.SimWideTotalPrims, parcel.SimWideMaxPrims, _owner.RegionObjectCapacity)
+            : string.Empty;
 
         /// <summary>
         /// The build floater's "[OBJ_COUNT] objects selected, land impact [LAND_IMPACT]" line (llfloatertools.cpp:484-544):
@@ -369,7 +483,7 @@ namespace LibFopSLop.Avalonia.Views
             if (key.Length > 0 && key == _landImpactLoadedKey)
             {
                 LandImpactState = (count, _landImpactLoadedValue);
-                LandImpactText.Text = $"{label}, land impact {_landImpactLoadedValue.ToString(CultureInfo.CurrentCulture)}";
+                LandImpactText.Text = $"{label}, land impact {_landImpactLoadedValue.ToString(CultureInfo.CurrentCulture)}{DescribeRoom()}";
                 return;
             }
 
@@ -378,7 +492,7 @@ namespace LibFopSLop.Avalonia.Views
             if (_owner?.Client is not { } client || roots.Count == 0)
             {
                 LandImpactState = (count, roots.Count == 0 ? 0 : null);
-                LandImpactText.Text = roots.Count == 0 ? $"{label}, land impact 0" : label;
+                LandImpactText.Text = roots.Count == 0 ? $"{label}, land impact 0" : label + DescribeRoom();
                 return;
             }
 
@@ -417,7 +531,7 @@ namespace LibFopSLop.Avalonia.Views
                     linksetCost = total,
                     landImpact = impact,
                 });
-                LandImpactText.Text = $"{label}, land impact {impact.ToString(CultureInfo.CurrentCulture)}";
+                LandImpactText.Text = $"{label}, land impact {impact.ToString(CultureInfo.CurrentCulture)}{DescribeRoom()}";
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -445,7 +559,7 @@ namespace LibFopSLop.Avalonia.Views
                     ? (properties.OwnerMask & (uint)ObjectPermissionBits.Move) == 0
                     : _ownedByYou && snapshot.Flags.HasFlag(ObjectFlags.CanMove) == false;
                 LockedCheck.IsChecked = locked;
-                LockedCheck.IsEnabled = _canModify && _ownedByYou;
+                LockedCheck.IsEnabled = _ownedByYou;
                 PhysicalCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Physics);
                 TemporaryCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Temporary);
                 PhantomCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Phantom);
@@ -482,6 +596,11 @@ namespace LibFopSLop.Avalonia.Views
                 FlexAirFrictionBox.Text = Format(flexible?.AirFriction ?? 0);
                 FlexGravityBox.Text = Format(flexible?.Gravity ?? 0);
                 FlexWindBox.Text = Format(flexible?.WindSensitivity ?? 0);
+                FlexSoftnessBox.Text = (flexible?.SimulateLod ?? 2).ToString(CultureInfo.InvariantCulture);
+                FlexForceXBox.Text = Format(flexible?.UserForce.X ?? 0);
+                FlexForceYBox.Text = Format(flexible?.UserForce.Y ?? 0);
+                FlexForceZBox.Text = Format(flexible?.UserForce.Z ?? 0);
+                RefreshProjectorAndProbe(snapshot);
 
                 var sculpt = snapshot.ExtraParams?.Sculpt;
                 SculptPanel.IsVisible = sculpt is not null;
@@ -544,10 +663,9 @@ namespace LibFopSLop.Avalonia.Views
 
             _ownerId = _properties?.OwnerId ?? snapshot.OwnerId;
             _creatorId = _properties?.CreatorId ?? Guid.Empty;
-            var groupId = _properties?.GroupId ?? Guid.Empty;
             UpdateResidentLink(OwnerLinkButton, _ownerId, "Owner");
             UpdateResidentLink(CreatorLinkButton, _creatorId, "Creator");
-            GroupText.Text = groupId == Guid.Empty ? "(none)" : $"{groupId:D}";
+            GroupPanel.Show(_owner, _properties, _rootIds, snapshot.ParentLocalId == 0, snapshot.Flags.HasFlag(ObjectFlags.GroupOwned));
             LinksetText.Text =
                 $"Local ID {snapshot.LocalId} · linkset prims {snapshot.LinksetPrimCount?.ToString(CultureInfo.InvariantCulture) ?? "?"}"
                 + $" · flags: {snapshot.Flags}";
@@ -576,7 +694,7 @@ namespace LibFopSLop.Avalonia.Views
             var name = _residentNames.TryGetValue(agentId, out var resolved) && string.IsNullOrWhiteSpace(resolved) == false
                 ? resolved
                 : _owner?.DisplayNameFor(agentId, string.Empty) ?? string.Empty;
-            var display = string.IsNullOrWhiteSpace(name) ? agentId.ToString("D") : name;
+            var display = _owner?.RlvNameFor(agentId, string.IsNullOrWhiteSpace(name) ? agentId.ToString("D") : name) ?? name;
             button.Content = display;
             button.IsEnabled = _owner is not null;
             AutomationProperties.SetName(button, $"{label}: {display}");
@@ -609,7 +727,7 @@ namespace LibFopSLop.Avalonia.Views
 
         /// <summary>
         /// Enables exactly what the current permissions allow: move/rotate need CanMove, size and
-        /// every other property need CanModify, and Lock needs self-ownership as well.
+        /// every other property need CanModify. Lock needs ownership alone (llpanelobject.cpp:465-467), or nobody could unlock.
         /// </summary>
         private void SetEditable()
         {
@@ -626,8 +744,19 @@ namespace LibFopSLop.Avalonia.Views
             ScaleYBox.IsReadOnly = canModify == false;
             ScaleZBox.IsReadOnly = canModify == false;
             ApplyButton.IsEnabled = canMove || canModify;
+            PastePositionButton.IsEnabled = canMove;
+            PasteRotationButton.IsEnabled = canMove;
+            PasteSizeButton.IsEnabled = canModify;
+            PasteAllButton.IsEnabled = canMove && canModify;
+            SnapButton.IsEnabled = canMove;
+            LineUpPanel.IsEnabled = canMove;
+            LineUpPanel.IsVisible = _rootIds.Count > 1;
 
-            LockedCheck.IsEnabled = canModify && _ownedByYou;
+            LockedCheck.IsEnabled = _ownedByYou;
+            // A face without a material can be given one, unlike its overrides
+            AssignPbrMaterialButton.IsEnabled = canModify;
+            BlankPbrMaterialButton.IsEnabled = canModify;
+            RemovePbrMaterialButton.IsEnabled = canModify;
             PhysicalCheck.IsEnabled = canModify;
             TemporaryCheck.IsEnabled = canModify;
             PhantomCheck.IsEnabled = canModify;
@@ -670,6 +799,7 @@ namespace LibFopSLop.Avalonia.Views
             FlexGravityBox.IsReadOnly = canModify == false;
             FlexWindBox.IsReadOnly = canModify == false;
             ApplyFlexibleButton.IsEnabled = canModify;
+            SetFeaturesEditable(canModify);
             ClearFlexibleButton.IsEnabled = canModify;
 
             // A sculpt replaces the volume geometry; the official floater hides every shape control
@@ -698,7 +828,7 @@ namespace LibFopSLop.Avalonia.Views
             ColorRedBox.IsReadOnly = canModify == false;
             ColorGreenBox.IsReadOnly = canModify == false;
             ColorBlueBox.IsReadOnly = canModify == false;
-            ColorAlphaBox.IsReadOnly = canModify == false;
+            TransparencyBox.IsReadOnly = canModify == false;
             GlowBox.IsReadOnly = canModify == false;
             ShinyBox.IsEnabled = canModify;
             BumpBox.IsEnabled = canModify;
@@ -709,6 +839,8 @@ namespace LibFopSLop.Avalonia.Views
             ScaleSBox.IsReadOnly = canModify == false;
             ScaleTBox.IsReadOnly = canModify == false;
             TextureRotationBox.IsReadOnly = canModify == false;
+            RepeatsPerMeterBox.IsReadOnly = canModify == false;
+            SetMapsEditable(canModify);
             ApplyFaceButton.IsEnabled = canModify;
             // Media settings follow the object's modify rights (LLFloaterMediaSettings is read-only without them).
             ApplyMediaButton.IsEnabled = canModify;
@@ -820,6 +952,7 @@ namespace LibFopSLop.Avalonia.Views
             RefreshTextureFields(face, value);
             FaceInfoText.Text = $"Face {face} loaded.";
             TextureStatusText.Text = "Face values loaded from the current object update.";
+            await LoadMapsAsync(face, value);
         }
 
         private void RefreshTextureFields(int face, ObjectSurfaceFace value)
@@ -832,17 +965,19 @@ namespace LibFopSLop.Avalonia.Views
                 ColorRedBox.Text = value.Red.ToString(CultureInfo.InvariantCulture);
                 ColorGreenBox.Text = value.Green.ToString(CultureInfo.InvariantCulture);
                 ColorBlueBox.Text = value.Blue.ToString(CultureInfo.InvariantCulture);
-                ColorAlphaBox.Text = value.Alpha.ToString(CultureInfo.InvariantCulture);
-                GlowBox.Text = value.Glow.ToString(CultureInfo.InvariantCulture);
+                TransparencyBox.Text = SurfaceFields.TransparencyPercent(value.Alpha).ToString("0.#", CultureInfo.InvariantCulture);
+                GlowBox.Text = Format(SurfaceFields.Glow(value.Glow));
                 SelectChoice(ShinyBox, value.Shiny);
                 SelectChoice(BumpBox, value.Bumpmap);
                 SelectChoice(MappingBox, value.TexGen);
                 FullbrightCheck.IsChecked = value.Fullbright;
-                OffsetSBox.Text = value.OffsetS.ToString(CultureInfo.InvariantCulture);
-                OffsetTBox.Text = value.OffsetT.ToString(CultureInfo.InvariantCulture);
-                ScaleSBox.Text = Format(value.ScaleS);
-                ScaleTBox.Text = Format(value.ScaleT);
-                TextureRotationBox.Text = value.Rotation.ToString(CultureInfo.InvariantCulture);
+                OffsetSBox.Text = FormatShape(SurfaceFields.Offset(value.OffsetS));
+                OffsetTBox.Text = FormatShape(SurfaceFields.Offset(value.OffsetT));
+                _shownMapping = value.TexGen;
+                ScaleSBox.Text = FormatShape(value.ScaleS * ShownRepeats(value.TexGen));
+                ScaleTBox.Text = FormatShape(value.ScaleT * ShownRepeats(value.TexGen));
+                TextureRotationBox.Text = Format(SurfaceFields.RotationDegrees(value.Rotation));
+                ShowRepeatsPerMeter(face, value.ScaleS, value.ScaleT, value.TexGen);
             }
             finally
             {
@@ -852,6 +987,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnApplyClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _snapshot is null)
             {
                 return;
@@ -866,7 +1002,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             if (ObjectTransformFields.TryParsePosition(
-                    PositionXBox.Text, PositionYBox.Text, PositionZBox.Text, out var position, out var error) == false
+                    PositionXBox.Text, PositionYBox.Text, PositionZBox.Text, out var position, out var error, PositionSpaceOf(_snapshot)) == false
                 || ObjectTransformFields.TryParseRotation(
                     RotationXBox.Text, RotationYBox.Text, RotationZBox.Text, out var rotationDegrees, out error) == false
                 || ObjectTransformFields.TryParseScale(
@@ -937,16 +1073,90 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private async void OnSnapClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is { } owner)
+            {
+                await MoveObjectsAsync(owner.SnapObjectsToGridAsync(_rootIds));
+            }
+        }
+
+        private async void OnLineUpClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is { } owner && sender is Button { Tag: string axis })
+            {
+                await MoveObjectsAsync(owner.LineUpObjectsAsync(_rootIds, int.Parse(axis), (LineUpMode)Math.Max(0, LineUpModeBox.SelectedIndex)));
+            }
+        }
+
+        private void OnCopyStepSizeClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner?.MeasureObjects(_rootIds) is { } size)
+            {
+                CopyStepXBox.Text = size.X.ToString("0.###", CultureInfo.InvariantCulture);
+                CopyStepYBox.Text = "0";
+                CopyStepZBox.Text = "0";
+            }
+        }
+
+        private void OnCopyRingClick(object? sender, RoutedEventArgs e)
+        {
+            CopyTurnBox.Text = CopySteps.RingDegrees((int)(CopiesBox.Value ?? 1)).ToString("0.####", CultureInfo.InvariantCulture);
+        }
+
+        private async void OnMakeCopiesClick(object? sender, RoutedEventArgs e)
+        {
+            WorkOutSums();
+            if (_owner is not { } owner)
+            {
+                return;
+            }
+
+            if (ObjectTransformFields.TryParseVector($"{CopyStepXBox.Text} {CopyStepYBox.Text} {CopyStepZBox.Text}", out var step) == false)
+            {
+                SetStatus("The distances between the copies have to be numbers.");
+                return;
+            }
+
+            if (TryReadFloat(CopyTurnBox.Text, "turn", -360, 360, out var degrees, out var error) == false)
+            {
+                SetStatus(error ?? "The turn has to be a number of degrees.");
+                return;
+            }
+
+            CopiesPanel.IsEnabled = false;
+            try
+            {
+                var count = (int)(CopiesBox.Value ?? 1);
+                SetStatus(await owner.MakeCopiesAsync(_rootIds, count, step, degrees, new Progress<int>(made => SetStatus($"Making copy {made + 1} of {count}…"))));
+            }
+            finally
+            {
+                CopiesPanel.IsEnabled = true;
+            }
+        }
+
+        private async Task MoveObjectsAsync(Task<string> move)
+        {
+            SnapButton.IsEnabled = false;
+            LineUpPanel.IsEnabled = false;
+            SetStatus("Moving…");
+            var result = await move;
+            RefreshFromScene();
+            SetStatus(result);
+        }
+
         private async void OnLockedChanged(object? sender, RoutedEventArgs e)
         {
-            if (_refreshing || _owner is null || _canModify == false)
+            if (_refreshing || _owner is null || _ownedByYou == false)
             {
                 return;
             }
 
             var outcome = await _owner.ApplyObjectLockedAsync(_rootIds, LockedCheck.IsChecked == true);
             SetStatus(Describe(outcome, "Lock state"));
-            RefreshFromScene();
+            // The box shows the owner's rights, which came with the properties
+            await LoadPropertiesAsync();
         }
 
         private async void OnBehaviorChanged(object? sender, RoutedEventArgs e)
@@ -1151,6 +1361,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnApplyShapeParametersClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _canModify == false)
             {
                 return;
@@ -1231,6 +1442,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnApplyLightClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _canModify == false)
             {
                 return;
@@ -1287,6 +1499,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnApplyFlexibleClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _canModify == false)
             {
                 return;
@@ -1295,7 +1508,11 @@ namespace LibFopSLop.Avalonia.Views
             if (TryReadFloat(FlexTensionBox.Text, "tension", 0, ObjectFlexible.MaximumTension, out var tension, out var error) == false
                 || TryReadFloat(FlexAirFrictionBox.Text, "air friction", 0, ObjectFlexible.MaximumAirFriction, out var airFriction, out error) == false
                 || TryReadFloat(FlexGravityBox.Text, "gravity", ObjectFlexible.MinimumGravity, ObjectFlexible.MaximumGravity, out var gravity, out error) == false
-                || TryReadFloat(FlexWindBox.Text, "wind sensitivity", 0, ObjectFlexible.MaximumWindSensitivity, out var wind, out error) == false)
+                || TryReadFloat(FlexWindBox.Text, "wind sensitivity", 0, ObjectFlexible.MaximumWindSensitivity, out var wind, out error) == false
+                || TryReadFloat(FlexSoftnessBox.Text, "softness", 0, 3, out var softness, out error) == false
+                || TryReadFloat(FlexForceXBox.Text, "force X", -10, 10, out var forceX, out error) == false
+                || TryReadFloat(FlexForceYBox.Text, "force Y", -10, 10, out var forceY, out error) == false
+                || TryReadFloat(FlexForceZBox.Text, "force Z", -10, 10, out var forceZ, out error) == false)
             {
                 SetStatus(error ?? "Enter valid flexible-path values.");
                 return;
@@ -1303,7 +1520,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var outcome = await _owner.ApplyObjectFlexibleAsync(
                 _objectId,
-                new ObjectFlexible(tension, airFriction, gravity, wind, Vector3.Zero));
+                new ObjectFlexible(tension, airFriction, gravity, wind, new Vector3(forceX, forceY, forceZ), (int)softness));
             SetStatus(Describe(outcome, "Flexible path"));
             RefreshFromScene();
         }
@@ -1485,6 +1702,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnApplyFaceClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _canModify == false)
             {
                 return;
@@ -1495,13 +1713,13 @@ namespace LibFopSLop.Avalonia.Views
                 || TryReadByte(ColorRedBox.Text, "red", out var red, out error) == false
                 || TryReadByte(ColorGreenBox.Text, "green", out var green, out error) == false
                 || TryReadByte(ColorBlueBox.Text, "blue", out var blue, out error) == false
-                || TryReadByte(ColorAlphaBox.Text, "alpha", out var alpha, out error) == false
-                || TryReadByte(GlowBox.Text, "glow", out var glow, out error) == false
-                || TryReadLong(OffsetSBox.Text, "offset S", out var offsetS, out error) == false
-                || TryReadLong(OffsetTBox.Text, "offset T", out var offsetT, out error) == false
+                || TryReadFloat(TransparencyBox.Text, "transparency", 0, 100, out var transparency, out error) == false
+                || TryReadFloat(GlowBox.Text, "glow", 0, 1, out var glow, out error) == false
+                || TryReadFloat(OffsetSBox.Text, "offset S", -1, 1, out var offsetS, out error) == false
+                || TryReadFloat(OffsetTBox.Text, "offset T", -1, 1, out var offsetT, out error) == false
                 || TryReadFloat(ScaleSBox.Text, "scale S", -1000, 1000, out var scaleS, out error) == false
                 || TryReadFloat(ScaleTBox.Text, "scale T", -1000, 1000, out var scaleT, out error) == false
-                || TryReadLong(TextureRotationBox.Text, "rotation", out var rotation, out error) == false)
+                || TryReadFloat(TextureRotationBox.Text, "rotation", -360, 360, out var rotation, out error) == false)
             {
                 SetStatus(error ?? "Enter valid face values.");
                 return;
@@ -1520,17 +1738,19 @@ namespace LibFopSLop.Avalonia.Views
                 red,
                 green,
                 blue,
-                alpha,
-                scaleS,
-                scaleT,
-                checked((short)offsetS),
-                checked((short)offsetT),
-                checked((short)rotation),
+                SurfaceFields.PackTransparency(transparency),
+                scaleS / ShownRepeats(mapping),
+                scaleT / ShownRepeats(mapping),
+                SurfaceFields.PackOffset(offsetS),
+                SurfaceFields.PackOffset(offsetT),
+                SurfaceFields.PackRotation(rotation),
                 packed,
                 mediaFlags,
-                glow,
+                SurfaceFields.PackGlow(glow),
                 _faceValue?.MaterialId ?? Guid.Empty);
-            var outcome = await _owner.ApplyObjectSurfaceFaceAsync(_objectId, face, value);
+            var outcome = EveryFaceCheck.IsChecked == true
+                ? await _owner.ApplySurfaceToEveryFaceAsync(_objectId, value)
+                : await _owner.ApplyObjectSurfaceFaceAsync(_objectId, face, value);
             SetStatus(Describe(outcome, "Texture face"));
             await LoadFaceAsync();
         }
@@ -1730,40 +1950,47 @@ namespace LibFopSLop.Avalonia.Views
             window.Show(this);
         }
 
-        private async void OnPbrAssignMaterialClick(object? sender, RoutedEventArgs e)
+        private void OnPbrAssignMaterialClick(object? sender, RoutedEventArgs e)
         {
-            if (_owner is null || _canModify == false)
-            {
-                return;
-            }
-
-            if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false)
-            {
-                PbrStatusText.Text = error ?? "Enter a valid face.";
-                return;
-            }
-
             if (Guid.TryParse(PbrMaterialIdBox.Text, out var assetId) == false || assetId == Guid.Empty)
             {
                 PbrStatusText.Text = "Pick a material asset first.";
                 return;
             }
 
+            _ = AssignPbrMaterialAsync(assetId);
+        }
+
+        private void OnPbrBlankMaterialClick(object? sender, RoutedEventArgs e) => _ = AssignPbrMaterialAsync(MaterialCodec.BlankAssetId);
+
+        private void OnPbrRemoveMaterialClick(object? sender, RoutedEventArgs e) => _ = AssignPbrMaterialAsync(Guid.Empty);
+
+        private async Task AssignPbrMaterialAsync(Guid assetId)
+        {
+            if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false && PbrEveryFaceCheck.IsChecked != true)
+            {
+                PbrStatusText.Text = error ?? "Enter a valid face.";
+                return;
+            }
+
             var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
-            var outcome = await _owner.AssignPbrBaseMaterialAsync(
-                targets,
-                face,
-                assetId,
-                _owner.SessionToken);
-            PbrStatusText.Text = Describe(outcome, "PBR base material");
+            var outcome = await _owner.AssignPbrBaseMaterialAsync(targets, PbrEveryFaceCheck.IsChecked == true ? null : face, assetId, _owner.SessionToken);
             if (outcome.Success)
             {
                 await LoadPbrFaceAsync();
             }
+
+            PbrStatusText.Text = Describe(outcome, assetId == Guid.Empty ? "PBR material removal" : "PBR base material");
         }
 
         private async void OnPbrApplyClick(object? sender, RoutedEventArgs e)
         {
+            WorkOutSums();
             if (_owner is null || _canModify == false)
             {
                 return;
@@ -1801,6 +2028,11 @@ namespace LibFopSLop.Avalonia.Views
 
             var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
             var outcome = await _owner.ClearPbrFaceMaterialAsync(targets, face, _owner.SessionToken);
+            if (outcome.Success)
+            {
+                await LoadPbrFaceAsync();
+            }
+
             PbrStatusText.Text = Describe(outcome, "PBR override clear");
         }
 
@@ -1884,7 +2116,7 @@ namespace LibFopSLop.Avalonia.Views
                     binding = new PbrTextureBinding(PbrTextureState.None, Guid.Empty, transform);
                     break;
                 default:
-                    binding = PbrTextureBinding.Inherit;
+                    binding = previous?.State == PbrTextureState.Inherit ? previous : PbrTextureBinding.Inherit;
                     break;
             }
 
@@ -1900,7 +2132,6 @@ namespace LibFopSLop.Avalonia.Views
         private void SetPbrEditable(bool editable)
         {
             ApplyPbrButton.IsEnabled = editable;
-            AssignPbrMaterialButton.IsEnabled = editable;
             PbrRedBox.IsEnabled = editable;
             PbrGreenBox.IsEnabled = editable;
             PbrBlueBox.IsEnabled = editable;
@@ -1936,6 +2167,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var window = new ObjectContentsWindow(_owner, _objectId, CurrentName());
+            (Owner as MainWindow)?.TakeInventoryDrops(window);
             window.Show(this);
         }
 
@@ -1981,7 +2213,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             return outcome.Applied > 1
-                ? $"{label} applied to {outcome.Applied} roots."
+                ? $"{label} applied to {outcome.Applied} objects."
                 : $"{label} applied.";
         }
 
@@ -2044,19 +2276,6 @@ namespace LibFopSLop.Avalonia.Views
             return true;
         }
 
-        private static bool TryReadLong(string? text, string label, out long value, out string? error)
-        {
-            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) == false
-                || value is < short.MinValue or > short.MaxValue)
-            {
-                error = $"Enter a {label} value from {short.MinValue} to {short.MaxValue}.";
-                return false;
-            }
-
-            error = null;
-            return true;
-        }
-
         private static bool TryReadFloat(
             string? text,
             string label,
@@ -2088,6 +2307,12 @@ namespace LibFopSLop.Avalonia.Views
 
             error = null;
             return true;
+        }
+
+        /// <summary>Position, rotation and size keep five decimals, as the official spinners do; three moved an object on Apply.</summary>
+        private static string FormatTransform(float value)
+        {
+            return value.ToString("0.#####", CultureInfo.InvariantCulture);
         }
 
         private static string Format(float value)

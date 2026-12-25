@@ -64,6 +64,8 @@ namespace LibFopSLop.Avalonia.Views
         {
             Offer = offer;
             DeclineButton.IsCancel = false;
+            OpenButton.Content = offer.OpenLabel;
+            OpenButton.IsVisible = offer.OpenLabel is not null;
             offer.Answered += OnOfferAnswered;
             Closed += (_, _) =>
             {
@@ -101,6 +103,8 @@ namespace LibFopSLop.Avalonia.Views
         }
 
         private void OnAcceptClick(object? sender, RoutedEventArgs e) => Answer(OfferChoice.Accept, true);
+
+        private void OnOpenClick(object? sender, RoutedEventArgs e) => Answer(OfferChoice.AcceptAndOpen, true);
 
         private void OnDeclineClick(object? sender, RoutedEventArgs e) => Answer(OfferChoice.Decline, false);
 

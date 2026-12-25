@@ -1,0 +1,69 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
+        x:Class="LibFopSLop.Avalonia.Views.CameraPathWindow"
+        Title="Camera path"
+        Width="440"
+        Height="560"
+        MinWidth="380"
+        MinHeight="520"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Camera path">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+      <TextBlock Classes="muted" TextWrapping="Wrap"
+                 Text="Move the camera to a view and add it, then to the next one. The camera travels through them smoothly. Escape in the world view stops it." />
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <ComboBox x:Name="SavedBox" HorizontalAlignment="Stretch" PlaceholderText="Paths you kept" SelectionChanged="OnSavedSelected"
+                  DisplayMemberBinding="{Binding Name, DataType=services:SavedCameraPath}" AutomationProperties.Name="Paths you kept" />
+        <Button x:Name="KeepButton" Grid.Column="1" Content="Keep…" Click="OnKeepClick" AutomationProperties.Name="Keep this path" />
+        <Button x:Name="DeleteButton" Grid.Column="2" Content="Delete" Click="OnDeleteClick" AutomationProperties.Name="Delete the kept path" />
+      </Grid>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,10,0,0">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBlock x:Name="SecondsLabel" Text="Seconds to get to this view" VerticalAlignment="Center" />
+        <NumericUpDown x:Name="SecondsBox" Minimum="0.5" Maximum="600" Increment="0.5" FormatString="0.#" Width="130" ValueChanged="OnSecondsChanged"
+                       AutomationProperties.Name="Seconds to get to this view" />
+      </StackPanel>
+      <CheckBox x:Name="LoopBox" Content="Round and round, until I stop it" IsCheckedChanged="OnLoopChanged" />
+      <CheckBox x:Name="HideBox" Content="Hide this window meanwhile" />
+      <CheckBox x:Name="FilmBox" Content="Film it" ToolTip.Tip="Records the journey to a video file, as set under File, Film." />
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+          <Button x:Name="PlayButton" Content="Play" MinWidth="80" Click="OnPlayClick" />
+          <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" />
+        </StackPanel>
+        <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
+                   AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Camera path status" />
+      </DockPanel>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Right" Spacing="6" Margin="10,0,0,0">
+      <Button x:Name="AddButton" Content="Add this view" HorizontalAlignment="Stretch" Click="OnAddClick" />
+      <Button x:Name="ReplaceButton" Content="Put this view here" HorizontalAlignment="Stretch" Click="OnReplaceClick"
+              ToolTip.Tip="Replaces the chosen view by what you see now." />
+      <Button x:Name="LookButton" Content="Look from there" HorizontalAlignment="Stretch" Click="OnLookClick" />
+      <UniformGrid Columns="2" ColumnSpacing="6">
+        <Button x:Name="UpButton" Content="Earlier" HorizontalAlignment="Stretch" Click="OnUpClick" />
+        <Button x:Name="DownButton" Content="Later" HorizontalAlignment="Stretch" Click="OnDownClick" />
+      </UniformGrid>
+      <Button x:Name="RemoveButton" Content="Remove" HorizontalAlignment="Stretch" Click="OnRemoveClick" />
+      <UniformGrid Columns="2" ColumnSpacing="6">
+        <Button x:Name="CopyButton" Content="Copy all" HorizontalAlignment="Stretch" Click="OnCopyClick"
+                ToolTip.Tip="Copies the views as text, to send to someone or to keep. With one view it is just a camera position." />
+        <Button x:Name="PasteButton" Content="Paste" HorizontalAlignment="Stretch" Click="OnPasteClick"
+                ToolTip.Tip="Adds the views in a copied text after the chosen one." />
+      </UniformGrid>
+    </StackPanel>
+    <ListBox x:Name="PointList" Classes="roster" SelectionChanged="OnPointSelected" AutomationProperties.Name="Views on the path">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:CameraPathRow">
+          <TextBlock Text="{Binding Text}" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding Text}" />
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

@@ -1,0 +1,71 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.OutfitsWindow"
+        x:DataType="vm:OutfitsViewModel"
+        Title="Outfits"
+        Width="440"
+        Height="560"
+        MinWidth="360"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Outfits">
+  <Window.Resources>
+    <MenuFlyout x:Key="OutfitMenu" x:DataType="vm:OutfitsViewModel">
+      <MenuItem Header="_Wear" IsEnabled="{Binding CanUseSelected}" Click="OnWearClick" />
+      <MenuItem Header="_Add" IsEnabled="{Binding CanUseSelected}" Click="OnAddClick" />
+      <MenuItem Header="_Take off" IsEnabled="{Binding CanUseSelected}" Click="OnTakeOffClick" />
+      <Separator />
+      <MenuItem Header="{Binding SaveText}" IsEnabled="{Binding CanSave}" Click="OnSaveClick" />
+      <Separator />
+      <MenuItem Header="{Binding FavoriteText}" IsEnabled="{Binding CanUseSelected}" Click="OnFavoriteClick" />
+      <MenuItem Header="_Picture…" IsEnabled="{Binding CanUseSelected}" Click="OnPictureClick" />
+      <MenuItem Header="_Rename…" IsEnabled="{Binding CanUseSelected}" Click="OnRenameClick" />
+      <MenuItem Header="_Show in inventory" IsEnabled="{Binding HasSelection}" Click="OnShowClick" />
+      <MenuItem Header="_Delete…" IsEnabled="{Binding CanUseSelected}" Click="OnDeleteClick" />
+    </MenuFlyout>
+  </Window.Resources>
+  <DockPanel Margin="14">
+    <TextBox x:Name="FilterBox" DockPanel.Dock="Top" Text="{Binding Filter, Mode=TwoWay}" PlaceholderText="Filter by name" Margin="0,0,0,8"
+             AutomationProperties.Name="Filter outfits by name" />
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <WrapPanel ItemSpacing="8" LineSpacing="8">
+        <Button Content="Wear" IsEnabled="{Binding CanUseSelected}" Click="OnWearClick" ToolTip.Tip="Replaces what you are wearing."
+                AutomationProperties.Name="Wear the selected outfit" />
+        <Button Content="Add" IsEnabled="{Binding CanUseSelected}" Click="OnAddClick" ToolTip.Tip="Puts the outfit on over what you are wearing."
+                AutomationProperties.Name="Add the selected outfit" />
+        <Button Content="Take off" IsEnabled="{Binding CanUseSelected}" Click="OnTakeOffClick" AutomationProperties.Name="Take off the selected outfit" />
+        <Button Content="Surprise me" IsEnabled="{Binding CanChange}" Click="OnRandomClick" ToolTip.Tip="Wears one of the outfits in the list, by chance."
+                AutomationProperties.Name="Wear one of these outfits by chance" />
+        <Button Content="Save as new…" IsEnabled="{Binding CanChange}" Click="OnSaveAsClick" ToolTip.Tip="Keeps what you are wearing now as an outfit."
+                AutomationProperties.Name="Save what you are wearing as a new outfit" />
+        <Button Content="More" Flyout="{StaticResource OutfitMenu}" AutomationProperties.Name="More for the selected outfit" />
+      </WrapPanel>
+    </StackPanel>
+    <ListBox x:Name="OutfitListBox" ItemsSource="{Binding Outfits}" SelectedItem="{Binding Selected, Mode=TwoWay}" Classes="roster"
+             ContextFlyout="{StaticResource OutfitMenu}" DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown"
+             AutomationProperties.Name="Saved outfits" AutomationProperties.HelpText="Press Enter to wear the selected outfit. The More button has the rest.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:OutfitRowViewModel">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" AutomationProperties.Name="{Binding AccessibleName}">
+            <Border Width="72" Height="72" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource ViewerControlBackground}">
+              <Panel>
+                <TextBlock Text="👕" FontSize="30" IsVisible="{Binding HasNoPicture}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <Image Source="{Binding Picture}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
+              </Panel>
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+              <TextBlock Text="{Binding Name}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="★" Foreground="{DynamicResource ViewerWarningForeground}" IsVisible="{Binding IsFavorite}" />
+                <TextBlock Text="Wearing now" Foreground="{DynamicResource ViewerSuccessForeground}" IsVisible="{Binding IsWorn}" />
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

@@ -31,6 +31,30 @@ public sealed class WorldParticleTests
     }
 
     [Fact]
+    public void TheLimitStopsNewParticlesAndZeroRemovesAll()
+    {
+        var emitter = new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, CreateSystem(), Vector3.Zero);
+        var simulator = new WorldParticleSimulator { Limit = 3 };
+        simulator.SyncEmitters([emitter], generation: 1);
+
+        simulator.Update(0.01f, Vector3.Zero);
+        Assert.Equal(3, simulator.ParticleCount);
+
+        simulator.Limit = 0;
+        Assert.Equal(0, simulator.ParticleCount);
+        simulator.Update(0.25f, Vector3.Zero);
+        Assert.Equal(0, simulator.ParticleCount);
+
+        simulator.Limit = WorldParticleSimulator.UsualLimit;
+        for (var update = 0; update < 8; update++)
+        {
+            simulator.Update(0.25f, Vector3.Zero);
+        }
+
+        Assert.NotEqual(0, simulator.ParticleCount);
+    }
+
+    [Fact]
     public void EmitterBurstsGenerateCameraFacingBillboardsAndExpire()
     {
         var system = CreateSystem() with { MaxAge = 0.5f };

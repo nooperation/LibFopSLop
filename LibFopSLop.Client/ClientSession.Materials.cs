@@ -15,9 +15,9 @@ namespace LibFopSLop.Client
         // (llmaterialeditor.cpp:1714-1726), the same create-first order as gestures.
         private const byte MaterialInventoryType = 26;
 
-        public Task<InventoryItem> CreatePersonalMaterialAsync(Guid folderId, string name, string description, CancellationToken token)
+        public Task<InventoryItem> CreatePersonalMaterialAsync(Guid folderId, string name, string description, CancellationToken token, uint nextOwnerMask = 0x7FFFFFFF)
         {
-            return CreatePersonalInventoryItemAsync(folderId, name, description, MaterialAssetType, MaterialInventoryType, token);
+            return CreatePersonalInventoryItemAsync(folderId, name, description, MaterialAssetType, MaterialInventoryType, token, nextOwnerMask: nextOwnerMask);
         }
 
         /// <summary>
@@ -59,12 +59,16 @@ namespace LibFopSLop.Client
         /// <summary>LLMaterialEditor::capabilitiesAvailable requires both material capabilities (llmaterialeditor.cpp:1562-1570,3998-4004).</summary>
         private static void RequireMaterialInventory(RegionCapabilities grants)
         {
-            if (grants.Contains("UpdateMaterialAgentInventory") == false
-                || grants.Contains("UpdateMaterialTaskInventory") == false)
+            if (StoresMaterials(grants) == false)
             {
                 throw new InvalidOperationException("MaterialInventoryUnsupported");
             }
         }
+
+        private static bool StoresMaterials(RegionCapabilities grants) =>
+            grants.Contains("UpdateMaterialAgentInventory") && grants.Contains("UpdateMaterialTaskInventory");
+
+        public bool CanSaveMaterials() => _regionContext is { } region && StoresMaterials(region.Grants);
 
         /// <summary>Reads an owned personal material item and decodes its asset through the ViewerAsset capability.</summary>
         public async Task<PersonalMaterial> GetPersonalMaterialAsync(Guid itemId, CancellationToken token)

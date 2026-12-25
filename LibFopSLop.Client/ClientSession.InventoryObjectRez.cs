@@ -160,38 +160,16 @@ namespace LibFopSLop.Client
             }
         }
 
-        /// <summary>
-        /// Walks the login skeleton to see whether a folder is inside Trash; LLToolDragAndDrop uses
-        /// <c>isObjectDescendentOf</c> on the item's folder for the same decision.
-        /// </summary>
+        /// <summary>Whether a folder is inside Trash; LLToolDragAndDrop uses <c>isObjectDescendentOf</c> for the same decision.</summary>
         private bool IsPersonalInventoryFolderInTrash(Guid folderId)
         {
-            var inventory = _login?.Inventory;
-            if (inventory is null || folderId == Guid.Empty)
+            if (_personalFolders is not { } folders || folderId == Guid.Empty)
             {
                 return false;
             }
 
-            var byId = inventory.Folders.ToDictionary(folder => folder.Id);
-            var trash = inventory.Folders.FirstOrDefault(folder => folder.PreferredType == TrashFolderType && folder.ParentId == inventory.RootId);
-            if (trash is null)
-            {
-                return false;
-            }
-
-            var current = folderId;
-            var visited = new HashSet<Guid>();
-            while (visited.Add(current) == true && byId.TryGetValue(current, out var folder))
-            {
-                if (folder.Id == trash.Id)
-                {
-                    return true;
-                }
-
-                current = folder.ParentId;
-            }
-
-            return false;
+            var trash = folders.Snapshot().Folders.FirstOrDefault(folder => folder.PreferredType == TrashFolderType && folder.ParentId == folders.RootId);
+            return trash is not null && folders.IsWithin(folderId, trash.Id);
         }
     }
 }

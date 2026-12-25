@@ -42,9 +42,10 @@
       </DockPanel>
       <StackPanel Grid.Column="4" Spacing="6">
         <TextBlock Text="Keyword:" FontWeight="SemiBold" />
-        <TextBox x:Name="KeywordBox" AutomationProperties.Name="Keyword" />
+        <TextBox x:Name="KeywordBox" KeyDown="OnEntryKeyDown" AutomationProperties.Name="Keyword" />
         <TextBlock Text="Replacement:" FontWeight="SemiBold" />
-        <TextBox x:Name="ReplacementBox" AutomationProperties.Name="Replacement" />
+        <TextBox x:Name="ReplacementBox" KeyDown="OnEntryKeyDown" AutomationProperties.Name="Replacement"
+                 AutomationProperties.HelpText="Enter saves the entry." />
         <Button Content="Save entry" Click="OnSaveEntry" HorizontalAlignment="Left" AutomationProperties.Name="Save keyword entry" />
         <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
       </StackPanel>

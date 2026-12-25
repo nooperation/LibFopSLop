@@ -17,6 +17,18 @@ namespace LibFopSLop.Protocol.Http
             return _grants.ContainsKey(name);
         }
 
+        /// <summary>These grants and the ones only the later answer has.</summary>
+        internal RegionCapabilities With(RegionCapabilities later)
+        {
+            var grants = new Dictionary<string, Uri>(_grants, StringComparer.Ordinal);
+            foreach (var (name, url) in later._grants)
+            {
+                grants.TryAdd(name, url);
+            }
+
+            return new RegionCapabilities(grants);
+        }
+
         internal Uri? Find(string name)
         {
             return _grants.GetValueOrDefault(name);

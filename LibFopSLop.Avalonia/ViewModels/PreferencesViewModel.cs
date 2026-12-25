@@ -1,11 +1,12 @@
 using System.Collections.ObjectModel;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>Editable copy of the persistent settings; applied only when the user confirms.</summary>
-    public sealed class PreferencesViewModel : ObservableObject
+    public sealed partial class PreferencesViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
         private ViewerColorPalette _lightColors;
@@ -30,17 +31,25 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _rlvForbidGiveToRlv;
         private bool _rlvNoSetEnv;
         private bool _rlvTemporaryAttachments;
+        private bool _rlvHideLockedLayers;
+        private bool _rlvHideLockedAttachments;
+        private bool _rlvShowRedirectedChatTyping;
+        private bool _rlvTouchThisIgnoresClicks;
         private bool _announceInstantMessages;
         private bool _announceSystemMessages;
         private bool _announceNotifications;
         private bool _announceOnlyWhenUnfocused;
         private bool _announceRegionPresence;
+        private bool _announceParcels;
         private bool _announceTypingIndicators;
         private bool _selfVoicing;
         private int _voiceIndex;
         private int _rate;
         private int _volume;
         private bool _showTimestamps;
+        private bool _showChatDividers;
+        private bool _showPersonCards;
+        private bool _joinRepeatedChat;
         private bool _use24HourClock;
         private bool _showSeconds;
         private bool _autoScroll;
@@ -59,6 +68,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _canEditOnlineStatus;
         private bool _showInSearch;
         private bool _originalShowInSearch;
+        private int _contentRatingIndex = -1;
+        private int _chatFontSizeIndex;
+        private int _originalContentRatingIndex = -1;
         private bool _canEditShowInSearch;
         private string _privacyStatus = "Log in to change these settings.";
         private double _masterVolume;
@@ -79,9 +91,32 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _playSoundNewConversation;
         private bool _playSoundChatMention;
         private string _chatAlertText = string.Empty;
+        private string _hiddenChatText = string.Empty;
+        private bool _hiddenChatObjectsOnly;
         private bool _chatAlertSoundEnabled;
         private int _chatAlertSoundIndex;
         private bool _chatAlertHighlight;
+        private bool _flashTaskbar;
+        private int _batteryFrameRateIndex;
+        private int _backgroundFrameRateIndex;
+        private int _dataLimitIndex;
+        private bool _reconnectAutomatically;
+        private bool _minimizeToNotificationArea;
+        private int _arrivalAlertRangeIndex;
+        private string _autoResponseText = string.Empty;
+        private bool _arrivalAlertDepartures;
+        private bool _friendOnlineNotices;
+        private bool _floodProtection;
+        private bool _arrivalAlertSound;
+        private bool _autoDeclineTeleportOffers;
+        private bool _autoDeclineFriendshipOffers;
+        private bool _autoDeclineGroupInvitations;
+        private bool _autoDeclineInventoryOffers;
+        private bool _autoAcceptInventoryOffers;
+        private bool _hideStrangerMessages;
+        private bool _tellsWhatCameWhileAway;
+        private bool _autoResponseEnabled;
+        private bool _opensBrowserLinks;
         private bool _confirmWebLinks;
         private bool _enableVoiceChat;
         private double _voiceVolume;
@@ -118,11 +153,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _tonemap;
         private int _casSharpnessIndex;
         private int _antiAliasingIndex;
+        private int _colorVisionIndex;
+        private double _colorVisionStrength;
         private bool _depthOfField;
         private bool _screenSpaceReflections;
         private bool _switchToSharedEnvironment;
 
         private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
+        private readonly double[] _chatFontSizes;
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
         private static readonly int[] NetworkBandwidthValues = [500, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
         private static readonly double[] VolumeLodValues = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -137,6 +175,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             _themeIndex = (int)settings.Theme;
             _nameFormatIndex = (int)settings.NameFormat;
             _scaleIndex = IndexOfScale(settings.UiScale);
+            // A size set with the mouse wheel is offered too
+            _chatFontSizes = [.. new[] { 0, 10, 12, 14, 16, 18, 20, 24, 28, 32, settings.ChatFontSize }.Distinct().Order()];
+            ChatFontSizeOptions = [.. _chatFontSizes.Select(static size => size == 0 ? "Same as the other text" : $"{size:0}")];
+            _chatFontSizeIndex = Array.IndexOf(_chatFontSizes, settings.ChatFontSize);
+            _fonts = InterfaceFonts.List();
+            InterfaceFontOptions = ["Usual (Inter)", .. _fonts];
+            _interfaceFontIndex = 1 + IndexOfFont(settings.InterfaceFont);
             _announceChat = settings.AnnounceChat;
             _rlvEnabled = settings.RlvEnabled;
             _rlvShowCommands = settings.RlvShowCommands;
@@ -149,22 +194,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             _rlvForbidGiveToRlv = settings.RlvForbidGiveToRlv;
             _rlvNoSetEnv = settings.RlvNoSetEnv;
             _rlvTemporaryAttachments = settings.RlvTemporaryAttachments;
+            _rlvHideLockedLayers = settings.RlvHideLockedLayers;
+            _rlvHideLockedAttachments = settings.RlvHideLockedAttachments;
+            _rlvShowRedirectedChatTyping = settings.RlvShowRedirectedChatTyping;
+            _rlvTouchThisIgnoresClicks = settings.RlvTouchThisIgnoresClicks;
             _announceInstantMessages = settings.AnnounceInstantMessages;
             _announceSystemMessages = settings.AnnounceSystemMessages;
             _announceNotifications = settings.AnnounceNotifications;
             _announceOnlyWhenUnfocused = settings.AnnounceOnlyWhenUnfocused;
             _announceRegionPresence = settings.AnnounceRegionPresence;
+            _announceParcels = settings.AnnounceParcels;
             _announceTypingIndicators = settings.AnnounceTypingIndicators;
             _selfVoicing = settings.SelfVoicing;
             _rate = settings.SelfVoicingRate;
             _volume = settings.SelfVoicingVolume;
             _showTimestamps = settings.ShowTimestamps;
+            _showChatDividers = settings.ShowChatDividers;
+            _showPersonCards = settings.ShowPersonCards;
+            _joinRepeatedChat = settings.JoinRepeatedChat;
             _use24HourClock = settings.Use24HourClock;
             _showSeconds = settings.ShowSeconds;
             _autoScroll = settings.AutoScrollTranscript;
             _showScriptErrors = settings.ShowScriptErrors;
             _scriptErrorsInWindow = settings.ScriptErrorsInWindow;
+            LoadViewing(settings);
+            LoadProxy(settings);
+            LoadTranslation(settings);
             _sendTypingIndicators = settings.SendTypingIndicators;
+            _closeBrackets = settings.CloseBrackets;
             _autoReplace = settings.AutoReplace;
             _autocompleteGestures = settings.ChatAutocompleteGestures;
             _logChat = settings.LogChat;
@@ -192,10 +249,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             _playSoundNewConversation = settings.PlaySoundNewConversation;
             _playSoundChatMention = settings.PlaySoundChatMention;
             _chatAlertText = string.Join(Environment.NewLine, settings.ChatAlertTexts);
+            _hiddenChatText = string.Join(Environment.NewLine, settings.HiddenChatTexts);
+            _hiddenChatObjectsOnly = settings.HiddenChatObjectsOnly;
             _chatAlertSoundEnabled = settings.ChatAlertSoundEnabled;
             _chatAlertSoundIndex = Math.Max(0, Array.FindIndex(ChatAlertSounds, sound => sound.Id == settings.ChatAlertSound));
             _chatAlertHighlight = settings.ChatAlertHighlight;
+            _flashTaskbar = settings.FlashTaskbar;
+            _reopenChats = settings.ReopenChats;
+            _keepDrafts = settings.KeepDrafts;
+            _nameTagDistance = settings.WorldNameTagDistance;
+            _batteryFrameRateIndex = Math.Max(0, Array.FindLastIndex(s_batteryFrameRates, rate => rate <= settings.BatteryFrameRate));
+            _dataLimitIndex = Math.Max(0, Array.FindLastIndex(s_dataLimits, limit => limit <= settings.MonthlyDataLimitGigabytes));
+            _backgroundFrameRateIndex = Math.Max(0, Array.FindLastIndex(s_backgroundFrameRates, rate => rate <= settings.BackgroundFrameRate));
+            _reconnectAutomatically = settings.ReconnectAutomatically;
+            _minimizeToNotificationArea = settings.MinimizeToNotificationArea;
+            _arrivalAlertRangeIndex = (int)settings.ArrivalAlertRange;
+            _autoResponseText = settings.AutoResponseText;
+            _arrivalAlertDepartures = settings.ArrivalAlertDepartures;
+            _friendOnlineNotices = settings.FriendOnlineNotices;
+            _newAccountIndex = Math.Max(0, Array.FindLastIndex(s_newAccountDays, days => days <= settings.NewAccountDays));
+            _simulatorVersionNotices = settings.SimulatorVersionNotices;
+            _floodProtection = settings.FloodProtection;
+            _arrivalAlertSound = settings.ArrivalAlertSound;
+            _autoDeclineTeleportOffers = settings.AutoDeclineTeleportOffers;
+            _autoDeclineFriendshipOffers = settings.AutoDeclineFriendshipOffers;
+            _autoDeclineGroupInvitations = settings.AutoDeclineGroupInvitations;
+            _autoDeclineInventoryOffers = settings.AutoDeclineInventoryOffers;
+            _autoAcceptInventoryOffers = settings.AutoAcceptInventoryOffers;
+            _hideStrangerMessages = settings.HideStrangerMessages;
+            _tellsWhatCameWhileAway = settings.TellsWhatCameWhileAway;
+            _autoResponseEnabled = settings.AutoResponseEnabled;
             _confirmWebLinks = settings.ConfirmWebLinks;
+            _opensBrowserLinks = OperatingSystem.IsWindows() && LinkRegistration.IsRegistered;
             _earLocationIndex = Math.Clamp(settings.MediaSoundsEarLocation, 0, 1);
             _enableVoiceChat = settings.EnableVoiceChat;
             _voiceVolume = Percent(settings.AudioLevelVoice);
@@ -229,6 +314,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             GameControl = new GameControlPreferencesViewModel(settings.GameControl);
             _casSharpnessIndex = NearestCasSharpnessIndex(settings.WorldCasSharpness);
             _antiAliasingIndex = Math.Clamp(settings.WorldAntiAliasing, 0, 2);
+            _colorVisionIndex = Math.Clamp((int)settings.ColorVisionMode, 0, ColorVisionOptions.Count - 1);
+            _colorVisionStrength = Math.Clamp(settings.ColorVisionStrength, 0, 100);
             _depthOfField = settings.WorldDepthOfField;
             _screenSpaceReflections = settings.WorldScreenSpaceReflections;
             _switchToSharedEnvironment = settings.SwitchToSharedEnvironmentAfterTeleport;
@@ -459,6 +546,38 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public IReadOnlyList<string> AntiAliasingOptions { get; } = ["None", "FXAA", "SMAA"];
 
+        /// <summary>In the order of <see cref="ColorVisionMode"/>.</summary>
+        public IReadOnlyList<string> ColorVisionOptions { get; } =
+        [
+            "As they are",
+            "Easier for people who see red badly",
+            "Easier for people who see green badly",
+            "Easier for people who see blue badly",
+            "Show what someone sees who cannot see red",
+            "Show what someone sees who cannot see green",
+            "Show what someone sees who cannot see blue",
+        ];
+
+        public int ColorVisionIndex
+        {
+            get => _colorVisionIndex;
+            set
+            {
+                if (SetProperty(ref _colorVisionIndex, Math.Clamp(value, 0, ColorVisionOptions.Count - 1)))
+                {
+                    OnPropertyChanged(nameof(ChangesColors));
+                }
+            }
+        }
+
+        public bool ChangesColors => _colorVisionIndex != 0;
+
+        public double ColorVisionStrength
+        {
+            get => _colorVisionStrength;
+            set => SetProperty(ref _colorVisionStrength, Math.Clamp(Math.Round(value), 0, 100));
+        }
+
         /// <summary>Official RenderDepthOfField: camera-focused circle-of-confusion and bokeh blur.</summary>
         public bool DepthOfField
         {
@@ -541,6 +660,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _rlvNoSetEnv, value);
         }
 
+        public bool RlvHideLockedLayers
+        {
+            get => _rlvHideLockedLayers;
+            set => SetProperty(ref _rlvHideLockedLayers, value);
+        }
+
+        public bool RlvHideLockedAttachments
+        {
+            get => _rlvHideLockedAttachments;
+            set => SetProperty(ref _rlvHideLockedAttachments, value);
+        }
+
+        public bool RlvShowRedirectedChatTyping
+        {
+            get => _rlvShowRedirectedChatTyping;
+            set => SetProperty(ref _rlvShowRedirectedChatTyping, value);
+        }
+
+        public bool RlvTouchThisIgnoresClicks
+        {
+            get => _rlvTouchThisIgnoresClicks;
+            set => SetProperty(ref _rlvTouchThisIgnoresClicks, value);
+        }
+
         public bool RlvTemporaryAttachments
         {
             get => _rlvTemporaryAttachments;
@@ -575,6 +718,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _announceOnlyWhenUnfocused;
             set => SetProperty(ref _announceOnlyWhenUnfocused, value);
+        }
+
+        public bool AnnounceParcels
+        {
+            get => _announceParcels;
+            set => SetProperty(ref _announceParcels, value);
         }
 
         public bool AnnounceRegionPresence
@@ -613,6 +762,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _volume, Math.Clamp(value, 0, 100));
         }
 
+        public bool ShowPersonCards
+        {
+            get => _showPersonCards;
+            set => SetProperty(ref _showPersonCards, value);
+        }
+
+        public bool JoinRepeatedChat
+        {
+            get => _joinRepeatedChat;
+            set => SetProperty(ref _joinRepeatedChat, value);
+        }
+
+        public bool ShowChatDividers
+        {
+            get => _showChatDividers;
+            set => SetProperty(ref _showChatDividers, value);
+        }
+
         public bool ShowTimestamps
         {
             get => _showTimestamps;
@@ -648,6 +815,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _scriptErrorsInWindow;
             set => SetProperty(ref _scriptErrorsInWindow, value);
         }
+
+        public bool CloseBrackets { get => _closeBrackets; set => SetProperty(ref _closeBrackets, value); }
+
+        private bool _closeBrackets;
 
         public bool SendTypingIndicators
         {
@@ -698,13 +869,112 @@ namespace LibFopSLop.Avalonia.ViewModels
             ("Region restart warning", Audio.SoundIds.UiRestart),
         ];
 
+        /// <summary>The texts whose chat lines are left out, one on each line.</summary>
+        public string HiddenChatText { get => _hiddenChatText; set => SetProperty(ref _hiddenChatText, value); }
+        public bool HiddenChatObjectsOnly { get => _hiddenChatObjectsOnly; set => SetProperty(ref _hiddenChatObjectsOnly, value); }
+
         /// <summary>The chat alert texts, one on each line.</summary>
         public string ChatAlertText { get => _chatAlertText; set => SetProperty(ref _chatAlertText, value); }
         public bool ChatAlertSoundEnabled { get => _chatAlertSoundEnabled; set => SetProperty(ref _chatAlertSoundEnabled, value); }
         public IReadOnlyList<string> ChatAlertSoundOptions { get; } = [.. ChatAlertSounds.Select(sound => sound.Name)];
         public int ChatAlertSoundIndex { get => _chatAlertSoundIndex; set => SetProperty(ref _chatAlertSoundIndex, value); }
+        public IReadOnlyList<string> ArrivalAlertRangeOptions { get; } = ["Do not report", "People in chat range (20 m)", "People in the region"];
+        public int ArrivalAlertRangeIndex
+        {
+            get => _arrivalAlertRangeIndex;
+            set
+            {
+                if (SetProperty(ref _arrivalAlertRangeIndex, value))
+                {
+                    OnPropertyChanged(nameof(ReportsArrivals));
+                }
+            }
+        }
+
+        public bool ReportsArrivals => ArrivalAlertRangeIndex > 0;
+        public string AutoResponseText { get => _autoResponseText; set => SetProperty(ref _autoResponseText, value); }
+        public bool ArrivalAlertDepartures { get => _arrivalAlertDepartures; set => SetProperty(ref _arrivalAlertDepartures, value); }
+        private static readonly int[] s_newAccountDays = [0, 3, 7, 30, 90];
+        private int _newAccountIndex;
+        private bool _simulatorVersionNotices;
+        public IReadOnlyList<string> NewAccountOptions { get; } = ["Do not report", .. s_newAccountDays.Skip(1).Select(days => $"Younger than {days} days")];
+        public int NewAccountIndex { get => _newAccountIndex; set => SetProperty(ref _newAccountIndex, value); }
+        public bool SimulatorVersionNotices { get => _simulatorVersionNotices; set => SetProperty(ref _simulatorVersionNotices, value); }
+        public bool FriendOnlineNotices { get => _friendOnlineNotices; set => SetProperty(ref _friendOnlineNotices, value); }
+        public bool FloodProtection { get => _floodProtection; set => SetProperty(ref _floodProtection, value); }
+        public bool ArrivalAlertSound { get => _arrivalAlertSound; set => SetProperty(ref _arrivalAlertSound, value); }
+        public bool AutoDeclineTeleportOffers { get => _autoDeclineTeleportOffers; set => SetProperty(ref _autoDeclineTeleportOffers, value); }
+        public bool AutoDeclineFriendshipOffers { get => _autoDeclineFriendshipOffers; set => SetProperty(ref _autoDeclineFriendshipOffers, value); }
+        public bool AutoDeclineGroupInvitations { get => _autoDeclineGroupInvitations; set => SetProperty(ref _autoDeclineGroupInvitations, value); }
+        public bool TellsWhatCameWhileAway { get => _tellsWhatCameWhileAway; set => SetProperty(ref _tellsWhatCameWhileAway, value); }
+        public bool HideStrangerMessages { get => _hideStrangerMessages; set => SetProperty(ref _hideStrangerMessages, value); }
+        public bool AutoDeclineInventoryOffers { get => _autoDeclineInventoryOffers; set => SetProperty(ref _autoDeclineInventoryOffers, value); }
+        public bool AutoAcceptInventoryOffers { get => _autoAcceptInventoryOffers; set => SetProperty(ref _autoAcceptInventoryOffers, value); }
+        public bool AutoResponseEnabled { get => _autoResponseEnabled; set => SetProperty(ref _autoResponseEnabled, value); }
+        public bool ReconnectAutomatically { get => _reconnectAutomatically; set => SetProperty(ref _reconnectAutomatically, value); }
+        public bool CanMinimizeToNotificationArea => OperatingSystem.IsWindows();
+        public bool MinimizeToNotificationArea { get => _minimizeToNotificationArea; set => SetProperty(ref _minimizeToNotificationArea, value); }
+        private static readonly int[] s_batteryFrameRates = [0, 10, 15, 20, 30];
+        private static readonly int[] s_backgroundFrameRates = [0, 5, 10, 15, 20, 30];
+
+        public IReadOnlyList<string> BackgroundFrameRateOptions { get; } = [.. s_backgroundFrameRates.Select(static rate => rate == 0 ? "As usual" : $"At most {rate} a second")];
+
+        public IReadOnlyList<string> BatteryFrameRateOptions { get; } = [.. s_batteryFrameRates.Select(static rate => rate == 0 ? "As usual" : $"At most {rate} a second")];
+
+        private static readonly int[] s_dataLimits = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+
+        public IReadOnlyList<string> DataLimitOptions { get; } = [.. s_dataLimits.Select(static limit => limit == 0 ? "No limit" : $"{limit} GB")];
+
+        public int DataLimitIndex { get => _dataLimitIndex; set => SetProperty(ref _dataLimitIndex, value); }
+
+        public int BackgroundFrameRateIndex { get => _backgroundFrameRateIndex; set => SetProperty(ref _backgroundFrameRateIndex, value); }
+
+        public int BatteryFrameRateIndex { get => _batteryFrameRateIndex; set => SetProperty(ref _batteryFrameRateIndex, value); }
+
+        public bool FlashTaskbar { get => _flashTaskbar; set => SetProperty(ref _flashTaskbar, value); }
+
+        private bool _reopenChats;
+        public bool ReopenChats { get => _reopenChats; set => SetProperty(ref _reopenChats, value); }
+
+        private bool _keepDrafts;
+        public bool KeepDrafts { get => _keepDrafts; set => SetProperty(ref _keepDrafts, value); }
+
+        private bool _nameTagDistance;
+        public bool NameTagDistance { get => _nameTagDistance; set => SetProperty(ref _nameTagDistance, value); }
         public bool ChatAlertHighlight { get => _chatAlertHighlight; set => SetProperty(ref _chatAlertHighlight, value); }
         public bool ConfirmWebLinks { get => _confirmWebLinks; set => SetProperty(ref _confirmWebLinks, value); }
+
+        /// <summary>Windows itself keeps this one, not the settings file.</summary>
+        public bool OpensBrowserLinks { get => _opensBrowserLinks; set => SetProperty(ref _opensBrowserLinks, value); }
+
+        public bool CanOpenBrowserLinks => OperatingSystem.IsWindows();
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        private static LinkHandlerRegistration LinkRegistration => new(Environment.ProcessPath ?? string.Empty);
+
+        private void ApplyBrowserLinks()
+        {
+            if (OperatingSystem.IsWindows() == false || OpensBrowserLinks == LinkRegistration.IsRegistered)
+            {
+                return;
+            }
+
+            try
+            {
+                if (OpensBrowserLinks)
+                {
+                    LinkRegistration.Register();
+                }
+                else
+                {
+                    LinkRegistration.Unregister();
+                }
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                _owner.ShowLocalNotice($"Windows did not accept the change for Second Life links: {exception.Message}");
+            }
+        }
 
         public void PlayChatAlertSample() => _owner.PlayUiSound(ChatAlertSounds[Math.Clamp(ChatAlertSoundIndex, 0, ChatAlertSounds.Length - 1)].Id);
 
@@ -826,6 +1096,78 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _canEditShowInSearch, value);
         }
 
+        private readonly IReadOnlyList<string> _fonts;
+        private int _interfaceFontIndex;
+
+        public IReadOnlyList<string> InterfaceFontOptions { get; }
+
+        public int InterfaceFontIndex
+        {
+            get => _interfaceFontIndex;
+            set
+            {
+                if (SetProperty(ref _interfaceFontIndex, value))
+                {
+                    OnPropertyChanged(nameof(InterfaceFontSample));
+                }
+            }
+        }
+
+        public global::Avalonia.Media.FontFamily InterfaceFontSample => InterfaceFonts.Family(ChosenFont);
+
+        private string ChosenFont => InterfaceFontIndex > 0 && InterfaceFontIndex <= _fonts.Count ? _fonts[InterfaceFontIndex - 1] : string.Empty;
+
+        private int IndexOfFont(string name)
+        {
+            for (var index = 0; index < _fonts.Count; index++)
+            {
+                if (string.Equals(_fonts[index], name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return index;
+                }
+            }
+
+            return -1;
+        }
+
+        public IReadOnlyList<string> ChatFontSizeOptions { get; }
+
+        public int ChatFontSizeIndex
+        {
+            get => _chatFontSizeIndex;
+            set => SetProperty(ref _chatFontSizeIndex, value);
+        }
+
+        /// <summary>The ratings this account may choose from; empty before sign-in.</summary>
+        public ObservableCollection<string> ContentRatings { get; } = [];
+
+        public int ContentRatingIndex
+        {
+            get => _contentRatingIndex;
+            set => SetProperty(ref _contentRatingIndex, value);
+        }
+
+        public bool CanEditContentRating => ContentRatings.Count > 1;
+
+        private void LoadContentRating()
+        {
+            if (_owner.Client is not { } client)
+            {
+                return;
+            }
+
+            string[] names = ["General", "General and Moderate", "General, Moderate and Adult"];
+            ContentRatings.Clear();
+            foreach (var name in names.Take((int)client.Agent.MaximumContentAccess + 1))
+            {
+                ContentRatings.Add(name);
+            }
+
+            _originalContentRatingIndex = (int)client.Agent.PreferredContentAccess;
+            ContentRatingIndex = _originalContentRatingIndex;
+            OnPropertyChanged(nameof(CanEditContentRating));
+        }
+
         public string PrivacyStatus
         {
             get => _privacyStatus;
@@ -845,6 +1187,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            LoadContentRating();
             if (privacy.Value.DirectoryVisibility is { } visibility)
             {
                 _originalHideOnlineStatus = visibility != "default";
@@ -907,6 +1250,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.CustomColors = _customColors.Clone();
             settings.NameFormat = (ViewerNameFormat)Math.Clamp(NameFormatIndex, 0, 2);
             settings.UiScale = ScaleValues[Math.Clamp(ScaleIndex, 0, ScaleValues.Length - 1)];
+            settings.InterfaceFont = ChosenFont;
+            settings.ChatFontSize = _chatFontSizes[Math.Clamp(ChatFontSizeIndex, 0, _chatFontSizes.Length - 1)];
             settings.NeighborRegionLimit = NeighborRegionValues[NeighborRegionIndex];
             settings.NetworkBandwidthKbps = NetworkBandwidthValues[NetworkBandwidthIndex];
             settings.WorldQualityAuto = QualityAuto;
@@ -923,6 +1268,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.WorldTonemap = Tonemap;
             settings.WorldCasSharpness = CasSharpnessValues[CasSharpnessIndex];
             settings.WorldAntiAliasing = AntiAliasingIndex;
+            settings.ColorVisionMode = (Models.ColorVisionMode)ColorVisionIndex;
+            settings.ColorVisionStrength = (int)ColorVisionStrength;
             settings.WorldDepthOfField = DepthOfField;
             settings.WorldScreenSpaceReflections = ScreenSpaceReflections;
             settings.SwitchToSharedEnvironmentAfterTeleport = SwitchToSharedEnvironment;
@@ -938,11 +1285,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.RlvForbidGiveToRlv = RlvForbidGiveToRlv;
             settings.RlvNoSetEnv = RlvNoSetEnv;
             settings.RlvTemporaryAttachments = RlvTemporaryAttachments;
+            settings.RlvHideLockedLayers = RlvHideLockedLayers;
+            settings.RlvHideLockedAttachments = RlvHideLockedAttachments;
+            settings.RlvShowRedirectedChatTyping = RlvShowRedirectedChatTyping;
+            settings.RlvTouchThisIgnoresClicks = RlvTouchThisIgnoresClicks;
             settings.AnnounceInstantMessages = AnnounceInstantMessages;
             settings.AnnounceSystemMessages = AnnounceSystemMessages;
             settings.AnnounceNotifications = AnnounceNotifications;
             settings.AnnounceOnlyWhenUnfocused = AnnounceOnlyWhenUnfocused;
             settings.AnnounceRegionPresence = AnnounceRegionPresence;
+            settings.AnnounceParcels = AnnounceParcels;
             settings.AnnounceTypingIndicators = AnnounceTypingIndicators;
             settings.SelfVoicing = SelfVoicing;
             settings.SelfVoicingVoice = VoiceIndex <= 0 ? string.Empty : Voices[VoiceIndex];
@@ -950,12 +1302,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.SelfVoicingVolume = Volume;
             settings.SpeakSentMessages = SpeakSentMessages;
             settings.ShowTimestamps = ShowTimestamps;
+            settings.ShowChatDividers = ShowChatDividers;
+            settings.ShowPersonCards = ShowPersonCards;
+            settings.JoinRepeatedChat = JoinRepeatedChat;
             settings.Use24HourClock = Use24HourClock;
             settings.ShowSeconds = ShowSeconds;
             settings.AutoScrollTranscript = AutoScroll;
             settings.ShowScriptErrors = ShowScriptErrors;
             settings.ScriptErrorsInWindow = ScriptErrorsInWindow;
             settings.SendTypingIndicators = SendTypingIndicators;
+            settings.CloseBrackets = CloseBrackets;
             settings.AutoReplace = AutoReplace;
             settings.ChatAutocompleteGestures = AutocompleteGestures;
             settings.LogChat = LogChat;
@@ -972,6 +1328,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _ = _owner.ApplyAccountPrivacyAsync(hideOnline, allowPublish);
             }
+            if (CanEditContentRating && ContentRatingIndex >= 0 && ContentRatingIndex != _originalContentRatingIndex)
+            {
+                _ = _owner.ApplyContentRatingAsync((MaturityPreference)ContentRatingIndex);
+            }
+
             settings.AudioLevelMaster = Level(MasterVolume);
             settings.AudioLevelUi = Level(UiVolume);
             settings.AudioLevelAmbient = Level(AmbientVolume);
@@ -990,10 +1351,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.PlaySoundNewConversation = PlaySoundNewConversation;
             settings.PlaySoundChatMention = PlaySoundChatMention;
             settings.ChatAlertTexts = [.. ChatAlertMatcher.Clean((ChatAlertText ?? string.Empty).Split('\n'))];
+            settings.HiddenChatTexts = [.. ChatAlertMatcher.Clean((HiddenChatText ?? string.Empty).Split('\n'))];
+            settings.HiddenChatObjectsOnly = HiddenChatObjectsOnly;
             settings.ChatAlertSoundEnabled = ChatAlertSoundEnabled;
             settings.ChatAlertSound = ChatAlertSounds[Math.Clamp(ChatAlertSoundIndex, 0, ChatAlertSounds.Length - 1)].Id;
             settings.ChatAlertHighlight = ChatAlertHighlight;
+            settings.FlashTaskbar = FlashTaskbar;
+            settings.ReopenChats = ReopenChats;
+            settings.KeepDrafts = KeepDrafts;
+            settings.WorldNameTagDistance = NameTagDistance;
+            settings.MonthlyDataLimitGigabytes = s_dataLimits[Math.Clamp(DataLimitIndex, 0, s_dataLimits.Length - 1)];
+            settings.BackgroundFrameRate = s_backgroundFrameRates[Math.Clamp(BackgroundFrameRateIndex, 0, s_backgroundFrameRates.Length - 1)];
+            settings.BatteryFrameRate = s_batteryFrameRates[Math.Clamp(BatteryFrameRateIndex, 0, s_batteryFrameRates.Length - 1)];
+            settings.ReconnectAutomatically = ReconnectAutomatically;
+            settings.MinimizeToNotificationArea = MinimizeToNotificationArea;
+            settings.ArrivalAlertRange = (ArrivalAlertRange)Math.Clamp(ArrivalAlertRangeIndex, 0, (int)ArrivalAlertRange.Region);
+            settings.AutoResponseText = AutoResponseText.Trim();
+            settings.ArrivalAlertDepartures = ArrivalAlertDepartures;
+            settings.FriendOnlineNotices = FriendOnlineNotices;
+            settings.NewAccountDays = s_newAccountDays[Math.Clamp(NewAccountIndex, 0, s_newAccountDays.Length - 1)];
+            settings.SimulatorVersionNotices = SimulatorVersionNotices;
+            settings.FloodProtection = FloodProtection;
+            settings.ArrivalAlertSound = ArrivalAlertSound;
+            settings.AutoDeclineTeleportOffers = AutoDeclineTeleportOffers;
+            settings.AutoDeclineFriendshipOffers = AutoDeclineFriendshipOffers;
+            settings.AutoDeclineGroupInvitations = AutoDeclineGroupInvitations;
+            settings.AutoDeclineInventoryOffers = AutoDeclineInventoryOffers;
+            settings.AutoAcceptInventoryOffers = AutoAcceptInventoryOffers;
+            settings.HideStrangerMessages = HideStrangerMessages;
+            settings.TellsWhatCameWhileAway = TellsWhatCameWhileAway;
+            settings.AutoResponseEnabled = AutoResponseEnabled;
             settings.ConfirmWebLinks = ConfirmWebLinks;
+            ApplyBrowserLinks();
             settings.MediaSoundsEarLocation = Math.Clamp(EarLocationIndex, 0, 1);
             settings.EnableVoiceChat = EnableVoiceChat;
             settings.AudioLevelVoice = Level(VoiceVolume);
@@ -1015,6 +1404,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.ChatLogDirectory = string.Equals(ChatLogDirectory.Trim(), accountDefault, StringComparison.OrdinalIgnoreCase)
                 ? string.Empty
                 : ChatLogDirectory;
+            ApplyViewing(settings);
+            ApplyProxy(settings);
+            ApplyTranslation(settings);
             _owner.ApplyPreferences();
             // Saves the setting and starts or stops world asset loading.
             _owner.WorldHudOnly = hudOnly;

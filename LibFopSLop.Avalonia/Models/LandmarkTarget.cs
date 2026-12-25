@@ -24,6 +24,9 @@ namespace LibFopSLop.Avalonia.Models
         /// <summary>The landmark's region id when its asset names one (the region-local form); sent with RemoteParcelRequest.</summary>
         public Guid RegionId { get; init; }
 
+        /// <summary>Whether the map knows the region. Otherwise <see cref="RegionName"/> only tells its place on the grid.</summary>
+        public bool IsRegionKnown { get; init; }
+
         /// <summary>Optional dot label; resident map focus uses a friend label instead of "Landmark".</summary>
         public string? MarkerLabel { get; init; }
 

@@ -3,6 +3,7 @@ using System.Numerics;
 using Avalonia.Threading;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Udp;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Services
@@ -273,7 +274,19 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps, float initialDrawDistance = 256f)
+        /// <summary>For the traffic with the simulators, from the next sign-in.</summary>
+        public SocksProxy? Proxy { get; set; }
+
+        /// <summary>The local port for the traffic with the simulators, from the next sign-in; 0 for any.</summary>
+        public int LocalPort { get; set; }
+
+        /// <summary>The space downloads may take on disk, from the next sign-in.</summary>
+        public long DownloadCacheBytes { get; set; } = DiskSpace.DownloadBytes(DiskSpace.DefaultMegabytes);
+
+        internal static string AssetCacheDirectory =>
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_ASSET_CACHE_DIR") is { Length: > 0 } directory ? directory : new AssetCacheOptions().DirectoryPath;
+
+        public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps, float initialDrawDistance = 256f, LoginAnswers? answers = null)
         {
             await TeardownAsync().ConfigureAwait(false);
 
@@ -285,26 +298,26 @@ namespace LibFopSLop.Avalonia.Services
                 objectCacheDirectory = Path.Combine(ViewerPaths.RootDirectory, "object-cache", "v1");
             }
 
-            var assetCacheOptions = new AssetCacheOptions { MaximumBytes = 5L * 1024 * 1024 * 1024 };
-            if (Environment.GetEnvironmentVariable("LIBFOPSLOP_ASSET_CACHE_DIR") is { Length: > 0 } assetCacheDirectory)
-            {
-                assetCacheOptions = assetCacheOptions with { DirectoryPath = assetCacheDirectory };
-            }
+            var assetCacheOptions = new AssetCacheOptions { MaximumBytes = DownloadCacheBytes, DirectoryPath = AssetCacheDirectory };
 
             var client = new SecondLifeClient(
                 receiveNearbyChat: true,
                 enableDisplayNames: true,
+                receiveSimulatorEvents: true,
                 assetCacheOptions: assetCacheOptions,
                 objectCacheOptions: new ObjectCacheOptions
                 {
                     Directory = objectCacheDirectory,
-                })
+                },
+                localUdpPort: LocalPort,
+                nameCachePath: Path.Combine(ViewerPaths.RootDirectory, "names.json"))
             {
                 AutoAcceptConferenceInvitations = false,
                 AutoFetchConferenceHistory = true,
                 MaximumNeighborRegions = maximumNeighborRegions,
                 ThrottleBandwidthKbps = throttleBandwidthKbps,
                 InitialDrawDistance = initialDrawDistance,
+                Proxy = Proxy,
             };
 
             var pumpCancellation = new CancellationTokenSource();
@@ -331,7 +344,7 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 await client
-                    .ConnectAsync(accountName, credential, startLocation, cancellationToken)
+                    .ConnectAsync(accountName, credential, startLocation, answers ?? LoginAnswers.None, cancellationToken)
                     .ConfigureAwait(false);
                 SelfId = client.Avatar.Id;
             }
@@ -424,6 +437,9 @@ namespace LibFopSLop.Avalonia.Services
             // Lifecycle and world state.
             Subscribe<ConnectionEvent>(client, token);
             Subscribe<ConnectionFailureEvent>(client, token);
+            Subscribe<CapabilitiesGrantedEvent>(client, token);
+            Subscribe<CapabilitiesRefreshedEvent>(client, token);
+            Subscribe<CapabilityRefreshFailedEvent>(client, token);
             Subscribe<AssetCacheDiagnosticEvent>(client, token);
             Subscribe<RegionEnteredEvent>(client, token);
             Subscribe<NeighborRegionAnnouncedEvent>(client, token);
@@ -439,6 +455,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<AvatarPositionEvent>(client, token);
             Subscribe<AvatarChangedEvent>(client, token, capacity: 16384);
             Subscribe<AvatarAnimationStateEvent>(client, token, capacity: 2048);
+            Subscribe<OwnAnimationEndedEvent>(client, token);
             Subscribe<ObjectAnimationSignaledEvent>(client, token, capacity: 4096);
             Subscribe<ObjectChangedEvent>(client, token, capacity: 16384);
             Subscribe<ObjectMaterialOverrideEvent>(client, token);
@@ -451,6 +468,8 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<RemoteTeleportStartedEvent>(client, token);
             Subscribe<RemoteTeleportAcceptedEvent>(client, token);
             Subscribe<RemoteTeleportCancelledEvent>(client, token);
+            Subscribe<TeleportRegionFullEvent>(client, token);
+            Subscribe<TeleportRatingRefusedEvent>(client, token);
             Subscribe<LocalTeleportCompletedEvent>(client, token);
             Subscribe<LocalTeleportUnconfirmedEvent>(client, token);
             Subscribe<RegionTransitionStartedEvent>(client, token);
@@ -483,6 +502,8 @@ namespace LibFopSLop.Avalonia.Services
             // People, groups, offers.
             Subscribe<MuteListEntryUpdatedEvent>(client, token);
             Subscribe<MuteListEntryRemovedEvent>(client, token);
+            Subscribe<MuteListAutoRemovedEvent>(client, token);
+            Subscribe<GestureLoadFailedEvent>(client, token);
             Subscribe<MuteListDownloadedEvent>(client, token);
             Subscribe<MuteListCacheLoadedEvent>(client, token);
             Subscribe<MuteListClearedEvent>(client, token);
@@ -492,6 +513,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<GroupInvitationEvent>(client, token);
             Subscribe<GroupMembershipEvent>(client, token);
             Subscribe<GroupMembershipEndedEvent>(client, token);
+            Subscribe<SimulatorEvent>(client, token);
             Subscribe<ActiveGroupEvent>(client, token);
             Subscribe<FriendshipOfferEvent>(client, token);
             Subscribe<FriendshipAcceptedEvent>(client, token);
@@ -532,18 +554,21 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<DisplayNameUpdatedEvent>(client, token);
             Subscribe<InventoryFolderNotifiedEvent>(client, token, capacity: 2048);
             Subscribe<InventoryItemNotifiedEvent>(client, token, capacity: 2048);
+            Subscribe<InventoryItemRefreshedEvent>(client, token, capacity: 2048);
             Subscribe<InventoryItemRemovedEvent>(client, token);
             Subscribe<InventoryItemsMovedEvent>(client, token);
             Subscribe<InventoryFoldersRemovedEvent>(client, token);
+            Subscribe<InventoryObjectsRemovedEvent>(client, token);
             Subscribe<InventoryAisDeltaEvent>(client, token);
+            Subscribe<InventoryFolderListChangedEvent>(client, token);
             Subscribe<MoneyBalanceUpdatedEvent>(client, token);
             Subscribe<ObjectPayPriceEvent>(client, token);
             Subscribe<ParcelPropertiesReceivedEvent>(client, token);
             Subscribe<ParcelInfoReceivedEvent>(client, token);
+            Subscribe<ParcelObjectOwnersReceivedEvent>(client, token);
+            Subscribe<ObjectsOutlinedEvent>(client, token);
             Subscribe<SimStatsReceivedEvent>(client, token);
             Subscribe<ExperienceLogReceivedEvent>(client, token);
-            Subscribe<WorldTimeReceivedEvent>(client, token);
-            Subscribe<RegionEconomyEvent>(client, token);
 
             // Appearance and seating feedback.
             Subscribe<SelfAppearanceReceivedEvent>(client, token);
@@ -554,6 +579,7 @@ namespace LibFopSLop.Avalonia.Services
             Subscribe<EnvironmentPushReceivedEvent>(client, token);
             Subscribe<ExperiencePermissionChangedEvent>(client, token);
             Subscribe<OutfitInitializationEvent>(client, token);
+            Subscribe<CurrentOutfitChangedEvent>(client, token);
             Subscribe<ParcelCollisionReceivedEvent>(client, token);
             Subscribe<ParcelOverlayUpdatedEvent>(client, token);
             Subscribe<SoundTriggeredEvent>(client, token, capacity: 1024);
@@ -674,6 +700,30 @@ namespace LibFopSLop.Avalonia.Services
 
             Interlocked.Increment(ref _subscriptionResubscriptions);
             return true;
+        }
+
+        /// <summary>
+        /// Queues every object the session knows about for the renderer again, after it dropped its scene. Objects that
+        /// were handed over before the scene was dropped are not announced a second time. Call on the UI thread, which
+        /// is also the one that takes changes off the queue.
+        /// </summary>
+        internal int RequeueObservedObjects()
+        {
+            if (_client is not { } client)
+            {
+                return 0;
+            }
+
+            var queued = 0;
+            foreach (var snapshot in client.Objects.GetObserved())
+            {
+                if (_pendingObjectChanges.EnqueueMissing(new ObjectChangedEvent(SceneChange.Updated, snapshot), GetObjectPriority(client, snapshot)))
+                {
+                    queued++;
+                }
+            }
+
+            return queued;
         }
 
         /// <summary>

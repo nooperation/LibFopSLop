@@ -6,29 +6,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public sealed partial class MainViewModel
     {
-        private readonly Dictionary<Guid, int> _objectPayPrices = [];
-        private string _worldTimeText = "SLT —";
-        private string _simStatsText = "No statistics received.";
-        private string _regionEconomyText = string.Empty;
         private uint _regionObjectCapacity;
-
-        public string WorldTimeText
-        {
-            get => _worldTimeText;
-            private set => SetProperty(ref _worldTimeText, value);
-        }
-
-        public string SimStatsText
-        {
-            get => _simStatsText;
-            private set => SetProperty(ref _simStatsText, value);
-        }
-
-        public string RegionEconomyText
-        {
-            get => _regionEconomyText;
-            private set => SetProperty(ref _regionEconomyText, value);
-        }
 
         public uint RegionObjectCapacity
         {
@@ -36,46 +14,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _regionObjectCapacity, value);
         }
 
-        public int GetObjectPayPrice(Guid objectId)
-        {
-            return _objectPayPrices.TryGetValue(objectId, out var price) ? price : 0;
-        }
-
-        private void HandleWorldTime(WorldTimeReceivedEvent worldTime)
-        {
-            var secondsPerDay = worldTime.Time.SecPerDay == 0 ? 14400u : worldTime.Time.SecPerDay;
-            var seconds = worldTime.Time.UsecSinceStart / 1_000_000.0 % secondsPerDay;
-            var totalMinutes = seconds / secondsPerDay * 24 * 60;
-            var hours = (int)(totalMinutes / 60) % 24;
-            var minutes = (int)totalMinutes % 60;
-            WorldTimeText = $"SLT {hours:00}:{minutes:00}";
-        }
-
         private void HandleSimStats(SimStatsReceivedEvent stats)
         {
             RegionObjectCapacity = stats.Stats.ObjectCapacity;
             SetAgentRegionFlags(stats.Stats.RegionFlagsExtended ?? stats.Stats.RegionFlags);
             _lastSimStats = stats.Stats.Stats;
-            var extra = stats.Stats.RegionFlags != 0 ? $" Region flags {stats.Stats.RegionFlags:X}." : string.Empty;
-            SimStatsText = $"{stats.Stats.Stats.Count} statistics received. Object capacity {stats.Stats.ObjectCapacity:N0}.{extra}";
-        }
-
-        private void HandleRegionEconomy(RegionEconomyEvent economy)
-        {
-            var value = economy.Economy;
-            RegionEconomyText = $"Upload L${value.PriceUpload:N0}; group creation L${value.PriceGroupCreate:N0}; objects {value.ObjectCount:N0} of {value.ObjectCapacity:N0}.";
-        }
-
-        private void HandleObjectPayPrice(ObjectPayPriceEvent payPrice)
-        {
-            _objectPayPrices[payPrice.Price.ObjectId] = payPrice.Price.DefaultPayPrice;
+            NoteScriptCount(stats.Stats);
         }
 
         private void HandleTeleportProgress(TeleportProgressEvent progress)
         {
-            if (!string.IsNullOrWhiteSpace(progress.Message))
+            if (!string.IsNullOrWhiteSpace(progress.Message) && IsTeleportCalledOff == false)
             {
-                StatusDetail = progress.Message;
+                var stage = DescribeTeleportStage(progress.Message);
+                StatusDetail = stage;
+                if (IsTeleporting)
+                {
+                    ShowTeleportStage(stage, progress.Flags);
+                }
+
                 if (progress.Message.Contains("fail", StringComparison.OrdinalIgnoreCase)
                     || progress.Message.Contains("cancel", StringComparison.OrdinalIgnoreCase)
                     || progress.Message.Contains("denied", StringComparison.OrdinalIgnoreCase))
@@ -87,7 +44,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleRemoteTeleportAccepted(RemoteTeleportAcceptedEvent accepted)
         {
-            StatusDetail = $"Teleport accepted to {accepted.Position.X:0}, {accepted.Position.Y:0}, {accepted.Position.Z:0}.";
+            StatusDetail = "Requesting teleport…";
+            if (accepted.DestinationHandle != Client?.Regions.Current?.Handle)
+            {
+                // One inside the region is over at once (TELEPORT_LOCAL shows no progress either)
+                ShowTeleportStage(StatusDetail, null, accepted.DestinationHandle);
+            }
         }
 
         /// <summary>
@@ -118,6 +80,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleLocalTeleportCompleted(LocalTeleportCompletedEvent local)
         {
             StatusDetail = $"Local teleport completed to {local.Teleport.Position.X:0}, {local.Teleport.Position.Y:0}, {local.Teleport.Position.Z:0}.";
+            if (local.Teleport.Origin is { } origin)
+            {
+                RememberTeleportOrigin(local.Teleport.RegionHandle, origin);
+            }
+
             BeginTeleportHistoryArrival(local.Teleport.RegionHandle, RegionName);
             ForceParcelRefresh();
             SwitchToSharedEnvironmentAfterTeleport();
@@ -133,11 +100,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (message.Kind == TeleportMessageKind.Offer && AutoDeclines(message) == true)
+            {
+                return;
+            }
+
+            message = message with { SenderName = RlvContactName(message.SenderId, message.SenderName) };
+            if (message.Kind is TeleportMessageKind.Offer or TeleportMessageKind.Request
+                && message.Godlike == false
+                && IsFlood(FloodKind.Request, message.SenderId, message.SenderName))
+            {
+                return;
+            }
+
+            if (HoldsBack(message))
+            {
+                return;
+            }
+
             switch (message.Kind)
             {
+                case TeleportMessageKind.Offer when GoesAlong(message):
+                    break;
                 case TeleportMessageKind.Offer:
                     TrackTeleportOffer(message);
-                    var destination = message.RegionPosition is { } position
+                    // The sender's place is hidden with the user's own (@showloc), also where the message names it
+                    message = message with { Text = RlvFilterText(message.Text, filterNames: false) };
+                    var destination = message.RegionPosition is { } position && RlvHidesLocation == false
                         ? $" at {position.X:0}, {position.Y:0}, {position.Z:0}"
                         : string.Empty;
                     var text = $"{message.SenderName} offers you a teleport{destination}."
@@ -145,6 +134,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         + (message.RequiresMaturityIncrease ? " This destination requires raising your maturity preference." : string.Empty);
                     AddSystemMessage(text, ChatMessageKind.Notice);
                     Announcer.Announce(text, AnnouncementPriority.Polite);
+                    PlayMessageSound(MessageSounds.TeleportOffer);
                     TeleportOfferReceived?.Invoke(this, message);
                     break;
                 case TeleportMessageKind.Request:

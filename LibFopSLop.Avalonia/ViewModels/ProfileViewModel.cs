@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Numerics;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -49,7 +50,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
     }
 
-    public sealed record PickEditResult(string Name, string Description);
+    public sealed record PickEditResult(string Name, string Description, Guid SnapshotId);
 
     /// <summary>Loads and edits one resident profile, including groups, pictures, and picks.</summary>
     public sealed class ProfileViewModel : ObservableObject
@@ -146,20 +147,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                 TeleportToPickAsync,
                 () => _selectedPickData is { SimName.Length: > 0 },
                 ReportError);
+            Classifieds = new ProfileClassifiedsViewModel(owner, agentId, IsSelf);
             NewPickCommand = new AsyncRelayCommand(NewPickAsync, () => IsSelf && IsLoading == false, ReportError);
             EditPickCommand = new AsyncRelayCommand(EditSelectedPickAsync, () => IsSelf && _selectedPickData is not null, ReportError);
+            MovePickHereCommand = new AsyncRelayCommand(MovePickHereAsync, () => IsSelf && _selectedPickData is not null, ReportError);
             DeletePickCommand = new AsyncRelayCommand(DeletePickAsync, () => IsSelf && _selectedPickData is not null, ReportError);
 
             FindOnMapCommand = new RelayCommand(
                 () => _ = _owner.FindResidentOnMapAsync(AgentId, DisplayName),
                 () => CanFindOnMap);
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(AgentId, DisplayName), () => IsOtherResident);
-            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, DisplayName), () => IsOtherResident);
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, DisplayName, isKnown: true), () => IsOtherResident && _owner.RlvAllowsConversation(AgentId));
             BlockCommand = new RelayCommand(
                 () => _ = _owner.BlockResidentAsync(AgentId, DisplayName),
                 () => IsOtherResident);
 
             _owner.NameFormatChanged += OnNameFormatChanged;
+            _owner.PropertyChanged += OnOwnerPropertyChanged;
             _owner.Friends.CollectionChanged += OnFriendsCollectionChanged;
         }
 
@@ -237,12 +241,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void SendInstantMessage()
         {
-            _owner.OpenDirectMessage(AgentId, DisplayName);
+            _owner.OpenDirectMessage(AgentId, DisplayName, isKnown: true);
         }
 
         public Task BlockAsync()
         {
             return _owner.BlockResidentAsync(AgentId, DisplayName);
+        }
+
+        private void OnOwnerPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            // Raised with every change of the RLV restrictions
+            if (e.PropertyName == nameof(MainViewModel.RlvActive))
+            {
+                InstantMessageCommand.RaiseCanExecuteChanged();
+            }
         }
 
         private void UpdateFriendState()
@@ -270,6 +283,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string DisplayName => _owner.FormatResidentName(_legacyName, _username, _profileDisplayName);
+        public IReadOnlyList<string> LabelColorOptions { get; } = PersonLabel.Colors.Select(color => color.Name).ToArray();
+
+        /// <summary>The user's own name for this resident; kept on this computer.</summary>
+        public string LabelText
+        {
+            get => _owner.LabelFor(AgentId)?.Name ?? string.Empty;
+            set => _owner.SetPersonLabel(AgentId, value ?? string.Empty, _owner.LabelFor(AgentId)?.Color ?? string.Empty);
+        }
+
+        public int LabelColorIndex
+        {
+            get => Math.Max(0, PersonLabel.Colors.ToList().FindIndex(color => color.Hex == (_owner.LabelFor(AgentId)?.Color ?? string.Empty)));
+            set
+            {
+                if (value >= 0 && value < PersonLabel.Colors.Count && value != LabelColorIndex)
+                {
+                    _owner.SetPersonLabel(AgentId, LabelText, PersonLabel.Colors[value].Hex);
+                }
+            }
+        }
+
         public string IdentityDetail => string.IsNullOrWhiteSpace(_username) ? string.Empty : _username;
         public bool HasIdentityDetail => IdentityDetail.Length > 0;
         public string WindowTitle => $"Profile — {DisplayName}";
@@ -603,10 +637,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand TeleportToPickCommand { get; }
         public AsyncRelayCommand NewPickCommand { get; }
         public AsyncRelayCommand EditPickCommand { get; }
+
+        /// <summary>"Set to Current Location" (LLPanelProfilePick::onClickSetLocation).</summary>
+        public AsyncRelayCommand MovePickHereCommand { get; }
         public AsyncRelayCommand DeletePickCommand { get; }
 
         public Func<ProfileImageKind, Task<byte[]?>>? PickProfileImageBytesAsync { get; set; }
-        public Func<string?, string?, Task<PickEditResult?>>? EditPickDialog { get; set; }
+
+        /// <summary>Asks for a pick's name, text and picture; the window supplies it.</summary>
+        public Func<string, string, Guid, Task<PickEditResult?>>? EditPickDialog { get; set; }
+
+        public ProfileClassifiedsViewModel Classifieds { get; }
 
         public async Task LoadAsync()
         {
@@ -681,6 +722,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _owner.Announcer.Announce($"Profile for {DisplayName} loaded.", AnnouncementPriority.Polite);
                 SelectedGroup = ProfileGroups.FirstOrDefault();
                 SelectedPick = ProfilePicks.FirstOrDefault();
+                _ = Classifieds.LoadAsync();
             }
             catch (Exception exception)
             {
@@ -942,9 +984,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 _selectedPickData = pick;
                 PickDescription = pick.Description;
-                PickLocation = string.IsNullOrWhiteSpace(pick.SimName)
-                    ? $"({pick.PositionX:0}, {pick.PositionY:0}, {pick.PositionZ:0})"
-                    : $"{pick.SimName} ({pick.PositionX:0}, {pick.PositionY:0}, {pick.PositionZ:0})";
+                var spot = $"({Math.Floor(PickPlace.InRegion(pick.PositionX)):0}, {Math.Floor(PickPlace.InRegion(pick.PositionY)):0}, {pick.PositionZ:0})";
+                PickLocation = string.IsNullOrWhiteSpace(pick.SimName) ? spot : $"{pick.SimName} {spot}";
                 // The pick data is already usable at this point; a missing or broken snapshot
                 // must not leave the Teleport button disabled.
                 RaisePickCommands();
@@ -995,6 +1036,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             TeleportToPickCommand.RaiseCanExecuteChanged();
             EditPickCommand.RaiseCanExecuteChanged();
+            MovePickHereCommand.RaiseCanExecuteChanged();
             DeletePickCommand.RaiseCanExecuteChanged();
             OnPropertyChanged(nameof(PickSnapshotAlt));
         }
@@ -1073,8 +1115,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PickStatus = $"Teleporting to {pick.SimName}…";
                 await _owner.TeleportToRegionPointAsync(
                     pick.SimName,
-                    pick.PositionX,
-                    pick.PositionY,
+                    PickPlace.InRegion(pick.PositionX),
+                    PickPlace.InRegion(pick.PositionY),
                     pick.PositionZ).ConfigureAwait(true);
                 PickStatus = $"Teleporting to {pick.SimName}.";
             }
@@ -1086,35 +1128,35 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task NewPickAsync()
         {
-            if (EditPickDialog is null)
-            {
-                return;
-            }
-
-            var result = await EditPickDialog(null, null).ConfigureAwait(true);
-            if (result is null || string.IsNullOrWhiteSpace(result.Name))
+            // A new pick is made of the place the avatar is at (llpanelprofilepicks.cpp:1090 under @showloc)
+            if (EditPickDialog is null || _owner.RlvPermits(RlvViewerFeature.LocationDetails) == false)
             {
                 return;
             }
 
             var client = _owner.Client;
-            var location = client?.Avatar.Location;
-            if (client is null || location is null)
+            if (client is null || _owner.PickPlaceHere() is not { } place)
             {
                 PickStatus = "The region has not reported your position yet.";
                 return;
             }
 
+            // It starts with the parcel's name, text and picture (LLPanelProfilePicks::onClickNewBtn)
+            var result = await EditPickDialog(place.Name, place.Description, place.SnapshotId).ConfigureAwait(true);
+            if (result is null || string.IsNullOrWhiteSpace(result.Name))
+            {
+                return;
+            }
+
             try
             {
-                var position = location.Position;
                 var pick = await client.Avatar.SavePickAsync(new AvatarPickDraft(
                     result.Name.Trim(),
                     result.Description,
-                    Guid.Empty,
-                    position.X,
-                    position.Y,
-                    position.Z)).ConfigureAwait(true);
+                    result.SnapshotId,
+                    place.GlobalX,
+                    place.GlobalY,
+                    place.GlobalZ)).ConfigureAwait(true);
                 var item = new ProfilePickItemViewModel(pick.PickId, pick.Name);
                 ProfilePicks.Add(item);
                 OnPropertyChanged(nameof(PicksSummary));
@@ -1134,7 +1176,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var result = await EditPickDialog(pick.Name, pick.Description).ConfigureAwait(true);
+            var result = await EditPickDialog(pick.Name, pick.Description, pick.SnapshotId).ConfigureAwait(true);
             if (result is null || string.IsNullOrWhiteSpace(result.Name))
             {
                 return;
@@ -1151,7 +1193,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var saved = await client.Avatar.SavePickAsync(new AvatarPickDraft(
                     result.Name.Trim(),
                     result.Description,
-                    pick.SnapshotId,
+                    result.SnapshotId,
                     pick.PositionX,
                     pick.PositionY,
                     pick.PositionZ,
@@ -1160,6 +1202,40 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SelectedPick?.ApplyName(saved.Name);
                 PickStatus = "Pick saved.";
                 await LoadSelectedPickAsync().ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        private async Task MovePickHereAsync()
+        {
+            if (_selectedPickData is not { } pick || SelectedPick is not { } item || _owner.Client is not { } client || _owner.ConfirmAsync is not { } confirm)
+            {
+                return;
+            }
+
+            if (_owner.PickPlaceHere() is not { } place)
+            {
+                PickStatus = "The region has not reported your position yet.";
+                return;
+            }
+
+            if (await confirm($"Move the pick {item.Name} to {place.Name}?", "Its name, text and picture stay as they are.").ConfigureAwait(true) == false)
+            {
+                return;
+            }
+
+            try
+            {
+                var parcelId = await _owner.ParcelIdHereAsync().ConfigureAwait(true);
+                await client.Avatar.SavePickAsync(
+                    new AvatarPickDraft(pick.Name, pick.Description, pick.SnapshotId, place.GlobalX, place.GlobalY, place.GlobalZ, pick.Enabled, parcelId),
+                    pick.PickId,
+                    _owner.SessionToken).ConfigureAwait(true);
+                await LoadSelectedPickAsync().ConfigureAwait(true);
+                PickStatus = "Pick moved here.";
             }
             catch (Exception exception)
             {
@@ -1190,11 +1266,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                await client.Avatar.DeletePickAsync(pick.PickId, _owner.SessionToken).ConfigureAwait(true);
+                // Gone from the list at once (llpanelprofilepicks.cpp, callbackDeletePick): the grid tells nothing about a pick that
+                // is deleted, so being sure takes until the question for it runs out
+                var place = ProfilePicks.IndexOf(item);
                 ProfilePicks.Remove(item);
                 OnPropertyChanged(nameof(PicksSummary));
                 SelectedPick = ProfilePicks.FirstOrDefault();
                 PickStatus = "Pick deleted.";
+                try
+                {
+                    await client.Avatar.DeletePickAsync(pick.PickId, _owner.SessionToken).ConfigureAwait(true);
+                }
+                catch (AvatarPropertiesException)
+                {
+                    if (ProfilePicks.All(known => known.PickId != item.PickId))
+                    {
+                        ProfilePicks.Insert(Math.Clamp(place, 0, ProfilePicks.Count), item);
+                        OnPropertyChanged(nameof(PicksSummary));
+                    }
+
+                    PickStatus = $"{item.Name} could not be deleted.";
+                    _owner.Announcer.Announce(PickStatus, AnnouncementPriority.Assertive);
+                }
             }
             catch (Exception exception)
             {
@@ -1374,6 +1467,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var profile = await client.Avatar.SetNotesAsync(AgentId, Notes, _owner.SessionToken).ConfigureAwait(true);
                 Notes = profile.Notes;
+                _owner.ForgetPersonCard(AgentId);
                 _owner.Announcer.Announce("Private notes saved.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -1390,11 +1484,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void Detach()
         {
             _owner.NameFormatChanged -= OnNameFormatChanged;
+            _owner.PropertyChanged -= OnOwnerPropertyChanged;
             _owner.Friends.CollectionChanged -= OnFriendsCollectionChanged;
             _groupLoadCancellation?.Cancel();
             _groupLoadCancellation?.Dispose();
             _pickLoadCancellation?.Cancel();
             _pickLoadCancellation?.Dispose();
+            Classifieds.Detach();
         }
 
         private void OnNameFormatChanged(object? sender, EventArgs e)
@@ -1409,7 +1505,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private static DateTimeOffset? ParseMemberSince(string? value)
         {
-            return string.IsNullOrWhiteSpace(value) == false && DateTimeOffset.TryParse(value, out var parsed) == true
+            return string.IsNullOrWhiteSpace(value) == false && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed) == true
                 ? parsed
                 : null;
         }
@@ -1423,8 +1519,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var start = since.Value.LocalDateTime.Date;
-            var now = DateTime.Now.Date;
+            // The day in UTC, as the official profile shows it (panel_profile_secondlife.xml:17-21)
+            var start = since.Value.UtcDateTime.Date;
+            var now = DateTime.UtcNow.Date;
             var years = now.Year - start.Year;
             var months = now.Month - start.Month;
             var days = now.Day - start.Day;

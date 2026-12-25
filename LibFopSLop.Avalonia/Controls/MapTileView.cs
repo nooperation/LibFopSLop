@@ -39,6 +39,9 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<IReadOnlyList<MapLabel>?> LabelsProperty =
             AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapLabel>?>(nameof(Labels), Array.Empty<MapLabel>());
 
+        public static readonly StyledProperty<bool> ShowCoordinatesProperty =
+            AvaloniaProperty.Register<MapTileView, bool>(nameof(ShowCoordinates));
+
         public static readonly StyledProperty<bool> ShowLabelsProperty =
             AvaloniaProperty.Register<MapTileView, bool>(nameof(ShowLabels), true);
 
@@ -61,6 +64,25 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<double> TargetMarkerYProperty =
             AvaloniaProperty.Register<MapTileView, double>(nameof(TargetMarkerY), double.NaN);
 
+        public static readonly StyledProperty<IReadOnlyList<MapRegionLayer>?> RegionLayersProperty =
+            AvaloniaProperty.Register<MapTileView, IReadOnlyList<MapRegionLayer>?>(nameof(RegionLayers));
+
+        public static readonly StyledProperty<MapViewCone?> ViewConeProperty =
+            AvaloniaProperty.Register<MapTileView, MapViewCone?>(nameof(ViewCone));
+
+        /// <summary>Circles around a place, given in regions.</summary>
+        public static readonly StyledProperty<MapRings?> RingsProperty =
+            AvaloniaProperty.Register<MapTileView, MapRings?>(nameof(Rings));
+
+        public static readonly StyledProperty<double> RotationProperty =
+            AvaloniaProperty.Register<MapTileView, double>(nameof(Rotation));
+
+        // MapParcelOutlineColor and MapFrustumColor (skins/default/colors.xml:523-527)
+        private static readonly IBrush BorderBrush = new ImmutableSolidColorBrush(Color.Parse("#80FFFF00"));
+        private static readonly Pen RingPen = new(new ImmutableSolidColorBrush(Color.Parse("#B0FFFFFF")), 1);
+        private static readonly IBrush ConeBrush = new ImmutableSolidColorBrush(Color.Parse("#1AFFFFFF"));
+        private const double CellsPerRegion = 64;
+        private const double DotReach = 12;
         private static readonly IBrush OceanBrush = new ImmutableSolidColorBrush(Color.Parse("#0A1824"));
         private static readonly IBrush PlaceholderBrush = new ImmutableSolidColorBrush(Color.Parse("#102433"));
         private static readonly IBrush GridBrush = new ImmutableSolidColorBrush(Color.Parse("#22FFFFFF"));
@@ -75,6 +97,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly IBrush ShadowBrush = new ImmutableSolidColorBrush(Color.Parse("#80000000"));
         private static readonly Pen SelfPen = new(new ImmutableSolidColorBrush(Colors.White), 2);
         private static readonly Pen OtherPen = new(new ImmutableSolidColorBrush(Color.Parse("#CC000000")), 1.5);
+        private static readonly IBrush VisitedBrush = new ImmutableSolidColorBrush(Color.Parse("#7FDBCA"));
         private static readonly IBrush InfohubBrush = new ImmutableSolidColorBrush(Color.Parse("#2D9CDB"));
         private static readonly IBrush LandSaleBrush = new ImmutableSolidColorBrush(Color.Parse("#F2C94C"));
         private static readonly IBrush GeneralEventBrush = new ImmutableSolidColorBrush(Color.Parse("#27AE60"));
@@ -118,10 +141,15 @@ namespace LibFopSLop.Avalonia.Controls
                 DotsProperty,
                 LabelsProperty,
                 ShowLabelsProperty,
+                ShowCoordinatesProperty,
                 ShowDotsProperty,
                 MarkersProperty,
                 TargetMarkerXProperty,
-                TargetMarkerYProperty);
+                TargetMarkerYProperty,
+                RegionLayersProperty,
+                ViewConeProperty,
+                RingsProperty,
+                RotationProperty);
         }
 
         public MapTileService? TileService
@@ -173,6 +201,13 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(LabelsProperty, value);
         }
 
+        /// <summary>The grid coordinates under each name (llworldmapview.cpp:541).</summary>
+        public bool ShowCoordinates
+        {
+            get => GetValue(ShowCoordinatesProperty);
+            set => SetValue(ShowCoordinatesProperty, value);
+        }
+
         public bool ShowLabels
         {
             get => GetValue(ShowLabelsProperty);
@@ -215,6 +250,35 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(TargetMarkerYProperty, value);
         }
 
+        /// <summary>Objects and parcel borders over the tiles.</summary>
+        public IReadOnlyList<MapRegionLayer>? RegionLayers
+        {
+            get => GetValue(RegionLayersProperty);
+            set => SetValue(RegionLayersProperty, value);
+        }
+
+        public MapRings? Rings
+        {
+            get => GetValue(RingsProperty);
+            set => SetValue(RingsProperty, value);
+        }
+
+        public MapViewCone? ViewCone
+        {
+            get => GetValue(ViewConeProperty);
+            set => SetValue(ViewConeProperty, value);
+        }
+
+        /// <summary>How far the map is turned around its centre, in radians, clockwise. Names stay upright.</summary>
+        public double Rotation
+        {
+            get => GetValue(RotationProperty);
+            set => SetValue(RotationProperty, value);
+        }
+
+        /// <summary>The hover text for a place on the map and the avatar next to it. Without it there is none.</summary>
+        public Func<double, double, MapDot?, string?>? HoverTextRequested { get; set; }
+
         public event EventHandler<MapRegionClickedEventArgs>? RegionClicked;
         public event EventHandler<MapRegionClickedEventArgs>? RegionDoubleTapped;
         public event EventHandler? Panned;
@@ -248,31 +312,166 @@ namespace LibFopSLop.Avalonia.Controls
             var viewLeft = centerX - Bounds.Width / (2 * scale);
             var viewTop = centerY + Bounds.Height / (2 * scale);
 
-            DrawTiles(context, service, zoom, scale, viewLeft, viewTop);
-            if (zoom <= 4)
+            using (context.PushTransform(TurnMatrix(Rotation)))
             {
-                DrawRegionGrid(context, scale, viewLeft, viewTop);
+                var area = TurnedArea();
+                DrawTiles(context, service, zoom, scale, viewLeft, viewTop, area);
+                DrawRegionLayers(context, scale, viewLeft, viewTop, area);
+                if (zoom <= 4)
+                {
+                    DrawRegionGrid(context, scale, viewLeft, viewTop, area);
+                }
+
+                DrawViewCone(context, scale, viewLeft, viewTop);
+                if (Rings is { } rings)
+                {
+                    var middle = new Point((rings.RegionX - viewLeft) * scale, (viewTop - rings.RegionY) * scale);
+                    foreach (var radius in rings.Radii)
+                    {
+                        context.DrawEllipse(null, RingPen, middle, radius * scale, radius * scale);
+                    }
+                }
             }
 
             DrawLabels(context, scale, viewLeft, viewTop);
             if (ShowDots == true)
             {
+                // Under the dots: people stand where they arrived last
+                DrawMarkers(context, scale, viewLeft, viewTop, visited: true);
                 DrawDots(context, scale, viewLeft, viewTop);
             }
 
-            DrawMarkers(context, scale, viewLeft, viewTop);
+            DrawMarkers(context, scale, viewLeft, viewTop, visited: false);
             DrawTargetMarker(context, scale, viewLeft, viewTop);
         }
 
-        private void DrawTiles(DrawingContext context, MapTileService? service, int zoom, double scale, double viewLeft, double viewTop)
+        private Matrix TurnMatrix(double angle)
+        {
+            if (angle == 0)
+            {
+                return Matrix.Identity;
+            }
+
+            var middle = new Rect(Bounds.Size).Center;
+            return Matrix.CreateTranslation(-middle.X, -middle.Y) * Matrix.CreateRotation(angle) * Matrix.CreateTranslation(middle.X, middle.Y);
+        }
+
+        // What has to be drawn before turning, so that no corner stays empty after it
+        private Rect TurnedArea()
+        {
+            var bounds = new Rect(Bounds.Size);
+            if (Rotation == 0)
+            {
+                return bounds;
+            }
+
+            var side = Math.Sqrt((bounds.Width * bounds.Width) + (bounds.Height * bounds.Height));
+            return bounds.CenterRect(new Rect(0, 0, side, side));
+        }
+
+        private Point ToScreen(double regionX, double regionY, double scale, double viewLeft, double viewTop) =>
+            TurnMatrix(Rotation).Transform(new Point((regionX - viewLeft) * scale, (viewTop - regionY) * scale));
+
+        private (double RegionX, double RegionY) ToRegion(Point point)
+        {
+            var scale = CurrentScale;
+            var straight = TurnMatrix(-Rotation).Transform(point);
+            return (
+                CenterRegionX + ((straight.X - (Bounds.Width / 2)) / scale),
+                CenterRegionY - ((straight.Y - (Bounds.Height / 2)) / scale));
+        }
+
+        /// <summary>The avatar next to a point of this control, or null.</summary>
+        /// <summary>The place on the grid under a point of the control.</summary>
+        public (double RegionX, double RegionY) PointToRegion(Point point) => ToRegion(point);
+
+        /// <summary>The nearest mark around a place, or null.</summary>
+        public MapMarker? FindMarker(double regionX, double regionY)
+        {
+            var reach = DotReach / CurrentScale;
+            return Markers?
+                .Select(marker => (Marker: marker, Distance: Math.Sqrt(Math.Pow(marker.RegionX - regionX, 2) + Math.Pow(marker.RegionY - regionY, 2))))
+                .Where(entry => entry.Distance <= reach)
+                .OrderBy(static entry => entry.Distance)
+                .Select(static entry => entry.Marker)
+                .FirstOrDefault();
+        }
+
+        public MapDot? FindDot(Point point)
+        {
+            if (ShowDots == false || Dots is null)
+            {
+                return null;
+            }
+
+            var (regionX, regionY) = ToRegion(point);
+            var reach = DotReach / CurrentScale;
+            return Dots
+                .Select(dot => (Dot: dot, Distance: Math.Sqrt(Math.Pow(dot.RegionX - regionX, 2) + Math.Pow(dot.RegionY - regionY, 2))))
+                .Where(entry => entry.Distance <= reach)
+                .OrderBy(entry => entry.Distance)
+                .Select(entry => entry.Dot)
+                .FirstOrDefault();
+        }
+
+        private void DrawRegionLayers(DrawingContext context, double scale, double viewLeft, double viewTop, Rect area)
+        {
+            foreach (var layer in RegionLayers ?? [])
+            {
+                var region = new Rect((layer.GridX - viewLeft) * scale, (viewTop - layer.GridY - 1) * scale, scale, scale);
+                if (region.Intersects(area) == false)
+                {
+                    continue;
+                }
+
+                if (layer.Objects is not null)
+                {
+                    context.DrawImage(layer.Objects, region);
+                }
+
+                if (layer.Borders is not null)
+                {
+                    var cell = scale / CellsPerRegion;
+                    using (context.PushTransform(Matrix.CreateScale(cell, cell) * Matrix.CreateTranslation(region.Left, region.Bottom)))
+                    {
+                        context.DrawGeometry(null, new Pen(BorderBrush, 1 / cell), layer.Borders);
+                    }
+                }
+            }
+        }
+
+        private void DrawViewCone(DrawingContext context, double scale, double viewLeft, double viewTop)
+        {
+            if (ViewCone is not { Angle: > 0, Regions: > 0 } cone)
+            {
+                return;
+            }
+
+            var eye = new Point((cone.RegionX - viewLeft) * scale, (viewTop - cone.RegionY) * scale);
+            var radius = cone.Regions * scale;
+            var geometry = new StreamGeometry();
+            using (var figure = geometry.Open())
+            {
+                figure.BeginFigure(eye, isFilled: true);
+                figure.LineTo(Edge(cone.Heading + (cone.Angle / 2)));
+                figure.ArcTo(Edge(cone.Heading - (cone.Angle / 2)), new Size(radius, radius), 0, cone.Angle > Math.PI, SweepDirection.Clockwise);
+                figure.EndFigure(isClosed: true);
+            }
+
+            context.DrawGeometry(ConeBrush, null, geometry);
+
+            Point Edge(double angle) => new(eye.X + (Math.Cos(angle) * radius), eye.Y - (Math.Sin(angle) * radius));
+        }
+
+        private void DrawTiles(DrawingContext context, MapTileService? service, int zoom, double scale, double viewLeft, double viewTop, Rect area)
         {
             var tileRegions = MapTileMath.TileRegions(zoom);
             var tilePixels = tileRegions * scale;
-            var firstTileX = MapTileMath.AlignToTileSize((int)Math.Floor(viewLeft), tileRegions);
-            var lastRegionX = viewLeft + Bounds.Width / scale;
-            var bottomRegion = viewTop - Bounds.Height / scale;
+            var firstTileX = MapTileMath.AlignToTileSize((int)Math.Floor(viewLeft + (area.Left / scale)), tileRegions);
+            var lastRegionX = viewLeft + (area.Right / scale);
+            var bottomRegion = viewTop - (area.Bottom / scale);
             var firstTileY = MapTileMath.AlignToTileSize((int)Math.Floor(bottomRegion), tileRegions);
-            var lastRegionY = viewTop;
+            var lastRegionY = viewTop - (area.Top / scale);
 
             for (var tileX = firstTileX; tileX <= lastRegionX; tileX += tileRegions)
             {
@@ -345,24 +544,26 @@ namespace LibFopSLop.Avalonia.Controls
             _tileInsertionOrder.Clear();
         }
 
-        private void DrawRegionGrid(DrawingContext context, double scale, double viewLeft, double viewTop)
+        private void DrawRegionGrid(DrawingContext context, double scale, double viewLeft, double viewTop, Rect area)
         {
-            var firstX = (int)Math.Floor(viewLeft);
-            var lastX = (int)Math.Ceiling(viewLeft + Bounds.Width / scale);
-            var firstY = (int)Math.Floor(viewTop - Bounds.Height / scale);
-            var lastY = (int)Math.Ceiling(viewTop);
+            var firstX = (int)Math.Floor(viewLeft + (area.Left / scale));
+            var lastX = (int)Math.Ceiling(viewLeft + (area.Right / scale));
+            var firstY = (int)Math.Floor(viewTop - (area.Bottom / scale));
+            var lastY = (int)Math.Ceiling(viewTop - (area.Top / scale));
             for (var regionX = firstX; regionX <= lastX; regionX++)
             {
                 var x = (regionX - viewLeft) * scale;
-                context.DrawLine(new Pen(GridBrush, 1), new Point(x, 0), new Point(x, Bounds.Height));
+                context.DrawLine(new Pen(GridBrush, 1), new Point(x, area.Top), new Point(x, area.Bottom));
             }
 
             for (var regionY = firstY; regionY <= lastY; regionY++)
             {
                 var y = (viewTop - regionY) * scale;
-                context.DrawLine(new Pen(GridBrush, 1), new Point(0, y), new Point(Bounds.Width, y));
+                context.DrawLine(new Pen(GridBrush, 1), new Point(area.Left, y), new Point(area.Right, y));
             }
         }
+
+        internal static string LabelWithCoordinates(MapLabel label) => string.Create(CultureInfo.InvariantCulture, $"{label.Name}\n[{Math.Floor(label.RegionX):0}, {Math.Floor(label.RegionY):0}]");
 
         private void DrawLabels(DrawingContext context, double scale, double viewLeft, double viewTop)
         {
@@ -378,6 +579,13 @@ namespace LibFopSLop.Avalonia.Controls
                     (viewTop - label.RegionY - 1) * scale,
                     scale,
                     scale);
+                if (Rotation != 0)
+                {
+                    // The cell is turned but its name is not: the same size, around the turned middle
+                    var middle = ToScreen(label.RegionX + 0.5, label.RegionY + 0.5, scale, viewLeft, viewTop);
+                    cell = new Rect(middle.X - (scale / 2), middle.Y - (scale / 2), scale, scale);
+                }
+
                 if (cell.Right < 0 || cell.Left > Bounds.Width || cell.Bottom < 0 || cell.Top > Bounds.Height)
                 {
                     continue;
@@ -388,7 +596,7 @@ namespace LibFopSLop.Avalonia.Controls
                 using (context.PushClip(cell.Intersect(new Rect(Bounds.Size))))
                 {
                     var text = new FormattedText(
-                        label.Name,
+                        ShowCoordinates ? LabelWithCoordinates(label) : label.Name,
                         CultureInfo.CurrentCulture,
                         FlowDirection.LeftToRight,
                         Typeface.Default,
@@ -412,8 +620,7 @@ namespace LibFopSLop.Avalonia.Controls
             var visible = new List<(MapDot Dot, double X, double Y)>();
             foreach (var dot in Dots)
             {
-                var x = (dot.RegionX - viewLeft) * scale;
-                var y = (viewTop - dot.RegionY) * scale;
+                var (x, y) = ToScreen(dot.RegionX, dot.RegionY, scale, viewLeft, viewTop);
                 if (x < -30 || x > Bounds.Width + 30 || y < -30 || y > Bounds.Height + 30)
                 {
                     continue;
@@ -423,7 +630,9 @@ namespace LibFopSLop.Avalonia.Controls
                     ? SelfBrush
                     : dot.IsLandmark == true
                         ? LandmarkBrush
-                        : dot.IsFriend == true ? FriendBrush : OtherBrush;
+                        : dot.Rgb is { } rgb
+                            ? new ImmutableSolidColorBrush(Color.FromUInt32(0xFF000000 | rgb))
+                            : dot.IsFriend == true ? FriendBrush : OtherBrush;
                 var radius = dot.IsSelf == true || dot.IsLandmark == true ? 7 : 5;
                 context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), radius + 3, radius + 3);
                 context.DrawEllipse(brush, dot.IsSelf == true ? SelfPen : OtherPen, new Point(x, y), radius, radius);
@@ -459,7 +668,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void DrawMarkers(DrawingContext context, double scale, double viewLeft, double viewTop)
+        private void DrawMarkers(DrawingContext context, double scale, double viewLeft, double viewTop, bool visited)
         {
             if (Markers is null)
             {
@@ -471,14 +680,15 @@ namespace LibFopSLop.Avalonia.Controls
             var viewport = new Rect(Bounds.Size);
             foreach (var marker in Markers)
             {
-                if (marker.Kind != MapMarkerKind.LandForSale || marker.Area <= 0)
+                if (visited || marker.Kind != MapMarkerKind.LandForSale || marker.Area <= 0)
                 {
                     continue;
                 }
 
                 var side = Math.Clamp(Math.Sqrt(marker.Area) / 256.0, 0.08, 1.0);
-                var rectX = (marker.RegionX - side / 2 - viewLeft) * scale;
-                var rectY = (viewTop - marker.RegionY - side / 2) * scale;
+                var middle = ToScreen(marker.RegionX, marker.RegionY, scale, viewLeft, viewTop);
+                var rectX = middle.X - (side * scale / 2);
+                var rectY = middle.Y - (side * scale / 2);
                 var shade = new Rect(rectX, rectY, side * scale, side * scale).Intersect(viewport);
                 if (shade.Width <= 0 || shade.Height <= 0)
                 {
@@ -491,8 +701,12 @@ namespace LibFopSLop.Avalonia.Controls
 
             foreach (var marker in Markers)
             {
-                var x = (marker.RegionX - viewLeft) * scale;
-                var y = (viewTop - marker.RegionY) * scale;
+                if (marker.Kind == MapMarkerKind.Visited != visited)
+                {
+                    continue;
+                }
+
+                var (x, y) = ToScreen(marker.RegionX, marker.RegionY, scale, viewLeft, viewTop);
                 if (x < -20 || x > Bounds.Width + 20 || y < -20 || y > Bounds.Height + 20)
                 {
                     continue;
@@ -505,10 +719,11 @@ namespace LibFopSLop.Avalonia.Controls
                     MapMarkerKind.GeneralEvent => (GeneralEventBrush, "E", MarkerGlyphBrush),
                     MapMarkerKind.ModerateEvent => (ModerateEventBrush, "E", MarkerGlyphBrush),
                     MapMarkerKind.AdultEvent => (AdultEventBrush, "E", MarkerGlyphBrush),
+                    MapMarkerKind.Visited => (VisitedBrush, "✓", MarkerDarkGlyphBrush),
                     _ => (OtherBrush, "?", MarkerGlyphBrush),
                 };
                 var center = new Point(x, y);
-                if (marker.Kind == MapMarkerKind.Infohub)
+                if (marker.Kind is MapMarkerKind.Infohub or MapMarkerKind.Visited)
                 {
                     context.DrawEllipse(ShadowBrush, null, new Point(x + 1, y + 1), 8, 8);
                     context.DrawEllipse(brush, OtherPen, center, 7, 7);
@@ -541,8 +756,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var x = (TargetMarkerX - viewLeft) * scale;
-            var y = (viewTop - TargetMarkerY) * scale;
+            var (x, y) = ToScreen(TargetMarkerX, TargetMarkerY, scale, viewLeft, viewTop);
             if (x < -20 || x > Bounds.Width + 20 || y < -20 || y > Bounds.Height + 20)
             {
                 return;
@@ -619,6 +833,7 @@ namespace LibFopSLop.Avalonia.Controls
             base.OnPointerMoved(e);
             if (_dragging == false)
             {
+                ShowHoverText(e.GetPosition(this));
                 return;
             }
 
@@ -630,14 +845,24 @@ namespace LibFopSLop.Avalonia.Controls
                 Panned?.Invoke(this, EventArgs.Empty);
             }
 
-            var scale = CurrentScale;
-            var deltaX = (point.Position.X - _lastPointer.X) / scale;
-            var deltaY = (point.Position.Y - _lastPointer.Y) / scale;
+            var (fromX, fromY) = ToRegion(_lastPointer);
+            var (toX, toY) = ToRegion(point.Position);
             _lastPointer = point.Position;
-            CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX - deltaX);
-            CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + deltaY);
+            CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + fromX - toX);
+            CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + fromY - toY);
             InvalidateVisual();
             e.Handled = true;
+        }
+
+        private void ShowHoverText(Point point)
+        {
+            if (HoverTextRequested is null)
+            {
+                return;
+            }
+
+            var (regionX, regionY) = ToRegion(point);
+            ToolTip.SetTip(this, HoverTextRequested(regionX, regionY, FindDot(point)));
         }
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -654,11 +879,7 @@ namespace LibFopSLop.Avalonia.Controls
             var moved = Math.Abs(point.Position.X - _dragStart.X) + Math.Abs(point.Position.Y - _dragStart.Y);
             if (moved < 6)
             {
-                var scale = CurrentScale;
-                var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
-                var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
-                var regionX = viewLeft + point.Position.X / scale;
-                var regionY = viewTop - point.Position.Y / scale;
+                var (regionX, regionY) = ToRegion(point.Position);
                 if (regionX >= 0 && regionY >= 0)
                 {
                     RegionClicked?.Invoke(this, new MapRegionClickedEventArgs(regionX, regionY));
@@ -671,12 +892,7 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnDoubleTapped(TappedEventArgs e)
         {
             base.OnDoubleTapped(e);
-            var point = e.GetPosition(this);
-            var scale = CurrentScale;
-            var viewLeft = CenterRegionX - Bounds.Width / (2 * scale);
-            var viewTop = CenterRegionY + Bounds.Height / (2 * scale);
-            var regionX = viewLeft + point.X / scale;
-            var regionY = viewTop - point.Y / scale;
+            var (regionX, regionY) = ToRegion(e.GetPosition(this));
             if (regionX < 0 || regionY < 0)
             {
                 return;

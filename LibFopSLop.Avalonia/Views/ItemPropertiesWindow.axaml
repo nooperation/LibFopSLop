@@ -59,6 +59,17 @@
                    AutomationProperties.Name="Item description" />
         </StackPanel>
 
+        <StackPanel Spacing="3" IsVisible="{Binding HasNote}">
+          <TextBlock Text="My note (only on this computer, the inventory search finds it)" FontWeight="SemiBold" />
+          <TextBox Text="{Binding Note, Mode=TwoWay}"
+                   AcceptsReturn="True"
+                   TextWrapping="Wrap"
+                   MaxLength="2000"
+                   Height="60"
+                   LostFocus="OnNoteLostFocus"
+                   AutomationProperties.Name="My note" />
+        </StackPanel>
+
         <Border Classes="panel" Padding="10">
           <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" >
             <TextBlock Grid.Row="0" Text="Type" Classes="muted" Margin="0,0,8,4" />

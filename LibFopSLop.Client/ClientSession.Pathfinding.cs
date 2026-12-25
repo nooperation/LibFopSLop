@@ -248,7 +248,7 @@ namespace LibFopSLop.Client
 
                 var fields = new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal);
                 var (phantom, category) = PathfindingLinksetUses.ToFields(update.Use);
-                if (update.Use != existing.Use)
+                if (update.Use != existing.Use && (existing.CanBeVolume || update.Use is not (PathfindingLinksetUse.MaterialVolume or PathfindingLinksetUse.ExclusionVolume)))
                 {
                     if (existing.Modifiable == true)
                     {

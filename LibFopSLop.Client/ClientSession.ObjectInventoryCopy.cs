@@ -23,7 +23,7 @@ namespace LibFopSLop.Client
             await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var before = await ReadInventoryManagementFolderAsync(folderId, ct).ConfigureAwait(false);
+                var before = await ReadInventoryDestinationAsync(folderId, InventoryAis.Object, ct).ConfigureAwait(false);
                 // LLPermissions::allowTransferTo plus the object effective permCopy gate, which also admits a
                 // transferable and copyable object owned by another resident.
                 var properties = await Objects.GetPropertiesAsync(objectId, ct).ConfigureAwait(false);

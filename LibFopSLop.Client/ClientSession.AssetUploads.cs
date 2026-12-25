@@ -347,6 +347,12 @@ namespace LibFopSLop.Client
                 throw new AssetUploadException("AssetUploadResponseInvalid", error.Code.ToString());
             }
 
+            // HandleUploadError (llviewerassetupload.cpp:1010): the grid's own words, as message or error.message
+            if (document is LlsdXml.Map reply && reply.Entries.ContainsKey("uploader") == false && ReadRefusal(reply) is { } reason)
+            {
+                throw new AssetUploadException("AssetUploadRefused", reason);
+            }
+
             if (document is not LlsdXml.Map map
                 || map.Entries.GetValueOrDefault("uploader") is not LlsdXml.Scalar<string> uploader
                 || Uri.TryCreate(uploader.Data, UriKind.Absolute, out var endpoint) == false
@@ -358,6 +364,22 @@ namespace LibFopSLop.Client
             }
 
             return endpoint;
+        }
+
+        private static string? ReadRefusal(LlsdXml.Map map)
+        {
+            foreach (var source in new[] { map, map.Entries.GetValueOrDefault("error") as LlsdXml.Map })
+            {
+                foreach (var key in new[] { "message", "identifier" })
+                {
+                    if (source?.Entries.GetValueOrDefault(key) is LlsdXml.Scalar<string> { Data: { Length: > 0 } text })
+                    {
+                        return text;
+                    }
+                }
+            }
+
+            return map.Entries.GetValueOrDefault("state") is LlsdXml.Scalar<string> { Data: { Length: > 0 } state } ? $"state={state}" : null;
         }
 
         private static AssetUploadResult ReadAssetUploadResult(CapabilityResponse response)
@@ -529,7 +551,8 @@ namespace LibFopSLop.Client
             {
                 AssetUploadKind.Texture => "texture",
                 AssetUploadKind.Sound => "sound",
-                AssetUploadKind.Animation => "animation",
+                // llassettype.cpp:90; the inventory type is spelled out, the asset type is not
+                AssetUploadKind.Animation => "animatn",
                 // The viewer uploads snapshots as AT_TEXTURE with inventory_type "snapshot"
                 // (llsnapshotlivepreview.cpp:1060-1074).
                 AssetUploadKind.Snapshot => "texture",

@@ -60,6 +60,7 @@ namespace LibFopSLop.Client
         };
         private readonly Lock _gate = new();
         private readonly SemaphoreSlim _mutations = new(1, 1);
+        private readonly LinkOrder _linkOrder = new();
         private readonly Dictionary<Guid, WorldObjectSnapshot> _objects = [];
         // Local ids are unique only within one simulator, exactly as the viewer's per-region object list treats them.
         private readonly Dictionary<(ulong Region, uint LocalId), Guid> _localIds = [];
@@ -159,6 +160,86 @@ namespace LibFopSLop.Client
             _deletes.Clear();
         }
 
+        /// <summary>One object of a region the agent left, with the CRC that says which version of it this is.</summary>
+        internal readonly record struct DepartedObject(WorldObjectSnapshot Snapshot, uint Crc);
+
+        /// <summary>
+        /// The region's own objects, linkset roots before their children. Worn objects are left out: they belong to
+        /// avatars, which a simulator always describes again.
+        /// </summary>
+        internal DepartedObject[] CopyRegionObjects(ulong region)
+        {
+            var roots = new List<DepartedObject>();
+            var children = new List<DepartedObject>();
+            lock (_gate)
+            {
+                foreach (var ((objectRegion, localId), id) in _localIds)
+                {
+                    if (objectRegion != region
+                        || _crcs.TryGetValue((region, localId), out var crc) == false
+                        || _objects.TryGetValue(id, out var snapshot) == false
+                        || RootOf(snapshot).ParentLocalId != 0)
+                    {
+                        continue;
+                    }
+
+                    (snapshot.ParentLocalId == 0 ? roots : children).Add(new DepartedObject(snapshot, crc));
+                }
+            }
+
+            return [.. roots, .. children];
+        }
+
+        /// <summary>Puts back a region's objects after <see cref="Reset"/>, as if each had just been confirmed from the cache.</summary>
+        internal void RestoreRegionObjects(ulong region, IReadOnlyList<DepartedObject> departed)
+        {
+            lock (_publishOrder)
+            {
+                try
+                {
+                    lock (_gate)
+                    {
+                        foreach (var (snapshot, crc) in departed)
+                        {
+                            var key = (region, snapshot.LocalId);
+                            if (_localIds.ContainsKey(key) == false && _objects.ContainsKey(snapshot.Id) == false)
+                            {
+                                RestoreLocked(key, crc, snapshot);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    DeliverPending();
+                }
+            }
+        }
+
+        private void RestoreLocked((ulong Region, uint LocalId) key, uint crc, WorldObjectSnapshot restored)
+        {
+            _localIds[key] = restored.Id;
+            _crcs[key] = crc;
+            _cachedRequests.Remove(key);
+            SetObject(restored.Id, restored);
+            if (restored.TextureEntry is { Length: > 0 } textureEntry)
+            {
+                _textureEntries[restored.Id] = textureEntry;
+            }
+
+            if (string.IsNullOrEmpty(restored.MediaUrl) == false)
+            {
+                _mediaUrls[restored.Id] = restored.MediaUrl;
+            }
+            else
+            {
+                _mediaUrls.Remove(restored.Id);
+            }
+
+            CachedObjectRestored?.Invoke(key.Region, key.LocalId);
+            Enqueue(new ObjectChangedEvent(SceneChange.Added, restored));
+        }
+
         internal void Reset()
         {
             lock (_gate)
@@ -217,6 +298,19 @@ namespace LibFopSLop.Client
             return children;
         }
 
+        /// <summary>Puts the children of a root, given by rising local id, in link order.</summary>
+        internal Guid[] SortByLink(Guid rootId, IReadOnlyList<Guid> children) => _linkOrder.Sort(rootId, children);
+
+        /// <summary>The parts linked to a root in link order, without avatars that sit on it.</summary>
+        internal List<WorldObjectSnapshot> GetLinkedParts(WorldObjectSnapshot root)
+        {
+            var parts = GetChildrenOf(root.RegionHandle, root.LocalId)
+                .Where(static part => part.Pcode != 47)
+                .OrderBy(static part => part.LocalId)
+                .ToDictionary(static part => part.Id);
+            return _linkOrder.Sort(root.Id, [.. parts.Keys]).Select(id => parts[id]).ToList();
+        }
+
         internal bool TryGetRegionHandle(Guid id, out ulong regionHandle)
         {
             lock (_gate)
@@ -258,23 +352,13 @@ namespace LibFopSLop.Client
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, deadline.Token);
             var states = new WorldObjectSnapshot[ids.Count];
             var reads = new TaskCompletionSource<ObjectProperties>[ids.Count];
-            lock (_gate)
+            for (var index = 0; index < ids.Count; index++)
             {
-                for (var index = 0; index < ids.Count; index++)
-                {
-                    states[index] = Find(ids[index]);
-                    reads[index] = new TaskCompletionSource<ObjectProperties>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    if (_reads.TryAdd(ids[index], reads[index]) == false)
-                    {
-                        for (var cleanup = 0; cleanup < index; cleanup++)
-                        {
-                            _reads.Remove(ids[cleanup]);
-                        }
-                        throw new ObjectException("ObjectPropertiesRequestInProgress", ids[index]);
-                    }
-                }
+                states[index] = Find(ids[index]);
+                reads[index] = new TaskCompletionSource<ObjectProperties>(TaskCreationOptions.RunContinuationsAsynchronously);
             }
 
+            await EnterReadsAsync(ids, reads, linked.Token).ConfigureAwait(false);
             try
             {
                 var agent = login();
@@ -309,14 +393,46 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                lock (_gate)
+                for (var index = 0; index < ids.Count; index++)
                 {
-                    foreach (var id in ids)
+                    LeaveRead(ids[index], reads[index]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Selects and at once deselects the objects, which makes the simulator send their properties. The answers arrive as
+        /// updates of the observed objects. Objects that are selected or being read already are left alone.
+        /// </summary>
+        public async Task<int> RequestPropertiesAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken);
+            var states = new List<WorldObjectSnapshot>(ids.Count);
+            lock (_gate)
+            {
+                foreach (var id in ids)
+                {
+                    if (_selection.Contains(id) == false && _reads.ContainsKey(id) == false && _objects.TryGetValue(id, out var state))
                     {
-                        _reads.Remove(id);
+                        states.Add(state);
                     }
                 }
             }
+
+            var agent = login();
+            foreach (var region in states.GroupBy(static state => state.RegionHandle))
+            {
+                foreach (var batch in region.Chunk(254))
+                {
+                    var localIds = batch.Select(static state => state.LocalId).ToArray();
+                    foreach (var message in (MessageId[])[MessageId.ObjectSelect, MessageId.ObjectDeselect])
+                    {
+                        await sendToRegion(region.Key, message, SimMessages.ObjectIds(agent.Agent, agent.Session, localIds), true, linked.Token).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            return states.Count;
         }
 
         public async Task DeselectAsync(IReadOnlyList<Guid>? ids, CancellationToken cancellationToken)
@@ -803,8 +919,9 @@ namespace LibFopSLop.Client
                 }
 
                 var agent = login();
-                // Viewer uniform-scale updates omit rotation; simulators can ignore a rotation bundled with that flag.
-                var separateRotation = transform.UniformScale == true && transform.Rotation is not null;
+                // With a scale in the same row the grid sizes the object and ignores the rotation (live, Sandbox Island). The
+                // build floater sends them apart too (llpanelobject.cpp:1611, 1642).
+                var separateRotation = transform.Scale is not null && transform.Rotation is not null;
                 var body = SimMessages.ObjectTransform(
                     agent.Agent,
                     agent.Session,
@@ -906,7 +1023,7 @@ namespace LibFopSLop.Client
                     foreach (var candidate in regionIndexes)
                     {
                         var (_, transform) = transforms[candidate];
-                        var separateRotation = transform.UniformScale == true && transform.Rotation is not null;
+                        var separateRotation = transform.Scale is not null && transform.Rotation is not null;
                         var row = new SimMessages.SimObjectTransformRow(states[candidate].LocalId, transform.Position,
                             separateRotation ? null : transform.Rotation, transform.Scale, transform.ApplyToLinkedSet,
                             transform.UniformScale);
@@ -976,7 +1093,7 @@ namespace LibFopSLop.Client
                 await EnsureCanModifyAsync(parentId, linked.Token).ConfigureAwait(false);
                 var agent = login();
                 // The viewer's linked-part edit sends only the selected part and omits the linked-set flag.
-                var separateRotation = transform.UniformScale == true && transform.Rotation is not null;
+                var separateRotation = transform.Scale is not null && transform.Rotation is not null;
                 var body = SimMessages.ObjectTransform(
                     agent.Agent,
                     agent.Session,
@@ -1100,6 +1217,7 @@ namespace LibFopSLop.Client
                     }
                 }
 
+                var partsBefore = states.Select(state => state.ParentLocalId == 0 ? GetLinkedParts(state).Select(static part => part.Id).ToArray() : []).ToArray();
                 var localIds = states.Select(state => state.LocalId).ToArray();
                 var message = link == true ? MessageId.ObjectLink : MessageId.ObjectDelink;
                 if (link == true && localIds.Length > 254)
@@ -1119,7 +1237,23 @@ namespace LibFopSLop.Client
                     }
                 }
 
-                return await ConfirmHierarchyAsync(ids, link, linked.Token).ConfigureAwait(false);
+                var result = await ConfirmHierarchyAsync(ids, link, linked.Token).ConfigureAwait(false);
+                if (link)
+                {
+                    _linkOrder.Linked(ids, partsBefore);
+                }
+                else
+                {
+                    for (var index = 0; index < ids.Length; index++)
+                    {
+                        if (states[index].ParentLocalId == 0)
+                        {
+                            _linkOrder.RootUnlinked(ids[index], partsBefore[index].Except(ids).ToArray());
+                        }
+                    }
+                }
+
+                return result;
             }
             finally
             {
@@ -1374,14 +1508,22 @@ namespace LibFopSLop.Client
                     MessageId.ObjectOwner,
                     SimMessages.ObjectOwner(agent.Agent, agent.Session, state.LocalId, ownerId, groupId, bypassPermissions),
                     linked.Token).ConfigureAwait(false);
-                // A null-owner header with a group deeds to that group; the simulator reports the group as the owner.
-                var expectedOwner = ownerId == Guid.Empty && groupId != Guid.Empty ? groupId : ownerId;
-                return await ConfirmPropertiesAsync(id, "SetOwner", properties => properties.OwnerId == expectedOwner && properties.GroupId == groupId, linked.Token).ConfigureAwait(false);
+                return await ConfirmPropertiesAsync(id, "SetOwner", properties => HasOwnership(properties, ownerId, groupId), linked.Token).ConfigureAwait(false);
             }
             finally
             {
                 _mutations.Release();
             }
+        }
+
+        /// <summary>
+        /// A null owner with a group deeds to that group. The grid then reports the null owner back, which is how
+        /// LLPermissions::fixOwnership (llpermissions.cpp) tells a group-owned object.
+        /// </summary>
+        private static bool HasOwnership(ObjectProperties properties, Guid ownerId, Guid groupId)
+        {
+            var isOwner = properties.OwnerId == ownerId || (ownerId == Guid.Empty && properties.OwnerId == groupId);
+            return isOwner && properties.GroupId == groupId;
         }
 
         public async Task<ObjectProperties> SetGroupAsync(Guid id, Guid groupId, CancellationToken token)
@@ -1585,10 +1727,9 @@ namespace LibFopSLop.Client
 
         public Task<IReadOnlyList<ObjectProperties>> SetOwnerBatchAsync(IReadOnlyList<Guid> ids, Guid ownerId, Guid groupId, bool bypassPermissions, CancellationToken token)
         {
-            var expectedOwner = ownerId == Guid.Empty && groupId != Guid.Empty ? groupId : ownerId;
             return RootBatchAsync("SetOwner", MessageId.ObjectOwner, ids,
                 (agent, states) => SimMessages.ObjectOwner(agent.Agent, agent.Session, states.Select(state => state.LocalId).ToArray(), ownerId, groupId, bypassPermissions),
-                (id, ct) => ConfirmPropertiesAsync(id, "SetOwner", properties => properties.OwnerId == expectedOwner && properties.GroupId == groupId, ct),
+                (id, ct) => ConfirmPropertiesAsync(id, "SetOwner", properties => HasOwnership(properties, ownerId, groupId), ct),
                 requireModify: false, token);
         }
 
@@ -1979,16 +2120,17 @@ namespace LibFopSLop.Client
 
         public async Task<ObjectSurfaceFace> GetSurfaceFaceAsync(Guid id, int face, CancellationToken token)
         {
+            var faces = await GetSurfaceFacesAsync(id, token).ConfigureAwait(false);
+            return face < faces.Count ? faces[face] : throw new ObjectException("SurfaceTextureFaceOutOfRange", id);
+        }
+
+        public async Task<IReadOnlyList<ObjectSurfaceFace>> GetSurfaceFacesAsync(Guid id, CancellationToken token)
+        {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
             await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
             try
             {
                 var properties = await GetPropertiesAsync(id, linked.Token).ConfigureAwait(false);
-                if (face >= properties.TextureIds.Count)
-                {
-                    throw new ObjectException("SurfaceTextureFaceOutOfRange", id);
-                }
-
                 await GetStateAsync(id, linked.Token).ConfigureAwait(false);
                 lock (_gate)
                 {
@@ -1999,7 +2141,7 @@ namespace LibFopSLop.Client
 
                     try
                     {
-                        return ToSurfaceFace(SimTextureEntries.Decode(entry, properties.TextureIds.Count)[face]);
+                        return SimTextureEntries.Decode(entry, properties.TextureIds.Count).Select(ToSurfaceFace).ToArray();
                     }
                     catch (SimTextureEntryException error)
                     {
@@ -2068,6 +2210,36 @@ namespace LibFopSLop.Client
                 await ConfirmTextureEntryAsync(id, "SetSurfaceFace", entry => MatchesSurfaceFace(entry, face, faces[face], faces.Length), linked.Token).ConfigureAwait(false);
                 publish(new ObjectSurfaceFaceUpdatedEvent(id, face, value));
                 return value;
+            }
+            finally
+            {
+                _mutations.Release();
+            }
+        }
+
+        public async Task SetSurfaceFacesAsync(Guid id, IReadOnlyList<ObjectSurfaceFace> values, CancellationToken token)
+        {
+            foreach (var value in values)
+            {
+                ValidateSurfaceFace(value);
+            }
+
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
+            await _mutations.WaitAsync(linked.Token).ConfigureAwait(false);
+            try
+            {
+                await EnsureCanModifyWithPropertiesAsync(id, linked.Token).ConfigureAwait(false);
+                var state = await GetStateAsync(id, linked.Token).ConfigureAwait(false);
+                var faces = values.Select(ToSimTextureFace).ToArray();
+                string mediaUrl;
+                lock (_gate)
+                {
+                    mediaUrl = _mediaUrls.TryGetValue(id, out var url) == true ? url : "";
+                }
+
+                var agent = login();
+                await SendObjectAsync(id, MessageId.ObjectImage, SimMessages.ObjectImage(agent.Agent, agent.Session, state.LocalId, mediaUrl, SimTextureEntries.Encode(faces)), linked.Token).ConfigureAwait(false);
+                await ConfirmTextureEntryAsync(id, "SetSurfaceFaces", entry => MatchesSurfaces(entry, faces), linked.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -2414,13 +2586,7 @@ namespace LibFopSLop.Client
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken);
             var observed = Find(id);
             var received = new TaskCompletionSource<ObjectProperties>(TaskCreationOptions.RunContinuationsAsynchronously);
-            lock (_gate)
-            {
-                if (_reads.TryAdd(id, received) == false)
-                {
-                    throw new ObjectException("ObjectPropertiesRequestInProgress", id);
-                }
-            }
+            await EnterReadsAsync([id], [received], linked.Token).ConfigureAwait(false);
 
             var selectionRequested = false;
             var explicitSelection = IsExplicitlySelected(id);
@@ -2437,10 +2603,7 @@ namespace LibFopSLop.Client
             }
             finally
             {
-                lock (_gate)
-                {
-                    _reads.Remove(id);
-                }
+                LeaveRead(id, received);
 
                 if (selectionRequested == true && explicitSelection == false && sessionToken.IsCancellationRequested == false)
                 {
@@ -2459,6 +2622,61 @@ namespace LibFopSLop.Client
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Waits until nothing else reads these objects' properties, then registers <paramref name="reads"/> for the answers.
+        /// A running read is not shared: its answer may be from before an edit that this caller wants to see.
+        /// </summary>
+        private async Task EnterReadsAsync(IReadOnlyList<Guid> ids, TaskCompletionSource<ObjectProperties>[] reads, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Task running;
+                Guid busy;
+                lock (_gate)
+                {
+                    // All or none: two callers that each held a part would wait for each other
+                    busy = ids.FirstOrDefault(_reads.ContainsKey);
+                    if (busy == Guid.Empty)
+                    {
+                        for (var index = 0; index < ids.Count; index++)
+                        {
+                            _reads.Add(ids[index], reads[index]);
+                        }
+
+                        return;
+                    }
+
+                    running = _reads[busy].Task;
+                }
+
+                try
+                {
+                    await Task.WhenAny(running).WaitAsync(s_timeout, time, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    throw new ObjectException("ObjectPropertiesRequestInProgress", busy);
+                }
+
+                // Its owner takes it out of the table right after the answer
+                await Task.Delay(1, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private void LeaveRead(Guid id, TaskCompletionSource<ObjectProperties> received)
+        {
+            lock (_gate)
+            {
+                if (_reads.TryGetValue(id, out var current) && current == received)
+                {
+                    _reads.Remove(id);
+                }
+            }
+
+            // Wakes the next reader when no answer came
+            received.TrySetCanceled();
         }
 
         private bool IsPermissionRoot(WorldObjectSnapshot state) =>
@@ -2499,13 +2717,14 @@ namespace LibFopSLop.Client
                     throw new ObjectException("PermissionsRequireRootObject", id);
                 }
 
-                if ((change.Field is ObjectPermissionField.Base or ObjectPermissionField.Owner) && change.Override == false)
+                if (change.RequiresOverride && change.Override == false)
                 {
                     throw new ObjectException("ObjectPermissionFieldRequiresOverride", id);
                 }
 
                 var mask = (uint)change.Mask;
-                if (change.Enabled == true && (mask & ~properties.OwnerMask) != 0)
+                var granted = change.Grantable(properties);
+                if (change.Enabled == true && change.Field != ObjectPermissionField.Owner && granted != mask)
                 {
                     throw new ObjectException("ObjectPermissionNotGrantedToOwner", id);
                 }
@@ -2519,7 +2738,7 @@ namespace LibFopSLop.Client
                 }
 
                 var currentMask = PermissionMask(properties, change.Field);
-                var expectedMask = change.Enabled == true ? currentMask | mask : currentMask & ~mask;
+                var expectedMask = change.Enabled == true ? currentMask | granted : currentMask & ~mask;
                 if (change.Field == ObjectPermissionField.NextOwner && (expectedMask & CopyAndTransfer) == 0)
                 {
                     throw new ObjectException("NextOwnerRequiresCopyOrTransfer", id);
@@ -2538,7 +2757,7 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Applies one permission change to several roots in one ObjectPermissions message per region. The viewer's
-        /// Base/Owner rows are god-only and always set HeaderData.Override.
+        /// Base/Owner rows are god-only and always set HeaderData.Override, except for locking.
         /// </summary>
         public async Task<IReadOnlyList<ObjectProperties>> SetPermissionsBatchAsync(IReadOnlyList<Guid> ids, ObjectPermissionChange change, CancellationToken token)
         {
@@ -2547,9 +2766,9 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentOutOfRangeException(nameof(ids), "Supply 1-254 objects.");
             }
-            if ((change.Field is ObjectPermissionField.Base or ObjectPermissionField.Owner) && change.Override == false)
+            if (change.RequiresOverride && change.Override == false)
             {
-                throw new ArgumentException("Base and Owner permission rows require Override.", nameof(change));
+                throw new ArgumentException("This change of the Base or Owner permission row requires Override.", nameof(change));
             }
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, sessionToken);
@@ -2568,7 +2787,8 @@ namespace LibFopSLop.Client
                     }
 
                     var mask = (uint)change.Mask;
-                    if (change.Enabled == true && (mask & ~properties.OwnerMask) != 0)
+                    var granted = change.Grantable(properties);
+                    if (change.Enabled == true && change.Field != ObjectPermissionField.Owner && granted != mask)
                     {
                         throw new ObjectException("ObjectPermissionNotGrantedToOwner", id);
                     }
@@ -2582,7 +2802,7 @@ namespace LibFopSLop.Client
                     }
 
                     var currentMask = PermissionMask(properties, change.Field);
-                    var expectedMask = change.Enabled == true ? currentMask | mask : currentMask & ~mask;
+                    var expectedMask = change.Enabled == true ? currentMask | granted : currentMask & ~mask;
                     if (change.Field == ObjectPermissionField.NextOwner && (expectedMask & CopyAndTransfer) == 0)
                     {
                         throw new ObjectException("NextOwnerRequiresCopyOrTransfer", id);
@@ -2695,8 +2915,18 @@ namespace LibFopSLop.Client
             var removed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
-                await EnsureOwnedAsync(id, linked.Token).ConfigureAwait(false);
+                var properties = await GetPropertiesAsync(id, linked.Token).ConfigureAwait(false);
                 var observed = Find(id);
+                if (force == false && properties.OwnerId == Guid.Empty && properties.GroupId != Guid.Empty)
+                {
+                    // What the group owns goes by the member's powers, as for every other way into the Trash
+                    await EnsureCanDeRezAsync(observed with { Properties = properties }, ObjectDeRezDestination.Trash, linked.Token).ConfigureAwait(false);
+                }
+                else if (properties.OwnerId != login().Agent)
+                {
+                    throw new ObjectException("ObjectNotOwned", id);
+                }
+
                 if (observed.ParentLocalId != 0)
                 {
                     throw new ObjectException("DeleteRequiresRootObject", id);
@@ -3290,7 +3520,9 @@ namespace LibFopSLop.Client
                         var position = transformIsOlder ? previous?.Position : row.Position ?? (reparented ? null : previous?.Position);
                         var rotation = transformIsOlder ? previous?.Rotation : row.Rotation ?? (reparented ? null : previous?.Rotation);
                         var pcode = row.Pcode ?? previous?.Pcode;
-                        var genericData = row.GenericData.IsEmpty == false ? row.GenericData : previous?.GenericData ?? default;
+                        // Every full or compressed update replaces it, also with nothing (llviewerobject.cpp:1467-1500,1824-1843):
+                        // that is how an object that was unlinked loses its count of parts
+                        var genericData = row.GenericData;
                         int? linksetPrimCount = null;
                         if (genericData.IsEmpty == false && row.IsAvatar == false && pcode != 0x6F && pcode != 0xFF)
                         {
@@ -3503,26 +3735,8 @@ namespace LibFopSLop.Client
                                 LocalId = row.LocalId,
                                 Flags = (ObjectFlags)row.UpdateFlags,
                             };
-                            _localIds[key] = restored.Id;
-                            _crcs[key] = row.Crc;
-                            _cachedRequests.Remove(key);
-                            SetObject(restored.Id, restored);
-                            if (restored.TextureEntry is { Length: > 0 } textureEntry)
-                            {
-                                _textureEntries[restored.Id] = textureEntry;
-                            }
-                            if (string.IsNullOrEmpty(restored.MediaUrl) == false)
-                            {
-                                _mediaUrls[restored.Id] = restored.MediaUrl;
-                            }
-                            else
-                            {
-                                _mediaUrls.Remove(restored.Id);
-                            }
-
                             Interlocked.Increment(ref _objectCacheHits);
-                            CachedObjectRestored?.Invoke(region, row.LocalId);
-                            Enqueue(new ObjectChangedEvent(SceneChange.Added, restored));
+                            RestoreLocked(key, row.Crc, restored);
                             continue;
                         }
 

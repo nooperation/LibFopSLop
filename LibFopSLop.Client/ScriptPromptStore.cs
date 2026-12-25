@@ -6,7 +6,8 @@ namespace LibFopSLop.Client
     {
         private const int PendingLimit = 64;
         private const int TrackingLimit = 4096;
-        private static readonly TimeSpan s_lifetime = TimeSpan.FromMinutes(2);
+        // The viewer keeps a prompt until it is answered. This only bounds what an unattended session collects.
+        private static readonly TimeSpan s_lifetime = TimeSpan.FromMinutes(30);
         private readonly ConcurrentDictionary<Guid, Entry> _pending = new();
         private readonly Dictionary<TKey, uint> _sequences = new();
         private readonly string _prefix;
@@ -62,20 +63,29 @@ namespace LibFopSLop.Client
             {
                 return false;
             }
+
+            prompt = Add(key, create);
+            return true;
+        }
+
+        /// <summary>Puts a prompt in the list. The oldest one makes room when the list is full, so prompts nobody answers never keep new ones out.</summary>
+        public TPrompt Add(TKey key, Func<Guid, DateTimeOffset, TPrompt> create)
+        {
             if (_pending.Count >= PendingLimit)
             {
-                if (_pendingLimitReported == false)
+                var wasReported = _pendingLimitReported;
+                Close(_pending.MinBy(static pair => pair.Value.ExpiresAt).Key, "Superseded");
+                _pendingLimitReported = true;
+                if (wasReported == false)
                 {
-                    _pendingLimitReported = true;
                     _diagnostic(_prefix + "PendingLimit");
                 }
-                return false;
             }
 
             var id = Guid.NewGuid();
-            prompt = create(id, _time.GetUtcNow() + s_lifetime);
+            var prompt = create(id, _time.GetUtcNow() + s_lifetime);
             _pending[id] = new Entry(key, prompt, _now() + s_lifetime);
-            return true;
+            return prompt;
         }
 
         public bool TryGet(Guid id, out TPrompt prompt)

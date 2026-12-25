@@ -104,7 +104,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ShowPbrMaterial: pbrMenu.Show,
                 CanEditPbrMaterial: pbrMenu.Enabled,
                 CanBuyObjects: RlvAllowsBuying,
-                CanPayResidents: RlvAllowsPayingResidents);
+                CanPayResidents: RlvAllowsPayingResidents,
+                CopySourceName: CopySourceName,
+                EditPermitted: RlvAllowsEditing(roots.Length > 0 ? roots : [objectId]));
             return WorldObjectContextMenu.Build(info);
         }
 
@@ -125,6 +127,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             var isSelfAttachment = isSelf && isAttachment;
             var attachmentItem = isSelfAttachment ? ResolveAttachmentItem(attachmentObjectId) : default;
             var land = ResolveLandInteraction();
+            var pbrMenu = isSelfAttachment
+                ? ResolvePbrMaterialMenuState(attachmentObjectId, ResolveObjectFaceCount(attachmentObjectId))
+                : default;
             var info = new WorldObjectContextMenuInfo(
                 HasObject: true,
                 IsAvatar: true,
@@ -140,7 +145,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 IsSeated: IsSeated,
                 IsFlying: IsFlying,
                 IsSelfAttachment: isSelfAttachment,
-                CanDetach: isSelfAttachment,
+                CanDetach: isSelfAttachment && RlvAllowsDetaching(attachmentObjectId),
+                CanEdit: isSelfAttachment,
+                ShowPbrMaterial: pbrMenu.Show,
+                CanEditPbrMaterial: pbrMenu.Enabled,
                 CanModerate: isSelf == false && CanModerateAvatar(avatarId),
                 InviteGroups: isSelf ? null : ResolveInviteGroups(),
                 IsOtherAttachment: isSelf == false && isAttachment,
@@ -150,7 +158,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 TakeOffClothing: isSelf ? ResolveTakeOffClothing() : null,
                 HasWornAttachments: isSelf && HasWornAttachments,
                 FilledAttachPoints: isSelf ? ResolveFilledAttachPoints() : null,
-                CanPayResidents: RlvAllowsPayingResidents);
+                CanPayResidents: RlvAllowsPayingResidents,
+                CanMessage: isSelf || RlvAllowsConversation(avatarId),
+                EditPermitted: RlvAllowsEditing([attachmentObjectId]));
             return WorldObjectContextMenu.Build(info);
         }
     }

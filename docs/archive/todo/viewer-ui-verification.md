@@ -3667,3 +3667,42 @@ User-reported items, live verified in Ahern on the Release build.
   the smaller `chip` style. Captured at 2100, 1792 and 1300 px (150% scale) with the new
   `tools/ui-window.ps1 window -Handle` (PrintWindow, works behind the terminal). `ToolbarRowPanelTests` cover
   the fit order. The GUI smoke opens the transcript find box with Ctrl+F.
+
+## Code review findings and crash-report items (2026-12-24)
+
+The RV items came from a reading of the code (2026-12-23). All have offline tests; what was seen live is named.
+
+- **RV2** `DiagnosticsServer.IsLocalToolRequest` refuses (403) a request with an `Origin` header, a `Sec-Fetch-Site`
+  other than `none`, or a `Host` that is not a loopback name. Live: `Origin: https://example.com` and a foreign `Host`
+  got 403, plain and `localhost` requests 200.
+- **RV3** `UiImageCache` keeps a "nothing" answer for 15 s (`FailureRetryDelay`), then asks again. The map store's
+  403/404 for a tile without regions is an empty tile and stays for the session.
+- **RV4** `ChatLogService.IsLogOf` compares the whole file name.
+- **RV5** A settings file that does not parse is renamed to `<name>.bad-<time>` and the user is told (status bar and
+  notification list). Live with an unknown theme name.
+- **RV6** A storage failure during the scan of `AssetDiskCache` is a miss, so the asset is downloaded.
+- **RV7** `DiskCacheTrimSchedule.DeleteAbandonedTemporaryFiles` runs in the trim pass of the decoded-texture and
+  mesh-block caches (`*.tmp` older than a day).
+- **RV8** `MeshBlockDiskCache.WriteAsync` merges with the entry on disk under a per-asset gate and uses a unique
+  temporary name; an entry that does not parse is deleted.
+- **RV9** `WorldAnimationAssetService` evicts by last use, and a failing animation waits 2 s, doubling to 5 minutes,
+  before it is asked for again.
+- **RV11** `VectorTheory` and `ReferenceDecoderFact` report the conformance tests as skipped, with the missing path.
+- **PL1** The place windows and the search details no longer show a sale price: ParcelInfoReply keeps the price of a
+  sale that is over.
+- **CR5** `RegionsClient.HasCapabilities` lets the render-info scan and the parcel refresh skip their turn while a
+  region has no capabilities (and outside 0-256 at a border); a neighbour's environment document waits for them. Live
+  Dore to DarkWood: 3 "No active region capabilities" (material requests, retried) instead of a few dozen handled
+  exceptions, none from parcels, environments or render info.
+- **CR6** Closed: `AssetDiskCache` already answers a miss from its index. The disk-cache lane miss (62 in 100 s) is
+  a queue decision, not a cost worth restructuring.
+- **CR7** Both crash sentences were seen (status bar; notification list after the next sign-in). They, and the
+  settings notice, now go to the notification list because sign-in overwrites the status bar at once.
+- Found on the way: complexity notices were kept in the saved notification list (117 rows on one account). A newer
+  one now replaces the older ones and none are saved. A cancellation that repeats 200 times gets a stack in crash reports.
+- **WM4** Your own worn item's menu has Edit item and (with PBR faces) Edit PBR material; they act on the attachment, not
+  the wearer. The Edit window tells three spaces apart (`ObjectPositionSpace`): region, linked part (any sign; negative
+  offsets used to be refused) and attachment point (pulled back to 3.5 m, `llpanelobject.cpp:96,1690`). The transform
+  fields keep five decimals; three moved an object on Apply. Copy and Paste per row (`onCopyPos`/`onPastePos` and
+  relatives) use the system clipboard with `<x, y, z>`. Live in Dore on a worn sword: moved, 9 m became 3.5 m, pasted
+  back to its old offset. Not seen live: the PBR entry (no worn PBR item on the account).

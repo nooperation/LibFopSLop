@@ -1,0 +1,28 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.SignInQuestionWindow"
+        Title="Sign in"
+        Width="520"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Sign in">
+  <StackPanel Margin="24" Spacing="14">
+    <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+               AutomationProperties.HeadingLevel="1" />
+    <ScrollViewer MaxHeight="320">
+      <SelectableTextBlock x:Name="MessageText" TextWrapping="Wrap" AutomationProperties.Name="Message from Second Life" />
+    </ScrollViewer>
+    <Button x:Name="TermsButton" Content="Read the terms in your web browser" IsVisible="False" Click="OnTermsClick" />
+    <TextBox x:Name="TokenBox" IsVisible="False" MaxLength="32" PlaceholderText="Code"
+             AutomationProperties.Name="Code from your authenticator app" TextChanged="OnAnswerChanged" />
+    <CheckBox x:Name="RememberBox" IsVisible="False" Content="Remember this computer for 30 days" />
+    <CheckBox x:Name="AgreeBox" IsVisible="False" Content="I have read and agree to the Second Life terms"
+              IsCheckedChanged="OnAnswerChanged" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="ContinueButton" Content="Continue" IsDefault="True" MinWidth="110" Click="OnContinueClick" />
+      <Button Content="Cancel" IsCancel="True" MinWidth="110" Click="OnCancelClick" />
+    </StackPanel>
+  </StackPanel>
+</Window>

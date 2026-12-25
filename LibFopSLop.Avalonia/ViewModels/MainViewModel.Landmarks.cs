@@ -62,15 +62,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             _ => string.Empty,
         };
 
-        /// <summary>Creates a landmark for the agent's current position; returns the new item, or null when it could not be created.</summary>
-        public async Task<LibFopSLop.Client.InventoryItem?> CreateLandmarkHereAsync()
+        /// <summary>
+        /// Creates a landmark for the agent's current position, in the Landmarks folder unless another is given; returns
+        /// the new item, or null when it could not be created.
+        /// </summary>
+        public async Task<LibFopSLop.Client.InventoryItem?> CreateLandmarkHereAsync(Guid? targetFolderId = null)
         {
+            // A landmark would name the place (LLViewerMenu World.EnableCreateLandmark under @showloc)
+            if (RlvPermits(RlvViewerFeature.LocationDetails) == false)
+            {
+                return null;
+            }
+
             if (_landmarkCreateInFlight || _session.Client is not { } client || client.Avatar.Location is not { } location)
             {
                 return null;
             }
 
-            var folderId = client.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == LandmarkFolderType)?.Id;
+            var folderId = targetFolderId ?? client.Inventory.GetSkeleton()?.Folders.FirstOrDefault(folder => folder.PreferredType == LandmarkFolderType)?.Id;
             if (folderId is not { } landmarks)
             {
                 StatusDetail = "Landmark not created: the Landmarks folder is not loaded yet.";

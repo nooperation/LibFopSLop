@@ -81,6 +81,13 @@ namespace LibFopSLop.Client
         public const int Banned = -30000;
         public const int NotOnList = -40000;
     }
+
+    public static class ParcelSelection
+    {
+        /// <summary>The sequence id of a parcel that was asked for, in contrast to the one the agent is on (SELECTED_PARCEL_SEQ_ID).</summary>
+        public const int SequenceId = -10000;
+    }
+
     /// <summary>Published for every accepted PlacesReply, including packets after a query await has completed.</summary>
     public sealed record PlacesReplyReceivedEvent(Guid QueryId, Guid TransactionId, IReadOnlyList<SimPlaceRow> Rows) : ClientEvent;
 
@@ -106,6 +113,12 @@ namespace LibFopSLop.Client
 
     /// <summary>One object owner row from ParcelObjectOwnersReply.</summary>
     public sealed record ParcelObjectOwner(Guid OwnerId, bool IsGroupOwned, int Count, bool Online);
+
+    /// <summary>
+    /// The objects the simulator wants outlined, its answer to <see cref="ParcelClient.SelectObjectsAsync"/>
+    /// (ForceObjectSelect, llselectmgr.cpp:6230). <see cref="Replace"/> is false for a further page of the same answer.
+    /// </summary>
+    public sealed record ObjectsOutlinedEvent(IReadOnlyList<Guid> ObjectIds, bool Replace) : ClientEvent;
 
     /// <summary>Published for every ParcelObjectOwnersReply page.</summary>
     public sealed record ParcelObjectOwnersReceivedEvent(int ParcelLocalId, IReadOnlyList<ParcelObjectOwner> Owners) : ClientEvent;
@@ -366,6 +379,16 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// The land a group owns (LLPanelGroupLandMoney::impl::requestGroupLandInfo, llpanelgrouplandmoney.cpp:264). A row without
+        /// an owner carries what the members contribute in <see cref="SimPlaceRow.ActualArea"/>. Members only.
+        /// </summary>
+        public Task<IReadOnlyList<SimPlaceRow>> QueryGroupPlacesAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(groupId, Guid.Empty);
+            return QueryPlacesAsync(groupId, Guid.NewGuid(), string.Empty, DirFindFlags.GroupOwned, -1, string.Empty, cancellationToken);
+        }
+
+        /// <summary>
         /// Sends the viewer's LandStatRequest (top scripts or top colliders) and resolves with the next reply. The
         /// simulator filters by the report type and the ByParcel/ByOwner/ByObject/ByParcelName flags.
         /// </summary>
@@ -593,6 +616,9 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(entries);
             return _client.GetConnectedSession().UpdateParcelAccessListAsync(parcelLocalId, regionHandle, kind, entries, cancellationToken);
         }
+
+        /// <summary>Whether the agent may return, outline and automatically return these objects of the parcel.</summary>
+        public bool CanReturnObjects(SimParcelProperties parcel, ParcelReturnType type) => _client.GetConnectedSession().CanReturnParcelObjects(parcel, type);
 
         /// <summary>
         /// Returns the parcel's owner, group-set, other or owner-list objects with ParcelReturnObjects
@@ -921,7 +947,7 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        private const int SelectedParcelSequenceId = -10000;
+        private const int SelectedParcelSequenceId = ParcelSelection.SequenceId;
         // Collision sequence ids live on the public ParcelCollisionSequenceIds for consumers.
         public const int CollisionNotInGroupParcelSequenceId = ParcelCollisionSequenceIds.NotInGroup;
 
@@ -934,7 +960,7 @@ namespace LibFopSLop.Client
         private ulong _parcelRequestRegion;
         private ParcelDwellRead? _parcelDwell;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<(int LocalId, uint Kind),
-            TaskCompletionSource<IReadOnlyList<ParcelAccessEntry>>> _parcelAccessLists = new();
+            ParcelAccessListRead> _parcelAccessLists = new();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, ParcelOverlayState> _parcelOverlays = new();
         private ParcelMediaPlaybackState? _parcelMediaPlayback;
 
@@ -1209,15 +1235,62 @@ namespace LibFopSLop.Client
             }
         }
 
+        private static readonly TimeSpan ParcelAccessListQuiet = TimeSpan.FromMilliseconds(500);
+
+        private sealed class ParcelAccessListRead
+        {
+            private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly Dictionary<Guid, ParcelAccessEntry> _entries = [];
+            private readonly Lock _gate = new();
+            private int _packets;
+
+            public Task First => _first.Task;
+            public int Packets => Volatile.Read(ref _packets);
+
+            public int Count
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _entries.Count;
+                    }
+                }
+            }
+
+            public void Add(IReadOnlyList<ParcelAccessEntry> entries)
+            {
+                lock (_gate)
+                {
+                    foreach (var entry in entries)
+                    {
+                        _entries[entry.Id] = entry;
+                    }
+
+                    _packets++;
+                }
+
+                _first.TrySetResult();
+            }
+
+            public IReadOnlyList<ParcelAccessEntry> Entries()
+            {
+                lock (_gate)
+                {
+                    return _entries.Values.ToArray();
+                }
+            }
+        }
+
         public async Task<IReadOnlyList<ParcelAccessEntry>> RequestParcelAccessListAsync(int localId, uint kind, ulong regionHandle, CancellationToken token)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
-            var received = new TaskCompletionSource<IReadOnlyList<ParcelAccessEntry>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var read = new ParcelAccessListRead();
             var key = (localId, kind);
-            if (_parcelAccessLists.TryAdd(key, received) == false)
+            if (_parcelAccessLists.TryAdd(key, read) == false)
             {
                 throw new ParcelException("ParcelAccessListRequestInProgress");
             }
@@ -1235,7 +1308,20 @@ namespace LibFopSLop.Client
                     throw new ParcelException("ParcelRegionUnavailable");
                 }
 
-                return await received.Task.WaitAsync(stop.Token).ConfigureAwait(false);
+                await read.First.WaitAsync(stop.Token).ConfigureAwait(false);
+                // A long list comes in several packets with no count (the viewer adds them up, llparcel.cpp:662-687), so it
+                // is complete when no more has come for a while
+                while (read.Count > 0)
+                {
+                    var before = read.Packets;
+                    await Task.Delay(ParcelAccessListQuiet, _services.Time, stop.Token).ConfigureAwait(false);
+                    if (read.Packets == before)
+                    {
+                        break;
+                    }
+                }
+
+                return read.Entries();
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && regionStop.IsCancellationRequested == false)
             {
@@ -1714,6 +1800,12 @@ namespace LibFopSLop.Client
                     }
 
                     break;
+                case MessageId.ForceObjectSelect when SimMessages.TryReadForceObjectSelect(packet.Body, out var resetList, out var localIds):
+                    var outlined = localIds.Select(localId => Objects.TryGetObjectByLocalId(regionHandle, localId, out var found) ? found.Id : Guid.Empty)
+                        .Where(static id => id != Guid.Empty)
+                        .ToArray();
+                    _events.TryWrite(new ObjectsOutlinedEvent(outlined, resetList));
+                    break;
                 case MessageId.ParcelObjectOwnersReply when SimMessages.TryReadParcelObjectOwnersReply(packet.Body, out var ownerRows):
                     ObserveParcelObjectOwnersLlsd(ownerRows);
                     break;
@@ -1736,7 +1828,7 @@ namespace LibFopSLop.Client
                         if ((accessFlags & section) != 0
                             && _parcelAccessLists.TryGetValue((accessLocalId, section), out var pendingAccess))
                         {
-                            pendingAccess.TrySetResult(accessResult);
+                            pendingAccess.Add(accessResult);
                         }
                     }
 

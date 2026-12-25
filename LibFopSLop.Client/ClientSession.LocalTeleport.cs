@@ -3,7 +3,12 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record LocalTeleportResult(ulong RegionHandle, Vector3 Position, Vector3 LookAt, uint LocationId, uint Flags, uint PacketSequence);
+    public sealed record LocalTeleportResult(ulong RegionHandle, Vector3 Position, Vector3 LookAt, uint LocationId, uint Flags, uint PacketSequence)
+    {
+        /// <summary>Where the agent was before, when that was known.</summary>
+        public Vector3? Origin { get; init; }
+    }
+
     public sealed record LocalTeleportCompletedEvent(LocalTeleportResult Teleport) : ClientEvent;
     public sealed record LocalTeleportUnconfirmedEvent(string Code) : ClientEvent;
 
@@ -61,6 +66,12 @@ namespace LibFopSLop.Client
             }
             finally
             {
+                if (Volatile.Read(ref _pendingLocalTeleport)?.Id == id)
+                {
+                    // Given up. The session loop opens the gate as well, but the caller may teleport again before it runs.
+                    _teleportMoving = false;
+                }
+
                 WriteInbox(new CancelLocalTeleport(id));
                 _localTeleports.Release();
             }
@@ -91,7 +102,9 @@ namespace LibFopSLop.Client
         {
             if (_pendingLocalTeleport?.Id == id)
             {
+                // Nothing answered: the simulator may have announced a start, and that must not hold the agent for good.
                 _pendingLocalTeleport = null;
+                _teleportMoving = false;
             }
         }
 
@@ -108,6 +121,7 @@ namespace LibFopSLop.Client
                 return;
             }
             _lastTeleportSequence = packet.Sequence;
+            var origin = _avatarPosition;
             // A simulator may announce TeleportStart before completing the move locally. TeleportLocal is
             // the terminal message for this teleport, so movement must resume before the new AgentUpdate.
             _teleportMoving = false;
@@ -123,7 +137,7 @@ namespace LibFopSLop.Client
                 _movement = movement with { Position = teleport.Position, LookAt = teleport.LookAt };
                 _motion.ApplyLocalTeleport(login, _movement.Value, teleport.LookAt, teleport.Flags);
             }
-            var result = new LocalTeleportResult(login.RegionHandle, teleport.Position, teleport.LookAt, teleport.LocationId, teleport.Flags, packet.Sequence);
+            var result = new LocalTeleportResult(login.RegionHandle, teleport.Position, teleport.LookAt, teleport.LocationId, teleport.Flags, packet.Sequence) { Origin = origin };
             _events.TryWrite(new LocalTeleportCompletedEvent(result));
             if (Volatile.Read(ref _teleportPending) != 0 && Volatile.Read(ref _pendingTeleportCompletion) is { } remote)
             {

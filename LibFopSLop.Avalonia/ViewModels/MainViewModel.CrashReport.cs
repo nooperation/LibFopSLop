@@ -102,13 +102,61 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Tells the person a report exists; called on the UI thread.</summary>
         internal void NoteCrashReport(string kind, string path)
         {
-            StatusDetail = kind switch
+            var text = kind switch
             {
                 "previous" => "The viewer closed unexpectedly last time. Help > Copy last crash report puts the report on the clipboard.",
                 "ui-thread" => "An internal error was caught and the viewer carried on. Help > Copy last crash report puts the report on the clipboard.",
                 "manual" => $"Diagnostic report saved: {path}",
-                _ => StatusDetail,
+                _ => null,
             };
+            if (text is null)
+            {
+                return;
+            }
+
+            StatusDetail = text;
+            if (kind != "manual")
+            {
+                NoteViewerProblem("ViewerCrashReport", "Crash report", text);
+            }
+        }
+
+        // Problems found before sign-in, held until the account's notifications are restored (sign-in clears the list).
+        private readonly List<NotificationHistoryEntry> _heldViewerProblems = [];
+
+        /// <summary>
+        /// Puts a problem of the viewer itself in the notification list: the status bar shows it only until the next
+        /// status, which during sign-in is at once.
+        /// </summary>
+        private void NoteViewerProblem(string name, string title, string text)
+        {
+            var entry = new NotificationHistoryEntry(NotificationHistoryTab.System, name, title, text, string.Empty, DateTimeOffset.UtcNow, isCaution: true);
+            if (State == SessionState.Connected && _notificationStorePath is not null)
+            {
+                Notifications.Add(entry);
+                return;
+            }
+
+            _heldViewerProblems.Add(entry);
+        }
+
+        /// <summary>Adds what <see cref="NoteViewerProblem"/> held; called once the account's notifications are in.</summary>
+        private void AddHeldViewerProblems()
+        {
+            foreach (var entry in _heldViewerProblems)
+            {
+                Notifications.Add(entry);
+            }
+
+            _heldViewerProblems.Clear();
+        }
+
+        /// <summary>Tells the person their settings could not be read and where the file is now.</summary>
+        internal void NoteUnreadableSettings(string path)
+        {
+            StatusDetail = $"The settings file could not be read, so defaults are in use. The old file is kept as {path}";
+            NoteViewerProblem("ViewerSettingsUnreadable", "Settings not read", StatusDetail);
+            DiagnosticsHub.Record("settings", "The settings file could not be read and was moved aside.", new { path });
         }
 
         /// <summary>The names and identifier that reports must never show. Called when they become known or change.</summary>

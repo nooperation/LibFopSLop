@@ -1,38 +1,122 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.PathfindingWindow"
+        x:DataType="vm:PathfindingViewModel"
         Title="Pathfinding"
-        Width="980"
-        Height="620"
-        MinWidth="640"
-        MinHeight="360"
+        Width="1060"
+        Height="660"
+        MinWidth="760"
+        MinHeight="400"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
-        AutomationProperties.Name="Pathfinding inspector">
-  <Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
-    <StackPanel Spacing="4">
-      <TextBlock x:Name="HeadingText" Text="Pathfinding" FontSize="22" FontWeight="SemiBold"
-                 AutomationProperties.HeadingLevel="1" />
-      <TextBlock x:Name="SubtitleText" Classes="muted" TextWrapping="Wrap" />
+        AutomationProperties.Name="Pathfinding">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,8">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <TextBox x:Name="FilterBox" Text="{Binding Filter, Mode=TwoWay}" PlaceholderText="Name, description or owner" AutomationProperties.Name="Find" />
+        <ComboBox Grid.Column="1" ItemsSource="{Binding UseFilters}" SelectedIndex="{Binding UseFilterIndex, Mode=TwoWay}" IsVisible="{Binding IsLinksets}"
+                  Width="180" AutomationProperties.Name="Only this use" />
+        <Button Grid.Column="2" Content="Read again" Click="OnRefreshClick" IsEnabled="{Binding IsReady}" />
+      </Grid>
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Rebuild the map" Click="OnRebakeClick" IsVisible="{Binding CanRebake}"
+                ToolTip.Tip="Rebakes the region's navmesh, so that characters know what was built." />
+        <TextBlock Text="{Binding MapStatus}" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+      </DockPanel>
+      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Pathfinding status" />
     </StackPanel>
-    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
-      <Button Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh pathfinding list" />
-      <Button Content="Close" Click="OnCloseClick" AutomationProperties.Name="Close pathfinding inspector" />
-      <CheckBox x:Name="ShowBeaconsCheck" Content="Show beacons"
-                Click="OnShowBeaconsChanged"
-                AutomationProperties.Name="Show pathfinding beacons" />
-      <TextBlock x:Name="MatchText" Classes="muted" VerticalAlignment="Center" />
-    </StackPanel>
-    <TextBox x:Name="RowsText"
-             Grid.Row="2"
-             IsReadOnly="True"
-             AcceptsReturn="True"
-             TextWrapping="NoWrap"
-             FontFamily="Consolas,Menlo,monospace"
-             ScrollViewer.VerticalScrollBarVisibility="Auto"
-             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-             AutomationProperties.Name="Pathfinding rows" />
-    <TextBlock x:Name="StatusText" Grid.Row="3" Classes="muted" TextWrapping="Wrap"
-               AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Pathfinding status" />
-  </Grid>
+
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" VerticalAlignment="Bottom" Margin="8,0,0,0" />
+      <WrapPanel ItemSpacing="8" LineSpacing="8">
+        <Button x:Name="LookButton" Content="Look at" Click="OnLookClick" />
+        <Button x:Name="TeleportButton" Content="Teleport" Click="OnTeleportClick" />
+        <Button x:Name="ProfileButton" Content="Owner" Click="OnProfileClick" />
+        <Button x:Name="ReturnButton" Content="Return…" Click="OnReturnClick" />
+        <Button x:Name="DeleteButton" Content="Delete…" Click="OnDeleteClick" />
+        <Button x:Name="CopyIdButton" Content="Copy UUID" Click="OnCopyIdClick" />
+        <CheckBox x:Name="BeaconsCheck" Content="Mark the chosen ones in the world" Click="OnBeaconsClick" />
+      </WrapPanel>
+    </DockPanel>
+
+    <Border DockPanel.Dock="Bottom" Classes="panel" Margin="0,8,0,0" Padding="10" IsVisible="{Binding IsLinksets}">
+      <WrapPanel x:Name="EditPanel" ItemSpacing="12" LineSpacing="8">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Use" VerticalAlignment="Center" />
+          <ComboBox x:Name="UseBox" Width="180" AutomationProperties.Name="Pathfinding use" />
+        </StackPanel>
+        <TextBlock Text="Walkability in percent" VerticalAlignment="Center" />
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="A" VerticalAlignment="Center" />
+          <TextBox x:Name="ABox" Width="62" ToolTip.Tip="For characters of type A, such as people." AutomationProperties.Name="Walkability A" />
+          <TextBlock Text="B" VerticalAlignment="Center" />
+          <TextBox x:Name="BBox" Width="62" ToolTip.Tip="For characters of type B, such as animals." AutomationProperties.Name="Walkability B" />
+          <TextBlock Text="C" VerticalAlignment="Center" />
+          <TextBox x:Name="CBox" Width="62" ToolTip.Tip="For characters of type C, such as machines." AutomationProperties.Name="Walkability C" />
+          <TextBlock Text="D" VerticalAlignment="Center" />
+          <TextBox x:Name="DBox" Width="62" ToolTip.Tip="For characters of type D, anything else." AutomationProperties.Name="Walkability D" />
+        </StackPanel>
+        <Button x:Name="ApplyButton" Content="Apply" Click="OnApplyClick" AutomationProperties.Name="Apply to the chosen linksets" />
+      </WrapPanel>
+    </Border>
+
+    <Grid x:Name="LinksetHeaders" DockPanel.Dock="Top" ColumnDefinitions="3*,2*,2*,66,70,66,200,160" ColumnSpacing="8" Margin="8,0,20,2" IsVisible="{Binding IsLinksets}">
+      <Button Tag="Name" Content="Name" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="1" Tag="Description" Content="Description" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="2" Tag="Owner" Content="Owner" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="3" Tag="Distance" Content="Away" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="4" Tag="Scripted" Content="Scripts" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="5" Tag="LandImpact" Content="Impact" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="6" Tag="Use" Content="Use" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <TextBlock Grid.Column="7" Text="A / B / C / D %" VerticalAlignment="Center" />
+    </Grid>
+    <Grid x:Name="CharacterHeaders" DockPanel.Dock="Top" ColumnDefinitions="3*,2*,2*,66,80,80,140" ColumnSpacing="8" Margin="8,0,20,2" IsVisible="{Binding IsCharacters}">
+      <Button Tag="Name" Content="Name" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="1" Tag="Description" Content="Description" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="2" Tag="Owner" Content="Owner" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="3" Tag="Distance" Content="Away" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button Grid.Column="4" Tag="CpuTime" Content="Time" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" ToolTip.Tip="Processor time of the region" />
+      <Button Grid.Column="5" Tag="Altitude" Content="Height" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <TextBlock Grid.Column="6" Text="Length × radius" VerticalAlignment="Center" />
+    </Grid>
+
+    <Border Classes="panel" ClipToBounds="True">
+      <Border.Resources>
+        <DataTemplate x:Key="LinksetTemplate" x:DataType="vm:PathfindingRow">
+          <Grid ColumnDefinitions="3*,2*,2*,66,70,66,200,160" ColumnSpacing="8" Margin="0,0,12,0" Background="Transparent">
+            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" AutomationProperties.Name="{Binding AccessibleName}" />
+            <TextBlock Grid.Column="1" Text="{Binding Description}" TextTrimming="CharacterEllipsis" Classes="muted" MaxLines="1" />
+            <TextBlock Grid.Column="2" Text="{Binding Owner}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="3" Text="{Binding Distance}" TextAlignment="Right" Classes="muted" />
+            <TextBlock Grid.Column="4" Text="{Binding Scripted}" />
+            <TextBlock Grid.Column="5" Text="{Binding LandImpact}" TextAlignment="Right" />
+            <TextBlock Grid.Column="6" Text="{Binding Use}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="7" Text="{Binding Walkability}" />
+          </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="CharacterTemplate" x:DataType="vm:PathfindingRow">
+          <Grid ColumnDefinitions="3*,2*,2*,66,80,80,140" ColumnSpacing="8" Margin="0,0,12,0" Background="Transparent">
+            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" AutomationProperties.Name="{Binding AccessibleName}" />
+            <TextBlock Grid.Column="1" Text="{Binding Description}" TextTrimming="CharacterEllipsis" Classes="muted" MaxLines="1" />
+            <TextBlock Grid.Column="2" Text="{Binding Owner}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="3" Text="{Binding Distance}" TextAlignment="Right" Classes="muted" />
+            <TextBlock Grid.Column="4" Text="{Binding CpuTime}" TextAlignment="Right" />
+            <TextBlock Grid.Column="5" Text="{Binding Altitude}" TextAlignment="Right" />
+            <TextBlock Grid.Column="6" Text="{Binding Size}" />
+          </Grid>
+        </DataTemplate>
+      </Border.Resources>
+      <ListBox x:Name="RowsList" ItemsSource="{Binding Rows}" Classes="roster" SelectionMode="Multiple"
+               SelectionChanged="OnSelectionChanged" DoubleTapped="OnRowsDoubleTapped"
+               AutomationProperties.Name="Pathfinding objects" AutomationProperties.HelpText="Double-click looks at the object.">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="6,1" />
+            <Setter Property="MinHeight" Value="24" />
+          </Style>
+        </ListBox.Styles>
+      </ListBox>
+    </Border>
+  </DockPanel>
 </Window>

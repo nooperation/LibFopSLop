@@ -158,7 +158,7 @@ namespace LibFopSLop.Rlv
             return sb.ToString();
         }
 
-        private async Task<string> ProcessGetOutfit(RlvWearableType? specificType, CancellationToken cancellationToken)
+        private async Task<string> ProcessGetOutfit(RlvWearableType? specificType, Guid sender, CancellationToken cancellationToken)
         {
             var (hasInventoryMap, inventoryMap) = await _queryCallbacks.TryGetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
             if (!hasInventoryMap || inventoryMap == null)
@@ -166,22 +166,14 @@ namespace LibFopSLop.Rlv
                 return string.Empty;
             }
 
+            // With locked layers hidden, one counts only when a force command could empty it; body parts always count
             var wornTypes = new HashSet<RlvWearableType>();
-            foreach (var kvp in inventoryMap.Items)
+            foreach (var item in GetAllItems(inventoryMap))
             {
-                foreach (var item in kvp.Value)
+                if (item.WornOn is { } layer
+                    && (!_settings.HideLockedLayers || RlvCommon.IsBodyPart(layer) || CanForceOff(item, sender)))
                 {
-                    if (item.WornOn.HasValue)
-                    {
-                        wornTypes.Add(item.WornOn.Value);
-                    }
-                }
-            }
-            foreach (var kvp in inventoryMap.ExternalItems)
-            {
-                if (kvp.Value.WornOn.HasValue)
-                {
-                    wornTypes.Add(kvp.Value.WornOn.Value);
+                    wornTypes.Add(layer);
                 }
             }
 
@@ -219,6 +211,12 @@ namespace LibFopSLop.Rlv
             sb.Append(wornTypes.Contains(RlvWearableType.Universal) ? "1" : "0");
 
             return sb.ToString();
+        }
+
+        // RlvForceWear::isForceRemovable and isForceDetachable, ignoring the locks of the object that asks
+        private bool CanForceOff(RlvInventoryItem item, Guid sender)
+        {
+            return !RlvCommon.IsNoStrip(item) && _permissions.CanDetach(item, sender);
         }
 
         private static IEnumerable<RlvInventoryItem> GetAllItems(InventoryMap inventoryMap)
@@ -302,7 +300,7 @@ namespace LibFopSLop.Rlv
             return string.Join(",", names);
         }
 
-        private async Task<string> ProcessGetAttach(RlvAttachmentPoint? specificType, CancellationToken cancellationToken)
+        private async Task<string> ProcessGetAttach(RlvAttachmentPoint? specificType, Guid sender, CancellationToken cancellationToken)
         {
             var (hasInventoryMap, inventoryMap) = await _queryCallbacks.TryGetInventoryMapAsync(cancellationToken).ConfigureAwait(false);
             if (!hasInventoryMap || inventoryMap == null)
@@ -311,21 +309,11 @@ namespace LibFopSLop.Rlv
             }
 
             var attachedTypes = new HashSet<RlvAttachmentPoint>();
-            foreach (var kvp in inventoryMap.Items)
+            foreach (var item in GetAllItems(inventoryMap))
             {
-                foreach (var item in kvp.Value)
+                if (item.AttachedTo is { } point && (!_settings.HideLockedAttachments || CanForceOff(item, sender)))
                 {
-                    if (item.AttachedTo.HasValue)
-                    {
-                        attachedTypes.Add(item.AttachedTo.Value);
-                    }
-                }
-            }
-            foreach (var kvp in inventoryMap.ExternalItems)
-            {
-                if (kvp.Value.AttachedTo.HasValue)
-                {
-                    attachedTypes.Add(kvp.Value.AttachedTo.Value);
+                    attachedTypes.Add(point);
                 }
             }
 
@@ -562,7 +550,7 @@ namespace LibFopSLop.Rlv
                             wearableType = wearableTypeTemp;
                         }
 
-                        response = await ProcessGetOutfit(wearableType, cancellationToken).ConfigureAwait(false);
+                        response = await ProcessGetOutfit(wearableType, rlvMessage.Sender, cancellationToken).ConfigureAwait(false);
                         break;
                     }
                     case RlvDataRequestType.GetAttach:
@@ -573,7 +561,7 @@ namespace LibFopSLop.Rlv
                             attachmentPointType = attachmentPointTemp;
                         }
 
-                        response = await ProcessGetAttach(attachmentPointType, cancellationToken).ConfigureAwait(false);
+                        response = await ProcessGetAttach(attachmentPointType, rlvMessage.Sender, cancellationToken).ConfigureAwait(false);
                         break;
                     }
                     case RlvDataRequestType.GetInv:

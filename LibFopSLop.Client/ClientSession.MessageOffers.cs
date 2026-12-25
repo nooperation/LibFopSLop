@@ -33,11 +33,14 @@ namespace LibFopSLop.Client
             }
         }
 
-        public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, CancellationToken token)
+        /// <param name="giveAway">Also offers an item that cannot be copied; it leaves this inventory (llgiveinventory.cpp:198-218).</param>
+        public async Task<Guid> OfferInventoryItemAsync(Guid recipient, Guid itemId, bool giveAway, CancellationToken token)
         {
-            const uint copyAndTransfer = 0xA000;
+            const uint transfer = 0x2000;
+            const uint copy = 0x8000;
             var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, token).ConfigureAwait(false);
-            if (recipient == AgentId || details.OwnerId != AgentId || details.OwnerMask is not { } mask || (mask & copyAndTransfer) != copyAndTransfer
+            if (recipient == AgentId || details.OwnerId != AgentId || details.OwnerMask is not { } mask || (mask & transfer) == 0
+                || ((mask & copy) == 0 && giveAway == false)
                 || details.Item.AssetType is not (>= 0 and <= 127 and not (24 or 25)))
             {
                 throw new InvalidOperationException("Only owned, copyable, transferable base items can be offered to another resident.");
@@ -48,7 +51,23 @@ namespace LibFopSLop.Client
             bucket[0] = (byte)details.Item.AssetType.Value;
             details.Item.Id.TryWriteBytes(bucket.AsSpan(1), bigEndian: true, out _);
             await QueueResidentInstantAsync(recipient, transaction, InstantDialog.InventoryOffered, details.Item.Name, bucket, token).ConfigureAwait(false);
+            if ((mask & copy) == 0)
+            {
+                NoteGivenAway([(details.Item.Id, details.Item.ParentId)]);
+            }
+
+            await AutoRemoveMuteAsync(recipient, MuteAutoRemoval.Inventory).ConfigureAwait(false);
             return transaction;
+        }
+
+        /// <summary>The region takes an item that cannot be copied out of this inventory; the viewer drops it at once (llgiveinventory.cpp:356-359).</summary>
+        private void NoteGivenAway(IEnumerable<(Guid ItemId, Guid FolderId)> items)
+        {
+            foreach (var (itemId, folderId) in items)
+            {
+                _personalFolders?.ForgetVersion(folderId);
+                _events.TryWrite(new InventoryItemRemovedEvent(itemId));
+            }
         }
 
         /// <summary>Most entries one folder offer carries (LLGiveInventory MAX_ITEMS, llgiveinventory.cpp:54).</summary>
@@ -58,13 +77,11 @@ namespace LibFopSLop.Client
         /// Offers a personal folder and its giveable descendants (LLGiveInventory::commitGiveInventoryCategory,
         /// llgiveinventory.cpp:481-591). The bucket is the folder entry followed by every subfolder (both typed with the
         /// category asset type 8) and every item (its asset type), 17 bytes each. Items follow LLGiveable
-        /// (llgiveinventory.cpp:68-91): transferable, and worn objects/clothing/body parts left out. The official viewer
-        /// asks before giving no-copy items away; this call refuses them, as the single-item offer does.
+        /// (llgiveinventory.cpp:68-91): transferable, and worn objects/clothing/body parts left out. No-copy items leave this
+        /// inventory, so they need <paramref name="giveAway"/>; the official viewer asks first (llgiveinventory.cpp:279-292).
         /// </summary>
-        public async Task<Guid> OfferInventoryFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds, CancellationToken token)
+        public async Task<Guid> OfferInventoryFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds, bool giveAway, CancellationToken token)
         {
-            const uint transfer = 0x2000;
-            const uint copy = 0x8000;
             const byte categoryType = 8;
             if (recipient == AgentId)
             {
@@ -77,22 +94,11 @@ namespace LibFopSLop.Client
                 throw new InvalidOperationException("The Current Outfit, Trash and root folders cannot be offered.");
             }
 
-            var items = new List<InventoryItem>(contents.Items.Count);
-            foreach (var item in contents.Items)
+            var items = contents.Items.Where(item => InventoryGifts.CanGive(item, wornItemIds)).ToList();
+            var lost = items.Where(InventoryGifts.LeavesInventory).ToArray();
+            if (lost.Length > 0 && giveAway == false)
             {
-                var wearableOrObject = item.AssetType is 5 or 6 or 13;
-                if ((wearableOrObject && wornItemIds?.Contains(item.Id) == true)
-                    || item.OwnerMask is not { } mask || (mask & transfer) == 0 || item.AssetType is not (>= 0 and <= 127 and not (24 or 25)))
-                {
-                    continue;
-                }
-
-                if ((mask & copy) == 0)
-                {
-                    throw new InvalidOperationException($"{item.Name} is not copyable; give no-copy items one at a time.");
-                }
-
-                items.Add(item);
+                throw new InvalidOperationException($"{lost[0].Name} cannot be copied and would leave this inventory.");
             }
 
             var count = contents.Folders.Count + items.Count;
@@ -128,6 +134,8 @@ namespace LibFopSLop.Client
 
             var transaction = Guid.NewGuid();
             await QueueResidentInstantAsync(recipient, transaction, InstantDialog.InventoryOffered, contents.Folder.Name, bucket, token).ConfigureAwait(false);
+            NoteGivenAway(lost.Select(static item => (item.Id, item.ParentId)));
+            await AutoRemoveMuteAsync(recipient, MuteAutoRemoval.Inventory).ConfigureAwait(false);
             return transaction;
         }
 
@@ -147,13 +155,21 @@ namespace LibFopSLop.Client
                 if (folder is { } destination)
                 {
                     ArgumentOutOfRangeException.ThrowIfEqual(destination, Guid.Empty);
-                    await ReadInventoryManagementFolderAsync(destination, ct).ConfigureAwait(false);
+                    await ReadInventoryDestinationAsync(destination, null, ct).ConfigureAwait(false);
                 }
 
                 if (offer.Source == InventoryOfferSource.Resident)
                 {
                     // Resident offers already contain a delivered copy; the viewer discards it locally rather than sending a task-offer reply.
                     var itemId = offer.ItemId ?? throw new InvalidOperationException("The resident offer has no delivered item.");
+                    if (offer.IsFolder == true)
+                    {
+                        var parentId = await PlaceDeliveredFolderAsync(itemId, folder, ct).ConfigureAwait(false);
+                        _inventoryOffers.TryRemove(transaction, out _);
+                        _events.TryWrite(new InventoryOfferHandledEvent(transaction, itemId, folder.HasValue, parentId));
+                        return;
+                    }
+
                     var details = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);
                     if (details.OwnerId != AgentId)
                     {
@@ -162,6 +178,10 @@ namespace LibFopSLop.Client
 
                     var item = await MoveInventoryItemAsync(itemId, folder, ct).ConfigureAwait(false);
                     _inventoryOffers.TryRemove(transaction, out _);
+                    // The region tells nothing about an item another resident gave, so this is how an inventory window hears of it
+                    _personalFolders?.ForgetVersion(details.Item.ParentId);
+                    _personalFolders?.ForgetVersion(item.ParentId);
+                    _events.TryWrite(new InventoryItemRefreshedEvent(details with { Item = item }));
                     _events.TryWrite(new InventoryOfferHandledEvent(transaction, item.Id, folder.HasValue, item.ParentId));
                     return;
                 }
@@ -181,6 +201,39 @@ namespace LibFopSLop.Client
             {
                 _inventoryOfferResponses.Release();
             }
+        }
+
+        /// <summary>
+        /// Moves a folder a resident gave, already delivered with its contents, to the chosen folder or to Trash, and
+        /// waits until the grid lists it there.
+        /// </summary>
+        private async Task<Guid> PlaceDeliveredFolderAsync(Guid folderId, Guid? destination, CancellationToken token)
+        {
+            const int MaximumReads = 10;
+            var target = destination ?? GetTrashId();
+            var delivered = await ReadInventoryManagementFolderAsync(folderId, token).ConfigureAwait(false);
+            if (delivered.Folder.PreferredType != InventoryAis.OrdinaryFolder)
+            {
+                throw new InvalidOperationException("The offered folder is not an ordinary folder.");
+            }
+
+            if (delivered.Folder.ParentId == target)
+            {
+                return target;
+            }
+
+            await MoveInventoryFoldersAsync([(folderId, target)], false, token).ConfigureAwait(false);
+            for (var read = 0; read < MaximumReads; read++)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), token).ConfigureAwait(false);
+                var folder = (await FetchInventoryFolderAsync(folderId, InventorySource.Personal, token).ConfigureAwait(false)).Folder;
+                if (folder.ParentId == target)
+                {
+                    return target;
+                }
+            }
+
+            throw new TimeoutException("The offered folder was not moved.");
         }
 
         public Task OfferFriendshipAsync(Guid recipient, string text, CancellationToken token)
@@ -262,7 +315,7 @@ namespace LibFopSLop.Client
                 InstantDialog.TaskInventoryOffered => InventoryOfferSource.Object,
                 _ => InventoryOfferSource.GroupNotice,
             };
-            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source, item)) == false)
+            if (_inventoryOffers.TryAdd(message.Conversation, new PendingInventoryOffer(message.Sender, source, item, assetType == FolderAssetType)) == false)
             {
                 // A requested notice can repeat the same transaction that arrived in the original
                 // notice. The attachment is still pending, so expose it without publishing a second
@@ -341,7 +394,10 @@ namespace LibFopSLop.Client
             }
         }
 
-        private sealed record PendingInventoryOffer(Guid Sender, InventoryOfferSource Source, Guid? ItemId);
+        private sealed record PendingInventoryOffer(Guid Sender, InventoryOfferSource Source, Guid? ItemId, bool IsFolder);
+
+        /// <summary>AT_CATEGORY: the offer is a folder with its contents.</summary>
+        private const int FolderAssetType = 8;
         /// <summary>
         /// Accepts a friendship offer that arrived offline, which is the only case the viewer answers through the
         /// AcceptFriendship capability instead of the UDP message.

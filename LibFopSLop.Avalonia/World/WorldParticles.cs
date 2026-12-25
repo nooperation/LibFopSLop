@@ -238,7 +238,10 @@ namespace LibFopSLop.Avalonia.World
 
     public sealed class WorldParticleSimulator
     {
-        private const int MaximumParticles = 4096;
+        /// <summary>RenderMaxPartCount.</summary>
+        public const int UsualLimit = 4096;
+
+        private int _limit = UsualLimit;
         // LLViewerPartSim::MAX_PART_COUNT, the hard stop of updatePartBurstRate.
         private const int OfficialMaximumParticles = 8192;
         private const int MaximumBurstsPerUpdate = 8;
@@ -251,7 +254,7 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, EmitterState> _emitters = [];
         private readonly List<Particle> _particles = [];
         // Expired particles, reused by CreateParticle (every field is reassigned) so a steady particle
-        // scene does not allocate a ~250-byte object per spawned particle. Bounded by MaximumParticles.
+        // scene does not allocate a ~250-byte object per spawned particle. Bounded by the limit.
         private readonly Stack<Particle> _particlePool = new();
         // Emitter snapshot for Update: emitters can expire mid-frame, so the loop iterates a copy
         // instead of the live dictionary. Reused so a busy particle scene does not allocate one
@@ -539,6 +542,25 @@ namespace LibFopSLop.Avalonia.World
             Update(deltaSeconds, Vector3.Zero, wind, null);
         }
 
+        /// <summary>The most particles at one time. Fewer than there are now lets the rest live out their time; 0 removes all.</summary>
+        public int Limit
+        {
+            get => _limit;
+            set
+            {
+                _limit = Math.Clamp(value, 0, OfficialMaximumParticles);
+                if (_limit == 0 && _particles.Count > 0)
+                {
+                    foreach (var particle in _particles)
+                    {
+                        UnlinkRibbonParticle(particle);
+                    }
+
+                    _particles.Clear();
+                }
+            }
+        }
+
         /// <summary>
         /// Advances one frame. Each particle samples the wind lattice of the region that owns its
         /// emitter (llviewerpartsim.cpp:347); sources from a region missing in
@@ -584,7 +606,7 @@ namespace LibFopSLop.Avalonia.World
                     UnlinkRibbonParticle(particle);
                     _particles[index] = _particles[^1];
                     _particles.RemoveAt(_particles.Count - 1);
-                    if (_particlePool.Count < MaximumParticles)
+                    if (_particlePool.Count < _limit)
                     {
                         _particlePool.Push(particle);
                     }
@@ -607,11 +629,11 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var count = _particles.Count;
-            if (count > MaximumParticles * 0.875f && _adaptiveRate < 2f)
+            if (count > _limit * 0.875f && _adaptiveRate < 2f)
             {
                 _adaptiveRate *= 2f;
             }
-            else if (count < MaximumParticles * 0.5f && _adaptiveRate > 0.03125f)
+            else if (count < _limit * 0.5f && _adaptiveRate > 0.03125f)
             {
                 _adaptiveRate *= 0.5f;
             }
@@ -625,7 +647,7 @@ namespace LibFopSLop.Avalonia.World
                 if (_burstRate > 0.0000001f)
                 {
                     var totalParticles = count / _burstRate;
-                    var newRate = Math.Clamp(0.9f * MaximumParticles / totalParticles, 0f, 1f);
+                    var newRate = Math.Clamp(0.9f * _limit / totalParticles, 0f, 1f);
                     var threshold = MathF.Min(0.1f * MathF.Max(newRate, _burstRate), 0.1f);
                     var deltaRate = Math.Clamp(newRate - _burstRate, -threshold, threshold);
                     _burstRate = Math.Clamp(_burstRate + 0.5f * deltaRate, 0f, 1f);
@@ -1269,7 +1291,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 for (var index = 0; index < system.BurstPartCount; index++)
                 {
-                    if (_particles.Count >= MaximumParticles)
+                    if (_particles.Count >= _limit)
                     {
                         return;
                     }

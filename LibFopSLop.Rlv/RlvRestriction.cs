@@ -29,6 +29,11 @@ namespace LibFopSLop.Rlv
         /// </summary>
         public ImmutableList<object> Args { get; }
 
+        /// <summary>Counts up with every restriction made, for the settings where the oldest value wins.</summary>
+        internal long Order { get; } = System.Threading.Interlocked.Increment(ref s_order);
+
+        private static long s_order;
+
         public bool IsException => IsRestrictionAnException(this);
 
         private const float MinimumCameraDrawDistance = 0.40f;
@@ -82,6 +87,8 @@ namespace LibFopSLop.Rlv
                     return RlvRestrictionType.SetCamAvDistMax;
                 case RlvRestrictionType.CamDistMin:
                     return RlvRestrictionType.SetCamAvDistMin;
+                case RlvRestrictionType.SetCamAvDist:
+                    return RlvRestrictionType.CamAvDist;
                 case RlvRestrictionType.CamUnlock:
                     return RlvRestrictionType.SetCamUnlock;
                 case RlvRestrictionType.CamTextures:
@@ -199,6 +206,39 @@ namespace LibFopSLop.Rlv
 
                 case RlvRestrictionType.CamZoomMax:
                 case RlvRestrictionType.CamZoomMin:
+                {
+                    // [] | [float]: without a multiplier it is 1
+                    if (args.Length == 0)
+                    {
+                        return true;
+                    }
+
+                    if (!float.TryParse(args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var multiplier))
+                    {
+                        return false;
+                    }
+
+                    parsedArgs.Add(multiplier);
+                    return true;
+                }
+
+                case RlvRestrictionType.SetCamEyeOffset:
+                case RlvRestrictionType.SetCamFocusOffset:
+                {
+                    // [x/y/z]
+                    if (args.Length != 1 || !RlvVisualEffects.TryParseVector(args[0], 3, out var offset))
+                    {
+                        return false;
+                    }
+
+                    parsedArgs.Add(new RlvOffset(offset.X, offset.Y, offset.Z));
+                    return true;
+                }
+
+                case RlvRestrictionType.SetCamOriginDistMin:
+                case RlvRestrictionType.SetCamOriginDistMax:
+                case RlvRestrictionType.SetCamEyeOffsetScale:
+                case RlvRestrictionType.SetCamAvDist:
                 case RlvRestrictionType.SetCamFovMin:
                 case RlvRestrictionType.SetCamFovMax:
                 case RlvRestrictionType.CamDistMax:
@@ -618,6 +658,10 @@ namespace LibFopSLop.Rlv
                 case RlvRestrictionType.ViewWireframe:
                 case RlvRestrictionType.ShowSelf:
                 case RlvRestrictionType.ShowSelfHead:
+                case RlvRestrictionType.SetCam:
+                case RlvRestrictionType.SetOverlay:
+                case RlvRestrictionType.SetOverlayTouch:
+                case RlvRestrictionType.SetSphere:
                     // []
                     return args.Length == 0;
                 default:

@@ -24,10 +24,11 @@ namespace LibFopSLop.Avalonia.Views
                 OpenResidentProfile = owner.RequestResidentProfile,
                 BuildResidentMenu = (id, residentName) => ResidentMenu.Build(owner, parent, id, residentName),
             };
+            LandmarkTarget? target = null;
+            PickPlace? pick = null;
             viewer.Show(parent);
             await viewer.LoadAsync(async () =>
             {
-                LandmarkTarget? target = null;
                 Guid parcelId;
                 LibFopSLop.Protocol.Wire.ParcelInfo info;
                 var stage = "landmark";
@@ -47,6 +48,7 @@ namespace LibFopSLop.Avalonia.Views
                     throw;
                 }
 
+                pick = PickPlace.From(target, info.Name, info.Description, info.SnapshotId, parcelId);
                 var ownerName = info.OwnerId == Guid.Empty
                     ? "Unknown"
                     : (await owner.ResolveResidentNamesAsync([info.OwnerId], owner.SessionToken).ConfigureAwait(true)).GetValueOrDefault(info.OwnerId) ?? info.OwnerId.ToString("D");
@@ -56,7 +58,6 @@ namespace LibFopSLop.Avalonia.Views
                     $"Owner: {ownerName}",
                     $"Area: {info.ActualArea:N0} square meters",
                     $"Traffic: {info.Dwell:N0}",
-                    info.SalePrice > 0 ? $"For sale: L${info.SalePrice:N0}" : "Not for sale",
                     $"SLurl: {InventoryViewModel.LandmarkSlurl(target)}");
                 DiagnosticsHub.Record("inventory-item-action", "Landmark place shown.", new { action = "about", itemId, parcelId, info.Name, info.SimName, info.SnapshotId });
                 var snapshot = info.SnapshotId == Guid.Empty
@@ -64,6 +65,11 @@ namespace LibFopSLop.Avalonia.Views
                     : await owner.Textures.GetTextureAsync(client, info.SnapshotId, owner.SessionToken, maximumDimension: 0).ConfigureAwait(true);
                 return new ImageViewerLoadResult(snapshot, info.SnapshotId, HasPicture: info.SnapshotId != Guid.Empty, Metadata: info.Description.Length > 0 ? info.Description + Environment.NewLine + Environment.NewLine + metadata : metadata);
             });
+
+            if (target is not null)
+            {
+                RemotePlaceWindow.AddPlaceActions(owner, viewer, target, pick);
+            }
         }
     }
 }

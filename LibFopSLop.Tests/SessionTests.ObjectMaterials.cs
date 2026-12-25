@@ -10,6 +10,66 @@ namespace LibFopSLop.Tests
 {
     public sealed partial class SessionTests
     {
+        [Theory]
+        [InlineData("1", true)]
+        [InlineData("t", true)]
+        [InlineData("T", true)]
+        [InlineData("TRUE", true)]
+        [InlineData("0", false)]
+        [InlineData("f", false)]
+        [InlineData("F", false)]
+        [InlineData("False", false)]
+        public void LlsdNotationReadsEveryFormOfABoolean(string text, bool expected)
+        {
+            Assert.True(LlsdNotation.TryRead("{'ds':" + text + ",'n':i1}", out var value));
+            var map = Assert.IsType<LlsdXml.Map>(value);
+            Assert.Equal(expected, Assert.IsType<LlsdXml.Scalar<bool>>(map.Entries["ds"]).Data);
+            Assert.Equal(2, map.Entries.Count);
+        }
+
+        [Fact]
+        public void LlsdNotationReadsSizedStringsAddressesAndByteEscapes()
+        {
+            Assert.True(LlsdNotation.TryRead("[s(5)\"é\"ab\",l\"https://example.com/a\",'\\x41\\'']", out var value));
+            var items = Assert.IsType<LlsdXml.Array>(value).Items;
+            Assert.Equal("é\"ab", Assert.IsType<LlsdXml.Scalar<string>>(items[0]).Data);
+            Assert.Equal(new Uri("https://example.com/a"), Assert.IsType<LlsdXml.Scalar<Uri>>(items[1]).Data);
+            Assert.Equal("A'", Assert.IsType<LlsdXml.Scalar<string>>(items[2]).Data);
+            Assert.True(LlsdNotation.TryRead("s(0)''", out _));
+            foreach (var broken in new[] { "s", "s(", "s(9)\"ab\"", "s(1)\"ab\"", "s(-1)\"\"", "s(1)", "s(1)\"", "'\\x4'", "tru", "l", "2" })
+            {
+                Assert.False(LlsdNotation.TryRead(broken, out _), broken);
+            }
+        }
+
+        [Theory]
+        [InlineData("i9", 9u)]
+        [InlineData("i-2", 4294967294u)]
+        public async Task ARegionsMaterialOverrideWithADoubleSidedSettingIsRead(string id, uint localId)
+        {
+            // Copied from Sandbox Island, 2026-12-25, apart from the id
+            var notation = "{'id':" + id + ",'od':[{'ac':r0.5,'am':i0,'bc':[r0.5,r1,r1,r1],'ds':0,'ec':[r1.19209e-07,r0,r0],'mf':r0.2,'rf':r1}],'te':[i0]}";
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var events = client.Subscribe<ObjectMaterialOverrideEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.GenericStreamingMessage, 121, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, notation), PacketFlags.None);
+                var change = await ExpectEventAsync<ObjectMaterialOverrideEvent>(reader, item => item.LocalId == localId);
+                var face = Assert.Single(change.Faces);
+                Assert.False(face.DoubleSided);
+                Assert.Equal(0.2, face.MetallicFactor);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public void LlsdNotationParsesTheViewerShapes()
         {
@@ -234,14 +294,17 @@ namespace LibFopSLop.Tests
 {
     public sealed partial class SessionTests
     {
-        [Fact]
-        public async Task ModifyMaterialParamsBatchesAssetIdsAndRejectsSuccessFalse()
+        [Theory]
+        [InlineData("eeee1111-2222-3333-4444-666666666666")]
+        // Takes the material off the face
+        [InlineData("00000000-0000-0000-0000-000000000000")]
+        public async Task ModifyMaterialParamsBatchesAssetIdsAndRejectsSuccessFalse(string secondAsset)
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
             var material = new Guid("eeee1111-2222-3333-4444-555555555555");
-            var second = new Guid("eeee1111-2222-3333-4444-666666666666");
+            var second = new Guid(secondAsset);
             var requests = 0;
             grid.ObjectMediaHandler = async (request, ct) =>
             {

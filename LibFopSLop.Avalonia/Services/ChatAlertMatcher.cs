@@ -103,6 +103,8 @@ namespace LibFopSLop.Avalonia.Services
             return FirstIn(body[cursor..]);
         }
 
+        public bool IsIn(string text) => FirstIn(text) is not null;
+
         private string? FirstIn(string text)
         {
             return text.Length == 0 ? null : _texts.FirstOrDefault(wanted => text.Contains(wanted, StringComparison.OrdinalIgnoreCase));

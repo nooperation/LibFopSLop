@@ -59,6 +59,35 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task TextMuteLeavesSoundsAloneAndEndsWhenTextIsAllowedAgain()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var target = Guid.Parse("eeee4444-5555-6666-7777-888888888888");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var entry = await client.Chat.AddServerMuteAsync(
+                    target, "Target Resident", ObjectMuteType.Agent, ObjectMuteFlags.DontMuteTextChat | ObjectMuteFlags.DontMuteParticles, token);
+                await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.True(client.Chat.IsMuted(target));
+                Assert.False(client.Chat.IsSoundMuted(target));
+                Assert.False(client.Chat.IsVoiceMuted(target));
+
+                await client.Chat.RemoveServerMuteFlagsAsync(entry, ObjectMuteFlags.DontMuteTextChat, token);
+                await grid.Simulator.ExpectAsync(MessageId.UpdateMuteListEntry, token);
+                Assert.False(client.Chat.IsMuted(target));
+                Assert.Equal(ObjectMuteFlags.All & ~ObjectMuteFlags.DontMuteParticles, Assert.Single(client.Chat.ServerMutes).Flags);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task VoiceMuteToggleMutesOnlyVoiceThenRemovesTheEntry()
         {
             using var deadline = Watchdog();

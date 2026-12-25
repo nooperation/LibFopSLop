@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -21,6 +22,7 @@ namespace LibFopSLop.Rlv
         private readonly IRlvActionCallbacks _actionCallbacks;
         private readonly RlvSettings _settings;
         private readonly RlvDebugSettings _debugSettings;
+        private readonly RlvVisualEffects _effects;
 
         /// <summary>
         /// The force wear and removal of the line being processed (the reference's RlvForceWear, sent from its done()):
@@ -157,8 +159,9 @@ namespace LibFopSLop.Rlv
             }
         }
 
-        internal RlvCommandProcessor(RlvPermissionsService manager, IRlvQueryCallbacks callbacks, IRlvActionCallbacks actionCallbacks, RlvSettings settings, RlvDebugSettings debugSettings)
+        internal RlvCommandProcessor(RlvPermissionsService manager, IRlvQueryCallbacks callbacks, IRlvActionCallbacks actionCallbacks, RlvSettings settings, RlvDebugSettings debugSettings, RlvVisualEffects effects)
         {
+            _effects = effects;
             _manager = manager;
             _queryCallbacks = callbacks;
             _actionCallbacks = actionCallbacks;
@@ -170,6 +173,25 @@ namespace LibFopSLop.Rlv
                 { "setrot", HandleSetRot },
                 { "adjustheight", HandleAdjustHeight},
                 { "setcam_fov", HandleSetCamFOV},
+                { "setcam_eyeoffset", HandleSetCamOffset},
+                { "setcam_eyeoffsetscale", HandleSetCamOffset},
+                { "setcam_focusoffset", HandleSetCamOffset},
+                { "setcam_focus", HandleSetCamFocus},
+                { "setcam_mode", HandleSetCamMode},
+                { "setoverlay_alpha", HandleEffectModifier},
+                { "setoverlay_texture", HandleEffectModifier},
+                { "setoverlay_tint", HandleEffectModifier},
+                { "setoverlay_tween", HandleEffectModifier},
+                { "setsphere_mode", HandleEffectModifier},
+                { "setsphere_origin", HandleEffectModifier},
+                { "setsphere_color", HandleEffectModifier},
+                { "setsphere_distmin", HandleEffectModifier},
+                { "setsphere_distmax", HandleEffectModifier},
+                { "setsphere_distextend", HandleEffectModifier},
+                { "setsphere_param", HandleEffectModifier},
+                { "setsphere_tween", HandleEffectModifier},
+                { "setsphere_valuemin", HandleEffectModifier},
+                { "setsphere_valuemax", HandleEffectModifier},
                 { "tpto", HandleTpTo},
                 { "sit", HandleSit},
                 { "unsit", HandleUnsit},
@@ -264,8 +286,7 @@ namespace LibFopSLop.Rlv
                 return true;
             }
 
-            await _actionCallbacks.SetDebugAsync(canonicalName, command.Option, cancellationToken).ConfigureAwait(false);
-            return true;
+            return await _actionCallbacks.SetDebugAsync(canonicalName, command.Option, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<bool> HandleSetEnv(RlvMessage command, CancellationToken cancellationToken)
@@ -288,8 +309,7 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
-            await _actionCallbacks.SetEnvAsync(settingName, command.Option, cancellationToken).ConfigureAwait(false);
-            return true;
+            return await _actionCallbacks.SetEnvAsync(settingName, command.Option, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<bool> HandleSetGroup(RlvMessage command, CancellationToken cancellationToken)
@@ -451,7 +471,10 @@ namespace LibFopSLop.Rlv
             }
 
             var specificPoint = attachmentPoint == RlvAttachmentPoint.Default ? (RlvAttachmentPoint?)null : attachmentPoint;
-            if (!_manager.CanAttach(item.FolderId, true, specificPoint, null))
+            var allowed = item.GestureState is null
+                ? _manager.CanAttachObject(item.FolderId, true, specificPoint)
+                : _manager.CanAttach(item.FolderId, true, null, null);
+            if (!allowed)
             {
                 return false;
             }
@@ -1033,18 +1056,143 @@ namespace LibFopSLop.Rlv
         private async Task<bool> HandleSetCamFOV(RlvMessage command, CancellationToken cancellationToken)
         {
             var cameraRestrictions = _manager.GetCameraRestrictions();
-            if (cameraRestrictions.IsLocked)
+            if (cameraRestrictions.IsLocked || _manager.CanUseCamera(command.Sender) == false)
             {
                 return false;
             }
 
-            if (!float.TryParse(command.Option, NumberStyles.Float, CultureInfo.InvariantCulture, out var fov))
+            // Without an angle: back to the default
+            var fov = CameraRestrictions.DefaultFieldOfView;
+            if (command.Option.Length > 0 && !float.TryParse(command.Option, NumberStyles.Float, CultureInfo.InvariantCulture, out fov))
             {
                 return false;
             }
 
             await _actionCallbacks.SetCamFOVAsync(fov, cancellationToken).ConfigureAwait(false);
             return true;
+        }
+
+        // @setcam_eyeoffset[:x/y/z]=force, @setcam_eyeoffsetscale[:n]=force, @setcam_focusoffset[:x/y/z]=force. Without a
+        // value the offset is the user's own again. Refused while any object holds one of the offsets, or another object
+        // holds @setcam (RlvActions::canChangeCameraPreset).
+        private async Task<bool> HandleSetCamOffset(RlvMessage command, CancellationToken cancellationToken)
+        {
+            if (_manager.CanUseCamera(command.Sender) == false
+                || _manager.IsRestricted(RlvRestrictionType.SetCamEyeOffset)
+                || _manager.IsRestricted(RlvRestrictionType.SetCamEyeOffsetScale)
+                || _manager.IsRestricted(RlvRestrictionType.SetCamFocusOffset))
+            {
+                return false;
+            }
+
+            var offsets = _manager.ForcedCameraOffsets;
+            if (command.Behavior == "setcam_eyeoffsetscale")
+            {
+                float? scale = null;
+                if (command.Option.Length > 0)
+                {
+                    if (RlvVisualEffects.TryParse(command.Option, out var number) == false)
+                    {
+                        return false;
+                    }
+
+                    scale = number;
+                }
+
+                offsets = offsets with { EyeScale = scale };
+            }
+            else
+            {
+                Vector3? offset = null;
+                if (command.Option.Length > 0)
+                {
+                    if (RlvVisualEffects.TryParseVector(command.Option, 3, out var parsed) == false)
+                    {
+                        return false;
+                    }
+
+                    offset = new Vector3(parsed.X, parsed.Y, parsed.Z);
+                }
+
+                offsets = command.Behavior == "setcam_eyeoffset" ? offsets with { Eye = offset } : offsets with { Focus = offset };
+            }
+
+            _manager.ForcedCameraOffsets = offsets;
+            await _actionCallbacks.CameraOffsetsChangedAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        // @setcam_focus:<uuid>|<x/y/z>[;<distance>[;<direction x/y/z>]]=force
+        private async Task<bool> HandleSetCamFocus(RlvMessage command, CancellationToken cancellationToken)
+        {
+            var parts = command.Option.Split(';');
+            Guid? target = null;
+            Vector3? position = null;
+            if (Guid.TryParse(parts[0], out var id))
+            {
+                target = id;
+            }
+            else if (RlvVisualEffects.TryParseVector(parts[0], 3, out var place))
+            {
+                position = new Vector3(place.X, place.Y, place.Z);
+            }
+            else
+            {
+                return false;
+            }
+
+            float? distance = null;
+            if (parts.Length > 1 && parts[1].Length > 0)
+            {
+                if (RlvVisualEffects.TryParse(parts[1], out var number) == false)
+                {
+                    return false;
+                }
+
+                distance = number;
+            }
+
+            Vector3? direction = null;
+            if (parts.Length > 2 && parts[2].Length > 0)
+            {
+                if (RlvVisualEffects.TryParseVector(parts[2], 3, out var towards) == false)
+                {
+                    return false;
+                }
+
+                direction = new Vector3(towards.X, towards.Y, towards.Z);
+            }
+
+            return await _actionCallbacks.SetCamFocusAsync(target, position, distance, direction, cancellationToken).ConfigureAwait(false);
+        }
+
+        // @setcam_mode[:mouselook|thirdperson|reset]=force
+        private async Task<bool> HandleSetCamMode(RlvMessage command, CancellationToken cancellationToken)
+        {
+            RlvCameraMode mode;
+            switch (command.Option)
+            {
+                case "mouselook":
+                    mode = RlvCameraMode.Mouselook;
+                    break;
+                case "thirdperson":
+                    mode = RlvCameraMode.ThirdPerson;
+                    break;
+                case "reset":
+                case "":
+                    mode = RlvCameraMode.Reset;
+                    break;
+                default:
+                    return false;
+            }
+
+            await _actionCallbacks.SetCamModeAsync(mode, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        private Task<bool> HandleEffectModifier(RlvMessage command, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(_effects.TrySetModifier(command.Sender, command.Behavior, command.Option));
         }
 
         // @sit:<uuid>=force. Unlike the other force commands the reference checks @sit, @unsit and @standtp from every

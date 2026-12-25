@@ -42,6 +42,40 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Only objects the agent may copy. This client's addition.</summary>
+        public bool WorldSelectCopyableOnly
+        {
+            get => _settings.SelectCopyableOnly;
+            set
+            {
+                if (_settings.SelectCopyableOnly == value)
+                {
+                    return;
+                }
+
+                _settings.SelectCopyableOnly = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>Only objects the agent cannot move. This client's addition.</summary>
+        public bool WorldSelectLockedOnly
+        {
+            get => _settings.SelectLockedOnly;
+            set
+            {
+                if (_settings.SelectLockedOnly == value)
+                {
+                    return;
+                }
+
+                _settings.SelectLockedOnly = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
         /// <summary>Select Invisible Objects (SelectInvisibleObjects).</summary>
         public bool WorldSelectInvisibleObjects
         {

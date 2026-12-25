@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.KeptMessagesWindow"
+        Title="Kept messages"
+        Width="560"
+        Height="520"
+        MinWidth="380"
+        MinHeight="280"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Kept messages">
+  <DockPanel Margin="14">
+    <TextBox x:Name="FilterBox" DockPanel.Dock="Top" PlaceholderText="Text, sender or chat" TextChanged="OnFilterChanged" Margin="0,0,0,8"
+             AutomationProperties.Name="Find in the kept messages" />
+    <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,8,0,0">
+      <TextBlock x:Name="StatusText" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+      <Button x:Name="CopyButton" Grid.Column="1" Content="Copy" Click="OnCopyClick" AutomationProperties.Name="Copy the selected messages" />
+      <Button x:Name="RemoveButton" Grid.Column="2" Content="Remove" Click="OnRemoveClick" AutomationProperties.Name="Stop keeping the selected messages" />
+      <Button Grid.Column="3" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </Grid>
+    <ListBox x:Name="MessageList" Classes="roster" SelectionMode="Multiple" SelectionChanged="OnSelectionChanged"
+             ContextRequested="OnMessageContextRequested" AutomationProperties.Name="Kept messages"
+             AutomationProperties.HelpText="Right-click a message for more about its sender.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:KeptMessageRow">
+          <StackPanel>
+            <TextBlock Text="{Binding Heading}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+            <TextBlock Text="{Binding Message.Text}" TextWrapping="Wrap" AutomationProperties.Name="{Binding AccessibleName}" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

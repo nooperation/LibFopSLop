@@ -50,6 +50,7 @@
               <WrapPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
                 <TextBlock Text="{Binding Name}" Classes.favoriteName="{Binding IsFavoriteHighlighted}"
                            FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="Protected" IsVisible="{Binding IsProtected}" Classes="muted" FontSize="11" Margin="6,0,0,0" />
                 <TextBlock Text="Link ↗" IsVisible="{Binding IsLink}" Classes="muted" FontSize="11" Margin="6,0,0,0" />
                 <TextBlock Text="{Binding SecondaryText}" Classes="muted" FontSize="11" Margin="8,0,0,0"
                            TextTrimming="CharacterEllipsis" />

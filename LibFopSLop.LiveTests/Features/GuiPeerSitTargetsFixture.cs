@@ -8,11 +8,12 @@ namespace LibFopSLop.LiveTests.Features
     /// ST1 reproduction: the peer account rezzes three seats with llSitTarget scripts and holds them while a viewer logged
     /// in as the first account sits on each (the `sitOn` diagnostics action), then deletes them. Seat A is an unrotated
     /// cube with the usual target; seat B is turned 90 degrees with an offset, rotated target; seat C is a two-prim linkset
-    /// whose child carries the target. Run it where rezzing and scripts are allowed (Sandbox Island).
+    /// whose child carries the target; seat D moves its sitter eight seconds after they sit, as furniture with poses does;
+    /// seat E is tilted. Run it where rezzing and scripts are allowed (Sandbox Island).
     /// </summary>
     internal static class GuiPeerSitTargetsFixture
     {
-        private const int HoldSeconds = 420;
+        private const int HoldSeconds = 540;
 
         /// <summary>Cleanup only: waits for the region's objects to stream in, then deletes leftover seats.</summary>
         public static async Task CleanupAsync(SecondLifeClient peer, CancellationToken token)
@@ -96,11 +97,16 @@ namespace LibFopSLop.LiveTests.Features
                     return cube.Id;
                 }
 
-                async Task AddSitTargetAsync(Guid objectId, string target)
+                Task AddSitTargetAsync(Guid objectId, string target)
+                {
+                    return AddScriptAsync(objectId, "default { state_entry() { " + target + " } }");
+                }
+
+                async Task AddScriptAsync(Guid objectId, string source)
                 {
                     var script = await peer.Inventory.CreateScriptAsync(folder.Id, "Sit target " + Guid.NewGuid().ToString("N")[..6], "ST1 fixture.", token);
                     scripts.Add(script);
-                    var compiled = await peer.Inventory.UploadScriptAsync(script.Id, "default { state_entry() { " + target + " } }", token);
+                    var compiled = await peer.Inventory.UploadScriptAsync(script.Id, source, token);
                     if (compiled.Compiled != true)
                     {
                         throw new LiveCheckException("SitTargetCompileFailed");
@@ -130,10 +136,31 @@ namespace LibFopSLop.LiveTests.Features
                 await peer.Objects.LinkAsync(seatRoot, [seatChild], token);
                 created.Remove(seatChild);
 
+                var seatD = await RezAsync(new Vector3(0, 4, 0), new Vector3(1f, 1f, 0.5f), Quaternion.Identity, "LibFopSLop seat D");
+                await AddScriptAsync(seatD, """
+                    default
+                    {
+                        state_entry() { llSitTarget(<0.0, 0.0, 0.6>, ZERO_ROTATION); }
+                        changed(integer change)
+                        {
+                            if (change & CHANGED_LINK) { llSetTimerEvent(8.0 * (llAvatarOnSitTarget() != NULL_KEY)); }
+                        }
+                        timer()
+                        {
+                            llSetTimerEvent(0.0);
+                            llSetLinkPrimitiveParamsFast(llGetNumberOfPrims(), [PRIM_POS_LOCAL, <1.0, 0.0, 1.5>, PRIM_ROT_LOCAL, llEuler2Rot(<0.0, 0.0, PI_BY_TWO>)]);
+                        }
+                    }
+                    """);
+                var seatE = await RezAsync(new Vector3(0, -4, 0.3f), new Vector3(1f, 1f, 0.5f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 6f), "LibFopSLop seat E");
+                await AddSitTargetAsync(seatE, "llSitTarget(<0.0, 0.0, 0.6>, ZERO_ROTATION);");
+
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     kind = "gui-peer-sit-targets",
                     code = "Ready",
+                    seatD,
+                    seatE,
                     seatA,
                     seatB,
                     seatRoot,

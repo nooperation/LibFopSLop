@@ -112,6 +112,7 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _manipulatorFaceDrag;
         private int _manipulatorFaceLocalAxis;
         private float _manipulatorFaceDeltaMeters;
+        private bool _stretchesBothSides;
         private Vector3 _manipulatorFaceDragPlanePoint;
         private Vector3 _manipulatorFaceDragPlaneNormal;
         private Vector3 _manipulatorFaceDragStart;
@@ -275,6 +276,7 @@ namespace LibFopSLop.Avalonia.Controls
             IReadOnlyList<Guid> RootIds,
             Vector3 Axis,
             float DeltaMeters,
+            bool BothSides,
             IReadOnlyDictionary<Guid, WorldRigidPose>? AttachmentFrames = null);
 
         public sealed record WorldManipulatorBoxMemberDiagnostics(
@@ -2133,6 +2135,7 @@ namespace LibFopSLop.Avalonia.Controls
             _manipulatorDragActive = true;
             _manipulatorDragRootIds = roots;
             _manipulatorDragAnchorId = roots.Contains(_selectedObjectId) ? _selectedObjectId : roots[0];
+            _stretchesBothSides = StretchBothSides;
 
             if (corner >= 0)
             {
@@ -2148,6 +2151,22 @@ namespace LibFopSLop.Avalonia.Controls
                 _manipulatorScaleCornerScreen = new Vector2(cornerScreen.X, cornerScreen.Y);
                 _manipulatorScaleOppositeScreen = new Vector2(oppositeScreen.X, oppositeScreen.Y);
                 _manipulatorOppositeCornerSl = ManipulatorCornerSl(opposite);
+                if (_stretchesBothSides)
+                {
+                    // The middle is held instead of the far corner (updateSnapGuides, llmanipscale.cpp:1329)
+                    _manipulatorOppositeCornerSl = _manipulatorBoundsCenterSl;
+                    if (WorldManipulatorMath.TryProjectToScreen(
+                            SecondLifeCoordinates.ToRenderPosition(_manipulatorBoundsCenterSl),
+                            viewProjection,
+                            viewportSize.X,
+                            viewportSize.Y,
+                            out var middleScreen,
+                            out _))
+                    {
+                        _manipulatorScaleOppositeScreen = middleScreen;
+                    }
+                }
+
                 _manipulatorScaleDiagonalMeters = Vector3.Distance(
                     ManipulatorCornerSl(corner),
                     _manipulatorOppositeCornerSl);
@@ -2475,6 +2494,11 @@ namespace LibFopSLop.Avalonia.Controls
                     var faceAxis = _manipulatorFaceAxisSl[_manipulatorDragFace];
                     var faceAxisRender = _manipulatorFaceAxisRender[_manipulatorDragFace];
                     var faceDelta = Vector3.Dot(faceCurrent - _manipulatorFaceDragStart, faceAxisRender);
+                    if (_stretchesBothSides)
+                    {
+                        faceDelta *= 2;
+                    }
+
                     // Snapping applies only once the cursor leaves the stretch line (dragFace's snap regime).
                     if (StretchFaceSnapDelta(position) is { } snappedDelta)
                     {
@@ -2632,6 +2656,7 @@ namespace LibFopSLop.Avalonia.Controls
                             rootIds,
                             faceAxis,
                             deltaMeters,
+                            _stretchesBothSides,
                             ManipulatorAttachmentFrames()));
                         DiagnosticsHub.Record("manipulator", "Stretch face committed.", new
                         {
@@ -2640,6 +2665,7 @@ namespace LibFopSLop.Avalonia.Controls
                             anchorId,
                             roots = rootIds,
                             deltaMeters,
+                            bothSides = _stretchesBothSides,
                         });
                     }
                     else
@@ -2677,6 +2703,7 @@ namespace LibFopSLop.Avalonia.Controls
                             anchorId = _manipulatorDragAnchorId,
                             roots = _manipulatorDragRootIds,
                             factor,
+                            bothSides = _stretchesBothSides,
                             oppositeCorner = _manipulatorOppositeCornerSl,
                         });
                     }
@@ -3099,6 +3126,7 @@ namespace LibFopSLop.Avalonia.Controls
             if (_manipulatorFaceDrag)
             {
                 var axis = _manipulatorFaceAxisSl[_manipulatorDragFace];
+                var shift = _stretchesBothSides ? 0f : _manipulatorFaceDeltaMeters * 0.5f;
                 var parentWorldRotations = new Dictionary<(ulong RegionHandle, uint LocalId), Quaternion>();
                 foreach (var baseline in _manipulatorPreviewBaselines)
                 {
@@ -3128,7 +3156,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Vector3 scaledPosition;
                     if (baseline.ParentLocalId == 0)
                     {
-                        scaledPosition = baseline.Position + axis * (_manipulatorFaceDeltaMeters * 0.5f);
+                        scaledPosition = baseline.Position + axis * shift;
                     }
                     else
                     {
@@ -3148,7 +3176,7 @@ namespace LibFopSLop.Avalonia.Controls
                                 : Quaternion.Identity;
                         var parentLocalShift = Vector3.Transform(
                             axis,
-                            Quaternion.Conjugate(parentRotation)) * (_manipulatorFaceDeltaMeters * 0.5f);
+                            Quaternion.Conjugate(parentRotation)) * shift;
                         scaledPosition = baseline.Position + parentLocalShift;
                         if (baseline.AttachmentRoot)
                         {

@@ -142,6 +142,15 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            if (DataUse.Current is { } data)
+            {
+                DataSessionText.Text = data.Session.ToString();
+                DataTodayText.Text = data.Today.ToString();
+                var month = data.ThisMonth;
+                var limit = _owner.Settings.MonthlyDataLimitGigabytes;
+                DataMonthText.Text = limit > 0 ? $"{month} ({DataAmount.Format(month.Total)} of {limit} GB)" : month.ToString();
+            }
+
             var viewport = _viewport?.Invoke();
             if (ReferenceEquals(viewport, _feeding) == false)
             {

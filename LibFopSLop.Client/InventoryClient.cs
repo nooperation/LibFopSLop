@@ -36,7 +36,10 @@ namespace LibFopSLop.Client
             return InventoryObservation.WatchAsync(GetConnectedSession(), folders, delay, cancellationToken);
         }
 
-        /// <summary>Returns login folder metadata, not fetched contents, or null if the grid did not supply it.</summary>
+        /// <summary>
+        /// Returns the folders as they are known now (the login list, kept current since), not their contents, or null if the grid did
+        /// not supply it. A null version means the folder changed since it was last read.
+        /// </summary>
         public InventorySkeleton? GetSkeleton(InventorySource source = InventorySource.Personal)
         {
             return GetConnectedSession().GetInventorySkeleton(source);
@@ -153,7 +156,7 @@ namespace LibFopSLop.Client
             }
 
             ValidateInventoryName(name);
-            return GetConnectedSession().RenameInventoryFolderAsync(folderId, name, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandRenameFolderAsync(folderId, cancellationToken), () => GetConnectedSession().RenameInventoryFolderAsync(folderId, name, cancellationToken));
         }
 
         internal static void ValidateInventoryName(string name)
@@ -381,12 +384,15 @@ namespace LibFopSLop.Client
         /// Creates an empty personal material item (asset type 57, inventory type 26) in a folder. The viewer creates the
         /// item first and uploads the material into it afterwards.
         /// </summary>
-        public Task<InventoryItem> CreateMaterialAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default)
+        public Task<InventoryItem> CreateMaterialAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            return GetConnectedSession().CreatePersonalMaterialAsync(folderId, name, description, cancellationToken);
+            return GetConnectedSession().CreatePersonalMaterialAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
+
+        /// <summary>Whether the region stores materials. False while not in a region.</summary>
+        public bool CanSaveMaterials => _client.GetConnectedSessionOrNull()?.CanSaveMaterials() ?? false;
 
         /// <summary>Uploads a material asset into an owned personal material item through UpdateMaterialAgentInventory.</summary>
         public Task<Guid> SaveMaterialAsync(Guid itemId, MaterialAsset material, CancellationToken cancellationToken = default)
@@ -482,7 +488,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(parentId, Guid.Empty);
-            return GetConnectedSession().MoveInventoryFoldersAsync([(folderId, parentId)], stamp, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveFolderAsync(folderId, parentId, cancellationToken), () => GetConnectedSession().MoveInventoryFoldersAsync([(folderId, parentId)], stamp, cancellationToken));
         }
 
         /// <summary>Purges a folder inside Trash, with its contents, and confirms the parent no longer lists it.</summary>
@@ -526,7 +532,7 @@ namespace LibFopSLop.Client
         /// <summary>Copies a base item into ordinary personal inventory and returns the new item after simulator and AIS confirmation.</summary>
         public Task<InventoryItem> CopyItemAsync(Guid itemId, Guid destinationFolderId, InventorySource source = InventorySource.Personal, CancellationToken cancellationToken = default)
         {
-            return GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync([(itemId, destinationFolderId)], cancellationToken), () => GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, cancellationToken));
         }
 
         /// <summary>Copies a base item with a caller-supplied NewName, matching the viewer's rename-on-copy.</summary>
@@ -535,7 +541,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
             ArgumentException.ThrowIfNullOrWhiteSpace(newName);
-            return GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, newName, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync([(itemId, destinationFolderId)], cancellationToken), () => GetConnectedSession().CopyInventoryItemAsync(itemId, destinationFolderId, source, newName, cancellationToken));
         }
 
         /// <summary>Moves a personal base item and verifies its updated parent. Can restore a trashed item into ordinary personal inventory.</summary>
@@ -543,7 +549,7 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
-            return GetConnectedSession().MoveInventoryItemAsync(itemId, destinationFolderId, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync([(itemId, destinationFolderId)], cancellationToken), () => GetConnectedSession().MoveInventoryItemAsync(itemId, destinationFolderId, cancellationToken));
         }
 
         /// <summary>
@@ -553,14 +559,14 @@ namespace LibFopSLop.Client
         public Task MoveItemsAsync(IReadOnlyList<InventoryMovedItem> moves, bool stamp = false, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(moves);
-            return GetConnectedSession().MoveInventoryItemsAsync(moves, stamp, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync(moves.Select(move => (move.ItemId, move.FolderId)).ToList(), cancellationToken), () => GetConnectedSession().MoveInventoryItemsAsync(moves, stamp, cancellationToken));
         }
 
         /// <summary>Moves a personal base item into Trash without deleting the item or links to it.</summary>
         public Task<InventoryItem> TrashItemAsync(Guid itemId, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
-            return GetConnectedSession().MoveInventoryItemAsync(itemId, null, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync([(itemId, Guid.Empty)], cancellationToken), () => GetConnectedSession().MoveInventoryItemAsync(itemId, null, cancellationToken));
         }
 
         /// <summary>Permanently deletes all contents of personal Trash, including pre-existing items and subfolders.</summary>
@@ -693,7 +699,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(targetItemId, Guid.Empty);
 
-            return GetConnectedSession().CreateInventoryItemLinkAsync(destinationFolderId, targetItemId, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandMoveItemsAsync([(targetItemId, destinationFolderId)], cancellationToken), () => GetConnectedSession().CreateInventoryItemLinkAsync(destinationFolderId, targetItemId, cancellationToken));
         }
 
         /// <summary>Creates a link row that points at another personal inventory folder and returns the link read back from AIS.</summary>
@@ -713,7 +719,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(linkId, Guid.Empty);
 
-            return GetConnectedSession().RemoveInventoryItemLinkAsync(folderId, linkId, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandRemoveFromFolderAsync(folderId, cancellationToken), () => GetConnectedSession().RemoveInventoryItemLinkAsync(folderId, linkId, cancellationToken));
         }
 
         /// <summary>Removes a folder link, never the linked folder, from an ordinary personal folder and verifies removal.</summary>
@@ -722,28 +728,56 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(linkId, Guid.Empty);
 
-            return GetConnectedSession().RemoveInventoryFolderLinkAsync(folderId, linkId, cancellationToken);
+            return RlvClient.Then(_client.Rlv.DemandRemoveFromFolderAsync(folderId, cancellationToken), () => GetConnectedSession().RemoveInventoryFolderLinkAsync(folderId, linkId, cancellationToken));
         }
 
         /// <summary>
         /// Queues an offer of a personal folder with its giveable descendants (at most 42 entries); worn items in
         /// <paramref name="wornItemIds"/> are left out. Returns the submitted transaction ID.
         /// </summary>
-        public Task<Guid> OfferFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds = null, CancellationToken cancellationToken = default)
+        public Task<Guid> OfferFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds = null, CancellationToken cancellationToken = default) =>
+            OfferFolderAsync(recipient, folderId, wornItemIds, giveAway: false, cancellationToken);
+
+        /// <inheritdoc cref="OfferFolderAsync(Guid, Guid, IReadOnlyCollection{Guid}?, CancellationToken)"/>
+        /// <param name="giveAway">Whether items that cannot be copied may go too; they leave this inventory (see <see cref="InventoryGifts"/>).</param>
+        public Task<Guid> OfferFolderAsync(Guid recipient, Guid folderId, IReadOnlyCollection<Guid>? wornItemIds, bool giveAway, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
             _client.Rlv.DemandShare(recipient);
-            return GetConnectedSession().OfferInventoryFolderAsync(recipient, folderId, wornItemIds, cancellationToken);
+            return GetConnectedSession().OfferInventoryFolderAsync(recipient, folderId, wornItemIds, giveAway, cancellationToken);
         }
 
         /// <summary>Queues an offer of a copyable, transferable personal item. Returns the submitted transaction ID.</summary>
-        public Task<Guid> OfferItemAsync(Guid recipient, Guid itemId, CancellationToken cancellationToken = default)
+        public Task<Guid> OfferItemAsync(Guid recipient, Guid itemId, CancellationToken cancellationToken = default) =>
+            OfferItemAsync(recipient, itemId, giveAway: false, cancellationToken);
+
+        /// <inheritdoc cref="OfferItemAsync(Guid, Guid, CancellationToken)"/>
+        /// <param name="giveAway">Whether an item that cannot be copied may go; it leaves this inventory.</param>
+        public Task<Guid> OfferItemAsync(Guid recipient, Guid itemId, bool giveAway, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             _client.Rlv.DemandShare(recipient);
-            return GetConnectedSession().OfferInventoryItemAsync(recipient, itemId, cancellationToken);
+            return GetConnectedSession().OfferInventoryItemAsync(recipient, itemId, giveAway, cancellationToken);
+        }
+
+        /// <summary>
+        /// The system folder things of this asset type go to (LLInventoryModel::findCategoryUUIDForType with
+        /// assetTypeToFolderType, llimprocessing.cpp:776,941), or the inventory's top folder for folders and types without one.
+        /// Null before the inventory is known.
+        /// </summary>
+        public InventoryFolder? FindFolderForType(int assetType)
+        {
+            if (GetSkeleton() is not { } inventory)
+            {
+                return null;
+            }
+
+            var typed = inventory.Folders
+                .Where(folder => folder.ParentId == inventory.RootId && folder.PreferredType == assetType && assetType >= 0)
+                .MinBy(static folder => folder.Id.ToString("N"), StringComparer.Ordinal);
+            return typed ?? inventory.Folders.FirstOrDefault(folder => folder.Id == inventory.RootId);
         }
 
         /// <summary>Handles a pending offer. Supply an ordinary personal inventory destination to accept, or null to decline.</summary>
@@ -892,6 +926,7 @@ namespace LibFopSLop.Client
         {
             var handler = new SocketsHttpHandler
             {
+                Proxy = NetworkProxy.Web,
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
                 MaxConnectionsPerServer = 16,
                 EnableMultipleHttp2Connections = true,

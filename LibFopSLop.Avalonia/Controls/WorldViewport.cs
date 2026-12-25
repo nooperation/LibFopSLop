@@ -83,6 +83,9 @@ namespace LibFopSLop.Avalonia.Controls
 
         public int UploadedDimension { get; } = uploadedDimension;
 
+        /// <summary><see cref="WorldTextureAsset.Revision"/> of what was uploaded.</summary>
+        public long Revision { get; init; }
+
         /// <summary>The base-colour texture array page holding this texture, or null for a plain 2D texture.</summary>
         public WorldTextureArrayPage? ArrayPage { get; init; }
 
@@ -271,6 +274,8 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         public static readonly StyledProperty<IReadOnlySet<Guid>?> HiddenAvatarsProperty =
             AvaloniaProperty.Register<WorldViewport, IReadOnlySet<Guid>?>(nameof(HiddenAvatars));
+        public static readonly StyledProperty<IReadOnlySet<Guid>?> ParticleBlockedOwnersProperty =
+            AvaloniaProperty.Register<WorldViewport, IReadOnlySet<Guid>?>(nameof(ParticleBlockedOwners));
 
         /// <summary>
         /// RLV <c>@showself</c>: the own avatar and what it wears (HUDs excepted) are not drawn, as in first person
@@ -302,7 +307,55 @@ namespace LibFopSLop.Avalonia.Controls
         private bool _preparedFlexibleExcludeWornHeadOnly;
 
         /// <summary>First person or RLV <c>@showself</c>: the own avatar and its worn objects are left out.</summary>
-        private bool SelfAvatarHidden => _mouselookMode || HideSelfAvatar;
+        private bool SelfAvatarHidden => HideSelfAvatar || (_mouselookMode && ShowBodyInMouselook == false);
+
+        /// <summary>The own head is left out: RLV, or first person with the body shown (LLAgent::needsRenderHead).</summary>
+        private bool SelfHeadHidden => HideSelfHead || _mouselookMode;
+
+        public static readonly StyledProperty<bool> ShowBodyInMouselookProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(ShowBodyInMouselook));
+
+        /// <summary>FirstPersonAvatarVisible: the own avatar below the neck is drawn in first person.</summary>
+        public bool ShowBodyInMouselook
+        {
+            get => GetValue(ShowBodyInMouselookProperty);
+            set => SetValue(ShowBodyInMouselookProperty, value);
+        }
+
+        public static readonly StyledProperty<double> HudSizeProperty =
+            AvaloniaProperty.Register<WorldViewport, double>(nameof(HudSize), 1d);
+
+        /// <summary>
+        /// Factor for worn HUDs. HUDScaleFactor scales around the middle of the screen, which pushes them over the edge;
+        /// here each one stays at its edge. While a HUD is selected for editing all have their real size.
+        /// </summary>
+        public double HudSize
+        {
+            get => GetValue(HudSizeProperty);
+            set => SetValue(HudSizeProperty, value);
+        }
+
+        private float EffectiveHudSize => SelectionIsHud() ? 1f : (float)Math.Clamp(HudSize, 0.25, 3);
+
+        public static readonly StyledProperty<int> ParticleLimitProperty =
+            AvaloniaProperty.Register<WorldViewport, int>(nameof(ParticleLimit), WorldParticleSimulator.UsualLimit);
+
+        public static readonly StyledProperty<bool> HidePlantsProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(HidePlants));
+
+        /// <summary>Leaves out the trees and grass of the land tools (Rendering Types: Tree and Grass, menu_viewer.xml).</summary>
+        public bool HidePlants
+        {
+            get => GetValue(HidePlantsProperty);
+            set => SetValue(HidePlantsProperty, value);
+        }
+
+        /// <summary>The most particles at one time (RenderMaxPartCount); 0 draws none.</summary>
+        public int ParticleLimit
+        {
+            get => GetValue(ParticleLimitProperty);
+            set => SetValue(ParticleLimitProperty, value);
+        }
 
         /// <summary>
         /// Object ids hidden client-side by Derender. They are excluded from the static and dynamic
@@ -1231,6 +1284,8 @@ namespace LibFopSLop.Avalonia.Controls
         // Anti-aliasing mode (WorldAntiAliasing): FXAA is this client's historical single-pass look,
         // SMAA is the official RenderFSAAType 2 path; 0 disables the post AA entirely.
         private int _antiAliasingMode = (int)WorldAntiAliasing.Fxaa;
+        private Models.ColorVisionMode _colorVisionMode;
+        private float _colorVisionStrength = 1f;
         private int _postExposureLocation = -1;
         private int _postExposureTextureLocation = -1;
         private int _postAutoExposureLocation = -1;
@@ -3223,6 +3278,13 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(HiddenAvatarsProperty, value);
         }
 
+        /// <summary>Owners whose particle sources do not emit (block list entries that cover particles).</summary>
+        public IReadOnlySet<Guid>? ParticleBlockedOwners
+        {
+            get => GetValue(ParticleBlockedOwnersProperty);
+            set => SetValue(ParticleBlockedOwnersProperty, value);
+        }
+
         public IReadOnlySet<Guid>? HiddenObjects
         {
             get => GetValue(HiddenObjectsProperty);
@@ -4234,9 +4296,12 @@ namespace LibFopSLop.Avalonia.Controls
             animationFramePending = _animationFramePending,
             animationFrameGeneration = _animationFrameGeneration,
             frameRateCap = EffectiveMaximumFrameRate,
+            framesLeftOut = Interlocked.Read(ref _framesLeftOut),
             timeFrozen = _timeFrozen,
             particlesEnabled = _particlesEnabled,
             shaderTimeSeconds = Math.Round(_shaderTimeSeconds, 3),
+            sceneryTimeSeconds = Math.Round(_sceneryTimeSeconds, 3),
+            lessMotion = _lessMotion,
             gpuTimingEnabled = _gpuTimingSupported,
             renderPumpEnabled = _renderPumpEnabled,
             renderPumpIntervalMs = _renderPumpTimer.Interval.TotalMilliseconds,
@@ -4477,6 +4542,7 @@ namespace LibFopSLop.Avalonia.Controls
                 failed = _starResourcesFailed,
                 moonBrightness = _environmentMoonBrightness,
             },
+            rlvEffects = RlvEffectDiagnostics(),
             dof = new
             {
                 enabled = _depthOfFieldEnabled,
@@ -5404,6 +5470,21 @@ namespace LibFopSLop.Avalonia.Controls
                 });
                 RequestNextFrameRendering();
             }
+            if (change.Property == IsInBackgroundProperty)
+            {
+                _windowInactive = change.GetNewValue<bool>();
+            }
+
+            if (change.Property == MaximumFrameRateProperty || change.Property == HudOnlyProperty)
+            {
+                RestartCappedFrames();
+            }
+
+            if (change.Property == LessMotionProperty)
+            {
+                ApplyLessMotion(change.GetNewValue<bool>());
+            }
+
             if (change.Property == CloudsPausedProperty)
             {
                 _cloudsPaused = change.GetNewValue<bool>();
@@ -5471,6 +5552,12 @@ namespace LibFopSLop.Avalonia.Controls
                 SetTonemap(Tonemap, 1, 1f, 0.7f);
                 RequestNextFrameRendering();
             }
+            if (change.Property == ColorVisionModeProperty || change.Property == ColorVisionStrengthProperty)
+            {
+                _colorVisionMode = ColorVisionMode;
+                _colorVisionStrength = Math.Clamp(ColorVisionStrength, 0, 100) / 100f;
+                RequestNextFrameRendering();
+            }
             if (change.Property == AntiAliasingModeProperty)
             {
                 _antiAliasingMode = Math.Clamp(AntiAliasingMode, 0, 2);
@@ -5500,7 +5587,12 @@ namespace LibFopSLop.Avalonia.Controls
                 _jellyAvatarsRevision++;
                 RequestNextFrameRendering();
             }
-            if (change.Property == HideSelfAvatarProperty || change.Property == HideSelfHeadProperty)
+            if (change.Property == HudSizeProperty || change.Property == ParticleLimitProperty)
+            {
+                RequestNextFrameRendering();
+            }
+
+            if (change.Property == HideSelfAvatarProperty || change.Property == HideSelfHeadProperty || change.Property == ShowBodyInMouselookProperty)
             {
                 RequestNextFrameRendering();
             }
@@ -5512,7 +5604,13 @@ namespace LibFopSLop.Avalonia.Controls
                 _jellyAvatarsRevision++;
                 RequestNextFrameRendering();
             }
-            if (change.Property == HiddenObjectsProperty)
+            if (change.Property == ParticleBlockedOwnersProperty)
+            {
+                _particleEmitterResyncPending = true;
+                RequestNextFrameRendering();
+            }
+
+            if (change.Property == HiddenObjectsProperty || change.Property == HidePlantsProperty)
             {
                 // Derender changes which prims the static/dynamic builders may include. The per-cell
                 // cache keys do not include the hidden set, so drop it and cancel any in-flight build
@@ -5526,7 +5624,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                 RequestNextFrameRendering();
             }
-            if (change.Property == ShowNameTagsProperty || change.Property == NameTagDirectoryProperty)
+            if (change.Property == ShowNameTagsProperty || change.Property == ShowNameTagDistanceProperty || change.Property == NameTagDirectoryProperty)
             {
                 // Apply the preference and name edits immediately instead of on the next roster tick.
                 RequestNextFrameRendering();
@@ -6330,7 +6428,8 @@ namespace LibFopSLop.Avalonia.Controls
             // mesh resolves their model transforms per draw, so this needs no scene revision bump.
             _movingInterpolatedObjects = Scene?.AdvanceMovingObjectMotion(
                 frameDelta,
-                id => _selectionRoots.ContainsKey(id)) ?? 0;
+                id => _selectionRoots.ContainsKey(id),
+                holdSpin: _lessMotion) ?? 0;
             QueueMeshBuild();
             QueueFlexibleMeshBuild();
             QueueAvatarMeshBuild();
@@ -6338,6 +6437,7 @@ namespace LibFopSLop.Avalonia.Controls
             _shaderTimeSeconds = _timeFrozen == true
                 ? _frozenTimeSeconds
                 : (float)Stopwatch.GetElapsedTime(_renderStartTimestamp).TotalSeconds;
+            AdvanceSceneryTime();
             // The refraction copy is made only in this frame's main scene pass; earlier mirror and
             // probe passes must not inherit the previous frame's active flag.
             _waterRefractionActive = false;
@@ -6373,7 +6473,8 @@ namespace LibFopSLop.Avalonia.Controls
             var pixelHeight = Math.Max(1, checked((int)Math.Round(outputHeight * resolutionScale)));
             // Low quality renders straight to the backbuffer unless a reduced-resolution target is needed
             // for upscaling; the scene target exists for FXAA, bloom and resolution scaling.
-            var needsSceneTarget = QualityLevel > 0 || resolutionScale < 0.999;
+            // RLV spheres read the scene depth, so they need it too.
+            var needsSceneTarget = QualityLevel > 0 || resolutionScale < 0.999 || CurrentRlvEffects.Spheres.IsEmpty == false;
             var antiAliased = needsSceneTarget && EnsureSceneTarget(api, pixelWidth, pixelHeight);
             if (antiAliased == false && resolutionScale < 0.999)
             {
@@ -6393,17 +6494,20 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var renderFramebuffer = antiAliased == true ? checked((int)_sceneFramebuffer) : framebuffer;
+            PrepareWorldTextureOverride(api);
             DrawGpuBallast(api);
             api.BindFramebuffer(OpenGlApi.Framebuffer, checked((uint)renderFramebuffer));
             api.Viewport(0, 0, pixelWidth, pixelHeight);
             api.ActiveTexture(OpenGlApi.Texture0);
             api.BindTexture(OpenGlApi.Texture2D, 0);
-            var cameraPose = Camera?.CapturePose()
+            var cameraPose = _snapshotCamera?.Pose
+                ?? Camera?.CapturePose()
                 ?? WorldCamera.CalculateViewPose((new Vector3(128, 128, 25), Vector3.UnitX, 0, 0.27f, 15f));
             var frameAspectRatio = pixelWidth / (float)Math.Max(1, pixelHeight);
-            _currentFieldOfView = WorldCamera.FieldOfViewForAspect(
-                Camera?.CaptureFieldOfView() ?? WorldCamera.DefaultFieldOfView,
-                frameAspectRatio);
+            _currentFieldOfView = _snapshotCamera?.FieldOfView
+                ?? WorldCamera.FieldOfViewForAspect(
+                    Camera?.CaptureFieldOfView() ?? WorldCamera.DefaultFieldOfView,
+                    frameAspectRatio);
             UpdateLiteAvatarSimplify(pixelHeight);
             if (Camera is { } lodCamera)
             {
@@ -6598,6 +6702,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
                 // Capture last: the diagnostics screenshot should show what the window shows,
                 // including HUDs drawn over the resolved scene.
+                DrawColorVision(api, framebuffer, outputWidth, outputHeight);
                 CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
                 RecordFrameTiming(frameDelta, frameTimestamp);
                 return;
@@ -6725,9 +6830,10 @@ namespace LibFopSLop.Avalonia.Controls
                     ? 0
                     : (float)Stopwatch.GetElapsedTime(_lastParticleTimestamp, now).TotalSeconds;
             _lastParticleTimestamp = now;
-            if (_particlesEnabled == true)
+            if (_particlesEnabled == true && _lessMotion == false)
             {
                 var particleUpdateStart = Stopwatch.GetTimestamp();
+                _particles.Limit = ParticleLimit;
                 _particles.SetViewer(renderCameraPosition, WorldParticleSimulator.PixelMeterRatio(pixelHeight, Camera?.FieldOfView ?? WorldCamera.DefaultFieldOfView));
                 _particles.Update(particleDelta, Scene?.GetWind() ?? WorldWindField.Default, Scene?.GetRegionWinds());
                 var particleUpdateEnd = Stopwatch.GetTimestamp();
@@ -6906,6 +7012,7 @@ namespace LibFopSLop.Avalonia.Controls
             CompleteFrame(api, framebuffer, renderFramebuffer, antiAliased, pixelWidth, pixelHeight, outputWidth, outputHeight);
             EndGpuStage(api, GpuStagePost);
             _stageTimings = _stageTimings with { PostMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            CaptureFilmFrame(api, framebuffer, outputWidth, outputHeight, hasInterface: false);
             stageStart = Stopwatch.GetTimestamp();
             var hudAllocStart = GC.GetAllocatedBytesForCurrentThread();
             BeginGpuStage(api, GpuStageHud);
@@ -6939,6 +7046,8 @@ namespace LibFopSLop.Avalonia.Controls
             EndGpuStage(api, GpuStageHud);
             _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
             _hudAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - hudAllocStart;
+            CaptureFilmFrame(api, framebuffer, outputWidth, outputHeight, hasInterface: true);
+            DrawColorVision(api, framebuffer, outputWidth, outputHeight);
             // Capture last so the diagnostics screenshot includes the HUD pass.
             CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
             var renderAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - renderAllocationStart;
@@ -7157,6 +7266,10 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Last frame's opaque/avatar/flexible triangles, occluded static cells, and resident GPU textures.</summary>
         /// <summary>The vertical field of view (radians) and the scene target size in pixels, for screen-area estimates.</summary>
         internal (float FieldOfView, int Width, int Height) ReadProjection() => (_currentFieldOfView, _sceneWidth, _sceneHeight);
+
+        /// <summary>The graphics memory of every texture that is loaded, by its id.</summary>
+        internal Dictionary<Guid, long> CaptureTextureBytes() =>
+            _gpuTextures.ToDictionary(static entry => entry.Key, static entry => (long)entry.Value.ByteCount);
 
         internal (int Triangles, int OccludedCells, int Textures, long TextureBytes) ReadStatistics() =>
             (_drawKindTriangles[0] + _drawKindTriangles[1] + _drawKindTriangles[2] + _drawKindTriangles[3],
@@ -7609,6 +7722,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _lastSelfHeadMeasureTimestamp = now;
+            camera.MouselookEyeForward = ShowBodyInMouselook ? 0.18f : 0f;
             var target = _hasMouselookEyeHeight ? _mouselookEyeHeightSmoothed : s_defaultEyeHeight.Value;
             var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
             if (selfId != Guid.Empty && s_eyeLeftJoint >= 0)
@@ -8009,8 +8123,15 @@ namespace LibFopSLop.Avalonia.Controls
         {
             if (antiAliased == true)
             {
-                DrawPostProcess(api, framebuffer, renderWidth, renderHeight, outputWidth, outputHeight);
+                var destination = BeginRlvSpheres(api, framebuffer, outputWidth, outputHeight);
+                DrawPostProcess(api, destination, renderWidth, renderHeight, outputWidth, outputHeight);
+                if (destination != framebuffer)
+                {
+                    DrawRlvSpheres(api, framebuffer, outputWidth, outputHeight, renderWidth, renderHeight);
+                }
             }
+
+            DrawRlvOverlay(api, framebuffer, outputWidth, outputHeight);
         }
 
         protected override void OnOpenGlDeinit(GlInterface gl)
@@ -8241,10 +8362,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _animationFrameGeneration++;
                 _animationFramePending = false;
                 _lastFrameTimestamp = 0;
+                Interlocked.Exchange(ref _cappedFrameDue, 0);
                 return;
             }
 
-            ScheduleAnimationFrame();
+            if (IsCappedFrameWaiting == false)
+            {
+                ScheduleAnimationFrame();
+            }
         }
 
         private void ScheduleAnimationFrame()
@@ -8266,7 +8391,12 @@ namespace LibFopSLop.Avalonia.Controls
             // not render unless something is dirty; without this the callback that re-arms the
             // loop may never arrive and the viewport only renders when unrelated updates mark it.
             _lastAnimationFrameRequestTimestamp = Stopwatch.GetTimestamp();
-            RequestNextFrameRendering();
+            if (EffectiveMaximumFrameRate == 0 || _lastProcessedAnimationTimestamp == 0)
+            {
+                base.RequestNextFrameRendering();
+            }
+
+            // Under a cap the callback itself asks for the frame, once it knows that one is due
             topLevel.RequestAnimationFrame(_ =>
             {
                 Interlocked.Increment(ref _animationFrameCallbacks);
@@ -8300,14 +8430,10 @@ namespace LibFopSLop.Avalonia.Controls
 
                 var maximumFrameRate = EffectiveMaximumFrameRate;
                 var frameInterval = maximumFrameRate > 0 ? 1.0 / maximumFrameRate : 0.0;
-                if (frameInterval > 0 && _lastProcessedAnimationTimestamp != 0)
+                if (frameInterval > 0 && _framePacer.Begin((double)callbackTimestamp / Stopwatch.Frequency, frameInterval) is > 0 and var early)
                 {
-                    var elapsed = Stopwatch.GetElapsedTime(_lastProcessedAnimationTimestamp, callbackTimestamp).TotalSeconds;
-                    if (elapsed + 0.001 < frameInterval)
-                    {
-                        ScheduleDelayedAnimationFrame(frameInterval - elapsed - _animationFrameLatencySeconds);
-                        return;
-                    }
+                    ScheduleDelayedAnimationFrame(early - _animationFrameLatencySeconds);
+                    return;
                 }
 
                 _lastProcessedAnimationTimestamp = callbackTimestamp;
@@ -8318,20 +8444,10 @@ namespace LibFopSLop.Avalonia.Controls
                 _frameUpdatingAllocatedBytes = (_frameUpdatingAllocatedBytes * 0.9) + (updateAllocatedBytes * 0.1);
                 var updateSeconds = Stopwatch.GetElapsedTime(updateStartTimestamp).TotalSeconds;
                 _frameUpdatingSeconds = (_frameUpdatingSeconds * 0.8) + (updateSeconds * 0.2);
-                RequestNextFrameRendering();
+                base.RequestNextFrameRendering();
                 var callbackSeconds = Stopwatch.GetElapsedTime(callbackTimestamp).TotalSeconds;
                 _animationFrameCallbackSeconds = (_animationFrameCallbackSeconds * 0.8) + (callbackSeconds * 0.2);
-                _windowInactive = topLevel is global::Avalonia.Controls.Window { IsActive: false };
-                if (topLevel is global::Avalonia.Controls.Window window && window.IsActive == false)
-                {
-                    // An unfocused viewer does not need display-rate frames. Rendering at 4 FPS while
-                    // backgrounded keeps streaming, animation and uploads progressing without burning
-                    // a core on frames nobody is looking at; focus resumes the animation-frame loop.
-                    DispatcherTimer.RunOnce(ScheduleAnimationFrame, TimeSpan.FromMilliseconds(250), DispatcherPriority.Background);
-                    return;
-                }
-
-                if (frameInterval > 0 && DelayedAnimationFrame(frameInterval - _animationFrameLatencySeconds, ScheduleAnimationFrame) == true)
+                if (frameInterval > 0 && WaitForCappedFrame(_framePacer.UntilNext((double)Stopwatch.GetTimestamp() / Stopwatch.Frequency) - _animationFrameLatencySeconds) == true)
                 {
                     return;
                 }
@@ -8343,21 +8459,10 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Schedules the next animation frame without invalidating before the delay elapses.</summary>
         private void ScheduleDelayedAnimationFrame(double seconds)
         {
-            if (DelayedAnimationFrame(seconds, ScheduleAnimationFrame) == false)
+            if (WaitForCappedFrame(seconds) == false)
             {
                 ScheduleAnimationFrame();
             }
-        }
-
-        private static bool DelayedAnimationFrame(double seconds, Action action)
-        {
-            if (seconds <= 0.001)
-            {
-                return false;
-            }
-
-            DispatcherTimer.RunOnce(action, TimeSpan.FromSeconds(seconds), DispatcherPriority.Normal);
-            return true;
         }
 
         /// <summary>
@@ -8434,6 +8539,7 @@ namespace LibFopSLop.Avalonia.Controls
             var animeshPalettes = AnimeshPalettes;
             var animeshRevision = AnimeshPaletteRevision;
             var hiddenObjects = HiddenObjects;
+            var hidePlants = HidePlants;
             var animeshChanged = animeshRevision != _preparedStaticAnimeshRevision;
             structureChanged |= animeshChanged;
             var textureChanged = version.TextureRevision != _preparedTextureRevision;
@@ -8535,6 +8641,7 @@ namespace LibFopSLop.Avalonia.Controls
                             volumeLodFactor: volumeLodFactor,
                             animeshPalettes: animeshPalettes,
                             hiddenObjects: hiddenObjects,
+                            hidePlants: hidePlants,
                             cancellationToken: token);
                         // Read on the build thread before anything else can begin another build: the
                         // arrays this build retired carry this sequence (see StaticAssemblyReleaseSchedule).
@@ -8624,7 +8731,7 @@ namespace LibFopSLop.Avalonia.Controls
             // to the SelfOnly overlay makes it emit nothing; the effective id is tracked so toggling
             // mouselook rebuilds the overlay.
             var overlaySelfId = SelfAvatarHidden ? Guid.Empty : selfAvatarId;
-            var hideSelfHead = HideSelfHead;
+            var hideSelfHead = SelfHeadHidden;
             var cameraPosition = camera.CapturePose().Eye;
             var cameraMoved = float.IsFinite(_preparedAvatarCameraPosition.X) == false
                 || Vector2.DistanceSquared(
@@ -9040,8 +9147,9 @@ namespace LibFopSLop.Avalonia.Controls
             var jellyRevision = Volatile.Read(ref _jellyAvatarsRevision);
             var hiddenAvatars = HiddenAvatars;
             var hiddenObjects = HiddenObjects;
+            var hidePlants = HidePlants;
             // First person and @showself leave out everything the own avatar wears; @showselfhead only the head's.
-            var excludeWornHeadOnly = SelfAvatarHidden == false && HideSelfHead;
+            var excludeWornHeadOnly = SelfAvatarHidden == false && SelfHeadHidden;
             var excludeWornAvatarId = SelfAvatarHidden || excludeWornHeadOnly ? selfAvatarId : Guid.Empty;
             var wornDynamicAvatars = LiteWornDynamicAvatars(selfAvatarId);
             var wornDynamicRevision = _liteWornDynamicRevision;
@@ -9137,6 +9245,7 @@ namespace LibFopSLop.Avalonia.Controls
                             animeshPalettes: animeshPalettes,
                             excludeWornAvatarId: excludeWornAvatarId,
                             hiddenObjects: hiddenObjects,
+                            hidePlants: hidePlants,
                             reuseVertices: reuseVertices,
                             reuseIndices: reuseIndices,
                             wornDynamicAvatars: wornDynamicAvatars,
@@ -9458,6 +9567,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void ResetOpenGlHandles()
         {
             ResetStaticArenaHandles();
+            ForgetFilmTarget();
             _glResourcesInitialized = false;
             _qualityTargetsPending = false;
             _vertexArray = 0;
@@ -9569,6 +9679,8 @@ namespace LibFopSLop.Avalonia.Controls
             _skyVertexBuffer = 0;
             _postProgram = 0;
             _casProgram = 0;
+            ForgetRlvEffectResources();
+            ForgetColorVisionResources();
             _casFramebuffer = 0;
             _casTexture = 0;
             _casWidth = 0;
@@ -14765,6 +14877,8 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteSsrResources(api);
             DeleteSmaaResources(api);
             DeleteDofResources(api);
+            DeleteRlvEffectResources(api);
+            DeleteColorVisionResources(api);
             if (_casProgram != 0)
             {
                 api.DeleteProgram(_casProgram);
@@ -16609,6 +16723,7 @@ namespace LibFopSLop.Avalonia.Controls
             // self overlay); remote avatars still cast (llvoavatar.cpp skips just isSelf() while
             // !needsRenderAvatar()).
             if (_avatarIndexCount > 0
+                && _snapshotHideAvatars == false
                 && _activeAvatarMesh is not null
                 && _activeAvatarMesh.Generation == _preparedAvatarGeneration)
             {
@@ -16637,7 +16752,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            if (_remoteAvatarIndexCount > 0 && _activeRemoteAvatarMesh is not null)
+            if (_remoteAvatarIndexCount > 0 && _snapshotHideAvatars == false && _activeRemoteAvatarMesh is not null)
             {
                 api.BindVertexArray(_remoteAvatarVertexArray);
                 var remoteBatches = _activeRemoteAvatarMesh.Batches;
@@ -16945,7 +17060,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var material = batch.Material;
-            var transform = material.GetShaderTextureTransform(_shaderTimeSeconds);
+            var transform = material.GetShaderTextureTransform(_sceneryTimeSeconds);
             // Masked faces use their authored cutoff; blend faces use the official shadow cutoff so
             // alpha foliage/curtains cast dappled shadows instead of being skipped.
             if (material.AlphaMode == WorldAlphaMode.Blend)
@@ -17934,7 +18049,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void SetAtmosphereUniforms(OpenGlApi api, float drawDistance)
         {
-            api.Uniform1f(_timeLocation, _shaderTimeSeconds);
+            api.Uniform1f(_timeLocation, _sceneryTimeSeconds);
             api.Uniform1f(_shadowDebugLocation, _debugShadowEnabled ? 1f : 0f);
             // Water fog applies whenever the region has a water plane, from either side. The world-space
             // plane (normal up, w = -height) is turned into the official camera-relative plane by the
@@ -18252,7 +18367,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_skyMoonDiscRadiusLocation, 0.045f * MathF.Max(0f, _environmentLighting?.MoonScale ?? 1f));
             // The sky shares the frame's shader clock so freezeTime also stops cloud drift, star
             // twinkle and the procedural noise (otherwise a "frozen" capture still moves the sky).
-            api.Uniform1f(_skyTimeLocation, _shaderTimeSeconds);
+            api.Uniform1f(_skyTimeLocation, _sceneryTimeSeconds);
             api.Uniform3f(_skyRightLocation, right.X, right.Y, right.Z);
             api.Uniform3f(_skyUpLocation, up.X, up.Y, up.Z);
             api.Uniform3f(_skyForwardLocation, forward.X, forward.Y, forward.Z);
@@ -19627,7 +19742,7 @@ namespace LibFopSLop.Avalonia.Controls
             var avatarEmitters = _activeAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
             var remoteEmitters = _activeRemoteAvatarMesh?.ParticleEmitters ?? Array.Empty<WorldParticleEmitter>();
             // Sources owned by a blocked resident stop emitting, like LLViewerPartSim's mute test.
-            var mutedOwners = HiddenAvatars;
+            var mutedOwners = ParticleBlockedOwners;
             var attachedParticles = _renderAttachedParticles;
             if (avatarEmitters.Count == 0 && remoteEmitters.Count == 0 && attachedParticles == true)
             {
@@ -19884,6 +19999,8 @@ namespace LibFopSLop.Avalonia.Controls
         /// Rebuilds the self avatar's HUD mesh when the scene, attachment poses or viewport aspect change. HUD
         /// geometry is small, so the build runs synchronously on the render thread.
         /// </summary>
+        private float _hudSize = 1f;
+        private WorldHudPlacement? _hudPlacement;
         private long _hudScans;
         private long _hudRebuilds;
         private long _hudCaptureTicks;
@@ -19901,7 +20018,8 @@ namespace LibFopSLop.Avalonia.Controls
             var aspect = pixelWidth / (float)pixelHeight;
             var version = scene.CaptureVersion();
             var selfId = scene.CaptureSelfAvatarPresentation().AvatarId;
-            var aspectChanged = MathF.Abs(aspect - _hudAspect) >= 0.001f;
+            var size = EffectiveHudSize;
+            var aspectChanged = MathF.Abs(aspect - _hudAspect) >= 0.001f || size != _hudSize;
             var identityChanged = version.Generation != _hudGeneration || selfId != _hudSelfId || aspectChanged;
             var contentChanged = version.Revision != _hudRevision
                 || version.ObjectTransformVersion != _hudTransformVersion
@@ -19930,6 +20048,7 @@ namespace LibFopSLop.Avalonia.Controls
             _hudGeneration = version.Generation;
             _hudSelfId = selfId;
             _hudAspect = aspect;
+            _hudSize = size;
             _hudScans++;
             var hudSnapshot = scene.CaptureHud(selfId);
             var signatureStart = Stopwatch.GetTimestamp();
@@ -19962,13 +20081,14 @@ namespace LibFopSLop.Avalonia.Controls
             _hudRebuilds++;
             var buildStart = Stopwatch.GetTimestamp();
             WorldMesh? mesh = null;
+            _hudPlacement = size == 1f ? null : new WorldHudPlacement(aspect, size);
             if (hudSnapshot is not null)
             {
                 // The HUD mesh may read published avatar poses for skinned HUD parts; synchronize
                 // with the animation tick's reusable pose buffers.
                 lock (scene.AvatarSkinFrameLock)
                 {
-                    mesh = WorldHudOverlayBuilder.Build(hudSnapshot, selfId, aspect);
+                    mesh = WorldHudOverlayBuilder.Build(hudSnapshot, selfId, aspect, _hudPlacement);
                 }
             }
             if (mesh is null)
@@ -20189,6 +20309,7 @@ namespace LibFopSLop.Avalonia.Controls
             WarmHudOverlayPrograms(api, framebuffer, outputWidth, outputHeight);
             EndGpuStage(api, GpuStageHud);
             _stageTimings = _stageTimings with { HudMilliseconds = ElapsedStageMilliseconds(stageStart) };
+            DrawColorVision(api, framebuffer, outputWidth, outputHeight);
             CompletePendingCapture(api, framebuffer, outputWidth, outputHeight);
             var renderAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - renderAllocationStart;
             if (_snapshotFrame == false)
@@ -20544,6 +20665,7 @@ namespace LibFopSLop.Avalonia.Controls
                     handle, gpuBytes, ++_textureAccessSequence, compressed is not null,
                     texture.Width, texture.Height, uploadedDimension)
                 {
+                    Revision = texture.Revision,
                     ArrayPage = arrayPage,
                     ArrayLayer = arrayLayer,
                     OpaqueWhite = compressed is not null
@@ -20630,7 +20752,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             // A texture in a draining array page moves to another page of its shape (same dimension).
-            var needed = resident is null || resident.ArrayPage is { Draining: true };
+            var needed = resident is null || resident.ArrayPage is { Draining: true } || resident.Revision != texture.Revision;
             if (resident is not null && needed == false)
             {
                 var dimensionCap = GpuTextureCap(texture.Id);
@@ -21230,11 +21352,11 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 DrawOpaquePass(_activeMesh?.Batches, _vertexArray, null, 0);
             }
-            if (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation)
+            if (_snapshotHideAvatars == false && (_activeMesh is null || _activeAvatarMesh?.Generation == _activeMesh.Generation))
             {
                 DrawOpaquePass(_activeAvatarMesh?.Batches, _avatarVertexArray, _selfSkin, 1);
             }
-            if (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation)
+            if (_snapshotHideAvatars == false && (_activeMesh is null || _activeRemoteAvatarMesh?.Generation == _activeMesh.Generation))
             {
                 DrawOpaquePass(_activeRemoteAvatarMesh?.Batches, _remoteAvatarVertexArray, _remoteSkin, 2);
             }
@@ -21255,7 +21377,11 @@ namespace LibFopSLop.Avalonia.Controls
                 DrawParcelOwners(api, viewProjection, eye, eye + forward);
                 // Impostor cards are opaque-phase geometry with depth writes (V5).
                 SetGpuScenePart(api, GpuScenePart.Cards);
-                DrawImpostorBillboards(api, viewProjection, eye, eye + forward);
+                if (_snapshotHideAvatars == false)
+                {
+                    DrawImpostorBillboards(api, viewProjection, eye, eye + forward);
+                }
+
                 SetGpuScenePart(api, GpuScenePart.Other);
                 InvalidateMaterialTextureBindings();
             }
@@ -22690,7 +22816,14 @@ namespace LibFopSLop.Avalonia.Controls
             var material = batch.Material;
             var bindsBefore = _drawTextureBindCalls;
             // Water (render mode 2) samples unit 0 directly; only the prim path reads array layers.
+            _bindingWorldSurface = _worldOverrideHandle != 0
+                && _hudPassActive == false
+                && material.IsWater == false
+                && batch.AvatarVolumePicked == false
+                && batch.SkinRoot < 0
+                && WorldFoliageSpecies.IsFoliageTexture(material.TextureId) == false;
             var baseTexture = BindTexture(api, 0, material.TextureId, pendingGrey: true, allowArray: material.IsWater == false);
+            _bindingWorldSurface = false;
             var bindsAfterBase = _drawTextureBindCalls;
             // Diagnostics channel isolation: binding an empty id selects the flat fallback and clears the
             // corresponding material flag, so an A/B capture shows exactly what the map contributes.
@@ -22822,7 +22955,7 @@ namespace LibFopSLop.Avalonia.Controls
                 occlusionTexture = batch.TerrainPbr is null && BindTerrainAlphaRamp(api);
             }
 
-            var baseTransform = material.GetShaderTextureTransform(_shaderTimeSeconds);
+            var baseTransform = material.GetShaderTextureTransform(_sceneryTimeSeconds);
             SetMaterialUniform4f(api, MaterialUniformSlot.TextureTransform, _textureTransformLocation, baseTransform.Scale.X, baseTransform.Scale.Y, baseTransform.Offset.X, baseTransform.Offset.Y);
             SetMaterialUniform1f(api, MaterialUniformSlot.TextureRotation, _textureRotationLocation, baseTransform.Rotation);
             SetMaterialUniform1i(api, MaterialUniformSlot.LegacyTextureTransforms, _legacyTextureTransformsLocation, material.UsesCenteredTextureTransform ? 1 : 0);
@@ -23606,6 +23739,11 @@ namespace LibFopSLop.Avalonia.Controls
                 // Replace the base texture with the UV checkerboard; the material's transform and
                 // sampling flags stay in place so the image shows the actual sampled texture space.
                 handle = EnsureUvDebugCheckerTexture(api);
+                found = true;
+            }
+            else if (_bindingWorldSurface && unit == 0)
+            {
+                handle = _worldOverrideHandle;
                 found = true;
             }
             else if (unit == 0 && TryGetHintTextureOverride(textureId, out handle))
@@ -25157,9 +25295,9 @@ namespace LibFopSLop.Avalonia.Controls
             Camera?.FollowAvatar();
         }
 
-        private static void EnsureUiThread()
+        private void EnsureUiThread()
         {
-            if (Dispatcher.UIThread.CheckAccess() == false)
+            if (CheckAccess() == false)
             {
                 throw new InvalidOperationException("World viewport interactions must run on the Avalonia UI thread.");
             }
@@ -26020,7 +26158,7 @@ namespace LibFopSLop.Avalonia.Controls
             // lineSegmentIntersect lets ignored objects through when edit/build mode is active
             // (llvovolume.cpp:4758-4761). The manipulator toggle tracks the build toolbar state here.
             return ManipulatorEnabled == false
-                && worldObject.ClickAction == ObjectClickAction.Ignore;
+                && (worldObject.ClickAction == ObjectClickAction.Ignore || ClickPassThrough?.Invoke(objectId) == true);
         }
 
         private bool TryPickAt(Point pointerPosition, bool includeTerrain, out Guid objectId, out Vector3 hit, out bool isHud)
@@ -26181,6 +26319,11 @@ namespace LibFopSLop.Avalonia.Controls
                 hit = Vector3.Zero;
                 surface = new WorldObjectContextSurface(hudPick.FaceIndex, hudPick.StCoordinate, hudPick.UvCoordinate);
                 return true;
+            }
+
+            if (RlvOverlayBlocks(pointerPosition))
+            {
+                return false;
             }
 
             if (_renderedViewProjection is not { } viewProjection || viewportSize.X <= 0 || viewportSize.Y <= 0)
@@ -27057,6 +27200,7 @@ namespace LibFopSLop.Avalonia.Controls
             _selectionFamily = [];
             _selectionFamilySet = [];
             _selectionFamilyHash = 0;
+            SelectionFamilyChanged?.Invoke(_selectionFamilySet);
             InvalidateSelectionGeometry();
             SelectedObjectText = string.Empty;
             RaisePropertyChanged(HasSelectedObjectProperty, previousHasSelection, false);

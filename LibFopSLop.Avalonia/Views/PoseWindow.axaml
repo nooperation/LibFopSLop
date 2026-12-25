@@ -1,0 +1,84 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.PoseWindow"
+        Title="Pose an avatar"
+        Width="560"
+        Height="640"
+        MinWidth="440"
+        MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Pose an avatar">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+      <TextBlock Classes="muted" TextWrapping="Wrap"
+                 Text="Holds an avatar still in any pose, to fit what you wear or to take a picture. Only you see it, and it ends when you close this window." />
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <ComboBox x:Name="PersonBox" HorizontalAlignment="Stretch" SelectionChanged="OnPersonSelected" DropDownOpened="OnPersonsOpened"
+                  DisplayMemberBinding="{Binding Name, DataType=views:PosePerson}" AutomationProperties.Name="Whom to pose" />
+        <Button x:Name="FreezeButton" Grid.Column="1" Content="Hold as now" Click="OnFreezeClick"
+                ToolTip.Tip="Stops the avatar in the middle of what it is doing." />
+        <Button x:Name="ReleaseButton" Grid.Column="2" Content="Let go" Click="OnReleaseClick" AutomationProperties.Name="Let the avatar move again" />
+      </Grid>
+    </StackPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Pose status" />
+    </DockPanel>
+    <Grid ColumnDefinitions="190,*" ColumnSpacing="12">
+      <DockPanel>
+        <Button x:Name="AnimationButton" DockPanel.Dock="Bottom" Content="Make an animation…" Margin="0,8,0,0" Click="OnAnimationClick"
+                ToolTip.Tip="Makes an animation of your poses, which you can upload so that others see it." />
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <Button x:Name="KeepButton" Content="Keep…" Margin="0,0,8,0" Click="OnKeepClick" AutomationProperties.Name="Keep this pose" />
+          <Button x:Name="DeleteButton" Content="Delete" Click="OnDeleteClick" AutomationProperties.Name="Delete the pose" />
+        </WrapPanel>
+        <ListBox x:Name="PoseList" Classes="roster" SelectionChanged="OnPoseSelected" AutomationProperties.Name="Poses">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="views:PoseRow">
+              <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding Name}" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+      <DockPanel x:Name="JointPanel" Grid.Column="1">
+        <ComboBox x:Name="GroupBox" DockPanel.Dock="Top" HorizontalAlignment="Stretch" SelectionChanged="OnGroupSelected" AutomationProperties.Name="Part of the body" />
+        <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
+          <Grid ColumnDefinitions="110,*,56" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8">
+            <TextBlock Text="Front to back" VerticalAlignment="Center" ToolTip.Tip="Turns about a line from the back to the front: raises and lowers an arm." />
+            <Slider x:Name="XSlider" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                    AutomationProperties.Name="Turn about the line from front to back" />
+            <TextBlock x:Name="XText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
+            <TextBlock Grid.Row="1" Text="Side to side" VerticalAlignment="Center" ToolTip.Tip="Turns about a line from side to side: bends a knee or the back." />
+            <Slider x:Name="YSlider" Grid.Row="1" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                    AutomationProperties.Name="Turn about the line from side to side" />
+            <TextBlock x:Name="YText" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
+            <TextBlock Grid.Row="2" Text="Up and down" VerticalAlignment="Center" ToolTip.Tip="Turns about the upright line: turns the head." />
+            <Slider x:Name="ZSlider" Grid.Row="2" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                    AutomationProperties.Name="Turn about the upright line" />
+            <TextBlock x:Name="ZText" Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
+          </Grid>
+          <Grid ColumnDefinitions="110,*,56" ColumnSpacing="8">
+            <TextBlock Text="Height" VerticalAlignment="Center" ToolTip.Tip="Moves the whole avatar up or down, for sitting and lying." />
+            <Slider x:Name="HeightSlider" Grid.Column="1" Minimum="-1.5" Maximum="1.5" SmallChange="0.01" LargeChange="0.1" TickFrequency="0.01" IsSnapToTickEnabled="True"
+                    AutomationProperties.Name="Height of the avatar" />
+            <TextBlock x:Name="HeightText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
+          </Grid>
+          <DockPanel>
+            <Button x:Name="ResetButton" DockPanel.Dock="Right" Content="Reset this joint" Click="OnResetClick" />
+            <CheckBox x:Name="BothBox" Content="The other side too" ToolTip.Tip="Moves the left and the right side together, like a mirror." />
+          </DockPanel>
+        </StackPanel>
+        <ListBox x:Name="JointList" Classes="roster" Margin="0,8,0,0" SelectionChanged="OnJointSelected" AutomationProperties.Name="Joints">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="views:PoseJointRow">
+              <TextBlock Text="{Binding Name}" FontWeight="{Binding Weight}" AutomationProperties.Name="{Binding Spoken}" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

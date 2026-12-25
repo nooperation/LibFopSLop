@@ -39,6 +39,22 @@ public sealed class NotecardEmbeddedTextTests
     }
 
     [Fact]
+    public void ReplacingLeavesTheNamesOfItemsAlone()
+    {
+        var rows = NotecardEmbeddedText.Rows([Item(0, "landmark", "Home home")]);
+        var text = $"home {rows[0].Token} home";
+        var kept = NotecardEmbeddedText.TokenRanges(text, rows);
+        Assert.Equal((5, 5 + rows[0].Token.Length), Assert.Single(kept));
+        Assert.Equal(($"shop {rows[0].Token} shop", 2), ScriptEditorText.ReplaceAll(text, "home", "shop", caseInsensitive: true, kept));
+
+        var inside = text.IndexOf("home", 6, StringComparison.Ordinal);
+        var (same, replaced, next) = ScriptEditorText.ReplaceNext(text, "home", "shop", inside, 4, caseInsensitive: false, kept: kept);
+        Assert.False(replaced);
+        Assert.Equal(text, same);
+        Assert.Equal(text.LastIndexOf("home", StringComparison.Ordinal), next);
+    }
+
+    [Fact]
     public void AnEmbeddedCharacterWithoutItsItemStaysInTheText()
     {
         var orphan = char.ConvertFromUtf32(NotecardCodec.FirstEmbeddedChar + 7);

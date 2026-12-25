@@ -137,6 +137,19 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        public Guid ObjectId => _request?.ObjectId ?? Guid.Empty;
+
+        /// <summary>Closes the window without an answer: the object has sent a newer dialog.</summary>
+        public void CloseBecauseReplaced()
+        {
+            _completed = true;
+            Close();
+            if (_owner is not null && _request is not null)
+            {
+                _ = _owner.DropScriptDialogAsync(_request);
+            }
+        }
+
         /// <summary>Closes the window because the library reported the prompt closed on the server.</summary>
         public void CloseBecauseClosedOnServer()
         {

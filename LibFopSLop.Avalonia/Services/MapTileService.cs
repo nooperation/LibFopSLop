@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using Avalonia.Media.Imaging;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -101,6 +102,12 @@ namespace LibFopSLop.Avalonia.Services
                     .ConfigureAwait(false);
                 return bytes.Length == 0 ? null : bytes;
             }
+            catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden)
+            {
+                // The map store answers this for a place without regions: an empty tile, kept for the session. Null
+                // (every other failure) is asked for again after UiImageCache's retry delay.
+                return [];
+            }
             catch (Exception exception)
             {
                 Debug.WriteLine($"Map tile {zoom}/{tileX}/{tileY} unavailable: {exception.Message}");
@@ -112,6 +119,7 @@ namespace LibFopSLop.Avalonia.Services
         {
             var client = new HttpClient(new SocketsHttpHandler
             {
+                Proxy = NetworkProxy.Web,
                 MaxConnectionsPerServer = 6,
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(10),

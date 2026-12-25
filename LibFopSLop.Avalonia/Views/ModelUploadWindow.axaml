@@ -1,0 +1,133 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ModelUploadWindow"
+        x:DataType="vm:ModelUploadViewModel"
+        Title="Upload mesh model"
+        Width="940" Height="780" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Upload mesh model">
+  <Grid Margin="16" RowDefinitions="*,Auto" ColumnDefinitions="*,420">
+    <Grid RowDefinitions="Auto,*,Auto" Margin="0,0,16,0">
+      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+        <TextBlock Text="Show" VerticalAlignment="Center" />
+        <ComboBox x:Name="ViewBox" ItemsSource="{Binding Views}" SelectedIndex="{Binding ViewIndex}" MinWidth="160"
+                  AutomationProperties.Name="Level of detail to show" />
+        <CheckBox x:Name="ShowTexturesBox" Content="Textures" IsChecked="{Binding ShowTextures}"
+                  AutomationProperties.Name="Show textures in the preview" />
+      </StackPanel>
+      <Border x:Name="PreviewArea" Grid.Row="1" Background="#2E323A" ClipToBounds="True" Cursor="SizeAll"
+              PointerPressed="OnPreviewPressed" PointerMoved="OnPreviewMoved"
+              AutomationProperties.Name="Model preview" ToolTip.Tip="Drag to turn the model">
+        <Image x:Name="PreviewImage" Stretch="Fill" />
+      </Border>
+      <StackPanel Grid.Row="2" Margin="0,8,0,0" Spacing="2">
+        <TextBlock x:Name="TrianglesText" Text="{Binding TrianglesText}" TextWrapping="Wrap" />
+        <TextBlock x:Name="SizeText" Text="{Binding SizeText}" TextWrapping="Wrap" />
+      </StackPanel>
+    </Grid>
+
+    <ScrollViewer Grid.Column="1">
+      <StackPanel Spacing="8" Margin="0,0,24,0" IsEnabled="{Binding IsIdle}">
+        <TextBlock Text="File" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBox x:Name="FileBox" Text="{Binding FileName, Mode=OneWay}" IsReadOnly="True" AutomationProperties.Name="Model file" />
+          <Button x:Name="BrowseButton" Grid.Column="1" Content="Choose…" Command="{Binding BrowseCommand}" Margin="8,0,0,0" />
+        </Grid>
+        <TextBlock Text="glTF (.glb, .gltf), COLLADA (.dae) or Wavefront (.obj)" Classes="muted" TextWrapping="Wrap" />
+
+        <TextBlock Text="Name" FontWeight="SemiBold" />
+        <TextBox x:Name="NameBox" Text="{Binding Name, Mode=TwoWay}" MaxLength="63" AutomationProperties.Name="Object name" />
+
+        <Grid ColumnDefinitions="*,120,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="6">
+          <TextBlock Text="Scale" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="ScaleBox" Grid.Column="1" Minimum="0.001" Maximum="1000" Increment="0.1" FormatString="0.###"
+                         Value="{Binding Scale, Mode=TwoWay}" AutomationProperties.Name="Scale" />
+          <TextBlock Grid.Row="1" Text="Medium level, %" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="MediumBox" Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0.#"
+                         IsVisible="{Binding MediumFile.HasNoFile}"
+                         Value="{Binding MediumPercent, Mode=TwoWay}" ToolTip.Tip="Share of the triangles to keep" AutomationProperties.Name="Medium level percent" />
+          <TextBlock x:Name="MediumFileText" Grid.Row="1" Grid.Column="1" Text="{Binding MediumFile.FileName}" IsVisible="{Binding MediumFile.HasFile}"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding MediumFile.Path}" />
+          <StackPanel Grid.Row="1" Grid.Column="2" Orientation="Horizontal" Spacing="4">
+            <Button x:Name="MediumFileButton" Content="File…" Command="{Binding MediumFile.ChooseCommand}"
+                    AutomationProperties.Name="Choose a file for the medium level" ToolTip.Tip="Use your own file for the medium level" />
+            <Button x:Name="MediumFileRemoveButton" Content="✕" Command="{Binding MediumFile.RemoveCommand}" IsVisible="{Binding MediumFile.HasFile}"
+                    AutomationProperties.Name="Stop using the file for the medium level" ToolTip.Tip="Stop using this file" />
+          </StackPanel>
+          <TextBlock Grid.Row="2" Text="Low level, %" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="LowBox" Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0.#"
+                         IsVisible="{Binding LowFile.HasNoFile}"
+                         Value="{Binding LowPercent, Mode=TwoWay}" ToolTip.Tip="Share of the triangles to keep" AutomationProperties.Name="Low level percent" />
+          <TextBlock x:Name="LowFileText" Grid.Row="2" Grid.Column="1" Text="{Binding LowFile.FileName}" IsVisible="{Binding LowFile.HasFile}"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding LowFile.Path}" />
+          <StackPanel Grid.Row="2" Grid.Column="2" Orientation="Horizontal" Spacing="4">
+            <Button x:Name="LowFileButton" Content="File…" Command="{Binding LowFile.ChooseCommand}"
+                    AutomationProperties.Name="Choose a file for the low level" ToolTip.Tip="Use your own file for the low level" />
+            <Button x:Name="LowFileRemoveButton" Content="✕" Command="{Binding LowFile.RemoveCommand}" IsVisible="{Binding LowFile.HasFile}"
+                    AutomationProperties.Name="Stop using the file for the low level" ToolTip.Tip="Stop using this file" />
+          </StackPanel>
+          <TextBlock Grid.Row="3" Text="Lowest level, %" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="LowestBox" Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0.#"
+                         IsVisible="{Binding LowestFile.HasNoFile}"
+                         Value="{Binding LowestPercent, Mode=TwoWay}" ToolTip.Tip="Share of the triangles to keep" AutomationProperties.Name="Lowest level percent" />
+          <TextBlock x:Name="LowestFileText" Grid.Row="3" Grid.Column="1" Text="{Binding LowestFile.FileName}" IsVisible="{Binding LowestFile.HasFile}"
+                     TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding LowestFile.Path}" />
+          <StackPanel Grid.Row="3" Grid.Column="2" Orientation="Horizontal" Spacing="4">
+            <Button x:Name="LowestFileButton" Content="File…" Command="{Binding LowestFile.ChooseCommand}"
+                    AutomationProperties.Name="Choose a file for the lowest level" ToolTip.Tip="Use your own file for the lowest level" />
+            <Button x:Name="LowestFileRemoveButton" Content="✕" Command="{Binding LowestFile.RemoveCommand}" IsVisible="{Binding LowestFile.HasFile}"
+                    AutomationProperties.Name="Stop using the file for the lowest level" ToolTip.Tip="Stop using this file" />
+          </StackPanel>
+        </Grid>
+
+        <TextBlock Text="Physics shape" FontWeight="SemiBold" />
+        <ComboBox x:Name="PhysicsBox" ItemsSource="{Binding PhysicsKinds}" SelectedIndex="{Binding PhysicsIndex}"
+                  HorizontalAlignment="Stretch" AutomationProperties.Name="Physics shape" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+          <TextBlock x:Name="PhysicsFileText" Text="{Binding PhysicsFile.FileName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                     ToolTip.Tip="{Binding PhysicsFile.Path}" IsVisible="{Binding PhysicsFile.HasFile}" />
+          <TextBlock Text="No file of your own" Classes="muted" VerticalAlignment="Center" IsVisible="{Binding PhysicsFile.HasNoFile}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+            <Button x:Name="PhysicsFileButton" Content="File…" Command="{Binding PhysicsFile.ChooseCommand}"
+                    AutomationProperties.Name="Choose a file for the physics shape" ToolTip.Tip="Use your own file for the physics shape" />
+            <Button x:Name="PhysicsFileRemoveButton" Content="✕" Command="{Binding PhysicsFile.RemoveCommand}" IsVisible="{Binding PhysicsFile.HasFile}"
+                    AutomationProperties.Name="Stop using the file for the physics shape" ToolTip.Tip="Stop using this file" />
+          </StackPanel>
+        </Grid>
+        <TextBlock Text="Your own files are matched to the model by the names of their parts, and stretched to its size. Files beside the model whose names end in _LOD2, _LOD1, _LOD0 or _PHYS are found by themselves."
+                   Classes="muted" TextWrapping="Wrap" />
+        <StackPanel IsVisible="{Binding IsRigged}" Spacing="4">
+          <TextBlock x:Name="BonesText" Text="{Binding BonesText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <CheckBox x:Name="SkinBox" Content="Include skin weights" IsChecked="{Binding IncludeSkin}"
+                    ToolTip.Tip="The model bends with the avatar that wears it" />
+          <CheckBox x:Name="JointPositionsBox" Content="Include joint positions" IsChecked="{Binding IncludeJointPositions}" IsEnabled="{Binding IncludeSkin}"
+                    ToolTip.Tip="Wearing the model moves the avatar's joints to where the file has them" />
+          <CheckBox x:Name="LockScaleBox" Content="Lock scale if joint position defined" IsChecked="{Binding LockScale}" IsEnabled="{Binding IncludeJointPositions}"
+                    ToolTip.Tip="Joints that are moved keep their standard size, whatever the wearer's shape says" />
+        </StackPanel>
+        <CheckBox x:Name="TexturesBox" Content="Include textures (each one adds to the fee)" IsChecked="{Binding IncludeTextures}" />
+
+        <TextBlock x:Name="NotesText" Text="{Binding Notes}" IsVisible="{Binding HasNotes}" Classes="muted" TextWrapping="Wrap" />
+        <TextBlock x:Name="RightsText" Text="{Binding Rights}" IsVisible="{Binding HasRightsNote}" Classes="warning" TextWrapping="Wrap" />
+        <TextBlock x:Name="QuoteText" Text="{Binding QuoteText}" TextWrapping="Wrap" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="StatusText" Text="{Binding Status}" Classes="muted" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite" />
+        <TextBlock x:Name="ErrorText" Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Assertive" />
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+        <Button x:Name="QuoteButton" Content="Calculate weights &amp; fee" Command="{Binding QuoteCommand}" />
+        <Button x:Name="UploadButton" Content="Upload" Command="{Binding UploadCommand}" MinWidth="90"
+                AutomationProperties.HelpText="Asks for confirmation, then uploads the model and spends Linden dollars." />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

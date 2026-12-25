@@ -136,6 +136,11 @@ namespace LibFopSLop.Client
                 Console.Error.WriteLine($"[neighbor announced] {simulator.RegionHandle:x} {simulator.EndPoint}");
             }
 
+            if (simulator.RegionHandle == _login?.RegionHandle)
+            {
+                return;
+            }
+
             _events.TryWrite(new NeighborRegionAnnouncedEvent(simulator.RegionHandle, simulator.EndPoint));
             _ = OpenNeighborAsync(simulator);
         }
@@ -551,6 +556,14 @@ namespace LibFopSLop.Client
                 return;
             }
 
+            if (simulator.RegionHandle == login.RegionHandle)
+            {
+                // A region just left still announces its neighbours, the agent's own region among them. LLWorld::addRegion
+                // keeps the region it has (llworld.cpp:152-158); a child link here would take over the simulator's
+                // datagrams, and the agent's circuit would starve until its heartbeat times out.
+                return;
+            }
+
             if (_neighbors.TryGetValue(simulator.RegionHandle, out var existing) == true)
             {
                 if (existing.EndPoint.Equals(simulator.EndPoint) == true)
@@ -718,7 +731,7 @@ namespace LibFopSLop.Client
                 case MessageId.ParcelOverlay when _ready == true && _closing == false:
                     ObserveParcelOverlay(packet, regionHandle);
                     break;
-                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply when _ready == true && _closing == false:
+                case MessageId.ParcelMediaUpdate or MessageId.ParcelMediaCommandMessage or MessageId.ParcelObjectOwnersReply or MessageId.ForceObjectSelect when _ready == true && _closing == false:
                     ObserveParcels(packet, regionHandle);
                     break;
                 case MessageId.CoarseLocationUpdate when _ready == true && _closing == false:
@@ -847,6 +860,12 @@ namespace LibFopSLop.Client
 
         private void CloseNeighbor(ulong regionHandle, string code)
         {
+            if (_neighbors.ContainsKey(regionHandle) == false)
+            {
+                // A link set aside by a teleport reports its end here too; the session's own thread keeps those.
+                WriteInbox(new DepartedLinkClosed(regionHandle, code));
+            }
+
             if (code is "NeighborDisabledBySimulator" or "NeighborClosedBySimulator")
             {
                 _knownNeighborSeeds.TryRemove(regionHandle, out _);

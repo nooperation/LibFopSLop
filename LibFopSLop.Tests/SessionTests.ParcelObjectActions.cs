@@ -90,6 +90,18 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void TheObjectsToOutlineAreReadWithTheirResetFlag()
+        {
+            Assert.True(SimMessages.TryReadForceObjectSelect([1, 2, 7, 0, 0, 0, 1, 1, 0, 0], out var reset, out var ids));
+            Assert.True(reset);
+            Assert.Equal([7u, 257u], ids);
+            Assert.True(SimMessages.TryReadForceObjectSelect([0, 0], out reset, out ids));
+            Assert.False(reset);
+            Assert.Empty(ids);
+            Assert.False(SimMessages.TryReadForceObjectSelect([1, 2, 7, 0, 0, 0], out _, out _));
+        }
+
+        [Fact]
         public async Task ParcelObjectActionsUseTheReturnPowersAndValidateLists()
         {
             using var deadline = Watchdog();

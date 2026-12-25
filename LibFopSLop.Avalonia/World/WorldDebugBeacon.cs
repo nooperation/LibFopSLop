@@ -59,6 +59,8 @@ namespace LibFopSLop.Avalonia.World
         Pathfinding,
         /// <summary>The Beacons window's Physical/Scripted/Sound/Particle/Media categories.</summary>
         Categories,
+        /// <summary>What the Find objects window has found.</summary>
+        ObjectSearch,
     }
 
     /// <summary>

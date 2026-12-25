@@ -77,10 +77,16 @@ namespace LibFopSLop.Client
                 }
             }
             else if (packet.Message == MessageId.ImprovedTerseObjectUpdate
-                && _avatarParentId == 0
                 && SimMessages.TryReadSelfTerseTransform(packet.Body, login.RegionHandle, _avatarLocalId, out var terse) == true)
             {
                 _avatarSequence = packet.Sequence;
+                if (_avatarParentId != 0)
+                {
+                    // A script moving its sitter (furniture poses) sends the new seat-relative position this way.
+                    _avatarSeatOffset = terse.Position;
+                    return;
+                }
+
                 UpdateAvatarPosition(login.RegionHandle, terse.Position);
                 UpdateAvatarMotion(login.RegionHandle, terse);
             }

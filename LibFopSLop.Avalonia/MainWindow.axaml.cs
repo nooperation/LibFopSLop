@@ -28,9 +28,6 @@ namespace LibFopSLop.Avalonia;
 
 public partial class MainWindow : Window
 {
-    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
-    private static readonly Cursor TextCursor = new(StandardCursorType.Ibeam);
-    private readonly HashSet<ConversationViewModel> _hookedConversations = [];
     private readonly Queue<Func<Task>> _interactionQueue = new();
     private MainViewModel? _viewModel;
     private bool _allowClose;
@@ -38,6 +35,9 @@ public partial class MainWindow : Window
     private readonly Dictionary<Guid, ScriptDialogWindow> _scriptDialogWindows = [];
     private readonly Dictionary<Guid, ScriptPermissionWindow> _scriptPermissionWindows = [];
     private InventoryWindow? _inventoryWindow;
+
+    /// <summary>Inventory windows opened beside the first one.</summary>
+    private readonly List<InventoryWindow> _moreInventoryWindows = [];
     private ObjectContentsWindow? _objectContentsWindow;
     private MapWindow? _mapWindow;
     private ObjectsWindow? _objectsWindow;
@@ -91,22 +91,6 @@ public partial class MainWindow : Window
     private ViewerPanelsWindow? _viewerPanelsWindow;
     private AboutLandWindow? _aboutLandWindow;
     private readonly SoundPreviewService _parcelMusic = new();
-    // Rendered transcript rows, in order. Positions are "virtual": the live text index is the stored
-    // value minus _transcriptTrimmedChars, which counts text dropped from the front since the last
-    // full render (trimming the oldest row must not rewrite every remaining span).
-    private readonly List<ChatTranscriptSpan> _transcriptSpans = [];
-    private int _transcriptTrimmedChars;
-    private int _transcriptTextLength;
-    private ConversationViewModel? _renderedConversation;
-    // Theme brushes for the transcript, resolved once per theme (cleared on theme change).
-    private TranscriptBrushes? _transcriptBrushes;
-    private bool _transcriptScrollPosted;
-    private bool _transcriptScrollTimerPending;
-    // A rendered row shows a link label that waits for a name (agent, group, experience, parcel): the transcript is
-    // redrawn when the view model reports new names.
-    private bool _transcriptHasLookupLinks;
-    private bool _transcriptLinkRefreshPosted;
-    private ChatTranscriptLink? _hoveredTranscriptLink;
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private ObjectEditWindow? _objectEditWindow;
@@ -126,7 +110,6 @@ public partial class MainWindow : Window
     // key events carry no modifier flags, and a backend may report the pre-transition state. The
     // modifier rescan must see the exact post-event mask to move keys between bindings.
     private readonly HashSet<Key> _heldModifierKeys = [];
-    private readonly DispatcherTimer _awayTimer;
     // Hover tooltip refresh: object properties and resolved owner names can arrive after the first
     // hover, so the open tip is re-resolved twice a second while the pointer stays on the target.
     private readonly DispatcherTimer _hoverTipRefreshTimer;
@@ -141,26 +124,13 @@ public partial class MainWindow : Window
     private bool _cameraDragForwardHeld;
     private Key _doubleTapRunKey;
 
-    /// <summary>
-    /// One rendered transcript row. <see cref="RunCount"/> counts the inline runs it added, including
-    /// the leading line-break run when <see cref="HasSeparator"/> is set (every row but the first).
-    /// </summary>
-    private sealed record ChatTranscriptSpan(
-        int Start,
-        int End,
-        int SenderStart,
-        int SenderEnd,
-        ChatMessage Message,
-        int RunCount = 0,
-        bool HasSeparator = false,
-        IReadOnlyList<ChatTranscriptLink>? Links = null);
-
-    /// <summary>A clickable link drawn in a row, at virtual text positions like <see cref="ChatTranscriptSpan"/>.</summary>
-    private sealed record ChatTranscriptLink(int Start, int End, SlUrlMatch Match, string Label, LinkSafetyReport Safety, IReadOnlyList<Run> Runs);
-
     public MainWindow()
     {
         InitializeComponent();
+        PropertyChanged += OnWindowStateChanged;
+        _parcelMusic.MusicTitleChanged += OnMusicTitleChanged;
+        StartForegroundWatch();
+        StartLagHistory();
         _hoverTipRefreshTimer = new DispatcherTimer(DispatcherPriority.Default)
         {
             Interval = TimeSpan.FromMilliseconds(500),
@@ -177,6 +147,8 @@ public partial class MainWindow : Window
         // Auto-replace runs after the TextBox has inserted the typed text, like LLTextEditor::addChar (:1246).
         Composer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
         WorldChatComposer.AddHandler(TextInputEvent, OnChatTextInput, RoutingStrategies.Bubble, handledEventsToo: true);
+        Composer.AddHandler(KeyDownEvent, OnRecallSentLineKeyDown, RoutingStrategies.Tunnel);
+        WorldChatComposer.AddHandler(KeyDownEvent, OnRecallSentLineKeyDown, RoutingStrategies.Tunnel);
         ComposerEmojiCompletion = new EmojiCompletionController(Composer, "chat");
         WorldChatEmojiCompletion = new EmojiCompletionController(WorldChatComposer, "world");
         ComposerEmojiCompletion.Committed += OnEmojiCompleted;
@@ -194,6 +166,16 @@ public partial class MainWindow : Window
             () => _viewModel is { Settings.ChatAutocompleteGestures: true });
         ComposerGestureCompletion.Committed += OnGestureCompleted;
         WorldChatGestureCompletion.Committed += OnGestureCompleted;
+        ComposerMentionCompletion = new MentionCompletionController(
+            Composer,
+            "chat",
+            () => _viewModel?.MentionPeople(_viewModel.SelectedConversation) ?? [],
+            person => _viewModel?.PickMention(_viewModel.SelectedConversation, person) ?? person.Name);
+        WorldChatMentionCompletion = new MentionCompletionController(
+            WorldChatComposer,
+            "world",
+            () => _viewModel?.MentionPeople(null) ?? [],
+            person => _viewModel?.PickMention(null, person) ?? person.Name);
         StartGamepadPolling();
         // Any input defers the memory budget's idle compaction (a ~1 s pause) until the user stops.
         AddHandler(KeyDownEvent, (_, _) => MemoryBudget.Shared.NotifyUserActivity(), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -233,14 +215,14 @@ public partial class MainWindow : Window
         // Write any queued chat log lines when the main window goes away.
         Closed += (_, _) =>
         {
+            CloseChatWindows();
             ChatLogService.Flush();
             (DataContext as MainViewModel)?.SaveConversationLogNow();
             // Inventory cache saves are debounced (5 s quiet / 30 s max); write any pending changes on exit.
             (DataContext as MainViewModel)?.InventoryCache.Dispose();
         };
-        // Transcript brushes are resolved from theme resources; a variant change can alter them.
-        ActualThemeVariantChanged += (_, _) => _transcriptBrushes = null;
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
+        WorldViewport.SelectionFamilyChanged += selected => _viewModel?.SetSelectedForDetail(selected);
         WorldViewport.FrameUpdating += (_, _) =>
         {
             _viewModel?.RefreshRenderCamera();
@@ -310,16 +292,8 @@ public partial class MainWindow : Window
         {
             _ = _viewModel?.SendScriptMouseButtonAsync(request.Down);
         };
-        // AFKTimeout defaults to 300 s (settings.xml): going away when the app stays unfocused.
-        _awayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(300) };
-        _awayTimer.Tick += async (_, _) =>
-        {
-            _awayTimer.Stop();
-            if (IsActive == false && _viewModel is not null)
-            {
-                await _viewModel.SetAwayAsync(true);
-            }
-        };
+        StartAwayWatch();
+        StartCameraReports();
         WorldViewport.MouselookZoomInRequested += (_, _) =>
         {
             // Zooming in at the minimum follow distance enters mouselook (official scrollCamera).
@@ -402,10 +376,16 @@ public partial class MainWindow : Window
         viewModel.ShortcutsRequested += OnShortcutsRequested;
         viewModel.AboutRequested += OnAboutRequested;
         viewModel.PreferencesRequested += OnPreferencesRequested;
-        viewModel.ScrollToLatest += OnScrollToLatest;
         viewModel.ConfirmAsync = ShowConfirmAsync;
+        TakeInventoryDrops(this);
+        TakeFileDrops();
+        viewModel.AskPickAsync = (name, description, pictureId) => new PickEditorWindow(viewModel, name, description, pictureId).ShowDialog<PickEditResult?>(DialogOwner);
+        viewModel.ShowClassifiedAsync = (classifiedId, fromSearch) => ClassifiedWindow.ShowAsync(viewModel, this, classifiedId, fromSearch);
+        viewModel.PickResidentsAsync = picker => new ResidentPickerWindow(picker).ShowDialog<ResidentPickerResult?>(DialogOwner);
+        viewModel.AskSignInQuestionAsync = question =>
+            new SignInQuestionWindow(question, MainViewModel.CanRememberComputer && viewModel.Settings.RememberAccount).ShowDialog<SignInAnswer?>(this);
         viewModel.ChooseAsync = async (title, message, yes, alt) =>
-            await ConfirmWindow.Choice(title, message, yes, alt).ShowDialog<int?>(this) ?? -1;
+            await ConfirmWindow.Choice(title, message, yes, alt).ShowDialog<int?>(DialogOwner) ?? -1;
         viewModel.ExitRequested += (_, _) => Close();
         viewModel.ResidentProfileRequested += OnResidentProfileRequested;
         viewModel.ObjectPropertiesRequested += OnObjectPropertiesRequested;
@@ -416,21 +396,21 @@ public partial class MainWindow : Window
         viewModel.MapFocusRequested += OnMapFocusRequested;
         viewModel.ChatLinkLabelsChanged += OnChatLinkLabelsChanged;
         viewModel.UrlRulesChanged += OnUrlRulesChanged;
-        viewModel.ChatAlertsChanged += (_, _) => RenderTranscript(_viewModel?.SelectedConversation);
         LinkText.Host = this;
         viewModel.DebugBeaconsRequested += (_, beacons) =>
             WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
+        viewModel.FoundObjectBeaconsRequested += (_, beacons) => WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.ObjectSearch);
+        viewModel.ZoomToObjectRequested += (_, target) => WorldViewport.FrameObjectAt(target.ObjectId, target.Position);
         viewModel.CategoryBeaconsRequested += (_, beacons) =>
         {
             WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Categories);
-            WorldViewport.SetCategoryHighlights(
-                viewModel.BeaconOptions.Highlights
-                    ? beacons
-                        .Select(beacon => beacon.ObjectId)
-                        .Where(id => id != Guid.Empty)
-                        .Distinct()
-                        .ToArray()
-                    : []);
+            _beaconHighlights = viewModel.BeaconOptions.Highlights ? beacons.Select(static beacon => beacon.ObjectId).ToArray() : [];
+            WorldViewport.SetCategoryHighlights([.. _beaconHighlights, .. _landHighlights]);
+        };
+        viewModel.ObjectOutlinesChanged += (_, ids) =>
+        {
+            _landHighlights = ids;
+            WorldViewport.SetCategoryHighlights([.. _beaconHighlights, .. _landHighlights]);
         };
         viewModel.RenderParcelOverlayChanged += (_, _) =>
             WorldViewport.SetParcelOverlay(viewModel.RenderParcelOverlay);
@@ -438,11 +418,14 @@ public partial class MainWindow : Window
         viewModel.ObjectsRequested += OnObjectsRequested;
         viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;
+        viewModel.EventReminderDue += OnEventReminderDue;
         viewModel.MutesRequested += OnMutesRequested;
         viewModel.ConversationLogRequested += OnConversationLogRequested;
+        viewModel.AttentionRequested += OnAttentionRequested;
         viewModel.RegionRestartWarned += OnRegionRestartWarned;
-        viewModel.ParcelMusicGainChanged += (_, gain) => _parcelMusic.Volume = gain;
+        viewModel.ParcelMusicGainChanged += (_, _) => FadeParcelMusic();
         viewModel.ObjectInspectRequested += OnObjectInspectRequested;
+        viewModel.WornListRequested += OnWornListRequested;
         viewModel.TeleportHistoryRequested += OnTeleportHistoryRequested;
         viewModel.BumpsRequested += OnBumpsRequested;
         viewModel.ScriptInfoRequested += OnScriptInfoRequested;
@@ -465,6 +448,7 @@ public partial class MainWindow : Window
         viewModel.ScriptDebugRequested += OnScriptDebugRequested;
         viewModel.BeaconsRequested += OnBeaconsRequested;
         viewModel.SnapshotRequested += OnSnapshotRequested;
+        viewModel.SnapshotToDiskRequested += OnSnapshotToDiskRequested;
         viewModel.UploadRequested += OnUploadRequested;
         viewModel.BulkUploadRequested += OnBulkUploadRequested;
         viewModel.AddFriendRequested += OnAddFriendRequested;
@@ -480,6 +464,7 @@ public partial class MainWindow : Window
         viewModel.FriendshipOfferReceived += OnFriendshipOfferReceived;
         viewModel.GroupInvitationReceived += OnGroupInvitationReceived;
         viewModel.InventoryOfferReceived += OnInventoryOfferReceived;
+        viewModel.AcceptedItemOpenRequested += (_, request) => Dispatcher.UIThread.Post(() => _ = InventoryItemOpener.OpenAsync(this, viewModel, request));
         viewModel.CallingCardOfferReceived += OnCallingCardOfferReceived;
         viewModel.ConferenceInvitationReceived += OnConferenceInvitationReceived;
         viewModel.TeleportOfferReceived += OnTeleportOfferReceived;
@@ -487,41 +472,20 @@ public partial class MainWindow : Window
         viewModel.DisconnectedNoticeRequested += OnDisconnectedNoticeRequested;
         viewModel.LoadUrlReceived += OnLoadUrlReceived;
         viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
-        viewModel.Conversations.CollectionChanged += OnConversationsChanged;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
         WorldViewport.VoiceIndicators = viewModel.VoiceIndicators;
         WorldViewport.ShowVoiceDots = viewModel.VoiceVisualizerEnabled;
-        viewModel.VoiceActivity += (_, _) =>
-        {
-            // Speaking counts as activity: restart a running away countdown.
-            if (_awayTimer.IsEnabled)
-            {
-                _awayTimer.Stop();
-                _awayTimer.Start();
-            }
-        };
         LocalMapView.DetailZoomRequested += OnLocalMapDetailZoomRequested;
-        ViewerThemeManager.ThemeChanged += OnThemeChanged;
+        StartLocalMap();
 
-        foreach (var conversation in viewModel.Conversations)
-        {
-            HookConversation(conversation);
-        }
+        ApplyOwnKeys();
+        PersonCardTip.Model = viewModel;
+        Transcript.Attach(this, viewModel);
+        Transcript.QuoteRequested += quote => PutQuote(Composer, quote);
+        Transcript.Conversation = viewModel.SelectedConversation;
 
-        RenderTranscript(viewModel.SelectedConversation);
-
-        // A maximized window can persist a width larger than the current working area. Clamp the
-        // restored size and centre it so the nearby column never starts off-screen.
-        var screen = Screens.Primary;
-        var screenScale = screen?.Scaling ?? 1;
-        var availableWidth = screen is null
-            ? viewModel.Settings.WindowWidth
-            : Math.Max(760, screen.WorkingArea.Width / screenScale - 48);
-        var availableHeight = screen is null
-            ? viewModel.Settings.WindowHeight
-            : Math.Max(480, screen.WorkingArea.Height / screenScale - 48);
-        Width = Math.Clamp(viewModel.Settings.WindowWidth, 760, availableWidth);
-        Height = Math.Clamp(viewModel.Settings.WindowHeight, 480, availableHeight);
+        RestoreMainWindowPlacement(viewModel.Settings);
+        RestoreSidePanels(viewModel.Settings);
         Opened += (_, _) =>
         {
             if (viewModel.ShowLogin == true)
@@ -530,96 +494,6 @@ public partial class MainWindow : Window
                 login?.FocusFirstField();
             }
         };
-    }
-
-    private void OnConversationsChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        if (e.NewItems is not null)
-        {
-            foreach (ConversationViewModel conversation in e.NewItems)
-            {
-                HookConversation(conversation);
-            }
-        }
-
-        if (e.OldItems is not null)
-        {
-            foreach (ConversationViewModel conversation in e.OldItems)
-            {
-                conversation.DisplayMessages.CollectionChanged -= OnMessagesChanged;
-                _hookedConversations.Remove(conversation);
-            }
-        }
-    }
-
-    private void HookConversation(ConversationViewModel conversation)
-    {
-        if (_hookedConversations.Add(conversation))
-        {
-            conversation.DisplayMessages.CollectionChanged += OnMessagesChanged;
-        }
-    }
-
-    private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        if (_viewModel?.SelectedConversation is not { } conversation
-            || ReferenceEquals(conversation.DisplayMessages, sender) == false)
-        {
-            return;
-        }
-
-        // New rows append their runs and a trimmed oldest row drops its runs; anything else (a reset
-        // from history, the find filter or a clear, or an unexpected edit) re-renders everything.
-        var updated = e.Action switch
-        {
-            NotifyCollectionChangedAction.Add => TryAppendTranscript(conversation, e),
-            NotifyCollectionChangedAction.Remove => TryTrimTranscriptFront(conversation, e),
-            _ => false,
-        };
-        if (updated == false)
-        {
-            RenderTranscript(conversation);
-        }
-
-        ScrollConversationToEnd(conversation);
-    }
-
-    private void OnScrollToLatest(object? sender, ConversationViewModel conversation)
-    {
-        ScrollConversationToEnd(conversation);
-    }
-
-    private void ScrollConversationToEnd(ConversationViewModel conversation)
-    {
-        if (_viewModel is not { } viewModel
-            || !viewModel.Settings.AutoScrollTranscript
-            || !ReferenceEquals(conversation, viewModel.SelectedConversation)
-            || ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd)
-        {
-            return;
-        }
-
-        // Coalesced: a burst of rows in one dispatcher tick shares one queued scroll and one late
-        // follow-up scroll (after the new text has been laid out).
-        if (_transcriptScrollPosted == false)
-        {
-            _transcriptScrollPosted = true;
-            Dispatcher.UIThread.Post(() =>
-            {
-                _transcriptScrollPosted = false;
-                TranscriptScroller.ScrollToEnd();
-            }, DispatcherPriority.Background);
-        }
-
-        if (_transcriptScrollTimerPending == false)
-        {
-            _transcriptScrollTimerPending = true;
-            DispatcherTimer.RunOnce(() =>
-            {
-                _transcriptScrollTimerPending = false;
-                TranscriptScroller.ScrollToEnd();
-            }, TimeSpan.FromMilliseconds(150));
-        }
     }
 
     /// <summary>
@@ -667,6 +541,16 @@ public partial class MainWindow : Window
             ApplyUiControlsVisibility(uiModel.UiControlsVisible);
         }
 
+        if (e.PropertyName is nameof(MainViewModel.ShowsChatsPanel) or nameof(MainViewModel.ShowsPeoplePanel))
+        {
+            ApplySidePanels();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.ShownSideButtons))
+        {
+            ApplySideButtons();
+        }
+
         if (e.PropertyName == nameof(MainViewModel.WorldHudOnly) && _viewModel?.WorldHudOnly == true)
         {
             ReleaseWorldViewportResources();
@@ -675,8 +559,7 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(MainViewModel.SelectedConversation)
             && _viewModel?.SelectedConversation is { } conversation)
         {
-            RenderTranscript(conversation);
-            ScrollConversationToEnd(conversation);
+            Transcript.Conversation = conversation;
         }
 
         if (e.PropertyName == nameof(MainViewModel.WorldChatOpen) && _viewModel?.WorldChatOpen == false)
@@ -733,583 +616,6 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
-    private void OnThemeChanged(object? sender, EventArgs e)
-    {
-        _transcriptBrushes = null;
-        Dispatcher.UIThread.Post(
-            () => RenderTranscript(_viewModel?.SelectedConversation),
-            DispatcherPriority.Background);
-    }
-
-    private void RenderTranscript(ConversationViewModel? conversation)
-    {
-        var preserveSelection = ReferenceEquals(_renderedConversation, conversation);
-        var previousStart = preserveSelection ? ChatTranscript.SelectionStart : 0;
-        var previousEnd = preserveSelection ? ChatTranscript.SelectionEnd : 0;
-        _renderedConversation = conversation;
-        _transcriptSpans.Clear();
-        _transcriptTrimmedChars = 0;
-        _transcriptTextLength = 0;
-        _transcriptHasLookupLinks = false;
-        // Closes the hover of a link that is about to go.
-        SetHoveredTranscriptLink(null);
-
-        var brushes = GetTranscriptBrushes();
-        var inlines = ChatTranscript.Inlines;
-        var transcript = inlines is null ? new System.Text.StringBuilder() : null;
-        var runs = new List<Run>();
-        if (conversation is not null)
-        {
-            foreach (var message in conversation.DisplayMessages)
-            {
-                var span = BuildTranscriptRow(
-                    message,
-                    _transcriptSpans.Count > 0,
-                    _transcriptTextLength,
-                    brushes,
-                    runs,
-                    transcript);
-                _transcriptSpans.Add(span);
-                _transcriptTextLength = span.End;
-            }
-        }
-
-        ChatTranscript.Foreground = brushes.Text;
-        if (inlines is not null)
-        {
-            inlines.Clear();
-            foreach (var run in runs)
-            {
-                inlines.Add(run);
-            }
-        }
-        else
-        {
-            ChatTranscript.Text = transcript?.ToString() ?? string.Empty;
-        }
-
-        if (preserveSelection && previousStart != previousEnd)
-        {
-            var maximum = _transcriptTextLength;
-            ChatTranscript.SelectionStart = Math.Clamp(previousStart, 0, maximum);
-            ChatTranscript.SelectionEnd = Math.Clamp(previousEnd, 0, maximum);
-        }
-    }
-
-    /// <summary>Appends the runs of rows added at the end of the rendered transcript.</summary>
-    private bool TryAppendTranscript(ConversationViewModel conversation, NotifyCollectionChangedEventArgs e)
-    {
-        if (ReferenceEquals(_renderedConversation, conversation) == false
-            || ChatTranscript.Inlines is not { } inlines
-            || e.NewItems is not { Count: > 0 } newItems
-            || e.NewStartingIndex != _transcriptSpans.Count
-            || conversation.DisplayMessages.Count != _transcriptSpans.Count + newItems.Count)
-        {
-            return false;
-        }
-
-        var selectionStart = ChatTranscript.SelectionStart;
-        var selectionEnd = ChatTranscript.SelectionEnd;
-        var brushes = GetTranscriptBrushes();
-        var runs = new List<Run>();
-        foreach (ChatMessage message in newItems)
-        {
-            var span = BuildTranscriptRow(
-                message,
-                _transcriptSpans.Count > 0,
-                _transcriptTextLength,
-                brushes,
-                runs,
-                transcript: null);
-            _transcriptSpans.Add(span);
-            _transcriptTextLength = span.End;
-        }
-
-        ChatTranscript.Foreground = brushes.Text;
-        foreach (var run in runs)
-        {
-            inlines.Add(run);
-        }
-
-        if (selectionStart != selectionEnd)
-        {
-            var maximum = _transcriptTextLength - _transcriptTrimmedChars;
-            ChatTranscript.SelectionStart = Math.Clamp(selectionStart, 0, maximum);
-            ChatTranscript.SelectionEnd = Math.Clamp(selectionEnd, 0, maximum);
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Drops the runs of the oldest rendered row when the transcript cap trims it, together with the
-    /// line break that started the next row, without rebuilding the remaining rows.
-    /// </summary>
-    private bool TryTrimTranscriptFront(ConversationViewModel conversation, NotifyCollectionChangedEventArgs e)
-    {
-        if (ReferenceEquals(_renderedConversation, conversation) == false
-            || ChatTranscript.Inlines is not { } inlines
-            || e.OldStartingIndex != 0
-            || e.OldItems is not { Count: 1 } oldItems
-            || _transcriptSpans.Count < 2
-            || ReferenceEquals(_transcriptSpans[0].Message, oldItems[0]) == false
-            || conversation.DisplayMessages.Count != _transcriptSpans.Count - 1)
-        {
-            return false;
-        }
-
-        var first = _transcriptSpans[0];
-        var next = _transcriptSpans[1];
-        var removedRuns = first.RunCount + 1;
-        if (first.HasSeparator == true
-            || next.HasSeparator == false
-            || inlines.Count < removedRuns + next.RunCount - 1)
-        {
-            return false;
-        }
-
-        var selectionStart = ChatTranscript.SelectionStart;
-        var selectionEnd = ChatTranscript.SelectionEnd;
-        var removedChars = next.Start - _transcriptTrimmedChars;
-        inlines.RemoveRange(0, removedRuns);
-        _transcriptSpans.RemoveAt(0);
-        _transcriptSpans[0] = next with { RunCount = next.RunCount - 1, HasSeparator = false };
-        _transcriptTrimmedChars = next.Start;
-
-        if (selectionStart != selectionEnd)
-        {
-            var maximum = _transcriptTextLength - _transcriptTrimmedChars;
-            ChatTranscript.SelectionStart = Math.Clamp(selectionStart - removedChars, 0, maximum);
-            ChatTranscript.SelectionEnd = Math.Clamp(selectionEnd - removedChars, 0, maximum);
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Builds the runs for one transcript row starting at the virtual text position
-    /// <paramref name="position"/>, preceded by a line break when <paramref name="separator"/> is set.
-    /// </summary>
-    private ChatTranscriptSpan BuildTranscriptRow(
-        ChatMessage message,
-        bool separator,
-        int position,
-        TranscriptBrushes brushes,
-        List<Run> runs,
-        System.Text.StringBuilder? transcript)
-    {
-        var firstRun = runs.Count;
-        Run? AddText(string text, IBrush brush, IBrush? background = null)
-        {
-            if (text.Length == 0)
-            {
-                return null;
-            }
-
-            transcript?.Append(text);
-            position += text.Length;
-            var run = new Run(text) { Foreground = brush };
-            if (background is not null)
-            {
-                run.Background = background;
-            }
-
-            runs.Add(run);
-            return run;
-        }
-
-        if (separator == true)
-        {
-            AddText("\n", brushes.Text);
-        }
-
-        var messageStart = position;
-        var messageBackground = message.Kind switch
-        {
-            ChatMessageKind.Error => brushes.ErrorBackground,
-            ChatMessageKind.System or ChatMessageKind.Server or ChatMessageKind.Notice => brushes.SystemBackground,
-            _ => message.IsOwn == true ? brushes.OwnBackground : null,
-        };
-        var messageTextBrush = message.IsHistory ? brushes.History : brushes.Text;
-        AddText(message.TimestampText, brushes.Timestamp, messageBackground);
-        AddText(message.ContextPrefix, brushes.Context, messageBackground);
-        var senderStart = position;
-        AddText(
-            message.SenderLabel,
-            message.IsHistory ? brushes.History : ChatSenderBrush(message, brushes),
-            messageBackground);
-        var senderEnd = position;
-        const string objectMarker = " (object)";
-        if (message.SenderKind == ChatSenderKind.Object
-            && message.SenderSuffix.StartsWith(objectMarker, StringComparison.Ordinal))
-        {
-            // The object marker is part of the clickable sender target so a blank object
-            // name still has a visible way to open the owner's profile.
-            AddText(objectMarker, messageTextBrush, messageBackground);
-            senderEnd = position;
-            AddText($"{message.SenderSuffix[objectMarker.Length..]} ", messageTextBrush, messageBackground);
-        }
-        else if (message.SenderLabel.Length > 0 || message.SenderSuffix.Length > 0)
-        {
-            AddText($"{message.SenderSuffix} ", messageTextBrush, messageBackground);
-        }
-
-        // The message body, with the resident's alert texts on their own background (TA1).
-        var alerts = _viewModel is { Settings.ChatAlertHighlight: true } alertModel ? alertModel.ChatAlerts : ChatAlertMatcher.Empty;
-        void AddBody(string text, IBrush brush, IBrush? background, List<Run>? collected = null)
-        {
-            var start = 0;
-            foreach (var (from, to) in alerts.Find(text))
-            {
-                Collect(AddText(text[start..from], brush, background));
-                Collect(AddText(text[from..to], brush, brushes.AlertBackground));
-                start = to;
-            }
-
-            Collect(AddText(text[start..], brush, background));
-
-            void Collect(Run? run)
-            {
-                if (run is not null)
-                {
-                    collected?.Add(run);
-                }
-            }
-        }
-
-        List<ChatTranscriptLink>? rowLinks = null;
-        var body = message.MessageText;
-        var links = message.Links;
-        if (links.Count == 0)
-        {
-            AddBody(body, messageTextBrush, messageBackground);
-        }
-        else
-        {
-            // LLTextBase::appendTextImpl (lltextbase.cpp:2410-2505): the text before each link, then its label in the link
-            // style, then an http link's query in grey; name links and <nolink> text are plain.
-            var names = _viewModel?.ChatLinkNames;
-            var selfId = _viewModel?.SelfId ?? Guid.Empty;
-            var cursor = 0;
-            foreach (var link in links)
-            {
-                AddBody(body[cursor..link.Start], messageTextBrush, messageBackground);
-                cursor = link.End;
-                var label = SlUrlMatcher.ResolveLabel(link, names);
-                if (link.LabelLookup != SlUrlLabelLookup.None)
-                {
-                    _transcriptHasLookupLinks = true;
-                }
-
-                if (link.IsLink == false)
-                {
-                    AddBody(label, messageTextBrush, messageBackground);
-                    continue;
-                }
-
-                var safety = LinkSafety.Check(link, label, body);
-                var linkStart = position;
-                if (LinkBadges.CreateRun(safety) is { } badge)
-                {
-                    // Part of the link for the pointer, so the hover explains the badge.
-                    transcript?.Append(badge.Text);
-                    position += badge.Text!.Length;
-                    runs.Add(badge);
-                    AddText(" ", messageTextBrush, messageBackground);
-                }
-
-                var linkRuns = new List<Run>(2);
-                IBrush? linkBackground = messageBackground;
-                IBrush linkBrush = brushes.Link;
-                if (link.IsMention == true)
-                {
-                    linkBrush = brushes.Mention;
-                    linkBackground = link.Id == selfId && selfId != Guid.Empty ? brushes.SelfMentionBackground : brushes.MentionBackground;
-                }
-
-                AddBody(label, linkBrush, linkBackground, linkRuns);
-                AddBody(link.Query, brushes.LinkQuery, linkBackground, linkRuns);
-
-                if (link.Underline == SlUrlUnderline.Always)
-                {
-                    foreach (var run in linkRuns)
-                    {
-                        run.TextDecorations = TextDecorations.Underline;
-                    }
-                }
-
-                if (position > linkStart)
-                {
-                    rowLinks ??= [];
-                    rowLinks.Add(new ChatTranscriptLink(linkStart, position, link, label, safety, linkRuns));
-                }
-            }
-
-            AddBody(body[cursor..], messageTextBrush, messageBackground);
-        }
-
-        return new ChatTranscriptSpan(
-            messageStart,
-            position,
-            senderStart,
-            senderEnd,
-            message,
-            runs.Count - firstRun,
-            separator,
-            rowLinks);
-    }
-
-    private TranscriptBrushes GetTranscriptBrushes()
-    {
-        return _transcriptBrushes ??= new TranscriptBrushes(
-            ChatBrush("ViewerChatText", Brushes.Black),
-            ChatBrush("ViewerChatTimestamp", Brushes.Gray),
-            ChatBrush("ViewerChatContext", Brushes.Gray),
-            ChatBrush("ViewerChatHistoryText", Brushes.Gray),
-            ChatBrush("ViewerChatSenderNearby", Brushes.SteelBlue),
-            ChatBrush("ViewerChatSenderWhisper", Brushes.MediumPurple),
-            ChatBrush("ViewerChatSenderShout", Brushes.DarkOrange),
-            ChatBrush("ViewerChatSenderDirect", Brushes.SeaGreen),
-            ChatBrush("ViewerChatSenderGroup", Brushes.MediumVioletRed),
-            ChatBrush("ViewerChatSenderConference", Brushes.Teal),
-            ChatBrush("ViewerChatSenderSystem", Brushes.Gray),
-            ChatBrush("ViewerChatSenderServer", Brushes.DarkOrange),
-            ChatBrush("ViewerChatSenderNotice", Brushes.Olive),
-            ChatBrush("ViewerChatSenderPresence", Brushes.SteelBlue),
-            ChatBrush("ViewerChatSenderError", Brushes.Firebrick),
-            ChatBrush("ViewerChatSenderObject", Brushes.DarkOrange),
-            ChatBrush("ViewerChatSenderLinden", Brushes.Green),
-            ChatBrush("ViewerChatOwnBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatSystemBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatErrorBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatLink", Brushes.DodgerBlue),
-            ChatBrush("ViewerChatLinkQuery", Brushes.Gray),
-            ChatBrush("ViewerChatMention", Brushes.DodgerBlue),
-            ChatBrush("ViewerChatMentionBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatSelfMentionBackground", Brushes.Transparent),
-            ChatBrush("ViewerChatAlertBackground", Brushes.Plum));
-    }
-
-    private IBrush ChatBrush(string key, IBrush fallback)
-    {
-        return this.TryFindResource(key, out var value) && value is IBrush brush ? brush : fallback;
-    }
-
-    private static IBrush ChatSenderBrush(ChatMessage message, TranscriptBrushes brushes)
-    {
-        if (message.SenderKind == ChatSenderKind.Object)
-        {
-            return brushes.Object;
-        }
-
-        if (message.Kind == ChatMessageKind.Server)
-        {
-            return brushes.Server;
-        }
-
-        if (message.SenderKind == ChatSenderKind.System)
-        {
-            return message.Kind switch
-            {
-                ChatMessageKind.Error => brushes.Error,
-                ChatMessageKind.Notice => brushes.Notice,
-                _ => brushes.System,
-            };
-        }
-
-        if (IsLindenName(message.SenderName) == true)
-        {
-            return brushes.Linden;
-        }
-
-        return message.Kind switch
-        {
-            ChatMessageKind.Whisper => brushes.Whisper,
-            ChatMessageKind.Shout => brushes.Shout,
-            ChatMessageKind.Direct => brushes.Direct,
-            ChatMessageKind.Group => brushes.Group,
-            ChatMessageKind.Conference => brushes.Conference,
-            ChatMessageKind.System => brushes.System,
-            ChatMessageKind.Server => brushes.Server,
-            ChatMessageKind.Notice => brushes.Notice,
-            ChatMessageKind.Presence => brushes.Presence,
-            ChatMessageKind.Error => brushes.Error,
-            _ => brushes.Nearby,
-        };
-    }
-
-    private sealed record TranscriptBrushes(
-        IBrush Text,
-        IBrush Timestamp,
-        IBrush Context,
-        IBrush History,
-        IBrush Nearby,
-        IBrush Whisper,
-        IBrush Shout,
-        IBrush Direct,
-        IBrush Group,
-        IBrush Conference,
-        IBrush System,
-        IBrush Server,
-        IBrush Notice,
-        IBrush Presence,
-        IBrush Error,
-        IBrush Object,
-        IBrush Linden,
-        IBrush OwnBackground,
-        IBrush SystemBackground,
-        IBrush ErrorBackground,
-        IBrush Link,
-        IBrush LinkQuery,
-        IBrush Mention,
-        IBrush MentionBackground,
-        IBrush SelfMentionBackground,
-        IBrush AlertBackground);
-
-    private static bool IsLindenName(string name)
-    {
-        return name.EndsWith(" Linden", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Linden Lab", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private void OnChatTranscriptTapped(object? sender, TappedEventArgs e)
-    {
-        if (_viewModel is null
-            || ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd
-            || !TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index, out var onText))
-        {
-            return;
-        }
-
-        var span = FindTranscriptSpan(index);
-        if (span is { Message.IsSenderInteractive: true }
-            && index >= span.SenderStart
-            && index < span.SenderEnd)
-        {
-            _viewModel.RequestResidentProfile(span.Message.ProfileAgentId, span.Message.SenderLabel);
-            e.Handled = true;
-            return;
-        }
-
-        if (onText == true && FindTranscriptLink(index) is { } link)
-        {
-            _ = OpenChatLinkAsync(link.Match, link.Label, link.Safety);
-            e.Handled = true;
-        }
-    }
-
-    private void OnChatTranscriptPointerMoved(object? sender, PointerEventArgs e)
-    {
-        var hasIndex = TryGetTranscriptIndex(e.GetPosition(ChatTranscript), out var index, out var onText);
-        var overSender = hasIndex
-            && FindTranscriptSpan(index) is { Message.IsSenderInteractive: true } span
-            && index >= span.SenderStart
-            && index < span.SenderEnd;
-        var link = hasIndex && onText && overSender == false ? FindTranscriptLink(index) : null;
-        SetHoveredTranscriptLink(link);
-        ChatTranscript.Cursor = overSender || link is not null ? HandCursor : TextCursor;
-    }
-
-    private void OnChatTranscriptPointerExited(object? sender, PointerEventArgs e)
-    {
-        SetHoveredTranscriptLink(null);
-    }
-
-    private void OnChatTranscriptContextRequested(object? sender, ContextRequestedEventArgs e)
-    {
-        if (_viewModel?.SelectedConversation is not { } conversation)
-        {
-            return;
-        }
-
-        ChatMessage? message = null;
-        if (e.TryGetPosition(ChatTranscript, out var point)
-            && TryGetTranscriptIndex(point, out var pointerIndex, out var onText))
-        {
-            // A right-click on a link opens that link's menu (the menu_url_*.xml menus), as the official text controls do.
-            if (onText == true && FindTranscriptLink(pointerIndex) is { } link)
-            {
-                var linkMenu = BuildChatLinkMenu(link.Match, link.Label, link.Safety);
-                linkMenu.Open(ChatTranscript);
-                e.Handled = true;
-                return;
-            }
-
-            message = FindTranscriptSpan(pointerIndex)?.Message;
-        }
-
-        if (message is null && ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd)
-        {
-            message = FindTranscriptSpan(ChatTranscript.SelectionStart)?.Message;
-        }
-
-        message ??= conversation.DisplayMessages.LastOrDefault();
-        var menu = BuildTranscriptMenu(message);
-        menu.Open(ChatTranscript);
-        e.Handled = true;
-    }
-
-    private ContextMenu BuildTranscriptMenu(ChatMessage? message)
-    {
-        var menu = new ContextMenu();
-        var copy = new MenuItem
-        {
-            Header = "Copy",
-            IsEnabled = ChatTranscript.SelectionStart != ChatTranscript.SelectionEnd,
-        };
-        copy.Click += (_, _) => ChatTranscript.Copy();
-        menu.Items.Add(copy);
-        var selectAll = new MenuItem { Header = "Select all" };
-        selectAll.Click += (_, _) => ChatTranscript.SelectAll();
-        menu.Items.Add(selectAll);
-
-        if (message is { IsSenderInteractive: true })
-        {
-            menu.Items.Add(new Separator());
-            AddChatSenderActions(menu, message);
-        }
-
-        AddChatParticipantsMenu(menu);
-        return menu;
-    }
-
-    private void AddChatParticipantsMenu(ContextMenu menu)
-    {
-        if (_viewModel?.SelectedConversation is not { } conversation)
-        {
-            return;
-        }
-
-        var participants = conversation.DisplayMessages
-            .Where(message => message.IsSenderInteractive)
-            .GroupBy(message => message.ProfileAgentId)
-            .Select(group => group.First())
-            .Take(50)
-            .ToArray();
-        if (participants.Length == 0)
-        {
-            return;
-        }
-
-        var people = new MenuItem { Header = "People in this chat" };
-        foreach (var participant in participants)
-        {
-            var item = new MenuItem
-            {
-                Header = participant.SenderKind == ChatSenderKind.Object
-                    ? $"{participant.SenderLabel} (object owner)"
-                    : participant.SenderLabel,
-            };
-            item.Click += (_, _) => _viewModel.RequestResidentProfile(
-                participant.ProfileAgentId,
-                participant.SenderLabel);
-            people.Items.Add(item);
-        }
-
-        menu.Items.Add(new Separator());
-        menu.Items.Add(people);
-    }
-
     private void OnNearbyAvatarLoaded(object? sender, RoutedEventArgs e)
     {
         if (sender is Control { DataContext: RadarAvatarViewModel avatar }
@@ -1324,8 +630,7 @@ public partial class MainWindow : Window
         if (sender is not ListBox list
             || e.Source is not Visual source
             || source.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is not ConversationViewModel conversation
-            || _viewModel is null
-            || conversation.Kind == ConversationKind.Nearby)
+            || _viewModel is null)
         {
             return;
         }
@@ -1337,9 +642,63 @@ public partial class MainWindow : Window
             _ => "Close chat",
         };
         var menu = new ContextMenu();
-        menu.Items.Add(CreateMenuItem(
-            label,
-            () => RunInBackground(() => _viewModel.LeaveConversationAsync(conversation))));
+        menu.Items.Add(CreateMenuItem("Open in its own window", () => OpenChatWindow(conversation)));
+        if (conversation.CanAddPeople == true)
+        {
+            menu.Items.Add(CreateMenuItem(
+                "Add people…",
+                () => RunInBackground(() => _viewModel.AddPeopleToConversationAsync(conversation))));
+        }
+
+        if (MainViewModel.CanPinChat(conversation))
+        {
+            menu.Items.Add(CreateMenuItem(
+                conversation.IsPinned ? "Unpin" : "Pin to the top",
+                () => _viewModel.SetChatPinned(conversation, conversation.IsPinned == false)));
+        }
+
+        if (conversation.Kind == ConversationKind.Group)
+        {
+            var isQuiet = _viewModel.IsGroupQuiet(conversation.TargetId);
+            menu.Items.Add(CreateMenuItem(
+                isQuiet ? "Hear this group again" : "Quiet this group",
+                () => _viewModel.SetGroupQuiet(conversation.TargetId, conversation.Title, isQuiet == false)));
+            if (isQuiet == false)
+            {
+                foreach (var pause in MainViewModel.GroupPauses)
+                {
+                    menu.Items.Add(CreateMenuItem(
+                        $"Quiet this group for {pause.Label}",
+                        () => _viewModel.PauseGroup(conversation.TargetId, conversation.Title, pause.Length)));
+                }
+            }
+        }
+
+        if (conversation.IsNearby)
+        {
+            var hides = conversation.HidesSenders;
+            menu.Items.Add(CreateMenuItem(hides ? "Show everything" : "Hide what objects say", () => _viewModel.NearbyChatShows = hides ? 0 : (int)ShownSenders.People));
+        }
+
+        if (_viewModel.HasUnreadConversations)
+        {
+            menu.Items.Add(CreateMenuItem("Mark all as read", _viewModel.MarkAllRead));
+        }
+
+        if (_viewModel.FinishedMessages(conversation) is { Count: > 0 } finished)
+        {
+            menu.Items.Add(CreateMenuItem(
+                $"Close {(conversation.Kind == ConversationKind.Direct ? "other " : string.Empty)}read messages ({finished.Count})",
+                () => RunInBackground(() => _viewModel.CloseFinishedMessagesAsync(conversation))));
+        }
+
+        if (conversation.Kind != ConversationKind.Nearby)
+        {
+            menu.Items.Add(CreateMenuItem(
+                label,
+                () => RunInBackground(() => _viewModel.LeaveConversationAsync(conversation))));
+        }
+
         menu.Open(list);
         e.Handled = true;
     }
@@ -1349,6 +708,22 @@ public partial class MainWindow : Window
         if (_viewModel?.SelectedConversation is { CanVoiceCall: true } conversation)
         {
             await _viewModel.StartConversationVoiceCallAsync(conversation);
+        }
+    }
+
+    private void OnChatAddPeopleClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { SelectedConversation: { CanAddPeople: true } conversation } viewModel)
+        {
+            RunInBackground(() => viewModel.AddPeopleToConversationAsync(conversation));
+        }
+    }
+
+    private void OnNewConversationClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { } viewModel)
+        {
+            RunInBackground(viewModel.StartConversationWithPickedAsync);
         }
     }
 
@@ -1375,6 +750,30 @@ public partial class MainWindow : Window
         if (conversation.Kind == ConversationKind.Group && _viewModel is { } viewModel)
         {
             var groupId = conversation.TargetId;
+            if (viewModel.CanModerateChat(conversation, participant.AgentId))
+            {
+                menu.Items.Add(new Separator());
+                menu.Items.Add(CreateMenuItem(
+                    participant.IsTextMuted ? "Allow text chat" : "Stop text chat",
+                    () => RunInBackground(() => viewModel.SetParticipantTextMutedAsync(conversation, participant, participant.IsTextMuted == false))));
+            }
+
+            if (viewModel.CanModerateVoice(conversation))
+            {
+                // menu_conversation.xml "Moderator Options": Mute this participant, Mute everyone, Unmute everyone.
+                menu.Items.Add(new Separator());
+                // The moderator's own row too: "everyone" is that one as well
+                if (viewModel.IsVoiceStopped(participant.AgentId) is { } isStopped)
+                {
+                    menu.Items.Add(CreateMenuItem(
+                        isStopped ? "Allow voice" : "Stop voice",
+                        () => RunInBackground(() => viewModel.SetVoiceStoppedAsync(conversation, participant.AgentId, participant.Name, isStopped == false))));
+                }
+
+                menu.Items.Add(CreateMenuItem("Stop everyone's voice…", () => RunInBackground(() => viewModel.SetEveryonesVoiceStoppedAsync(conversation, stop: true))));
+                menu.Items.Add(CreateMenuItem("Allow everyone's voice", () => RunInBackground(() => viewModel.SetEveryonesVoiceStoppedAsync(conversation, stop: false))));
+            }
+
             if (viewModel.CanEjectGroupChatParticipant(groupId, participant.AgentId))
             {
                 menu.Items.Add(new Separator());
@@ -1410,6 +809,10 @@ public partial class MainWindow : Window
         menu.Items.Add(CreateMenuItem(
             "Follow",
             () => RunInBackground(() => _viewModel!.FollowAgentAsync(person.AgentId, person.FormattedName))));
+        menu.Items.Add(CreateMenuItem(
+            "Turn towards",
+            () => RunInBackground(() => _viewModel!.TurnTowardResidentAsync(person.AgentId, person.FormattedName))));
+        menu.Items.Add(CreateMenuItem("What they wear…", () => _viewModel?.RequestWornList(person.AgentId, person.FormattedName)));
         if (_viewModel?.VoiceConnected == true && _viewModel.InVoiceCall == false)
         {
             // menu_people_nearby "Call" (LLAvatarActions::startCall, enabled by canCall: voice on and working).
@@ -1427,6 +830,7 @@ public partial class MainWindow : Window
 
         menu.Items.Add(new Separator());
         AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
+        menu.Items.Add(CreateMenuItem("Copy this list of people", CopyNearbyPeople));
         menu.Open(NearbyList);
         e.Handled = true;
     }
@@ -1503,7 +907,7 @@ public partial class MainWindow : Window
         new VoiceVolumeWindow(_viewModel, agentId, name).Show(this);
     }
 
-    private void AddChatSenderActions(ContextMenu menu, ChatMessage message)
+    internal void AddChatSenderActions(ContextMenu menu, ChatMessage message)
     {
         AddResidentActions(
             menu,
@@ -1519,9 +923,11 @@ public partial class MainWindow : Window
             () => Dispatcher.UIThread.Post(
                 () => _viewModel?.RequestResidentProfile(agentId, name),
                 DispatcherPriority.Background)));
-        menu.Items.Add(CreateMenuItem(
+        var message = CreateMenuItem(
             isObject ? "Send IM to owner…" : "Send IM…",
-            () => _viewModel?.OpenDirectMessage(agentId, name)));
+            () => _viewModel?.OpenDirectMessage(agentId, name));
+        message.IsEnabled = _viewModel?.RlvAllowsConversation(agentId) != false;
+        menu.Items.Add(message);
         menu.Items.Add(CreateMenuItem(
             isObject ? "Add owner as friend…" : "Add friend…",
             () => RunInBackground(() => RequestPrompts.OfferFriendshipAsync(_viewModel!, this, agentId, name))));
@@ -1543,10 +949,15 @@ public partial class MainWindow : Window
         menu.Items.Add(CreateMenuItem(
             "Block",
             () => RunInBackground(() => _viewModel!.BlockResidentAsync(agentId, name))));
+        if (isObject == false)
+        {
+            menu.Items.Add(ResidentMenu.CreateBlockForItem(_viewModel!, agentId, name));
+        }
+
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateMenuItem(
             isObject ? "Copy object name" : "Copy name",
-            () => CopyToClipboard(name, "Name copied to the clipboard.")));
+            () => CopyToClipboard(isObject ? name : _viewModel!.RlvContactName(agentId, name), "Name copied to the clipboard.")));
         menu.Items.Add(CreateMenuItem(
             "Copy URL",
             () => CopyToClipboard(
@@ -1557,84 +968,6 @@ public partial class MainWindow : Window
             () => CopyToClipboard(
                 $"secondlife:///app/agent/{agentId}/mention",
                 "Mention URI copied to the clipboard.")));
-    }
-
-    /// <summary>Finds the row at a live text index; the returned span is in live text positions.</summary>
-    private ChatTranscriptSpan? FindTranscriptSpan(int index)
-    {
-        // Spans are ordered and disjoint; binary search for the last row starting at or before the index.
-        var target = index + _transcriptTrimmedChars;
-        var low = 0;
-        var high = _transcriptSpans.Count - 1;
-        var found = -1;
-        while (low <= high)
-        {
-            var middle = low + ((high - low) / 2);
-            if (_transcriptSpans[middle].Start <= target)
-            {
-                found = middle;
-                low = middle + 1;
-            }
-            else
-            {
-                high = middle - 1;
-            }
-        }
-
-        if (found < 0 || target > _transcriptSpans[found].End)
-        {
-            return null;
-        }
-
-        var span = _transcriptSpans[found];
-        var offset = _transcriptTrimmedChars;
-        return offset == 0
-            ? span
-            : span with
-            {
-                Start = span.Start - offset,
-                End = span.End - offset,
-                SenderStart = span.SenderStart - offset,
-                SenderEnd = span.SenderEnd - offset,
-            };
-    }
-
-    /// <param name="index">The nearest character: a point beside or below the text gives the end of its line.</param>
-    /// <param name="onText">Whether the point is on that character, so blank space does not act as the link next to it.</param>
-    private bool TryGetTranscriptIndex(Point point, out int index, out bool onText)
-    {
-        index = 0;
-        onText = false;
-        var layout = ChatTranscript.TextLayout;
-        if (layout is null || layout.TextLines.Count == 0)
-        {
-            return false;
-        }
-
-        var relative = new Point(
-            point.X - ChatTranscript.Padding.Left,
-            point.Y - ChatTranscript.Padding.Top);
-        var bottom = 0.0;
-        TextLine? line = null;
-        foreach (var candidate in layout.TextLines)
-        {
-            line = candidate;
-            bottom += candidate.Height;
-            if (relative.Y < bottom)
-            {
-                break;
-            }
-        }
-
-        if (line is null)
-        {
-            return false;
-        }
-
-        var hit = line.GetCharacterHitFromDistance(relative.X);
-        index = (int)line.Start + hit.FirstCharacterIndex;
-        onText = relative.Y >= 0 && relative.Y < bottom && relative.X >= line.Start && relative.X < line.Start + line.Width;
-        return true;
     }
 
     private static MenuItem CreateMenuItem(string header, Action action)
@@ -1784,16 +1117,50 @@ public partial class MainWindow : Window
         // Menu commands fire while the menu popup is still closing; open dialogs after it settles.
         Dispatcher.UIThread.Post(() =>
         {
-            var window = new ShortcutsWindow();
+            var window = new ShortcutsWindow(this);
             window.Show(this);
         }, DispatcherPriority.Background);
+    }
+
+    private SupportInfo BuildSupportInfo()
+    {
+        var card = WorldViewport.RendererName;
+        var memory = GraphicsMemoryQuery.Query(card);
+        var info = new SupportInfo
+        {
+            GraphicsCard = card.Length > 0 ? card : memory?.AdapterName ?? string.Empty,
+            GraphicsMemoryMegabytes = memory?.DedicatedMegabytes ?? 0,
+            MemoryMegabytes = memory?.PhysicalMegabytes ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024),
+            WindowWidth = (int)(Bounds.Width * RenderScaling),
+            WindowHeight = (int)(Bounds.Height * RenderScaling),
+            UiScale = _viewModel?.Settings.EffectiveUiScale ?? 1,
+            DrawDistance = _viewModel?.Settings.WorldDrawDistance ?? 0,
+            Quality = WorldViewport.QualityLevel,
+        };
+        if (_viewModel is not { IsConnected: true, Client: { } client } viewModel)
+        {
+            return info;
+        }
+
+        try
+        {
+            info = info with { SimulatorVersion = client.Regions.ChannelVersion, Connection = client.Diagnostics.GetCircuitHealth() };
+            return viewModel.RlvHidesLocation || client.Avatar.Location is not { } location
+                ? info
+                : info with { Region = viewModel.RegionName, Position = location.Position };
+        }
+        catch (InvalidOperationException)
+        {
+            // The session ended meanwhile
+            return info;
+        }
     }
 
     private void OnAboutRequested(object? sender, EventArgs e)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            var window = new AboutWindow();
+            var window = new AboutWindow(BuildSupportInfo(), _viewModel?.IsConnected == true ? _viewModel.Client : null);
             window.ShowDialog(this);
         }, DispatcherPriority.Background);
     }
@@ -1812,8 +1179,6 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
-    private GridLength _savedLeftColumn;
-    private GridLength _savedRightColumn;
     private object? _savedCenterTab;
     private readonly List<Window> _uiHiddenWindows = [];
 
@@ -1874,18 +1239,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void ApplyUiControlsVisibility(bool visible)
     {
-        var columns = MainColumns.ColumnDefinitions;
+        ApplySidePanels();
         var tabStrip = CenterTabs.GetVisualDescendants()
             .OfType<global::Avalonia.Controls.Presenters.ItemsPresenter>()
             .FirstOrDefault(presenter => presenter.Name == "PART_ItemsPresenter" && ReferenceEquals(presenter.TemplatedParent, CenterTabs));
         if (visible == false)
         {
-            _savedLeftColumn = columns[0].Width;
-            _savedRightColumn = columns[4].Width;
-            columns[0].Width = new GridLength(0);
-            columns[1].Width = new GridLength(0);
-            columns[3].Width = new GridLength(0);
-            columns[4].Width = new GridLength(0);
             _savedCenterTab = CenterTabs.SelectedItem;
             CenterTabs.SelectedItem = WorldTab;
             WorldViewMenuButton.IsChecked = false;
@@ -1908,10 +1267,6 @@ public partial class MainWindow : Window
         }
         else
         {
-            columns[0].Width = _savedLeftColumn.Value > 0 ? _savedLeftColumn : new GridLength(270);
-            columns[1].Width = new GridLength(5);
-            columns[3].Width = new GridLength(5);
-            columns[4].Width = _savedRightColumn.Value > 0 ? _savedRightColumn : new GridLength(280);
             if (tabStrip is not null)
             {
                 tabStrip.IsVisible = true;
@@ -1979,7 +1334,10 @@ public partial class MainWindow : Window
 
         if (await _viewModel.SetItemFavoriteAsync(itemId, favorite).ConfigureAwait(true) is { } confirmed)
         {
-            _inventoryWindow?.ViewModel?.ApplyItemFavorite(itemId, confirmed);
+            foreach (var window in InventoryWindows)
+            {
+                window.ViewModel?.ApplyItemFavorite(itemId, confirmed);
+            }
         }
     }
 
@@ -1993,10 +1351,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task DeleteScriptsAsync(IReadOnlyList<Guid> objectIds, string objectName)
+    {
+        var which = objectIds.Count > 1 ? $"the {objectIds.Count} selected objects" : objectName;
+        if (await ShowConfirmAsync("Delete scripts", $"Delete all scripts in {which}? They do not go to the Trash and cannot be brought back."))
+        {
+            await _viewModel!.ApplyObjectScriptActionAsync(objectIds, which, ObjectScriptAction.Delete);
+        }
+    }
+
+    private IReadOnlyList<Guid> _beaconHighlights = [];
+    private IReadOnlyList<Guid> _landHighlights = [];
+
     private async Task<bool> ShowConfirmAsync(string title, string message)
     {
         var window = new ConfirmWindow(title, message);
-        return await window.ShowDialog<bool>(this);
+        return await window.ShowDialog<bool>(DialogOwner);
+    }
+
+    private void OnShowAllSendersClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { } viewModel)
+        {
+            viewModel.NearbyChatShows = 0;
+        }
     }
 
     private void OnTranscriptFilterKeyDown(object? sender, KeyEventArgs e)
@@ -2033,6 +1411,7 @@ public partial class MainWindow : Window
         if (_viewerPanelsWindow is null)
         {
             _viewerPanelsWindow = new ViewerPanelsWindow(_viewModel);
+            TakeInventoryDrops(_viewerPanelsWindow);
             _viewerPanelsWindow.Closed += (_, _) => _viewerPanelsWindow = null;
             _viewerPanelsWindow.Show(this);
         }
@@ -2042,6 +1421,22 @@ public partial class MainWindow : Window
         }
 
         _viewerPanelsWindow.SelectTab(tab);
+    }
+
+    /// <summary>Ctrl+Up and Ctrl+Down go through the lines sent before (LLChatEntry::handleSpecialKey).</summary>
+    private void OnRecallSentLineKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.Control || e.Key is not (Key.Up or Key.Down) || sender is not TextBox box || _viewModel is null)
+        {
+            return;
+        }
+
+        if (_viewModel.RecallSentLine(e.Key == Key.Up, ReferenceEquals(box, WorldChatComposer)))
+        {
+            box.CaretIndex = box.Text?.Length ?? 0;
+        }
+
+        e.Handled = true;
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
@@ -2098,22 +1493,17 @@ public partial class MainWindow : Window
     private void OnWindowActivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(true);
-        _awayTimer.Stop();
-        if (_viewModel?.IsAway == true)
-        {
-            // Any activity clears the idle AFK state (LLAgent::clearAFK).
-            _ = _viewModel.SetAwayAsync(false);
-        }
+        _viewModel?.SetInBackground(false);
+        IdleClock.Touch();
     }
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
         _viewModel?.SetWindowActive(false);
-        _awayTimer.Interval = _viewModel?.AwayTimeout ?? TimeSpan.FromSeconds(300);
-        _awayTimer.Start();
         ExitMouselook();
         ExitFlycam();
         WorldViewport.CancelObjectGrab();
+        _ownKeysDown.Clear();
         _worldMovementKeys.Clear();
         _worldHeldKeys.Clear();
         _heldModifierKeys.Clear();
@@ -2216,10 +1606,10 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.Z:
-                RunInBackground(() => _viewModel.Client?.Objects.UndoAsync(ids) ?? Task.CompletedTask);
+                RunInBackground(() => _viewModel.Client?.Objects.UndoAsync(ids, WorldViewport.EditLinkedParts) ?? Task.CompletedTask);
                 break;
             case Key.Y:
-                RunInBackground(() => _viewModel.Client?.Objects.RedoAsync(ids) ?? Task.CompletedTask);
+                RunInBackground(() => _viewModel.Client?.Objects.RedoAsync(ids, WorldViewport.EditLinkedParts) ?? Task.CompletedTask);
                 break;
             case Key.Delete:
                 RunInBackground(() => _viewModel.DeleteObjectsAsync(ids));
@@ -2385,7 +1775,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (_viewModel is { IsConnected: true, IsFlying: false } viewModel
+            if (_viewModel is { IsConnected: true, IsFlying: false, JumpTakesOff: true } viewModel
                 && viewModel.FlyCommand.CanExecute(null))
             {
                 viewModel.FlyCommand.Execute(null);
@@ -2656,6 +2046,15 @@ public partial class MainWindow : Window
         }
     }
 
+    // ArrowKeysAlwaysMove (llviewerwindow.cpp:3260-3290), for the chat box of the world view
+    private bool MovesWhileWriting(KeyEventArgs e)
+    {
+        return _viewModel?.ArrowKeysAlwaysMove == true
+            && ReferenceEquals(e.Source, WorldChatComposer)
+            && e.KeyModifiers == KeyModifiers.None
+            && e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home;
+    }
+
     private static bool IsTextEntrySource(object? source)
     {
         return source is TextBox or SelectableTextBlock or ComboBox;
@@ -2692,16 +2091,41 @@ public partial class MainWindow : Window
     /// <summary>Gesture trigger autocomplete on the nearby chat bar.</summary>
     public GestureCompletionController WorldChatGestureCompletion { get; }
 
-    private static void OnGestureCompleted(string trigger) =>
+    /// <summary>The people list after "@" on the conversation composer.</summary>
+    public MentionCompletionController ComposerMentionCompletion { get; }
+
+    /// <summary>The people list after "@" on the nearby chat bar.</summary>
+    public MentionCompletionController WorldChatMentionCompletion { get; }
+
+    /// <summary>Turns the mouse wheel over the transcript, for diagnostics.</summary>
+    public object WheelOverTranscript(double delta, bool control)
+    {
+        var offset = Transcript.Wheel(delta, control);
+        return new { transcript = _viewModel?.ChatFontSize, composer = Composer.FontSize, worldChat = WorldChatComposer.FontSize, offset };
+    }
+
+    internal static void OnGestureCompleted(string trigger) =>
         DiagnosticsHub.Record("gesture-complete", "Gesture trigger completed.", new { trigger });
 
-    private static void OnEmojiCompleted(EmojiEntry emoji, bool fullCode) =>
+    internal static void OnEmojiCompleted(EmojiEntry emoji, bool fullCode) =>
         DiagnosticsHub.Record("emoji-complete", "Emoji shortcode completed.", new { emoji.Character, emoji.Name, fullCode });
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        if (ReadOwnKeyDown(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         // An open emoji completion list takes its navigation keys before the send/escape handling below.
         if (ComposerEmojiCompletion.HandleKey(e) || WorldChatEmojiCompletion.HandleKey(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (ComposerMentionCompletion.HandleKey(e) || WorldChatMentionCompletion.HandleKey(e))
         {
             e.Handled = true;
             return;
@@ -2710,6 +2134,21 @@ public partial class MainWindow : Window
         // The gesture list consumes its navigation keys; Enter fills in the trigger and falls through to send.
         if (ComposerGestureCompletion.HandleKey(e) || WorldChatGestureCompletion.HandleKey(e))
         {
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.G && e.KeyModifiers == KeyModifiers.Control)
+        {
+            // menu_viewer.xml: Communicate > Gestures... (control|G)
+            ShowGestures();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control)
+        {
+            ShowQuickSwitch();
             e.Handled = true;
             return;
         }
@@ -2758,7 +2197,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && IsTextEntrySource(e.Source) == false)
+        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab) && (IsTextEntrySource(e.Source) == false || MovesWhileWriting(e)))
         {
             _worldHeldKeys.Add(e.Key);
             if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && e.Source is not Button)
@@ -2788,6 +2227,13 @@ public partial class MainWindow : Window
             {
                 // Escape leaves mouselook first, as the official AVATAR_ACTION_ESCAPE does.
                 ExitMouselook();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.Escape && _viewModel?.IsOnCameraPath == true)
+            {
+                _viewModel.StopCameraPath();
                 e.Handled = true;
                 return;
             }
@@ -2823,6 +2269,16 @@ public partial class MainWindow : Window
                 && _viewModel?.TriggerGestureKey(gestureKey, gestureMask) == true)
             {
                 e.Handled = true;
+                return;
+            }
+
+            if (_viewModel is { LetterKeysStartChat: true, IsMouselook: false } && _flycamMode == false
+                && WorldKeyboardBindings.StartsChatLine(e.Key, e.KeyModifiers))
+            {
+                // LetterKeysFocusChatBar (llviewerwindow.cpp:3325-3345). Not handled: the character itself comes next
+                // and goes into the box that has the focus then.
+                _worldHeldKeys.Remove(e.Key);
+                FocusWorldChat();
                 return;
             }
 
@@ -2880,6 +2336,27 @@ public partial class MainWindow : Window
             {
                 // menu_viewer.xml Me > Show HUD Attachments: Alt+Shift+H, session-only.
                 _viewModel.WorldShowHudAttachments = !_viewModel.WorldShowHudAttachments;
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.R && e.KeyModifiers == KeyModifiers.Alt && _viewModel is not null)
+            {
+                _worldHeldKeys.Remove(e.Key);
+                if (_viewModel.OpenWorldReply())
+                {
+                    WorldChatComposer.Focus();
+                }
+
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.T
+                && e.KeyModifiers == (KeyModifiers.Alt | KeyModifiers.Shift)
+                && _viewModel is { IsConnected: true } toucher)
+            {
+                RunInBackground(toucher.TouchAgainAsync);
                 e.Handled = true;
                 return;
             }
@@ -3032,6 +2509,8 @@ public partial class MainWindow : Window
                         break;
                 }
 
+                _viewModel?.RememberViewAngle();
+
                 DiagnosticsHub.Record("viewer", "Camera field of view changed.", new
                 {
                     key = e.Key.ToString(),
@@ -3044,10 +2523,7 @@ public partial class MainWindow : Window
             if (e.Key == Key.S && e.KeyModifiers == (KeyModifiers.Alt | KeyModifiers.Shift))
             {
                 // menu_viewer.xml: Sit/stand (alt|shift|S -> LLSelfToggleSitStand).
-                if (_viewModel?.SitStandCommand.CanExecute(null) == true)
-                {
-                    _viewModel.SitStandCommand.Execute(null);
-                }
+                _viewModel?.ExecuteOrExplain(_viewModel.SitStandCommand);
 
                 e.Handled = true;
                 return;
@@ -3077,13 +2553,17 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) && EnvironmentOfKey(e.Key) is { } environment)
+            {
+                _viewModel?.ChooseEnvironment(environment);
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key == Key.H && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
             {
                 // menu_viewer.xml: Teleport home (control|shift|H).
-                if (_viewModel?.HomeCommand.CanExecute(null) == true)
-                {
-                    _viewModel.HomeCommand.Execute(null);
-                }
+                _viewModel?.ExecuteOrExplain(_viewModel.HomeCommand);
 
                 e.Handled = true;
                 return;
@@ -3205,10 +2685,7 @@ public partial class MainWindow : Window
                 if (_flyHeld == false)
                 {
                     _flyHeld = true;
-                    if (_viewModel?.FlyCommand.CanExecute(null) == true)
-                    {
-                        _viewModel.FlyCommand.Execute(null);
-                    }
+                    _viewModel?.ExecuteOrExplain(_viewModel.FlyCommand);
                 }
 
                 e.Handled = true;
@@ -3230,6 +2707,12 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyUp(object? sender, KeyEventArgs e)
     {
+        if (ReadOwnKeyUp(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (IsModifierKey(e.Key))
         {
             ApplyModifierTransition(e, pressed: false);
@@ -3334,7 +2817,7 @@ public partial class MainWindow : Window
 
     private void ApplyWorldCameraInput()
     {
-        var input = WorldCameraInput.None;
+        var input = _cameraControlsInput;
         foreach (var held in _worldCameraKeys.Values)
         {
             input |= held;
@@ -3503,10 +2986,11 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
+        await StopFilmAsync();
         _parcelMusic.Stop();
         _parcelMusic.Dispose();
-        _viewModel.Settings.WindowWidth = Math.Max(760, Bounds.Width);
-        _viewModel.Settings.WindowHeight = Math.Max(480, Bounds.Height);
+        RememberMainWindowPlacement(_viewModel.Settings);
+        RememberSidePanels(_viewModel.Settings);
         _viewModel.Settings.Save();
         try
         {
@@ -3530,6 +3014,24 @@ public partial class MainWindow : Window
         if (sender is Button { DataContext: ParcelIconItem icon })
         {
             _viewModel?.ExplainParcelIcon(icon);
+        }
+    }
+
+    private void OnKeepTryingTeleportClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is { } viewModel)
+        {
+            RunInBackground(() => viewModel.KeepTryingTeleportAsync(MainViewModel.TeleportRetryPause));
+        }
+    }
+
+    private void OnStopTeleportRetryClick(object? sender, RoutedEventArgs e) => _viewModel?.StopTeleportRetry();
+
+    private async void OnCancelTeleportClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null)
+        {
+            await _viewModel.CancelTeleportAsync();
         }
     }
 
@@ -3602,6 +3104,11 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_viewModel.RlvPermits(RlvViewerFeature.LocationDetails) == false)
+        {
+            return;
+        }
+
         if (_viewModel.CurrentParcel is not { } parcel)
         {
             _viewModel.Announcer.Announce(
@@ -3638,6 +3145,16 @@ public partial class MainWindow : Window
                 $"The balance could not be refreshed: {ErrorText.Describe(exception)}",
                 AnnouncementPriority.Assertive);
         }
+    }
+
+    private void OnReconnectClick(object? sender, RoutedEventArgs e)
+    {
+        _ = _viewModel?.ReconnectAsync();
+    }
+
+    private void OnStopReconnectingClick(object? sender, RoutedEventArgs e)
+    {
+        _viewModel?.StopReconnecting();
     }
 
     private void OnSignInAgainClick(object? sender, RoutedEventArgs e)
@@ -3701,10 +3218,41 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Only the newest dialog of an object is shown (llscriptfloater.cpp:453-477)
+        foreach (var older in _scriptDialogWindows.Values.Where(open => open.ObjectId == request.ObjectId).ToArray())
+        {
+            older.CloseBecauseReplaced();
+        }
+
         var window = new ScriptDialogWindow(_viewModel, request);
         _scriptDialogWindows[request.Id] = window;
         window.Closed += (_, _) => _scriptDialogWindows.Remove(request.Id);
         window.Show(this);
+    }
+
+    /// <summary>"Close All Dialogs" of the script icons (menu_script_chiclet.xml); questions for permissions are denied, as their window does.</summary>
+    private void OnCloseScriptDialogsClick(object? sender, RoutedEventArgs e)
+    {
+        var dialogs = _scriptDialogWindows.Values.ToArray();
+        var questions = _scriptPermissionWindows.Values.ToArray();
+        foreach (var dialog in dialogs)
+        {
+            dialog.CloseBecauseReplaced();
+        }
+
+        foreach (var question in questions)
+        {
+            question.Close();
+        }
+
+        var count = dialogs.Length + questions.Length;
+        DiagnosticsHub.Record("script-dialog", "All script windows closed.", new { dialogs = dialogs.Length, questions = questions.Length });
+        _viewModel?.AddSystemMessage(count switch
+        {
+            0 => "No script window is open.",
+            1 => "Closed 1 script window without an answer.",
+            _ => $"Closed {count} script windows without an answer.",
+        }, ChatMessageKind.System);
     }
 
     private void OnScriptDialogClosed(object? sender, Guid requestId)
@@ -3761,8 +3309,18 @@ public partial class MainWindow : Window
             return;
         }
 
-        var window = new ProfileWindow(_viewModel, request.AgentId, request.Name);
-        window.Show(this);
+        ShowProfile(_viewModel, request.AgentId, request.Name);
+    }
+
+    /// <summary>One window for each person; asking again brings it forward (LLFloaterReg "profile", keyed by the id).</summary>
+    private ProfileWindow ShowProfile(MainViewModel viewModel, Guid agentId, string name)
+    {
+        return OpenItemWindows.Show(this, agentId, () =>
+        {
+            var window = new ProfileWindow(viewModel, agentId, name);
+            TakeInventoryDrops(window);
+            return window;
+        });
     }
 
     private void OnObjectPropertiesRequested(object? sender, MainViewModel.ObjectPropertiesRequest request)
@@ -3840,6 +3398,7 @@ public partial class MainWindow : Window
             request.ObjectId,
             request.Name,
             request.EffectiveRootIds);
+        TakeInventoryDrops(window);
         window.ApplySelectedFace(selectedFace);
         DiagnosticsHub.Record("object-edit", "Object edit window opened.", new
         {
@@ -3849,6 +3408,13 @@ public partial class MainWindow : Window
             selectionRootCount = request.EffectiveRootIds.Count,
         });
         _objectEditWindow = window;
+        if (_viewModel.EditCameraMovement)
+        {
+            var root = request.EffectiveRootIds.Count > 0 ? request.EffectiveRootIds[0] : request.ObjectId;
+            var moved = WorldViewport.LookAtEditedObject(root);
+            DiagnosticsHub.Record("edit-camera", moved ? "Moved to the edited object." : "Left where it is.", new { root });
+        }
+
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_objectEditWindow, window))
@@ -3860,6 +3426,10 @@ public partial class MainWindow : Window
                 // (LLFloaterTools::onClose, llfloatertools.cpp:920-924). The selection itself stays.
                 WorldViewport.ManipulatorEnabled = false;
                 WorldViewport.FaceSelectionEnabled = false;
+                if (_viewModel is { EditCameraMovement: true })
+                {
+                    WorldViewport.EndEditCamera();
+                }
             }
 
             UpdateAgentEditing();
@@ -3998,8 +3568,10 @@ public partial class MainWindow : Window
         var attachmentItem = request.IsSelfAttachment
             ? _viewModel.ResolveAttachmentItem(request.AttachmentObjectId)
             : default;
-        var pbrMenu = hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false
-            ? _viewModel.ResolvePbrMaterialMenuState(request.ObjectId, _viewModel.ResolveObjectFaceCount(request.ObjectId))
+        var pbrObjectId = request.IsSelfAttachment ? request.AttachmentObjectId : request.ObjectId;
+        var pbrMenu = request.IsSelfAttachment
+            || (hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false)
+            ? _viewModel.ResolvePbrMaterialMenuState(pbrObjectId, _viewModel.ResolveObjectFaceCount(pbrObjectId))
             : default;
         var model = WorldObjectContextMenu.Build(new WorldObjectContextMenuInfo(
             HasObject: hasObject,
@@ -4050,12 +3622,14 @@ public partial class MainWindow : Window
             SelectionRootCount: selectionRootCount,
             // menu_object.xml Object.Edit / EnableEdit: the official entry is enabled for every valid
             // root selection, including multiple roots and objects without modify rights (the editor
-            // opens read-only). Attachments stay out of the scoped region-space editor.
-            CanEdit: hasObject
-                && isAvatar == false
-                && request.IsAttachment == false,
+            // opens read-only). Your own worn items are edited relative to their attachment point.
+            CanEdit: request.IsSelfAttachment
+                ? request.AttachmentObjectId != Guid.Empty
+                : hasObject && isAvatar == false && request.IsAttachment == false,
             IsSelfAttachment: request.IsSelfAttachment,
-            CanDetach: request.IsSelfAttachment && request.AttachmentObjectId != Guid.Empty,
+            CanDetach: request.IsSelfAttachment && request.AttachmentObjectId != Guid.Empty
+                && _viewModel.RlvAllowsDetaching(request.AttachmentObjectId),
+            CanAttachTo: _viewModel.RlvAttachPermit,
             ShowPathfindingLinksets: pathfindingEnabled,
             EnablePathfindingLinksets: pathfindingSelection.Linksets,
             ShowPathfindingCharacters: pathfindingEnabled && pathfindingSelection.Characters,
@@ -4077,7 +3651,12 @@ public partial class MainWindow : Window
             ShowPbrMaterial: pbrMenu.Show,
             CanEditPbrMaterial: pbrMenu.Enabled,
             CanBuyObjects: _viewModel.RlvAllowsBuying,
-            CanPayResidents: _viewModel.RlvAllowsPayingResidents));
+            CanPayResidents: _viewModel.RlvAllowsPayingResidents,
+            CanMessage: isOtherAvatar == false || _viewModel.RlvAllowsConversation(request.ObjectId),
+            CopySourceName: _viewModel.CopySourceName,
+            EditPermitted: _viewModel.RlvAllowsEditing(request.IsSelfAttachment
+                ? [request.AttachmentObjectId]
+                : selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId])));
 
         // AI-first observability: the built menu is otherwise only reachable through UI Automation.
         // Agents use this to verify object/ground/sky right-click behaviour from /events.
@@ -4200,14 +3779,19 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Diagnostics: runs one object-menu entry for a world object (no surface, so not Touch or Build).</summary>
-    internal void InvokeObjectMenuEntryForDiagnostics(Guid objectId, WorldContextMenuItem entry)
+    internal void InvokeObjectMenuEntryForDiagnostics(
+        Guid objectId,
+        WorldContextMenuItem entry,
+        System.Numerics.Vector3? point = null,
+        System.Numerics.Vector3? camera = null,
+        bool onLand = false)
     {
         if (_viewModel is null)
         {
             return;
         }
 
-        var request = new WorldViewport.WorldObjectContextRequest(objectId, FocusPosition: null);
+        var request = new WorldViewport.WorldObjectContextRequest(onLand ? Guid.Empty : objectId, FocusPosition: point, CameraPosition: camera);
         ExecuteWorldContextAction(null, request, entry, _viewModel.ResolveObjectDisplayName(objectId));
     }
 
@@ -4276,6 +3860,11 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.InspectObject:
                 _viewModel.RequestObjectInspect(ResolveSelectedRootIds(request));
                 break;
+            case WorldContextMenuAction.EditObject when request.IsSelfAttachment:
+                _viewModel.RequestObjectEdit(
+                    request.AttachmentObjectId,
+                    string.IsNullOrWhiteSpace(objectName) ? "worn item" : objectName);
+                break;
             case WorldContextMenuAction.EditObject:
             {
                 // The clicked root is the anchor whose values the editor shows; every other editable
@@ -4327,7 +3916,7 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.SitHere:
                 if (request.ObjectId == Guid.Empty)
                 {
-                    _viewModel.SitGroundCommand.Execute(null);
+                    _viewModel.ExecuteOrExplain(_viewModel.SitGroundCommand);
                 }
                 else
                 {
@@ -4336,7 +3925,7 @@ public partial class MainWindow : Window
 
                 break;
             case WorldContextMenuAction.StandUp:
-                _viewModel.StandCommand.Execute(null);
+                _viewModel.ExecuteOrExplain(_viewModel.StandCommand);
                 break;
             case WorldContextMenuAction.Take:
                 RunInBackground(() => _viewModel.TakeObjectAsync(request.ObjectId, objectName));
@@ -4348,6 +3937,15 @@ public partial class MainWindow : Window
                 RunInBackground(() => _viewModel.SaveObjectBackToContentsAsync(
                     ResolveSelectedRootIds(request) is { Count: > 0 } saveRoots ? saveRoots[0] : request.ObjectId,
                     objectName));
+                break;
+            case WorldContextMenuAction.SaveToFile:
+                RunInBackground(() => SaveObjectsToFileAsync(ResolveSelectedRootIds(request) is { Count: > 0 } fileRoots ? fileRoots : [request.ObjectId]));
+                break;
+            case WorldContextMenuAction.Particles:
+                ShowParticleEditor(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.TryModel:
+                ShowLocalModels(request.ObjectId, objectName);
                 break;
             case WorldContextMenuAction.TakeCombined:
                 RunInBackground(() => _viewModel.TakeObjectsAsync(
@@ -4415,6 +4013,9 @@ public partial class MainWindow : Window
                     objectName,
                     ObjectScriptAction.Reset));
                 break;
+            case WorldContextMenuAction.DeleteScripts:
+                RunInBackground(() => DeleteScriptsAsync(ResolveSelectedRootIds(request), objectName));
+                break;
             case WorldContextMenuAction.StartScripts:
                 RunInBackground(() => _viewModel.ApplyObjectScriptActionAsync(
                     ResolveSelectedRootIds(request),
@@ -4453,9 +4054,19 @@ public partial class MainWindow : Window
                 // menu_land.xml/menu_object.xml Build: ObjectAdd at the clicked surface point.
                 RunInBackground(() => _viewModel.CreatePrimitiveAsync(request.FocusPosition, primitive));
                 break;
+            case WorldContextMenuAction.RememberForCopies:
+                _viewModel.TellAboutCopies(_viewModel.RememberForCopies(ResolveSelectedRootIds(request), objectName));
+                break;
+            case WorldContextMenuAction.PlaceCopies or WorldContextMenuAction.PlaceCopiesTurned when request.FocusPosition is { } place:
+                RunInBackground(async () => _viewModel.TellAboutCopies(await _viewModel.PlaceCopiesAsync(
+                    place, request.CameraPosition, request.ObjectId, action == WorldContextMenuAction.PlaceCopiesTurned)));
+                break;
             case WorldContextMenuAction.Derender:
                 // Local-only hide of the clicked object and its observed linkset family.
                 _viewModel.DerenderObject(request.ObjectId);
+                break;
+            case WorldContextMenuAction.DerenderAlways:
+                _viewModel.DerenderObject(request.ObjectId, always: true);
                 break;
             case WorldContextMenuAction.ShowInRegionObjects:
                 ShowObjectsWindow()?.FilterTo(objectName);
@@ -4463,20 +4074,24 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.ShowInPathfindingLinksets:
                 ShowPathfindingWindow(
                     PathfindingWindowMode.Linksets,
-                    ResolveSelectedRootIds(request),
-                    objectName);
+                    ResolveSelectedRootIds(request));
                 break;
             case WorldContextMenuAction.ShowInPathfindingCharacters:
                 ShowPathfindingWindow(
                     PathfindingWindowMode.Characters,
-                    ResolveSelectedRootIds(request),
-                    objectName);
+                    ResolveSelectedRootIds(request));
                 break;
             case WorldContextMenuAction.ShowOnMap:
                 _viewModel.FocusObjectOnMap(request.ObjectId, objectName);
                 break;
             case WorldContextMenuAction.TeleportToObject:
                 RunInBackground(() => _viewModel.TeleportToObjectAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.WornList:
+                _viewModel.RequestWornList(request.ObjectId, objectName);
+                break;
+            case WorldContextMenuAction.TurnToward:
+                RunInBackground(() => _viewModel.TurnTowardResidentAsync(request.ObjectId, objectName));
                 break;
             case WorldContextMenuAction.ZoomIn:
                 if (request.FocusPosition is { } focus)
@@ -4537,14 +4152,17 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.ReloadAvatar:
                 _viewModel.ReloadAvatar(request.ObjectId);
                 break;
+            case WorldContextMenuAction.ReloadObjectTextures:
+                RunInBackground(() => _viewModel.ReloadObjectTexturesAsync(request.ObjectId));
+                break;
             case WorldContextMenuAction.DumpAvatarXml:
                 DumpAvatarXml(request.ObjectId);
                 break;
             case WorldContextMenuAction.SitStand:
-                _viewModel.SitStandCommand.Execute(null);
+                _viewModel.ExecuteOrExplain(_viewModel.SitStandCommand);
                 break;
             case WorldContextMenuAction.FlyLand:
-                _viewModel.FlyCommand.Execute(null);
+                _viewModel.ExecuteOrExplain(_viewModel.FlyCommand);
                 break;
             case WorldContextMenuAction.StopAnimations:
                 RunInBackground(() => _viewModel.StopSelfAnimationsAsync());
@@ -4552,10 +4170,11 @@ public partial class MainWindow : Window
             case WorldContextMenuAction.EditPbrMaterial:
                 // Object.EditGLTFMaterial: the official live material editor on the selection; here the
                 // Edit window opens (or retargets) on the clicked object with its PBR tab selected.
+                var materialTarget = request.IsSelfAttachment ? request.AttachmentObjectId : request.ObjectId;
                 _viewModel.RequestObjectEdit(
-                    request.ObjectId,
+                    materialTarget,
                     string.IsNullOrWhiteSpace(objectName) ? "object" : objectName,
-                    [request.ObjectId]);
+                    [materialTarget]);
                 _objectEditWindow?.SelectPbrTab();
                 break;
             case WorldContextMenuAction.InviteToGroup:
@@ -4594,7 +4213,7 @@ public partial class MainWindow : Window
                 RunInBackground(() => OpenSystemFolderWindowAsync(MainViewModel.CurrentOutfitFolderType));
                 break;
             case WorldContextMenuAction.MyOutfits:
-                RunInBackground(() => OpenSystemFolderWindowAsync(MainViewModel.MyOutfitsFolderType));
+                ShowOutfits();
                 break;
             case WorldContextMenuAction.HoverHeight:
                 // floater_edit_hover_height: the hover slider lives in the world view options panel.
@@ -4617,22 +4236,30 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// menu_object.xml "Show in Region Objects"/"Show in characters": opens the pathfinding list and
-    /// marks the selected object's row.
+    /// menu_object.xml "Show in linksets"/"Show in characters" and the World menu: opens or focuses the pathfinding
+    /// list with these objects chosen.
     /// </summary>
     private void ShowPathfindingWindow(
         PathfindingWindowMode mode,
-        IReadOnlyList<Guid> selectedIds,
-        string name)
+        IReadOnlyList<Guid> selectedIds)
     {
         if (_viewModel is null)
         {
             return;
         }
 
-        var window = new PathfindingWindow(_viewModel, mode, selectedIds, name);
-        window.Show(this);
+        if (OwnedWindows.OfType<PathfindingWindow>().FirstOrDefault(window => window.Mode == mode) is { } existing)
+        {
+            existing.Choose(selectedIds);
+            return;
+        }
+
+        new PathfindingWindow(_viewModel, mode, selectedIds).Show(this);
     }
+
+    private void OnPathfindingObjectsMenuClick(object? sender, RoutedEventArgs e) => ShowPathfindingWindow(PathfindingWindowMode.Linksets, []);
+
+    private void OnPathfindingCharactersMenuClick(object? sender, RoutedEventArgs e) => ShowPathfindingWindow(PathfindingWindowMode.Characters, []);
 
     /// <summary>
     /// menu_avatar_*.xml "Dump XML": LLVOAvatar::dumpArchetypeXML writes a genepool XML file to the
@@ -4787,6 +4414,7 @@ public partial class MainWindow : Window
                 request.RootIds,
                 request.Axis,
                 request.DeltaMeters,
+                request.BothSides,
                 request.AttachmentFrames);
             WorldViewport.SetManipulatorCommitResult(outcome.Success, outcome.Error);
             if (outcome.Success == false)
@@ -5000,13 +4628,13 @@ public partial class MainWindow : Window
     /// <summary>IN5: drag-over acceptance for inventory rows over the world view (true copy, false move, null refuse).</summary>
     private bool? EvaluateWorldInventoryDrag(WorldViewport.WorldInventoryDragPick pick)
     {
-        if (_inventoryWindow?.ViewModel is not { ActiveDragRows: { Count: > 0 } rows } inventory)
+        if (DraggedInventory is not { ActiveDragRows: { Count: > 0 } rows } inventory)
         {
             return null;
         }
 
         var target = inventory.ResolveWorldDropTarget(pick.ObjectId, pick.Face, pick.IsHud, pick.IsLand);
-        var plan = InventoryViewModel.PlanWorldDrop(rows, target, WorldDropModifiersFrom(pick.Modifiers));
+        var plan = inventory.PlanWorldDrop(rows, target, WorldDropModifiersFrom(pick.Modifiers));
         return plan.CanDrop
             ? plan.Acceptance is WorldDropAcceptance.YesCopySingle or WorldDropAcceptance.YesCopyMulti
             : null;
@@ -5014,7 +4642,7 @@ public partial class MainWindow : Window
 
     private void OnWorldInventoryDropped(object? sender, WorldViewport.WorldInventoryDragPick pick)
     {
-        if (_inventoryWindow?.ViewModel is not { ActiveDragRows: { Count: > 0 } rows } inventory)
+        if (DraggedInventory is not { ActiveDragRows: { Count: > 0 } rows } inventory)
         {
             return;
         }
@@ -5052,7 +4680,13 @@ public partial class MainWindow : Window
             switch (feature)
             {
                 case RlvViewerFeature.Inventory:
+                    foreach (var another in _moreInventoryWindows.ToArray())
+                    {
+                        another.Close();
+                    }
+
                     CloseWindow(_inventoryWindow, "inventory");
+                    CloseWindow(OwnedWindows.OfType<OutfitsWindow>().FirstOrDefault(), "outfits");
                     break;
                 case RlvViewerFeature.WorldMap:
                     CloseWindow(_mapWindow, "map");
@@ -5092,10 +4726,60 @@ public partial class MainWindow : Window
             return;
         }
 
-        _inventoryWindow = new InventoryWindow(_viewModel);
-        _inventoryWindow.Closed += (_, _) => _inventoryWindow = null;
+        _inventoryWindow = NewInventoryWindow(_viewModel);
         _inventoryWindow.Show(this);
     }
+
+    /// <summary>LLPanelMainInventory::newWindow: a second inventory window, with its own folders open, filter and selection.</summary>
+    public void OpenAnotherInventoryWindow()
+    {
+        if (_inventoryWindow is null || _viewModel is null)
+        {
+            OpenInventoryWindow();
+            return;
+        }
+
+        if (_viewModel.RlvPermits(RlvViewerFeature.Inventory) == false)
+        {
+            return;
+        }
+
+        const int Step = 40;
+        var last = _moreInventoryWindows.LastOrDefault() ?? _inventoryWindow;
+        var window = NewInventoryWindow(_viewModel);
+        window.Title = $"Inventory ({_moreInventoryWindows.Count + 2})";
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Position = last.Position + new PixelVector(Step, Step);
+        _moreInventoryWindows.Add(window);
+        window.Show(this);
+    }
+
+    /// <summary>Every open inventory window, the first one first.</summary>
+    public IReadOnlyList<InventoryWindow> InventoryWindows => _inventoryWindow is null ? [] : [_inventoryWindow, .. _moreInventoryWindows];
+
+    private InventoryWindow NewInventoryWindow(MainViewModel viewModel)
+    {
+        var window = new InventoryWindow(viewModel);
+        window.Closed += (_, _) =>
+        {
+            _moreInventoryWindows.Remove(window);
+            if (ReferenceEquals(_inventoryWindow, window))
+            {
+                // Another open one takes its place, for everything that shows something in "the" inventory.
+                _inventoryWindow = _moreInventoryWindows.FirstOrDefault();
+                if (_inventoryWindow is not null)
+                {
+                    _moreInventoryWindows.Remove(_inventoryWindow);
+                    _inventoryWindow.Title = "Inventory";
+                }
+            }
+        };
+        return window;
+    }
+
+    /// <summary>The inventory window whose rows are being dragged now.</summary>
+    private InventoryViewModel? DraggedInventory =>
+        InventoryWindows.Select(static window => window.ViewModel).FirstOrDefault(static inventory => inventory?.ActiveDragRows is { Count: > 0 });
 
     private void OnMapRequested(object? sender, EventArgs e)
     {
@@ -5154,7 +4838,7 @@ public partial class MainWindow : Window
 
     private void OnObjectsRequested(object? sender, EventArgs e) => ShowObjectsWindow();
 
-    private ObjectsWindow? ShowObjectsWindow()
+    internal ObjectsWindow? ShowObjectsWindow()
     {
         if (_viewModel is null)
         {
@@ -5198,11 +4882,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        var name = await new TextPromptWindow(
-            "Add friend",
-            "Resident name (First Last)").ShowDialog<string?>(this);
-        if (!string.IsNullOrWhiteSpace(name))
+        var friends = _viewModel.Friends.Select(static friend => friend.AgentId).ToHashSet();
+        var picker = _viewModel.CreateResidentPicker(new ResidentPickerRequest("Add friend", "Choose whom to offer friendship.", "Next") { Maximum = 1, Excluded = friends });
+        if (await new ResidentPickerWindow(picker).ShowDialog<ResidentPickerResult?>(this) is { Residents: [var resident] })
         {
+            var name = resident.Name;
             var reason = await RequestPrompts.AskReasonAsync(
                 this,
                 "Add friend",
@@ -5210,7 +4894,7 @@ public partial class MainWindow : Window
                 "Would you like to be friends?");
             if (reason is not null)
             {
-                await _viewModel.OfferFriendshipByNameAsync(name, reason);
+                await _viewModel.OfferFriendshipAsync(resident.AgentId, name, reason);
             }
         }
     }
@@ -5252,7 +4936,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Applies auto-replace to a chat input after a typed space (only typed text, never paste, as upstream).</summary>
-    private void OnChatTextInput(object? sender, TextInputEventArgs e)
+    internal void OnChatTextInput(object? sender, TextInputEventArgs e)
     {
         if (_viewModel is null || sender is not TextBox box || e.Text is not { Length: > 0 } typed || typed[^1] != ' ')
         {
@@ -5275,7 +4959,16 @@ public partial class MainWindow : Window
     {
         if (camera is null)
         {
-            WorldViewport.EndCustomizeCamera();
+            if (WorldViewport.LastCustomizeCamera is not null)
+            {
+                WorldViewport.EndCustomizeCamera();
+            }
+
+            return;
+        }
+
+        if (_viewModel is { AppearanceCameraMovement: false })
+        {
             return;
         }
 
@@ -5365,6 +5058,44 @@ public partial class MainWindow : Window
     /// <summary>The open emoji picker, for diagnostics.</summary>
     public EmojiPickerWindow? EmojiPicker => _emojiPickerWindow;
 
+    /// <summary>The languages to translate the typed message into, before it is sent.</summary>
+    private void OnTranslateDraftMenuOpening(object? sender, EventArgs e)
+    {
+        if (sender is not MenuFlyout menu || _viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        var isWorldBar = ReferenceEquals(menu.Target, TranslateWorldChatButton);
+        if (viewModel.DraftConversation(isWorldBar) is not { } conversation)
+        {
+            return;
+        }
+
+        menu.Items.Clear();
+        if (viewModel.UntranslatedDraft(isWorldBar).Length > 0)
+        {
+            var restore = new MenuItem { Header = "Put back what I wrote" };
+            restore.Click += (_, _) => viewModel.RestoreUntranslatedDraft(isWorldBar);
+            menu.Items.Add(restore);
+            menu.Items.Add(new Separator());
+        }
+
+        foreach (var (code, name) in MainViewModel.OrderDraftLanguages(conversation.SpokenLanguage, conversation.DraftLanguage))
+        {
+            var isSpoken = conversation.SpokenLanguage.Length > 0 && ChatTranslator.IsSameLanguage(code, conversation.SpokenLanguage);
+            var item = new MenuItem { Header = isSpoken ? $"{name} (written here)" : name };
+            item.Click += async (_, _) =>
+            {
+                await viewModel.TranslateDraftAsync(code, isWorldBar);
+                var box = isWorldBar ? WorldChatComposer : Composer;
+                box.Focus();
+                box.CaretIndex = box.Text?.Length ?? 0;
+            };
+            menu.Items.Add(item);
+        }
+    }
+
     private void OnChatEmojiClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestEmojiPicker("chat");
 
     private void OnWorldChatEmojiClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestEmojiPicker("world");
@@ -5393,7 +5124,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Replaces the selection (or inserts at the caret) with <paramref name="text"/>.</summary>
-    private static void InsertAtCaret(TextBox box, string text)
+    internal static void InsertAtCaret(TextBox box, string text)
     {
         var current = box.Text ?? string.Empty;
         var start = Math.Clamp(Math.Min(box.SelectionStart, box.SelectionEnd), 0, current.Length);
@@ -5479,6 +5210,31 @@ public partial class MainWindow : Window
 
     private void OnDebugSettingsMenuClick(object? sender, RoutedEventArgs e) => ShowDebugSettings();
 
+    private void OnRlvWindowMenuClick(object? sender, RoutedEventArgs e) => ShowRlvWindow();
+
+    /// <summary>Opens (or focuses) the RLV restrictions window.</summary>
+    public RlvWindow? ShowRlvWindow()
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        var existing = OwnedWindows.OfType<RlvWindow>().FirstOrDefault();
+        if (existing is not null)
+        {
+            existing.Activate();
+            return existing;
+        }
+
+        var model = new RlvWindowViewModel(_viewModel);
+        _viewModel.RlvWindowModel = model;
+        var window = new RlvWindow(model);
+        window.Closed += (_, _) => _viewModel.RlvWindowModel = null;
+        window.Show(this);
+        return window;
+    }
+
     /// <summary>
     /// Opens the fixed sky/water editor (EV2). One editor at a time, like the single-instance upstream floater: the
     /// edit snapshot of the local environment belongs to it, so a second request closes the first (restoring) first.
@@ -5502,6 +5258,12 @@ public partial class MainWindow : Window
         }
 
         _dayCycleEditorWindow?.Close();
+        if (_environmentEditorWindow is not null || _dayCycleEditorWindow is not null)
+        {
+            // It asks about its changes first, and both would show their sky at once
+            return null;
+        }
+
         var window = new FixedEnvironmentEditorWindow(new FixedEnvironmentEditorViewModel(_viewModel, kind, item, source));
         window.Closed += (_, _) =>
         {
@@ -5535,6 +5297,11 @@ public partial class MainWindow : Window
         }
 
         _environmentEditorWindow?.Close();
+        if (_environmentEditorWindow is not null || _dayCycleEditorWindow is not null)
+        {
+            return null;
+        }
+
         var window = new DayCycleEditorWindow(new DayCycleEditorViewModel(_viewModel, item, source));
         window.Closed += (_, _) =>
         {
@@ -5662,7 +5429,7 @@ public partial class MainWindow : Window
     /// <summary>Opens read-only Region details (RI1), or refreshes and focuses the open window.</summary>
     public RegionDetailsWindow? ShowRegionDetails()
     {
-        if (_viewModel is null)
+        if (_viewModel is null || _viewModel.RlvPermits(RlvViewerFeature.LocationDetails) == false)
         {
             return null;
         }
@@ -5849,6 +5616,24 @@ public partial class MainWindow : Window
         _bumpsWindow.Show(this);
     }
 
+    private void OnWornListRequested(object? sender, (Guid AgentId, string Name) person)
+    {
+        if (_viewModel is not { } model)
+        {
+            return;
+        }
+
+        var window = OwnedWindows.OfType<WornListWindow>().FirstOrDefault();
+        if (window is null)
+        {
+            window = new WornListWindow(model);
+            window.Show(this);
+        }
+
+        window.Activate();
+        _ = window.ShowAsync(person.AgentId, person.Name);
+    }
+
     private void OnObjectInspectRequested(object? sender, IReadOnlyList<Guid> rootIds)
     {
         if (_viewModel is null)
@@ -5866,6 +5651,11 @@ public partial class MainWindow : Window
 
         _objectInspectWindow = new ObjectInspectWindow(_viewModel, rootIds);
         _objectInspectWindow.Closed += (_, _) => _objectInspectWindow = null;
+        _objectInspectWindow.EditPartsRequested += (_, rows) =>
+        {
+            WorldViewport.EditLinkedParts = true;
+            _viewModel.RequestObjectEdit(rows[0].ObjectId, rows[0].Name, rows.Select(static row => row.ObjectId).ToArray());
+        };
         _objectInspectWindow.Show(this);
     }
 
@@ -5947,7 +5737,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        _snapshotWindow = new SnapshotWindow(() => Viewport);
+        CenterTabs.SelectedItem = WorldTab; // Only a view that is showing renders
+        UpdateLayout(); // The picture is as large as the view, which has no size before
+        _snapshotWindow = new SnapshotWindow(() => Viewport, _viewModel!.Settings);
         _snapshotWindow.Closed += (_, _) => _snapshotWindow = null;
         _snapshotWindow.Show(this);
     }
@@ -6009,9 +5801,9 @@ public partial class MainWindow : Window
                     AllowMultiple = true,
                     FileTypeFilter =
                     [
-                        new global::Avalonia.Platform.Storage.FilePickerFileType("Images, sounds and animations")
+                        new global::Avalonia.Platform.Storage.FilePickerFileType("Images, sounds, animations and materials")
                         {
-                            Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tga", "*.j2c", "*.j2k", "*.jp2", "*.ogg", "*.anim"],
+                            Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tga", "*.j2c", "*.j2k", "*.jp2", "*.wav", "*.ogg", "*.anim", "*.gltf", "*.glb"],
                         },
                         FilePickerFileTypes.All,
                     ],
@@ -6040,16 +5832,6 @@ public partial class MainWindow : Window
 
         _bulkUploadWindow?.Close();
         var viewModel = new BulkUploadViewModel(_viewModel, files, directory);
-        DiagnosticsHub.Record("upload", "Bulk upload planned.", new
-        {
-            files = files.Count,
-            items = viewModel.Plan.Entries.Count,
-            cost = viewModel.Plan.TotalCost,
-            bvh = viewModel.Plan.BvhCount,
-            large = viewModel.Plan.LargeTextureCount,
-            notice = viewModel.Notice,
-            folder = directory,
-        });
         var window = new BulkUploadWindow(viewModel);
         _bulkUploadWindow = window;
         window.Closed += (_, _) =>
@@ -6108,6 +5890,7 @@ public partial class MainWindow : Window
         }
 
         var window = new GroupWindow(_viewModel, request.GroupId, request.Name, initialTab);
+        TakeInventoryDrops(window);
         _groupWindows[request.GroupId] = window;
         window.Closed += (_, _) => _groupWindows.Remove(request.GroupId);
         window.Show(this);
@@ -6135,16 +5918,17 @@ public partial class MainWindow : Window
                 return;
             }
 
-            var kind = info.SaleType switch
-            {
-                ObjectSaleType.Copy => "copy",
-                ObjectSaleType.Contents => "contents",
-                ObjectSaleType.Original => "original",
-                _ => "object",
-            };
-            var confirmed = await ShowConfirmAsync(
-                "Buy object",
-                $"Buy \"{request.ObjectName}\" ({kind}) for L${info.SalePrice:N0}?");
+            var model = _viewModel;
+            var window = new BuyWindow(new BuyWindowRequest(
+                request.ObjectName,
+                info.SaleType,
+                info.SalePrice,
+                info.NextOwnerMask,
+                model.Balance,
+                token => model.FindObjectOwnerNameAsync(request.ObjectId, token),
+                token => model.FindBuyContentsAsync(request.ObjectId, token)));
+            var confirmed = await window.ShowDialog<bool>(DialogOwner);
+            DiagnosticsHub.Record("buy", confirmed ? "Buying was confirmed." : "Buying was cancelled.", new { request.ObjectId, type = info.SaleType.ToString(), price = info.SalePrice });
             if (confirmed)
             {
                 await _viewModel.BuyObjectAsync(request.ObjectId, request.ObjectName, info.SaleType, info.SalePrice);
@@ -6177,29 +5961,33 @@ public partial class MainWindow : Window
         }
 
         _objectContentsWindow = new ObjectContentsWindow(_viewModel, request.ObjectId, request.ObjectName);
+        TakeInventoryDrops(_objectContentsWindow);
         _objectContentsWindow.Closed += (_, _) => _objectContentsWindow = null;
         _objectContentsWindow.Show(this);
     }
 
-    private void OnPayRequested(object? sender, MainViewModel.PayRequest request)    {
+    private void OnPayRequested(object? sender, MainViewModel.PayRequest request)
+    {
         if (_viewModel is null)
         {
             return;
         }
         EnqueueInteraction(async () =>
         {
-            var suggested = request.SuggestedAmount > 0
-                ? request.SuggestedAmount
-                : request.IsObject ? _viewModel.GetObjectPayPrice(request.TargetId) : 0;
-            var window = new PayWindow(
+            var viewModel = _viewModel;
+            var window = new PayWindow(new PayWindowRequest(
                 request.TargetName,
-                _viewModel.BalanceText,
-                suggested,
-                messageAllowed: request.IsObject || _viewModel.RlvAllowsMessaging(request.TargetId));
+                viewModel.Balance,
+                request.SuggestedAmount,
+                viewModel.PayConfirmAbove,
+                MessageAllowed: request.IsObject || viewModel.RlvAllowsMessaging(request.TargetId),
+                AskOwner: request.IsObject ? token => viewModel.FindObjectOwnerNameAsync(request.TargetId, token) : null,
+                AskPrices: request.IsObject ? token => viewModel.GetPayChoicesAsync(request.TargetId, token) : null));
             var result = await window.ShowDialog<PayWindowResult?>(this);
             if (result is not null)
             {
-                await _viewModel.PayAsync(request, result.Amount, result.Description);
+                // The official viewer names the object in the payment
+                await viewModel.PayAsync(request, result.Amount, request.IsObject ? request.TargetName : result.Description);
             }
         });
     }
@@ -6278,6 +6066,30 @@ public partial class MainWindow : Window
     private void ReportOfferError(Exception exception)
     {
         _viewModel?.Announcer.Announce($"The offer could not be answered: {exception.Message}", AnnouncementPriority.Assertive);
+    }
+
+    // LLEventNotifier::update's EventNotification
+    private void OnEventReminderDue(object? sender, EventReminder reminder)
+    {
+        if (_viewModel is not { } model)
+        {
+            return;
+        }
+
+        var hasBegun = reminder.Starts <= DateTimeOffset.UtcNow;
+        var pending = new PendingOffer(
+            "EventNotification",
+            "Event reminder",
+            hasBegun ? $"{reminder.Name} has begun" : $"{reminder.Name} starts soon",
+            $"{(hasBegun ? "It began" : "It starts")} at {reminder.Starts.LocalDateTime:t} your time.",
+            $"{reminder.Date} Second Life time",
+            choice => choice == OfferChoice.Accept ? model.TeleportToEventAsync(reminder.EventId) : Task.CompletedTask)
+        {
+            AcceptLabel = "Teleport",
+            DeclineLabel = "Dismiss",
+            OnError = exception => model.Announcer.Announce($"The teleport to the event failed: {ErrorText.Describe(exception)}", AnnouncementPriority.Assertive),
+        };
+        ShowOfferToast(pending);
     }
 
     private void OnFriendshipOfferReceived(object? sender, FriendshipOfferEvent offer)
@@ -6375,9 +6187,10 @@ public partial class MainWindow : Window
             "Inventory offer",
             $"{offer.SenderName} offers you an item",
             string.IsNullOrWhiteSpace(offer.Text) ? "An inventory item was offered." : offer.Text,
-            $"Asset type {offer.AssetType}. Accept to move it into your inventory.",
-            choice => model.RespondToInventoryOfferAsync(offer, choice == OfferChoice.Accept))
+            model.DescribeOffered(offer),
+            choice => model.RespondToInventoryOfferAsync(offer, choice is OfferChoice.Accept or OfferChoice.AcceptAndOpen, open: choice == OfferChoice.AcceptAndOpen))
         {
+            OpenLabel = MainViewModel.CanOpenOffered(offer.AssetType) ? "Accept and open" : null,
             AcceptLabel = "Accept into inventory",
             OnError = ReportOfferError,
         };

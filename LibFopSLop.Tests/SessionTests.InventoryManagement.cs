@@ -94,7 +94,7 @@ namespace LibFopSLop.Tests
                 var permissions = patch.Descendants("map").Last();
                 var values = permissions.Descendants("integer").Select(value => value.Value).ToArray();
                 ownerMask = uint.Parse(values[^2], System.Globalization.CultureInfo.InvariantCulture);
-                nextOwnerMask = uint.Parse(values[^1], System.Globalization.CultureInfo.InvariantCulture);
+                nextOwnerMask = uint.Parse(values[^1], System.Globalization.CultureInfo.InvariantCulture) & 0x000FE000; // As the grid does
                 static string Field(XElement document, string key)
                 {
                     return document.Descendants("key")
@@ -117,7 +117,7 @@ namespace LibFopSLop.Tests
                     "After",
                     "New description",
                     0x00004000,
-                    0x0000C000,
+                    0x7000C000,
                     token);
 
                 Assert.Equal(("After", "New description"), (updated.Item.Name, updated.Item.Description));
@@ -207,7 +207,7 @@ namespace LibFopSLop.Tests
         [Theory]
         [InlineData(14)]
         [InlineData(46)]
-        [InlineData(47)]
+        [InlineData(53)]
         public async Task InventoryManagementRejectsAnOrdinaryFolderNestedUnderSpecialInventory(int specialType)
         {
             await WithInventoryManagementClientAsync((request, _) =>
@@ -230,6 +230,36 @@ namespace LibFopSLop.Tests
             });
         }
 
+        [Theory]
+        [InlineData(16)]
+        [InlineData(23)]
+        [InlineData(47)]
+        [InlineData(48)]
+        [InlineData(50)]
+        public async Task ItemsInPlacesWithTheirOwnRulesCanBeRenamedButNoneArePutThere(int folderType)
+        {
+            var name = "Before";
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (request.Method == HttpMethod.Patch)
+                {
+                    name = "After";
+                    return Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>"));
+                }
+
+                return Task.FromResult(path == ManagementItemPath(s_managementItem) ? ManagementItem(name, "Description")
+                    : path == ManagementFolderPath(s_managementFolder) ? ManagementFolder(s_managementFolder, s_managementRoot, folderType)
+                    : ManagementFolder(s_managementRoot, Guid.Empty, 8));
+            }, async (client, token) =>
+            {
+                Assert.Equal("After", (await client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", cancellationToken: token)).Name);
+                // A notecard
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    client.Inventory.CreateItemAsync(s_managementFolder, "New", string.Empty, 7, 7, nextOwnerMask: 0, cancellationToken: token));
+            });
+        }
+
         [Fact]
         public async Task InventoryManagementRejectsLinkTargetsAndMismatchedItemIdsBeforeAnyWrite()
         {
@@ -246,8 +276,8 @@ namespace LibFopSLop.Tests
                 return Task.FromResult(response);
             }, async (client, token) =>
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.CreateItemLinkAsync(s_managementFolder, s_managementLink, token));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementLink, "After", cancellationToken: token));
+                await Assert.ThrowsAsync<InventoryLinkException>(() => client.Inventory.CreateItemLinkAsync(s_managementFolder, s_managementLink, token));
+                await Assert.ThrowsAsync<InventoryLinkException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementLink, "After", cancellationToken: token));
                 var error = await Assert.ThrowsAsync<GridException>(() => client.Inventory.UpdateItemMetadataAsync(s_managementItem, "After", cancellationToken: token));
                 Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
             });

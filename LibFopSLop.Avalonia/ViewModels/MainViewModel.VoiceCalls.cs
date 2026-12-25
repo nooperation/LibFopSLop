@@ -211,7 +211,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (HoldsBack(invitation) || DeclinesWhileUndisturbed(invitation))
+            {
+                return;
+            }
+
             SetIncomingCall(invitation);
+            PlayMessageSound(MessageSounds.VoiceCall);
             DiagnosticsHub.Record("voice", "Voice call invitation.", new
             {
                 invitation.SessionId,
@@ -221,6 +227,43 @@ namespace LibFopSLop.Avalonia.ViewModels
                 channelInInvite = invitation.Channel is not null,
             });
             Announcer.Announce(IncomingVoiceCallText, AnnouncementPriority.Assertive);
+        }
+
+        /// <summary>
+        /// Do Not Disturb declines every call, says so in the chat with the caller, and sends them the usual answer
+        /// (LLIMMgr::inviteToSession, llimview.cpp:3734-3765).
+        /// </summary>
+        private bool DeclinesWhileUndisturbed(VoiceCallInvitationEvent invitation)
+        {
+            if (IsDoNotDisturbOn() == false)
+            {
+                return false;
+            }
+
+            const string Declined = "You automatically rejected the voice call while 'Do Not Disturb' was on.";
+            var conversation = _groupMap.ContainsKey(invitation.SessionId)
+                ? FindConversationForSession(invitation.SessionId)
+                : GetOrCreateDirectConversation(invitation.CallerId, invitation.CallerName, select: false);
+            AddMessageTo(conversation ?? _nearbyConversation, "System", Guid.Empty, Declined, ChatMessageKind.System, markUnread: conversation is not null, isOwn: false);
+            DiagnosticsHub.Record("voice", "Voice call declined (Do Not Disturb).", new { invitation.SessionId, invitation.CallerId, invitation.P2P });
+            _ = DeclineSessionAsync(invitation.SessionId, invitation.P2P);
+            _ = SendDoNotDisturbAnswerAsync(invitation.CallerId);
+            return true;
+        }
+
+        private async Task SendDoNotDisturbAnswerAsync(Guid callerId)
+        {
+            try
+            {
+                if (_session.Client is { } client)
+                {
+                    await client.Chat.SendAutoResponseAsync(callerId, DoNotDisturbResponse, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or RlvRestrictedException or InvalidOperationException)
+            {
+                // The session ended, or @sendim keeps every message in
+            }
         }
 
         private void BeginCall(VoiceSession voice, Guid sessionId, string peer, VoiceCallChannel channel, bool outgoingP2P, bool p2p)

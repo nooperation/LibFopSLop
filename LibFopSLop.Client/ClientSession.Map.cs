@@ -186,6 +186,9 @@ namespace LibFopSLop.Client
             }
         }
 
+        private static readonly TimeSpan s_regionSearchWait = TimeSpan.FromSeconds(20);
+        private static readonly TimeSpan s_regionSearchPause = TimeSpan.FromSeconds(3);
+
         public async Task<MapRegion> GetMapRegionAsync(string name, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
         {
             var context = GetRegionContext();
@@ -242,6 +245,61 @@ namespace LibFopSLop.Client
             {
                 _events.TryWrite(new MapRegionLookupUnconfirmedEvent(name, "Canceled"));
                 throw;
+            }
+            finally
+            {
+                _mapLookups.Release();
+            }
+        }
+
+        /// <summary>
+        /// Every region the grid sends for the beginning of a name. A row without a region ends the answer; when it is lost,
+        /// a pause after the last reply does.
+        /// </summary>
+        public async Task<IReadOnlyList<MapRegion>> FindMapRegionsAsync(string start, Func<EventSubscription<MapRegionsEvent>> subscribe, CancellationToken token)
+        {
+            var context = GetRegionContext();
+            using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
+            await _mapLookups.WaitAsync(regionStop.Token).ConfigureAwait(false);
+            try
+            {
+                using var replies = subscribe();
+                using var deadline = new CancellationTokenSource(s_regionSearchWait, _services.Time);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
+                var found = new Dictionary<ulong, MapRegion>();
+                try
+                {
+                    var asked = start.Length < MapClient.ShortestRegionSearch ? start + "#" : start;
+                    await QueueObjectPacketAsync(MessageId.MapNameRequest, SimMessages.RequestNamedRegion(_login!.Agent, _login.Session, asked.ToLowerInvariant()), stop.Token).ConfigureAwait(false);
+                    await foreach (var reply in replies.ReadAllAsync(stop.Token).ConfigureAwait(false))
+                    {
+                        if (reply.AgentId != _login.Agent || reply.Flags != SimMessages.NamedRegionMapLayer)
+                        {
+                            continue;
+                        }
+
+                        foreach (var region in reply.Regions.Where(region => region.Exists && region.Name.StartsWith(start, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            found[region.RegionHandle] = region;
+                        }
+
+                        if (reply.Regions.Any(static region => region.Exists == false))
+                        {
+                            break;
+                        }
+
+                        deadline.CancelAfter(s_regionSearchPause);
+                    }
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested && regionStop.IsCancellationRequested == false)
+                {
+                    if (found.Count == 0)
+                    {
+                        throw new MapException("MapRegionConfirmationTimeout");
+                    }
+                }
+
+                return found.Values.OrderBy(static region => region.Name, StringComparer.OrdinalIgnoreCase).ToArray();
             }
             finally
             {

@@ -42,6 +42,9 @@
             <Button Classes="compact" Content="{Binding OfferAcceptLabel}" Margin="0,4,6,0" IsVisible="{Binding CanAcceptOffer}"
                     Command="{Binding #Root.History.AcceptOfferCommand}" CommandParameter="{Binding}"
                     AutomationProperties.Name="{Binding OfferAcceptLabel}" />
+            <Button Classes="compact" Content="{Binding OfferOpenLabel}" Margin="0,4,6,0" IsVisible="{Binding CanOpenOffer}"
+                    Command="{Binding #Root.History.OpenOfferCommand}" CommandParameter="{Binding}"
+                    AutomationProperties.Name="{Binding OfferOpenLabel}" />
             <Button Classes="compact" Content="{Binding OfferDeclineLabel}" Margin="0,4,6,0" IsVisible="{Binding CanDeclineOffer}"
                     Command="{Binding #Root.History.DeclineOfferCommand}" CommandParameter="{Binding}"
                     AutomationProperties.Name="{Binding OfferDeclineLabel}" />

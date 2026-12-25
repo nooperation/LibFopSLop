@@ -1,7 +1,11 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
 
@@ -17,27 +21,119 @@ namespace LibFopSLop.Avalonia.ViewModels
         public override string ToString() => Label;
     }
 
-    /// <summary>Filters and actions for every object the simulator currently streams.</summary>
+    public sealed record ObjectSearchTextOption(ObjectSearchText Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>A line of the Find objects window.</summary>
+    public sealed class FoundObjectRow(FoundObject found) : ObservableObject
+    {
+        private string _person = string.Empty;
+
+        public FoundObject Found { get; private set; } = found;
+
+        public string Name => Found.Label;
+
+        public string Description => Found.Description;
+
+        public string Distance => Found.Distance is { } distance ? $"{distance:0} m" : string.Empty;
+
+        public string Price => Found.IsForSale ? $"L${Found.SalePrice:N0}" : string.Empty;
+
+        public string LandImpact => Found.LandImpact?.ToString("N0") ?? string.Empty;
+
+        public string Parts => Found.Parts?.ToString("N0") ?? string.Empty;
+
+        public string Person => _person;
+
+        public string? Hint => Found.HoverText.Length > 0 && Found.Description.Length > 0
+            ? $"{Found.Description}\n{Found.HoverText}"
+            : Found.Description.Length > 0 ? Found.Description
+            : Found.HoverText.Length > 0 ? Found.HoverText
+            : null;
+
+        public string AccessibleName => string.Join(", ", new[]
+        {
+            Name,
+            Description,
+            Found.Distance is { } distance ? $"{distance:0} meters away" : string.Empty,
+            Found.IsForSale ? $"for sale at {Price}" : string.Empty,
+            Found.LandImpact is null ? string.Empty : $"land impact {LandImpact}",
+            Person,
+        }.Where(static part => part.Length > 0));
+
+        public void Update(FoundObject found, string person)
+        {
+            var isSame = Found with { Distance = null, Position = null } == found with { Distance = null, Position = null }
+                && Math.Round(Found.Distance ?? -1) == Math.Round(found.Distance ?? -1)
+                && _person == person;
+            Found = found;
+            _person = person;
+            if (isSame == false)
+            {
+                // Every text of the line comes from these two
+                OnPropertyChanged(string.Empty);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds objects in the region by name, people, price and what they do. The region only tells the names of what is
+    /// selected, so the search asks for them in blocks, the nearest objects first.
+    /// </summary>
     public sealed class ObjectsViewModel : ObservableObject, IDisposable
     {
-        private const int MaximumRows = 500;
+        private const int MaximumRows = 1000;
+        private const int MaximumBeacons = 128;
+
+        // A block of this size fits one message; the next one goes out when most of it was answered
+        private const int RequestBlock = 250;
+        private const int MostRequests = 2;
+        private static readonly TimeSpan s_answerWait = TimeSpan.FromSeconds(8);
         private readonly MainViewModel _owner;
         private readonly DispatcherTimer _timer;
-        private readonly Dictionary<Guid, RadarObjectViewModel> _map = [];
-        private readonly Dictionary<Guid, string> _ownerNames = [];
+        private readonly Dictionary<Guid, FoundObjectRow> _rows = [];
+        private readonly Dictionary<Guid, string> _residentNames = [];
+        private readonly Dictionary<Guid, string> _groupNames = [];
+        private static readonly TimeSpan s_nameRetry = TimeSpan.FromSeconds(20);
+        private readonly HashSet<Guid> _namesAsked = [];
+        private DateTimeOffset _noNamesBefore;
         private readonly Dictionary<Guid, ObjectPropertiesFamily> _familyCache = [];
-        private readonly HashSet<Guid> _familyAttempted = [];
-        private DateTimeOffset _lastOwnerResolution = DateTimeOffset.MinValue;
-        private bool _resolvingOwners;
-        private bool _resolvingFamilies;
+        private readonly Dictionary<Guid, (int Count, DateTimeOffset At)> _requests = [];
+        private readonly Dictionary<Guid, int?> _landImpact = [];
+        private SecondLifeClient? _client;
+        private ulong _region;
+        private ObjectPeople _people = ObjectPeople.None;
+        private bool _refreshAgain;
+        private bool _isAsking;
+        private bool _isReadingAgain;
+        private bool _isReadingNames;
+        private bool _isReadingCosts;
+        private bool _isDisposed;
         private string _filterText = string.Empty;
         private ObjectDistanceOption _selectedDistance;
         private ObjectOwnerOption _selectedOwner;
+        private ObjectSearchTextOption _selectedTextIn;
+        private ObjectSearchTextOption _selectedPerson;
         private bool _clickableOnly;
         private bool _scriptedOnly;
         private bool _sittableOnly;
+        private bool _forSaleOnly;
+        private bool _physicalOnly;
+        private bool _temporaryOnly;
+        private bool _takesMoneyOnly;
+        private bool _copyableOnly;
+        private bool _thisParcelOnly;
+        private bool _withWorn;
+        private bool _withParts;
+        private bool _markInWorld;
+        private string _leastPrice = string.Empty;
+        private string _mostPrice = string.Empty;
+        private ObjectSearchSort _sort;
+        private bool _isDescending;
         private string _status = "Reading nearby objects…";
-        private int _matchingCount;
+        private IReadOnlyList<FoundObject> _matching = [];
 
         public ObjectsViewModel(MainViewModel owner)
         {
@@ -52,28 +148,72 @@ namespace LibFopSLop.Avalonia.ViewModels
                 new("256 m", 256),
                 new("Any distance", null),
             ];
-            _selectedDistance = DistanceOptions[3];
+            _selectedDistance = DistanceOptions[^1];
+            TextOptions =
+            [
+                new(ObjectSearchText.Object, "Names and texts"),
+                new(ObjectSearchText.Owner, "Owner"),
+                new(ObjectSearchText.Group, "Group"),
+                new(ObjectSearchText.Creator, "Creator"),
+                new(ObjectSearchText.LastOwner, "Last owner"),
+            ];
+            _selectedTextIn = TextOptions[0];
+            PersonOptions = TextOptions.Skip(1).ToArray();
+            _selectedPerson = PersonOptions[0];
             OwnerOptions.Add(new ObjectOwnerOption(null, "All owners"));
             _selectedOwner = OwnerOptions[0];
-            RefreshCommand = new RelayCommand(Refresh);
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            RefreshCommand = new RelayCommand(AskAgain);
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             _timer.Tick += (_, _) => Refresh();
             _timer.Start();
             Refresh();
         }
 
-        public ObservableCollection<RadarObjectViewModel> Objects { get; } = [];
+        public ResetCollection<FoundObjectRow> Objects { get; } = [];
         public ObservableCollection<ObjectOwnerOption> OwnerOptions { get; } = [];
         public IReadOnlyList<ObjectDistanceOption> DistanceOptions { get; }
+        public IReadOnlyList<ObjectSearchTextOption> TextOptions { get; }
+        public IReadOnlyList<ObjectSearchTextOption> PersonOptions { get; }
 
-        public string FilterText
+        /// <summary>Raised around a change of the list, so that the window can keep what is selected.</summary>
+        public event EventHandler? ListChanging;
+
+        public event EventHandler? ListChanged;
+
+        /// <summary>Everything that fits, also what is beyond the lines shown.</summary>
+        public IReadOnlyList<FoundObject> Matching => _matching;
+
+        public string FilterText { get => _filterText; set => SetAndRefresh(ref _filterText, value ?? string.Empty); }
+
+        public ObjectSearchTextOption SelectedTextIn
         {
-            get => _filterText;
+            get => _selectedTextIn;
             set
             {
-                if (SetProperty(ref _filterText, value))
+                if (value is null)
                 {
-                    Refresh();
+                    return;
+                }
+
+                // Who is searched for is also shown
+                if (value.Value != ObjectSearchText.Object)
+                {
+                    SelectedPerson = value;
+                }
+
+                SetAndRefresh(ref _selectedTextIn, value);
+            }
+        }
+
+        /// <summary>Whose names the last column shows.</summary>
+        public ObjectSearchTextOption SelectedPerson
+        {
+            get => _selectedPerson;
+            set
+            {
+                if (value is not null)
+                {
+                    SetAndRefresh(ref _selectedPerson, value);
                 }
             }
         }
@@ -83,9 +223,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _selectedDistance;
             set
             {
-                if (value is not null && SetProperty(ref _selectedDistance, value))
+                if (value is not null)
                 {
-                    Refresh();
+                    SetAndRefresh(ref _selectedDistance, value);
                 }
             }
         }
@@ -95,530 +235,588 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _selectedOwner;
             set
             {
-                if (value is not null && SetProperty(ref _selectedOwner, value))
+                if (value is not null)
                 {
-                    Refresh();
+                    SetAndRefresh(ref _selectedOwner, value);
                 }
             }
         }
 
-        public bool ClickableOnly
-        {
-            get => _clickableOnly;
-            set
-            {
-                if (SetProperty(ref _clickableOnly, value))
-                {
-                    Refresh();
-                }
-            }
-        }
+        public bool ClickableOnly { get => _clickableOnly; set => SetAndRefresh(ref _clickableOnly, value); }
 
-        public bool ScriptedOnly
-        {
-            get => _scriptedOnly;
-            set
-            {
-                if (SetProperty(ref _scriptedOnly, value))
-                {
-                    Refresh();
-                }
-            }
-        }
+        public bool ScriptedOnly { get => _scriptedOnly; set => SetAndRefresh(ref _scriptedOnly, value); }
 
-        public bool SittableOnly
-        {
-            get => _sittableOnly;
-            set
-            {
-                if (SetProperty(ref _sittableOnly, value))
-                {
-                    Refresh();
-                }
-            }
-        }
+        public bool SittableOnly { get => _sittableOnly; set => SetAndRefresh(ref _sittableOnly, value); }
 
-        public string Status
-        {
-            get => _status;
-            private set => SetProperty(ref _status, value);
-        }
+        public bool ForSaleOnly { get => _forSaleOnly; set => SetAndRefresh(ref _forSaleOnly, value); }
 
-        public string CountSummary => _matchingCount <= Objects.Count
-            ? $"Showing {Objects.Count} object{(Objects.Count == 1 ? string.Empty : "s")}."
-            : $"Showing the nearest {Objects.Count} of {_matchingCount} matching objects.";
+        public bool PhysicalOnly { get => _physicalOnly; set => SetAndRefresh(ref _physicalOnly, value); }
+
+        public bool TemporaryOnly { get => _temporaryOnly; set => SetAndRefresh(ref _temporaryOnly, value); }
+
+        public bool TakesMoneyOnly { get => _takesMoneyOnly; set => SetAndRefresh(ref _takesMoneyOnly, value); }
+
+        public bool CopyableOnly { get => _copyableOnly; set => SetAndRefresh(ref _copyableOnly, value); }
+
+        /// <summary>Only what stands on the parcel the user is on; changes as they walk to another.</summary>
+        public bool ThisParcelOnly { get => _thisParcelOnly; set => SetAndRefresh(ref _thisParcelOnly, value); }
+
+        public bool WithWorn { get => _withWorn; set => SetAndRefresh(ref _withWorn, value); }
+
+        public bool WithParts { get => _withParts; set => SetAndRefresh(ref _withParts, value); }
+
+        public string LeastPrice { get => _leastPrice; set => SetAndRefresh(ref _leastPrice, value ?? string.Empty); }
+
+        public string MostPrice { get => _mostPrice; set => SetAndRefresh(ref _mostPrice, value ?? string.Empty); }
+
+        /// <summary>Beacons on the nearest objects of the list.</summary>
+        public bool MarkInWorld { get => _markInWorld; set => SetAndRefresh(ref _markInWorld, value); }
+
+        public ObjectSearchSort Sort => _sort;
+
+        public bool IsDescending => _isDescending;
+
+        public string Status { get => _status; private set => SetProperty(ref _status, value); }
+
+        public string CountSummary => _matching.Count <= Objects.Count
+            ? $"{Objects.Count:N0} object{(Objects.Count == 1 ? string.Empty : "s")}."
+            : $"The first {Objects.Count:N0} of {_matching.Count:N0} objects.";
 
         public RelayCommand RefreshCommand { get; }
 
+        public ObjectSearchFilter Filter => new()
+        {
+            Text = _filterText,
+            TextIn = _selectedTextIn.Value,
+            MostDistance = _selectedDistance.MaximumMeters,
+            OwnerId = _selectedOwner.OwnerId,
+            Clickable = _clickableOnly,
+            Scripted = _scriptedOnly,
+            Sittable = _sittableOnly,
+            ForSale = _forSaleOnly,
+            LeastPrice = ReadPrice(_leastPrice),
+            MostPrice = ReadPrice(_mostPrice),
+            Physical = _physicalOnly,
+            Temporary = _temporaryOnly,
+            TakesMoney = _takesMoneyOnly,
+            Copyable = _copyableOnly,
+            WithWorn = _withWorn,
+            WithParts = _withParts,
+        };
+
+        /// <summary>A second time the same column turns the order round.</summary>
+        public void SortBy(ObjectSearchSort sort)
+        {
+            _isDescending = _sort == sort && _isDescending == false;
+            _sort = sort;
+            OnPropertyChanged(nameof(Sort));
+            OnPropertyChanged(nameof(IsDescending));
+            Refresh();
+        }
+
+        public string PersonName(FoundObject found, ObjectSearchText who) => _people.NameOf(found, who);
+
+        /// <summary>Diagnostics: how long the last and the longest refresh held the user interface.</summary>
+        internal (double Last, double Longest) RefreshMilliseconds { get; private set; }
+
+        /// <summary>Ends when the list shows what is asked for now.</summary>
+        internal Task Refreshed { get; private set; } = Task.CompletedTask;
+
         public void Refresh()
         {
-            if (_owner.State != SessionState.Connected || _owner.Client is not { } client)
+            _refreshAgain = true;
+            if (Refreshed.IsCompleted)
             {
-                Objects.Clear();
-                _map.Clear();
-                _matchingCount = 0;
-                Status = "Sign in to browse nearby objects.";
-                OnPropertyChanged(nameof(CountSummary));
+                Refreshed = RefreshAsync();
+            }
+        }
+
+        private async Task RefreshAsync()
+        {
+            while (_refreshAgain && _isDisposed == false)
+            {
+                _refreshAgain = false;
+                if (_owner.State != SessionState.Connected || _owner.Client is not { } client)
+                {
+                    _matching = [];
+                    SyncRows([]);
+                    Status = "Sign in to look for objects.";
+                    return;
+                }
+
+                try
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var self = client.Avatar.Location;
+                    var region = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
+                    if (_client != client || _region != region)
+                    {
+                        _client = client;
+                        _region = region;
+                        _requests.Clear();
+                        _familyCache.Clear();
+                        _landImpact.Clear();
+                    }
+
+                    // Copies, because the search runs beside the user interface: a full region has 20,000 objects
+                    _people = new ObjectPeople(
+                        _residentNames.ToDictionary(static name => name.Key, name => name.Key == _owner.SelfId ? "You" : _owner.RlvNameFor(name.Key, name.Value)),
+                        new Dictionary<Guid, string>(_groupNames));
+                    var people = _people;
+                    var families = new Dictionary<Guid, ObjectPropertiesFamily>(_familyCache);
+                    var landImpact = new Dictionary<Guid, int?>(_landImpact);
+                    var filter = Filter;
+                    if (_thisParcelOnly)
+                    {
+                        var parcel = client.Parcels.Current;
+                        filter = filter with { Land = place => parcel?.ContainsPosition(place) == true };
+                    }
+
+                    var (sort, isDescending, person) = (_sort, _isDescending, _selectedPerson.Value);
+                    var held = Stopwatch.GetElapsedTime(started);
+                    var (found, matching, owners) = await Task.Run(() =>
+                    {
+                        var all = Collect(client.Objects.GetObserved(), region, self?.Position, families, landImpact);
+                        return (
+                            all,
+                            ObjectSearch.Order(
+                                all.Where(item => filter.Matches(item, who => people.NameOf(item, who))),
+                                sort,
+                                isDescending,
+                                item => people.NameOf(item, person)).ToArray(),
+                            ListOwners(all, people));
+                    }).ConfigureAwait(true);
+                    if (_isDisposed)
+                    {
+                        return;
+                    }
+
+                    started = Stopwatch.GetTimestamp();
+                    _matching = matching;
+                    UpdateOwnerOptions(owners);
+                    SyncRows(_matching.Take(MaximumRows).ToArray());
+                    UpdateBeacons();
+                    AskForProperties(client, found);
+                    ReadPeople(client, found);
+                    ReadLandImpact(client);
+                    var milliseconds = (held + Stopwatch.GetElapsedTime(started)).TotalMilliseconds;
+                    RefreshMilliseconds = (milliseconds, Math.Max(milliseconds, RefreshMilliseconds.Longest));
+                }
+                catch (InvalidOperationException exception)
+                {
+                    // Between two regions
+                    DiagnosticsHub.Record("object-search", "Refresh failed.", new { error = exception.Message });
+                    Status = "The object list is not available until the region is ready.";
+                }
+            }
+        }
+
+        private static List<FoundObject> Collect(
+            IReadOnlyList<WorldObjectSnapshot> observed,
+            ulong region,
+            Vector3? self,
+            Dictionary<Guid, ObjectPropertiesFamily> families,
+            Dictionary<Guid, int?> landImpact)
+        {
+            var parents = new Dictionary<uint, WorldObjectSnapshot>();
+            var partCounts = new Dictionary<uint, int>();
+            foreach (var snapshot in observed)
+            {
+                if (snapshot.RegionHandle == region)
+                {
+                    parents[snapshot.LocalId] = snapshot;
+                    if (snapshot.ParentLocalId != 0 && snapshot.Pcode != 47)
+                    {
+                        partCounts[snapshot.ParentLocalId] = partCounts.GetValueOrDefault(snapshot.ParentLocalId) + 1;
+                    }
+                }
+            }
+
+            var found = new List<FoundObject>();
+            foreach (var snapshot in observed)
+            {
+                if (snapshot.Pcode is 47 or 95 or 111 or 255 || snapshot.RegionHandle != region)
+                {
+                    continue;
+                }
+
+                var root = snapshot;
+                while (root.ParentLocalId != 0 && parents.TryGetValue(root.ParentLocalId, out var parent) && parent.Pcode != 47 && parent != root)
+                {
+                    root = parent;
+                }
+
+                // Parts and worn things have their place relative to the parent; the root's or the wearer's says enough
+                var isWorn = root.ParentLocalId != 0;
+                var place = isWorn ? parents.GetValueOrDefault(root.ParentLocalId)?.Position : root.Position;
+                var item = FoundObject.From(
+                    snapshot,
+                    families.GetValueOrDefault(snapshot.Id),
+                    self is { } from && place is { } to ? Vector3.Distance(from, to) : null) with
+                {
+                    Position = place,
+                    IsWorn = isWorn,
+                    IsPart = root != snapshot,
+                    Parts = root == snapshot ? snapshot.LinksetPrimCount ?? partCounts.GetValueOrDefault(snapshot.LocalId) + 1 : null,
+                    LandImpact = landImpact.GetValueOrDefault(snapshot.Id),
+                };
+                found.Add(item);
+            }
+
+            return found;
+        }
+
+        /// <summary>Forgets what the region told, for what was renamed, sold or built up since.</summary>
+        private void AskAgain()
+        {
+            _requests.Clear();
+            _familyCache.Clear();
+            _landImpact.Clear();
+            _noNamesBefore = default;
+            ForgetUnansweredNames();
+            _isReadingAgain = true;
+            Refresh();
+        }
+
+        private void AskForProperties(SecondLifeClient client, List<FoundObject> all)
+        {
+            var found = all.Where(item => (item.IsWorn == false || _withWorn) && (item.IsPart == false || _withParts)).ToArray();
+            var now = DateTimeOffset.UtcNow;
+            var asked = 0;
+            var waiting = 0;
+            var open = new List<FoundObject>();
+            foreach (var item in found)
+            {
+                var request = _requests.GetValueOrDefault(item.Id);
+                asked += item.IsKnown || request.Count >= MostRequests ? 1 : 0;
+                if (request.Count > 0 && item.IsKnown == false && now - request.At < s_answerWait)
+                {
+                    waiting++;
+                }
+                else if (item.IsKnown ? _isReadingAgain && request.Count == 0 : request.Count < MostRequests)
+                {
+                    open.Add(item);
+                }
+            }
+
+            Status = found.Length == 0 ? "Nothing here yet."
+                : asked < found.Length ? $"Reading names: {asked:N0} of {found.Length:N0} objects."
+                : $"There are {found.Length:N0} here.";
+            _isReadingAgain &= open.Count > 0;
+            if (_isAsking || waiting > RequestBlock / 10 || open.Count == 0)
+            {
                 return;
             }
 
+            // Selecting a moving object that the user may move would stop it; the shorter answer needs no selection
+            var block = open.OrderBy(static item => item.IsKnown).ThenBy(static item => item.Distance ?? double.MaxValue).Take(RequestBlock).ToArray();
+            foreach (var item in block)
+            {
+                _requests[item.Id] = (_requests.GetValueOrDefault(item.Id).Count + 1, now);
+            }
+
+            var moving = block.Where(static item => item.Flags.HasFlag(ObjectFlags.Physics)).Select(static item => item.Id).ToArray();
+            _isAsking = true;
+            _ = AskAsync(client, block.Select(static item => item.Id).Except(moving).ToArray(), moving);
+        }
+
+        private async Task AskAsync(SecondLifeClient client, Guid[] ids, Guid[] moving)
+        {
             try
             {
-                var self = client.Avatar.Location;
-                var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
-                var observed = client.Objects.GetObserved();
-                var ownerIds = new HashSet<Guid>();
-                foreach (var snapshot in observed)
+                var count = await client.Objects.RequestPropertiesAsync(ids, _owner.SessionToken).ConfigureAwait(true);
+                DiagnosticsHub.Record("object-search", "Asked for properties.", new { count, moving = moving.Length });
+                foreach (var id in moving.Take(20))
                 {
-                    if (snapshot.Pcode is 47 or 95 or 111 or 255
-                        || snapshot.ParentLocalId != 0
-                        || (currentRegion != 0 && snapshot.RegionHandle != currentRegion))
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(3));
+                    try
                     {
-                        continue;
+                        _familyCache[id] = await client.Objects.GetPropertiesFamilyAsync(id, deadline.Token).ConfigureAwait(true);
                     }
-
-                    var candidateOwner = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned)
-                        ? Guid.Empty
-                        : snapshot.OwnerId != Guid.Empty
-                            ? snapshot.OwnerId
-                            : snapshot.Properties?.OwnerId is { } observedOwner && observedOwner != Guid.Empty
-                                ? observedOwner
-                                : _familyCache.TryGetValue(snapshot.Id, out var family) ? family.OwnerId : Guid.Empty;
-                    if (candidateOwner != Guid.Empty)
+                    catch (Exception exception) when (exception is ObjectException || (exception is OperationCanceledException && _owner.SessionToken.IsCancellationRequested == false))
                     {
-                        ownerIds.Add(candidateOwner);
+                        // It moved on or is gone
                     }
                 }
-
-                UpdateOwnerOptions(ownerIds);
-                var selectedOwnerId = SelectedOwner?.OwnerId;
-                var candidates = new List<Candidate>();
-                foreach (var snapshot in observed)
-                {
-                    if (snapshot.Pcode is 47 or 95 or 111 or 255 || snapshot.ParentLocalId != 0)
-                    {
-                        continue;
-                    }
-
-                    if (currentRegion != 0 && snapshot.RegionHandle != currentRegion)
-                    {
-                        continue;
-                    }
-
-                    var distance = DistanceBetween(self, snapshot.Position);
-                    if (_selectedDistance.MaximumMeters is { } maximum && distance is { } measured && measured > maximum)
-                    {
-                        continue;
-                    }
-
-                    var family = _familyCache.GetValueOrDefault(snapshot.Id);
-                    var ownerId = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned)
-                        ? Guid.Empty
-                        : snapshot.OwnerId != Guid.Empty
-                            ? snapshot.OwnerId
-                            : snapshot.Properties?.OwnerId is { } observedOwner && observedOwner != Guid.Empty
-                                ? observedOwner
-                                : family?.OwnerId ?? Guid.Empty;
-                    var isGroupOwned = snapshot.Flags.HasFlag(ObjectFlags.GroupOwned);
-                    if (selectedOwnerId is { } selectedOwner && ownerId != selectedOwner)
-                    {
-                        continue;
-                    }
-
-                    var isWorn = snapshot.AttachmentState is > 0;
-                    var isWornByMe = isWorn && ownerId != Guid.Empty && ownerId == _owner.SelfId;
-                    var isWornByOther = isWorn && !isWornByMe;
-                    var isClickable = snapshot.Flags.HasFlag(ObjectFlags.HandlesTouch)
-                        || snapshot.ClickAction is ObjectClickAction.Touch or ObjectClickAction.Sit
-                            or ObjectClickAction.Buy or ObjectClickAction.Pay or ObjectClickAction.Open
-                            or ObjectClickAction.Play or ObjectClickAction.OpenMedia or ObjectClickAction.Zoom;
-                    var isSittable = snapshot.ClickAction == ObjectClickAction.Sit
-                        || !string.IsNullOrWhiteSpace(snapshot.Properties?.SitName);
-                    if (ClickableOnly && !isClickable)
-                    {
-                        continue;
-                    }
-
-                    if (ScriptedOnly && !snapshot.Flags.HasFlag(ObjectFlags.Scripted))
-                    {
-                        continue;
-                    }
-
-                    if (SittableOnly && !isSittable)
-                    {
-                        continue;
-                    }
-
-                    var name = family?.Name is { Length: > 0 } familyName
-                        ? familyName
-                        : snapshot.Properties?.Name is { Length: > 0 } observedName
-                            ? observedName
-                            : snapshot.Text ?? string.Empty;
-                    var description = family?.Description is { Length: > 0 } familyDescription
-                        ? familyDescription
-                        : snapshot.Properties?.Description ?? string.Empty;
-                    if (FilterText.Length > 0
-                        && !name.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase)
-                        && !description.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    candidates.Add(new Candidate(
-                        snapshot,
-                        name,
-                        description,
-                        distance,
-                        ownerId,
-                        isGroupOwned,
-                        isWornByMe,
-                        isWornByOther,
-                        isClickable,
-                        isSittable,
-                        snapshot.Flags.HasFlag(ObjectFlags.Scripted),
-                        snapshot.Flags.HasFlag(ObjectFlags.OwnedByYou),
-                        snapshot.Flags.HasFlag(ObjectFlags.TakesMoney)));
-                }
-
-                _matchingCount = candidates.Count;
-                var ordered = candidates
-                    .OrderBy(candidate => candidate.Distance ?? double.MaxValue)
-                    .ThenBy(candidate => candidate.Name, StringComparer.CurrentCultureIgnoreCase)
-                    .Take(MaximumRows)
-                    .ToArray();
-                var seen = new HashSet<Guid>();
-                var rows = new List<RadarObjectViewModel>(ordered.Length);
-                foreach (var candidate in ordered)
-                {
-                    var snapshot = candidate.Snapshot;
-                    seen.Add(snapshot.Id);
-                    if (!_map.TryGetValue(snapshot.Id, out var row))
-                    {
-                        row = new RadarObjectViewModel(_owner, snapshot.Id, snapshot.LocalId, candidate.Name, candidate.Description);
-                        _map.Add(snapshot.Id, row);
-                    }
-
-                    row.Update(
-                        candidate.Name,
-                        candidate.Description,
-                        FormatPosition(snapshot.Position),
-                        candidate.Distance,
-                        string.Empty);
-                    row.UpdateMetadata(
-                        candidate.OwnerId,
-                        row.OwnerName,
-                        candidate.IsGroupOwned,
-                        candidate.IsScripted,
-                        candidate.IsClickable,
-                        candidate.IsSittable,
-                        candidate.IsWornByMe,
-                        candidate.IsWornByOther,
-                        candidate.IsOwnedByMe,
-                        candidate.TakesMoney);
-                    rows.Add(row);
-                }
-
-                foreach (var stale in _map.Keys.Where(id => !seen.Contains(id)).ToArray())
-                {
-                    _map.Remove(stale);
-                }
-
-                SyncObjects(rows);
-                Status = Objects.Count == 0
-                    ? "No objects match the current filters."
-                    : "Object list updated.";
-                OnPropertyChanged(nameof(CountSummary));
-                ResolveOwnerNames();
-                ResolveMissingFamilies(ordered);
-            }
-            catch (InvalidOperationException)
-            {
-                Status = "The object list is not available until the region is ready.";
             }
             catch (Exception exception)
             {
-                Status = $"Could not read nearby objects: {ErrorText.Describe(exception)}";
+                DiagnosticsHub.Record("object-search", "Asking for properties failed.", new { error = exception.Message });
+            }
+            finally
+            {
+                _isAsking = false;
             }
         }
 
-        private void ResolveOwnerNames()
+        private void ReadPeople(SecondLifeClient client, List<FoundObject> found)
         {
-            var now = DateTimeOffset.UtcNow;
-            if (_resolvingOwners || now - _lastOwnerResolution < TimeSpan.FromSeconds(10))
+            if (_isReadingNames || DateTimeOffset.UtcNow < _noNamesBefore)
             {
                 return;
             }
 
-            var ids = _map.Values
-                .Where(row => row.HasOwner)
-                .Select(row => row.OwnerId)
-                .Concat(OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value))
-                .Where(id => id != Guid.Empty && _ownerNames.ContainsKey(id) == false)
-                .Distinct()
-                .Take(100)
-                .ToArray();
-            if (ids.Length == 0)
+            var residents = new HashSet<Guid>();
+            var groups = new HashSet<Guid>();
+            foreach (var item in found)
             {
-                return;
-            }
-
-            _lastOwnerResolution = now;
-            _ = ResolveOwnerNamesAsync(ids);
-        }
-
-        private void UpdateOwnerOptions(IReadOnlySet<Guid> ids)
-        {
-            var selected = SelectedOwner?.OwnerId;
-            var desired = ids
-                .Select(id => (Id: id, Label: GetOwnerLabel(id)))
-                .OrderBy(entry => entry.Label, StringComparer.CurrentCultureIgnoreCase)
-                .ToArray();
-            var existingIds = OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value).ToHashSet();
-            var desiredIds = desired.Select(entry => entry.Id).ToHashSet();
-            if (existingIds.SetEquals(desiredIds) == false)
-            {
-                OwnerOptions.Clear();
-                OwnerOptions.Add(new ObjectOwnerOption(null, "All owners"));
-                foreach (var entry in desired)
+                Add(residents, item.IsGroupOwned ? Guid.Empty : item.OwnerId);
+                Add(groups, item.GroupId);
+                if (Shows(ObjectSearchText.Creator))
                 {
-                    OwnerOptions.Add(new ObjectOwnerOption(entry.Id, entry.Label));
+                    Add(residents, item.CreatorId);
+                }
+
+                if (Shows(ObjectSearchText.LastOwner))
+                {
+                    Add(residents, item.LastOwnerId);
                 }
             }
-            else
+
+            if (residents.Count + groups.Count > 0)
             {
-                for (var index = 1; index < OwnerOptions.Count; index++)
+                _isReadingNames = true;
+                _ = ReadPeopleAsync(client, residents.Take(100).ToArray(), groups.Take(100).ToArray());
+            }
+
+            bool Shows(ObjectSearchText who) => _selectedPerson.Value == who || _selectedTextIn.Value == who;
+
+            void Add(HashSet<Guid> ids, Guid id)
+            {
+                if (id != Guid.Empty && _namesAsked.Contains(id) == false)
                 {
-                    var option = OwnerOptions[index];
-                    if (option.OwnerId is { } id)
+                    ids.Add(id);
+                }
+            }
+        }
+
+        /// <summary>So that they are asked for again.</summary>
+        private void ForgetUnansweredNames()
+        {
+            _namesAsked.RemoveWhere(id => _residentNames.ContainsKey(id) == false && _groupNames.ContainsKey(id) == false);
+        }
+
+        private async Task ReadPeopleAsync(SecondLifeClient client, Guid[] residents, Guid[] groups)
+        {
+            _namesAsked.UnionWith(residents);
+            _namesAsked.UnionWith(groups);
+            try
+            {
+                if (residents.Length > 0)
+                {
+                    IReadOnlyDictionary<Guid, AvatarDisplayName> displayNames = new Dictionary<Guid, AvatarDisplayName>();
+                    try
                     {
-                        var label = GetOwnerLabel(id);
-                        if (option.Label != label)
-                        {
-                            OwnerOptions[index] = new ObjectOwnerOption(id, label);
-                        }
+                        displayNames = await _owner.GetDisplayNamesAsync(residents, _owner.SessionToken).ConfigureAwait(true);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        // The old names are enough
+                    }
+
+                    foreach (var name in await client.Names.ResolveAgentNamesAsync(residents, _owner.SessionToken).ConfigureAwait(true))
+                    {
+                        var display = displayNames.GetValueOrDefault(name.AgentId);
+                        _residentNames[name.AgentId] = _owner.FormatResidentName(name.AgentId, name.FullName, display?.Username, display?.DisplayName);
+                    }
+                }
+
+                if (groups.Length > 0)
+                {
+                    foreach (var group in await client.Names.ResolveGroupNamesAsync(groups, _owner.SessionToken).ConfigureAwait(true))
+                    {
+                        _groupNames[group.GroupId] = group.Name;
                     }
                 }
             }
-
-            var selectedOption = selected is { } selectedId
-                ? OwnerOptions.FirstOrDefault(option => option.OwnerId == selectedId)
-                : null;
-            _selectedOwner = selectedOption ?? OwnerOptions[0];
-            OnPropertyChanged(nameof(SelectedOwner));
+            catch (Exception exception)
+            {
+                _noNamesBefore = DateTimeOffset.UtcNow + s_nameRetry;
+                ForgetUnansweredNames();
+                DiagnosticsHub.Record("object-search", "Reading names failed.", new { error = exception.Message });
+            }
+            finally
+            {
+                _isReadingNames = false;
+            }
         }
 
-        private string GetOwnerLabel(Guid ownerId)
+        private void ReadLandImpact(SecondLifeClient client)
         {
-            if (ownerId == _owner.SelfId)
-            {
-                return "You";
-            }
-
-            if (_ownerNames.TryGetValue(ownerId, out var resolved))
-            {
-                return resolved;
-            }
-
-            return ownerId.ToString("D")[..8];
-        }
-
-        private async Task ResolveOwnerNamesAsync(IReadOnlyList<Guid> ids)
-        {
-            var client = _owner.Client;
-            if (client is null)
+            if (_isReadingCosts)
             {
                 return;
             }
 
-            _resolvingOwners = true;
+            // Sorted by land impact, the ones not known yet are at the end, so all have to be read
+            var ids = _matching.Take(_sort == ObjectSearchSort.LandImpact ? int.MaxValue : MaximumRows)
+                .Where(item => item.IsWorn == false && item.IsPart == false && _landImpact.ContainsKey(item.Id) == false)
+                .Take(200)
+                .Select(static item => item.Id)
+                .ToArray();
+            if (ids.Length > 0)
+            {
+                _isReadingCosts = true;
+                _ = ReadLandImpactAsync(client, ids);
+            }
+        }
+
+        private async Task ReadLandImpactAsync(SecondLifeClient client, Guid[] ids)
+        {
             try
             {
-                IReadOnlyDictionary<Guid, AvatarDisplayName> displayNames = new Dictionary<Guid, AvatarDisplayName>();
-                try
+                foreach (var fetch in await client.Objects.GetServerCostResultsAsync(ids, _owner.SessionToken).ConfigureAwait(true))
                 {
-                    displayNames = await _owner.GetDisplayNamesAsync(ids, _owner.SessionToken).ConfigureAwait(true);
+                    _landImpact[fetch.ObjectId] = fetch.Cost is { } cost ? (int)Math.Round(cost.LinkedSetResourceCost, MidpointRounding.AwayFromZero) : null;
                 }
-                catch (Exception)
-                {
-                }
-
-                var names = await client.Names.ResolveAgentNamesAsync(ids, _owner.SessionToken).ConfigureAwait(true);
-                var legacyNames = names.ToDictionary(name => name.AgentId, name => name.FullName);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("object-search", "Reading land impact failed.", new { error = exception.Message });
+            }
+            finally
+            {
+                // Without an answer they are not asked for again and again
                 foreach (var id in ids)
                 {
-                    var legacy = legacyNames.GetValueOrDefault(id);
-                    if (string.IsNullOrWhiteSpace(legacy))
+                    _landImpact.TryAdd(id, null);
+                }
+
+                _isReadingCosts = false;
+            }
+        }
+
+        private void UpdateBeacons()
+        {
+            _owner.MarkFoundObjects(_markInWorld == false ? [] : _matching
+                .Where(static item => item.Position is not null)
+                .OrderBy(static item => item.Distance ?? double.MaxValue)
+                .Take(MaximumBeacons)
+                .Select((item, index) => new WorldDebugBeacon
+                {
+                    Position = item.Position!.Value,
+                    ObjectId = item.Id,
+
+                    // More labels than this only cover each other
+                    Label = index < 20 ? item.Label : string.Empty,
+                    WidthPixels = 2f,
+                })
+                .ToArray());
+        }
+
+        private static ObjectOwnerOption[] ListOwners(List<FoundObject> found, ObjectPeople people) => found
+            .Where(static item => item.IsGroupOwned == false && item.OwnerId != Guid.Empty)
+            .DistinctBy(static item => item.OwnerId)
+            .Select(item => new ObjectOwnerOption(item.OwnerId, people.NameOf(item, ObjectSearchText.Owner) is { Length: > 0 } name ? name : item.OwnerId.ToString("D")[..8]))
+            .OrderBy(static option => option.Label, StringComparer.CurrentCultureIgnoreCase)
+            .ToArray();
+
+        private void UpdateOwnerOptions(ObjectOwnerOption[] owners)
+        {
+            var selected = _selectedOwner.OwnerId;
+            var wanted = owners.Prepend(new ObjectOwnerOption(null, "All owners")).ToList();
+            if (selected is not null && wanted.Any(option => option.OwnerId == selected) == false)
+            {
+                // Someone whose last object went away stays chosen
+                wanted.Add(_selectedOwner);
+            }
+
+            if (OwnerOptions.SequenceEqual(wanted))
+            {
+                return;
+            }
+
+            OwnerOptions.Clear();
+            foreach (var option in wanted)
+            {
+                OwnerOptions.Add(option);
+            }
+
+            _selectedOwner = wanted.First(option => option.OwnerId == selected);
+            OnPropertyChanged(nameof(SelectedOwner));
+        }
+
+        private void SyncRows(IReadOnlyList<FoundObject> found)
+        {
+            var wanted = new List<FoundObjectRow>(found.Count);
+            foreach (var item in found)
+            {
+                if (_rows.TryGetValue(item.Id, out var row) == false)
+                {
+                    _rows[item.Id] = row = new FoundObjectRow(item);
+                }
+
+                row.Update(item, PersonName(item, _selectedPerson.Value));
+                wanted.Add(row);
+            }
+
+            if (Objects.SequenceEqual(wanted) == false)
+            {
+                ListChanging?.Invoke(this, EventArgs.Empty);
+                var kept = wanted.ToHashSet();
+                foreach (var gone in Objects.Where(row => kept.Contains(row) == false).ToArray())
+                {
+                    _rows.Remove(gone.Found.Id);
+                }
+
+                // A few changes one by one keep the keyboard's place in the list; many at once are too slow that way
+                var changes = Math.Abs(wanted.Count - Objects.Count) + wanted.Zip(Objects).Count(static pair => ReferenceEquals(pair.First, pair.Second) == false);
+                if (changes > 100)
+                {
+                    Objects.ReplaceAll(wanted);
+                    ListChanged?.Invoke(this, EventArgs.Empty);
+                    OnPropertyChanged(nameof(CountSummary));
+                    return;
+                }
+
+                for (var index = Objects.Count - 1; index >= 0; index--)
+                {
+                    if (kept.Contains(Objects[index]) == false)
+                    {
+                        Objects.RemoveAt(index);
+                    }
+                }
+
+                for (var index = 0; index < wanted.Count; index++)
+                {
+                    if (index < Objects.Count && ReferenceEquals(Objects[index], wanted[index]))
                     {
                         continue;
                     }
 
-                    var display = displayNames.GetValueOrDefault(id);
-                    _ownerNames[id] = _owner.FormatResidentName(legacy, display?.Username, display?.DisplayName);
-                }
-
-                foreach (var row in _map.Values.Where(row => ids.Contains(row.OwnerId)))
-                {
-                    if (_ownerNames.TryGetValue(row.OwnerId, out var ownerName))
+                    var existing = Objects.IndexOf(wanted[index]);
+                    if (existing >= 0)
                     {
-                        row.UpdateOwnerName(ownerName);
+                        Objects.Move(existing, index);
+                    }
+                    else
+                    {
+                        Objects.Insert(index, wanted[index]);
                     }
                 }
 
-                UpdateOwnerOptions(OwnerOptions.Skip(1).Select(option => option.OwnerId).Where(id => id is not null).Select(id => id!.Value).ToHashSet());
+                ListChanged?.Invoke(this, EventArgs.Empty);
             }
-            catch (Exception)
-            {
-            }
-            finally
-            {
-                _resolvingOwners = false;
-            }
+
+            OnPropertyChanged(nameof(CountSummary));
         }
 
-        /// <summary>
-        /// ObjectUpdate often omits names and owner ids. ObjectPropertiesFamily fills those in for
-        /// the nearest rows in bounded batches so the list and owner filter become useful without
-        /// requesting every object in a busy region at once.
-        /// </summary>
-        private void ResolveMissingFamilies(IReadOnlyList<Candidate> candidates)
+        private static int? ReadPrice(string text) => int.TryParse(text.Trim(), out var price) && price >= 0 ? price : null;
+
+        private void SetAndRefresh<T>(ref T field, T value, [CallerMemberName] string propertyName = "")
         {
-            if (_resolvingFamilies)
-            {
-                return;
-            }
-
-            var ids = new List<Guid>(30);
-            foreach (var candidate in candidates)
-            {
-                if (_familyCache.ContainsKey(candidate.Snapshot.Id) == false
-                    && _familyAttempted.Add(candidate.Snapshot.Id))
-                {
-                    ids.Add(candidate.Snapshot.Id);
-                    if (ids.Count == 30)
-                    {
-                        break;
-                    }
-                }
-            }
-
-            if (ids.Count == 0)
-            {
-                return;
-            }
-
-            _resolvingFamilies = true;
-            _ = ResolveFamiliesAsync(ids);
-        }
-
-        private async Task ResolveFamiliesAsync(IReadOnlyList<Guid> ids)
-        {
-            var client = _owner.Client;
-            if (client is null)
-            {
-                _resolvingFamilies = false;
-                return;
-            }
-
-            var changed = false;
-            try
-            {
-                foreach (var id in ids)
-                {
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
-                    deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                    try
-                    {
-                        var family = await client.Objects
-                            .GetPropertiesFamilyAsync(id, deadline.Token)
-                            .ConfigureAwait(true);
-                        _familyCache[id] = family;
-                        if (_map.TryGetValue(id, out var row))
-                        {
-                            row.UpdateFamily(family.Name, family.Description, family.OwnerId);
-                            changed = true;
-                        }
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-            }
-            finally
-            {
-                _resolvingFamilies = false;
-            }
-
-            if (changed)
+            if (SetProperty(ref field, value, propertyName))
             {
                 Refresh();
             }
         }
 
-        private void SyncObjects(List<RadarObjectViewModel> desired)
-        {
-            var desiredSet = new HashSet<RadarObjectViewModel>(desired);
-            for (var index = Objects.Count - 1; index >= 0; index--)
-            {
-                if (!desiredSet.Contains(Objects[index]))
-                {
-                    Objects.RemoveAt(index);
-                }
-            }
-
-            for (var index = 0; index < desired.Count; index++)
-            {
-                var existing = Objects.IndexOf(desired[index]);
-                if (existing < 0)
-                {
-                    Objects.Insert(Math.Min(index, Objects.Count), desired[index]);
-                }
-                else if (existing != index)
-                {
-                    Objects.Move(existing, index);
-                }
-            }
-
-            while (Objects.Count > desired.Count)
-            {
-                Objects.RemoveAt(Objects.Count - 1);
-            }
-        }
-
-        private static double? DistanceBetween(AvatarLocation? self, Vector3? position)
-        {
-            if (self is null || position is null)
-            {
-                return null;
-            }
-
-            return Vector3.Distance(self.Position, position.Value);
-        }
-
-        private static string FormatPosition(Vector3? position)
-        {
-            return position is { } value
-                ? FormattableString.Invariant($"{value.X:0}, {value.Y:0}, {value.Z:0}")
-                : string.Empty;
-        }
-
         public void Dispose()
         {
+            _isDisposed = true;
             _timer.Stop();
+            _owner.MarkFoundObjects([]);
         }
-
-        private sealed record Candidate(
-            WorldObjectSnapshot Snapshot,
-            string Name,
-            string Description,
-            double? Distance,
-            Guid OwnerId,
-            bool IsGroupOwned,
-            bool IsWornByMe,
-            bool IsWornByOther,
-            bool IsClickable,
-            bool IsSittable,
-            bool IsScripted,
-            bool IsOwnedByMe,
-            bool TakesMoney);
     }
 }

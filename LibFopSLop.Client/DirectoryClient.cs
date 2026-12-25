@@ -54,14 +54,18 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Searches events through the legacy directory (DirFindQuery with the event flag). The viewer prefixes its text with
-        /// a category id and a pipe; pass that through unchanged when mirroring the legacy floater.
+        /// Searches the events running now or starting later, in every category and every rating the resident chose to see.
+        /// An empty query lists them all.
         /// </summary>
         public Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, int start = 0, CancellationToken cancellationToken = default)
         {
-            return FindEventsAsync(query, DirFindFlags.DateEvents | DirFindFlags.IncludePg, start, cancellationToken);
+            return FindEventsAsync(query, "u", 0, null, start, cancellationToken);
         }
 
+        /// <summary>
+        /// Searches events with a query text sent as it is. The grid wants the form "date|category|text"
+        /// (llpaneldirevents.cpp:158-176) and finds nothing for a bare word.
+        /// </summary>
         public async Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(string query, uint flags, int start = 0, CancellationToken cancellationToken = default)
         {
             var rows = await _client.GetConnectedSession().QueryDirectoryEventsAsync(query, flags, start, cancellationToken).ConfigureAwait(false);
@@ -71,13 +75,13 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Searches events with the viewer's "date|category|text" query form. Pass "u" for the current date, or the
-        /// viewer's day number; flags select the event scope and maturity bits.
+        /// number of days from today; flags select the event scope and maturity bits, by default what the resident may see.
         /// </summary>
         public Task<IReadOnlyList<DirectoryEvent>> FindEventsAsync(
             string query,
             string date,
             uint category,
-            uint flags = DirFindFlags.DateEvents | DirFindFlags.IncludePg,
+            uint? flags = null,
             int start = 0,
             CancellationToken cancellationToken = default)
         {
@@ -88,7 +92,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("The event date cannot contain a pipe.", nameof(date));
             }
 
-            return FindEventsAsync($"{date}|{category}|{query}", flags, start, cancellationToken);
+            return FindEventsAsync($"{date}|{category}|{query}", flags ?? (DirFindFlags.DateEvents | RatingFlags()), start, cancellationToken);
         }
 
         /// <summary>Searches groups by name through the legacy directory (DirFindQuery with the group flag).</summary>
@@ -125,11 +129,16 @@ namespace LibFopSLop.Client
             string query,
             int start = 0,
             uint category = 0,
-            bool includeMature = false,
-            bool includeAdult = false,
-            CancellationToken cancellationToken = default)
+            bool? includeMature = null,
+            bool? includeAdult = null,
+            CancellationToken cancellationToken = default,
+            bool includeGeneral = true)
         {
-            var flags = Protocol.Wire.ClassifiedFlags.PackQuery(includePg: true, includeMature, includeAdult, autoRenew: false);
+            var flags = Protocol.Wire.ClassifiedFlags.PackQuery(
+                includeGeneral,
+                includeMature ?? (RatingFlags() & DirFindFlags.IncludeMature) != 0,
+                includeAdult ?? (RatingFlags() & DirFindFlags.IncludeAdult) != 0,
+                autoRenew: false);
             var rows = await _client.GetConnectedSession()
                 .QueryDirectoryClassifiedsAsync(query, flags, category, start, cancellationToken).ConfigureAwait(false);
             return rows.Where(row => row.ClassifiedId != Guid.Empty).Select(row => new DirectoryClassified(
@@ -148,7 +157,18 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<IReadOnlyList<DirectoryPlace>> FindPlacesAsync(string query, int start = 0, sbyte category = -1, CancellationToken cancellationToken = default)
         {
-            return FindPlacesAsync(query, DirFindFlags.IncludePg | DirFindFlags.DwellSort, start, category, cancellationToken);
+            return FindPlacesAsync(query, RatingFlags() | DirFindFlags.DwellSort, start, category, cancellationToken);
+        }
+
+        // The ratings the official panels include when the resident may see them (llpaneldirevents.cpp:152-155)
+        private uint RatingFlags()
+        {
+            return _client.GetConnectedSession().PreferredContentAccess switch
+            {
+                Protocol.Http.MaturityPreference.Adult => DirFindFlags.IncludePg | DirFindFlags.IncludeMature | DirFindFlags.IncludeAdult,
+                Protocol.Http.MaturityPreference.Mature => DirFindFlags.IncludePg | DirFindFlags.IncludeMature,
+                _ => DirFindFlags.IncludePg,
+            };
         }
 
         /// <summary>Searches places with caller-selected maturity flags; the viewer adds mature/adult bits when allowed.</summary>

@@ -20,12 +20,12 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>One participant row shown for a group or conference chat session.</summary>
     public sealed record ChatParticipantViewModel(Guid AgentId, string Name, bool IsModerator, bool IsTextMuted)
     {
-        public string DisplayName => IsModerator ? $"{Name} (moderator)" : Name;
+        public string DisplayName => $"{Name}{(IsModerator ? " (moderator)" : string.Empty)}{(IsTextMuted ? " (text muted)" : string.Empty)}";
         public string AccessibleName => $"{Name}{(IsModerator ? ", moderator" : string.Empty)}{(IsTextMuted ? ", text muted" : string.Empty)}";
     }
 
     /// <summary>One chat tab: the nearby channel, an IM, a group session, or a conference.</summary>
-    public sealed class ConversationViewModel : ObservableObject
+    public sealed partial class ConversationViewModel : ObservableObject
     {
         private static readonly IBrush[] InitialBrushes =
         [
@@ -52,6 +52,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _title;
         private int _unreadCount;
         private bool _hasUnreadMention;
+        private ChatMessage? _firstUnseen;
+        private bool _isMissing;
         private string _draft = string.Empty;
         private string _typingText = string.Empty;
         private string _filterText = string.Empty;
@@ -59,6 +61,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _historyLoaded;
         private bool _historyLoading;
         private bool _isParticipantsVisible;
+        private bool _isSilenced;
+        private bool _isPinned;
         private Bitmap? _avatarImage;
         private bool _avatarLoading;
         private bool _avatarImageAttempted;
@@ -96,6 +100,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Initial => string.IsNullOrWhiteSpace(Title) ? "?" : Title.Trim()[..1].ToUpperInvariant();
         public IBrush InitialBrush => InitialBrushes[(TargetId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
         public string AvatarImageAlt => $"Picture for {Title}";
+
+        /// <summary>The resident of an instant message chat; empty for others.</summary>
+        public Guid PersonId => Kind == ConversationKind.Direct ? TargetId : Guid.Empty;
 
         /// <summary>Loads the group insignia or direct-message resident's profile picture.</summary>
         public async Task EnsureAvatarImageAsync(
@@ -146,14 +153,57 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public ObservableCollection<ChatParticipantViewModel> Participants { get; }
 
+        /// <summary>A group moderator has taken away the user's text chat here (llfloaterimsession.cpp:1051-1069).</summary>
+        public bool IsSilenced
+        {
+            get => _isSilenced;
+            set
+            {
+                if (SetProperty(ref _isSilenced, value))
+                {
+                    OnPropertyChanged(nameof(CanType));
+                    OnPropertyChanged(nameof(InputHint));
+                }
+            }
+        }
+
+        /// <summary>Whether the chat stays at the top of the list (<see cref="MainViewModel.SetChatPinned"/>).</summary>
+        public bool IsPinned
+        {
+            get => _isPinned;
+            set
+            {
+                if (SetProperty(ref _isPinned, value))
+                {
+                    OnPropertyChanged(nameof(KindDescription));
+                    OnPropertyChanged(nameof(AccessibleTabName));
+                }
+            }
+        }
+
+        /// <summary>Whether its own window is the one in front, so that what arrives is being read.</summary>
+        public bool IsReadInOwnWindow { get; set; }
+
+        public bool CanType => IsSilenced == false;
+        public string InputHint => IsSilenced ? "Your text chat has been disabled by a group moderator." : string.Empty;
+
         public int ParticipantCount => Participants.Count;
 
         public bool HasParticipants => Participants.Count > 0;
+
+        /// <summary>True when the grid named this resident a moderator of the chat.</summary>
+        public bool IsModerator(Guid agentId)
+        {
+            return Participants.Any(participant => participant.AgentId == agentId && participant.IsModerator);
+        }
 
         public bool HasChatHeader => Kind is ConversationKind.Group or ConversationKind.Conference or ConversationKind.Direct;
 
         /// <summary>The IM floater's Call button: p2p for an IM, the session's voice channel for a group or conference.</summary>
         public bool CanVoiceCall => Kind is ConversationKind.Direct or ConversationKind.Group or ConversationKind.Conference;
+
+        /// <summary>The add-person button of the IM floater: an IM or a conference, never a group chat (canAddSelectedToChat).</summary>
+        public bool CanAddPeople => Kind is ConversationKind.Direct or ConversationKind.Conference;
 
         public bool IsGroupChat => Kind == ConversationKind.Group;
 
@@ -219,6 +269,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Participants.Add(participant);
             }
 
+            ShowParticipantRows();
             OnPropertyChanged(nameof(ParticipantCount));
             OnPropertyChanged(nameof(HasParticipants));
             OnPropertyChanged(nameof(ParticipantsButtonText));
@@ -302,6 +353,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _title, value))
                 {
+                    OnPropertyChanged(nameof(ShownTitle));
                     OnPropertyChanged(nameof(TabHeader));
                     OnPropertyChanged(nameof(TranscriptName));
                     OnPropertyChanged(nameof(AccessibleTabName));
@@ -313,6 +365,31 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
         }
+
+        /// <summary>The name of the saved transcript once the account name is known; see <see cref="Services.ChatLogNames"/>.</summary>
+        internal string? LogName { get; set; }
+
+        private string _label = string.Empty;
+
+        /// <summary>
+        /// The user's own name for the resident of a direct conversation. Kept apart from <see cref="Title"/>, which also
+        /// names the saved transcript.
+        /// </summary>
+        public string Label
+        {
+            get => _label;
+            set
+            {
+                if (SetProperty(ref _label, value))
+                {
+                    OnPropertyChanged(nameof(ShownTitle));
+                    OnPropertyChanged(nameof(TabHeader));
+                    OnPropertyChanged(nameof(AccessibleTabName));
+                }
+            }
+        }
+
+        public string ShownTitle => Label.Length > 0 ? $"{Label} ({Title})" : Title;
 
         public int UnreadCount
         {
@@ -330,6 +407,28 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasUnread => UnreadCount > 0;
 
+        /// <summary>
+        /// The first message that came while nobody was looking. It stays marked after you have come back, until you say
+        /// something, open another chat, or miss another message.
+        /// </summary>
+        public ChatMessage? FirstUnseen
+        {
+            get => _firstUnseen;
+            private set => SetProperty(ref _firstUnseen, value);
+        }
+
+        /// <summary>You are back at this chat; the next message you miss gets the mark.</summary>
+        public void MarkSeen() => _isMissing = false;
+
+        private void NoteUnseen(ChatMessage message)
+        {
+            if (_isMissing == false)
+            {
+                _isMissing = true;
+                FirstUnseen = message;
+            }
+        }
+
         /// <summary>An unread message mentions you: the row flashes in MentionFlashBgColor (llconversationview.cpp:306).</summary>
         public bool HasUnreadMention
         {
@@ -342,12 +441,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             get => _isSelected;
             set
             {
-                if (SetProperty(ref _isSelected, value) && value == true)
+                if (SetProperty(ref _isSelected, value) == false)
+                {
+                    return;
+                }
+
+                if (value == true)
                 {
                     UnreadCount = 0;
                 }
+                else
+                {
+                    MarkSeen();
+                    FirstUnseen = null;
+                }
             }
         }
+
+        /// <summary>What was sent here, to be called back into the chat box.</summary>
+        public Models.SentLines SentLines { get; } = new();
+
+        /// <summary>Who each "@Name" picked from the list stands for.</summary>
+        public Dictionary<string, Guid> PickedMentions { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The language others were last found to write here, from a translation; empty when unknown.</summary>
+        public string SpokenLanguage { get; set; } = string.Empty;
+
+        /// <summary>The language the user last had a line translated into here.</summary>
+        public string DraftLanguage { get; set; } = string.Empty;
+
+        /// <summary>What the user had written before it was translated, until it is put back or sent.</summary>
+        public string UntranslatedDraft { get; set; } = string.Empty;
 
         public string Draft
         {
@@ -369,11 +493,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasTyping => !string.IsNullOrEmpty(TypingText);
 
-        public string TabHeader => UnreadCount > 0 ? $"{Title} ({UnreadCount} new)" : Title;
+        public string TabHeader => UnreadCount > 0 ? $"{ShownTitle} ({UnreadCount} new)" : ShownTitle;
 
         public string AccessibleTabName => UnreadCount > 0
-            ? $"{Title}, {UnreadCount} unread messages"
-            : $"{Title}, no unread messages";
+            ? $"{ShownTitle}, {(IsPinned ? "pinned, " : string.Empty)}{UnreadCount} unread messages"
+            : $"{ShownTitle}, {(IsPinned ? "pinned, " : string.Empty)}no unread messages";
 
         public string TranscriptName
         {
@@ -386,6 +510,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ConversationKind.Group => $"Group chat in {Title}",
                     _ => $"Conference messages in {Title}",
                 };
+                name = HidesSenders ? $"{name}. {HiddenSendersText}" : name;
                 return IsFilterActive ? $"{name}, filtered by {FilterText}" : name;
             }
         }
@@ -393,8 +518,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string KindDescription => Kind switch
         {
             ConversationKind.Nearby => "Nearby chat",
-            ConversationKind.Direct => "Instant messages",
-            ConversationKind.Group => "Group chat",
+            ConversationKind.Direct => IsPinned ? "Instant messages, pinned" : "Instant messages",
+            ConversationKind.Group => IsPinned ? "Group chat, pinned" : "Group chat",
             _ => "Conference",
         };
 
@@ -408,6 +533,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string EmptyState => IsFilterActive
             ? $"No messages match {FilterText}."
+            : HidesSenders && _messages.Count > 0 ? "Nothing to show. " + HiddenSendersText
             : Kind switch
             {
                 ConversationKind.Nearby => "No nearby chat yet. Messages from people, objects, and the region appear here.",
@@ -418,15 +544,39 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsEmpty => DisplayMessages.Count == 0;
 
-        public void AddMessage(ChatMessage message, bool markUnread, bool isActive, bool updateTitleFromSender = false)
+        public void AddMessage(ChatMessage message, bool markUnread, bool isActive, bool updateTitleFromSender = false, bool isMissed = false, bool joinRepeats = false)
         {
-            _messages.Add(message);
-            if (MatchesFilter(message))
+            NoteSpeaker(message);
+            // Before the row is drawn, which happens when it is added
+            if (isMissed == true)
             {
-                _displayMessages.Add(message);
+                NoteUnseen(message);
+            }
+            else if (message.IsOwn == true)
+            {
+                MarkSeen();
+                FirstUnseen = null;
             }
 
-            TrimToCapacity();
+            // Not into a line above the mark where the missed ones begin
+            if (joinRepeats
+                && _messages.Count > 0
+                && ReferenceEquals(message, _firstUnseen) == false
+                && message.TryJoin(_messages[^1]) is { } joined)
+            {
+                ReplaceMessage(_messages[^1], joined);
+            }
+            else
+            {
+                _messages.Add(message);
+                if (MatchesFilter(message))
+                {
+                    _displayMessages.Add(message);
+                }
+
+                TrimToCapacity();
+            }
+
             OnPropertyChanged(nameof(IsEmpty));
             if (updateTitleFromSender && !string.IsNullOrWhiteSpace(message.SenderName) && !message.IsOwn)
             {
@@ -441,11 +591,42 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(LastMessagePreview));
         }
 
+        /// <summary>Shows another version of a line, for example with its translation. False when the line is gone.</summary>
+        public bool ReplaceMessage(ChatMessage message, ChatMessage replacement)
+        {
+            var index = _messages.IndexOf(message);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            _messages[index] = replacement;
+            if (ReferenceEquals(message, _firstUnseen))
+            {
+                _firstUnseen = replacement;
+            }
+
+            var shown = _displayMessages.IndexOf(message);
+            if (shown >= 0)
+            {
+                _displayMessages[shown] = replacement;
+            }
+
+            OnPropertyChanged(nameof(LastMessagePreview));
+            return true;
+        }
+
         public void MarkActive()
         {
             IsSelected = true;
+            MarkRead();
+        }
+
+        public void MarkRead()
+        {
             UnreadCount = 0;
             HasUnreadMention = false;
+            MarkSeen();
         }
 
         public void SetTyping(string senderName, bool typing)
@@ -509,9 +690,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private bool MatchesFilter(ChatMessage message)
         {
-            return !IsFilterActive
-                || message.DisplayText.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase)
-                || message.AccessibleText.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase);
+            return HidesLine(message) == false
+                && (!IsFilterActive
+                    || message.DisplayText.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase)
+                    || message.AccessibleText.Contains(FilterText, StringComparison.CurrentCultureIgnoreCase));
         }
 
         private void RebuildDisplayMessages()

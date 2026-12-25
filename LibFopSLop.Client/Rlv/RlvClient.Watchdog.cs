@@ -19,6 +19,16 @@ namespace LibFopSLop.Client
         private Dictionary<Guid, RlvWornAttachment> _lockedAttachments = [];
         private string? _lockedAttachmentsSignature;
         private readonly List<PendingReattach> _pendingReattach = [];
+        private readonly List<PendingReplace> _pendingReplace = [];
+
+        /// <summary>How long a replacing attachment may take to arrive before the others are left alone.</summary>
+        private static readonly TimeSpan ReplaceArrivalLimit = TimeSpan.FromSeconds(60);
+
+        /// <summary>
+        /// An object worn in place of others while something is locked on, by its inventory item id or, when it is
+        /// attached from the world, its object id; and the items worn before it.
+        /// </summary>
+        internal sealed record PendingReplace(Guid Id, IReadOnlySet<Guid> WornBefore, DateTimeOffset AskedAt);
 
         internal sealed record PendingReattach(RlvWornAttachment Attachment, DateTimeOffset DetachedAt)
         {
@@ -57,7 +67,7 @@ namespace LibFopSLop.Client
         /// </summary>
         private async Task RefreshLockedAttachmentsAsync(ClientSession session, CancellationToken token)
         {
-            if (HasOutfitRestrictions() == false)
+            if (HasOutfitRestrictions == false)
             {
                 lock (_gate)
                 {
@@ -119,7 +129,7 @@ namespace LibFopSLop.Client
                 // (llOwnerSay("@clear"); llDetachFromAvatar();) must not be put back. The locks are read again now, before
                 // the detached object's own restrictions are dropped (RlvAttachmentLockWatchdog::onDetach checks
                 // isLockedAttachment at the detach)
-                if (HasOutfitRestrictions() == false
+                if (HasOutfitRestrictions == false
                     || IsLockHeld(attachment, await GetInventoryMapAsync(token).ConfigureAwait(false)) == false)
                 {
                     return;
@@ -201,6 +211,78 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Whether wearing this object in place of others must spare a locked attachment. Only its arrival tells which point
+        /// it goes to, so it is added and <see cref="ReplaceUnlockedAsync"/> takes the unlocked ones off then
+        /// (RLVaWearReplaceUnlocked, rlvlocks.cpp RlvAttachmentLockWatchdog::onAttach).
+        /// </summary>
+        internal bool ReplacesOnlyUnlocked(ClientSession session, Guid id)
+        {
+            if (Enabled == false || EnforceRestrictions == false || HasOutfitRestrictions == false)
+            {
+                return false;
+            }
+
+            var worn = GetOwnAttachments(session).Select(attachment => attachment.ItemId).ToHashSet();
+            if (worn.Contains(id) == true)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                _pendingReplace.RemoveAll(pending => pending.Id == id);
+                _pendingReplace.Add(new PendingReplace(id, worn, DateTimeOffset.UtcNow));
+            }
+
+            return true;
+        }
+
+        private async Task ReplaceUnlockedAsync(ClientSession session, CancellationToken token)
+        {
+            PendingReplace[] waiting;
+            lock (_gate)
+            {
+                _pendingReplace.RemoveAll(pending => DateTimeOffset.UtcNow - pending.AskedAt > ReplaceArrivalLimit);
+                if (_pendingReplace.Count == 0)
+                {
+                    return;
+                }
+
+                waiting = _pendingReplace.ToArray();
+            }
+
+            var worn = GetOwnAttachments(session);
+            foreach (var pending in waiting)
+            {
+                var toDetach = PlanReplace(pending, worn);
+                if (toDetach is null)
+                {
+                    continue;
+                }
+
+                lock (_gate)
+                {
+                    _pendingReplace.Remove(pending);
+                }
+
+                var map = toDetach.Count == 0 ? null : await GetInventoryMapAsync(token).ConfigureAwait(false);
+                foreach (var attachment in toDetach.Where(attachment => IsLockHeld(attachment, map) == false))
+                {
+                    await RunForcedAsync(() => _client.Objects.DetachAttachmentIntoInventoryAsync(attachment.ItemId, token)).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>What was on the point the new attachment arrived at, or null while it has not arrived.</summary>
+        internal static IReadOnlyList<RlvWornAttachment>? PlanReplace(PendingReplace pending, IReadOnlyList<RlvWornAttachment> worn)
+        {
+            var arrived = worn.FirstOrDefault(attachment => attachment.ItemId == pending.Id || attachment.ObjectId == pending.Id);
+            return arrived.ObjectId == Guid.Empty
+                ? null
+                : worn.Where(attachment => attachment.Point == arrived.Point && pending.WornBefore.Contains(attachment.ItemId)).ToList();
+        }
+
         private async Task RunWatchdogAsync(CancellationToken token)
         {
             if (Enabled == false || _client.GetActiveSessionOrNull() is not { } session)
@@ -211,6 +293,7 @@ namespace LibFopSLop.Client
             try
             {
                 await ReattachPendingAsync(session, token).ConfigureAwait(false);
+                await ReplaceUnlockedAsync(session, token).ConfigureAwait(false);
                 await RefreshLockedAttachmentsAsync(session, token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -244,6 +327,7 @@ namespace LibFopSLop.Client
                 _lockedAttachments = [];
                 _lockedAttachmentsSignature = null;
                 _pendingReattach.Clear();
+                _pendingReplace.Clear();
             }
         }
     }

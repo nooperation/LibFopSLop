@@ -36,6 +36,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             public Vector3 RegionPosition;
             public bool HasRegionPosition;
             public uint RootLocalId;
+
+            // The sound that is in the list of heard sounds
+            public Guid NotedSoundId;
         }
 
         /// <summary>The sound block of an object update (full or compressed with the sound flag).</summary>
@@ -188,6 +191,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     // Without the queue flag the current sound stops first (SL-1541).
                     _audio.Restart(source, soundId, loop, syncMaster, syncSlave);
+                    state.NotedSoundId = Guid.Empty;
                 }
             }
 
@@ -253,6 +257,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 muted = true;
                 reason = "parcel";
+            }
+
+            if (muted == false)
+            {
+                if (state.NotedSoundId != source.SoundId && state.HasRegionPosition)
+                {
+                    state.NotedSoundId = source.SoundId;
+                    NoteHeardSound(objectId, source.SoundId, state.OwnerId, state.RegionHandle, state.RegionPosition, source.Loop);
+                }
+
+                if (IsSoundSilenced(source.SoundId))
+                {
+                    muted = true;
+                    reason = "silenced";
+                }
             }
 
             source.Muted = muted;

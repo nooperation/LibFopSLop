@@ -95,6 +95,7 @@ namespace LibFopSLop.Client
             }
 
             _motion.ObserveJumpAnimations(animations);
+            ObserveOwnAnimationEnds(state.Animations);
         }
     }
 }

@@ -26,6 +26,38 @@ namespace LibFopSLop.Client
             return completion.Task.WaitAsync(token);
         }
 
+        internal async Task<ScriptDialogRequest> ReopenScriptDialogAsync(ScriptDialogRequest request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var completion = new TaskCompletionSource<ScriptDialogRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (WriteInbox(new ScriptDialogReopen(request, completion)) == false)
+            {
+                throw new ScriptDialogException("ScriptDialogSessionClosed");
+            }
+
+            return await completion.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+
+        private void HandleScriptDialogReopen(ScriptDialogReopen reopen)
+        {
+            var request = reopen.Request;
+            if (_closing == true || _ready == false)
+            {
+                reopen.Completion.TrySetException(new ScriptDialogException("ScriptDialogAnswerUnavailable"));
+                return;
+            }
+
+            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(owner => IsMuted(owner)) == true)
+            {
+                reopen.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));
+                return;
+            }
+
+            reopen.Completion.TrySetResult(_scriptDialogs.Add(
+                (request.ObjectId, request.Channel),
+                (id, expiresAt) => request with { Id = id, ExpiresAt = expiresAt }));
+        }
+
         /// <summary>
         /// The viewer's Mute button (-2) on a script dialog: add an OBJECT mute for the dialog's object and send no
         /// ScriptDialogReply (llviewermessage.cpp:6507-6522).
@@ -136,6 +168,8 @@ namespace LibFopSLop.Client
             _scriptDialogs.Close(request.Id, "ReplyQueued");
             answer.Completion.TrySetResult();
         }
+
+        private sealed record ScriptDialogReopen(ScriptDialogRequest Request, TaskCompletionSource<ScriptDialogRequest> Completion) : Input;
 
         private sealed record ScriptDialogAnswer(Guid RequestId, int ButtonIndex, string? Text, bool Dismiss, CancellationToken Token, TaskCompletionSource Completion) : Input;
     }

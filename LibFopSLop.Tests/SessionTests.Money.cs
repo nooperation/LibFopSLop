@@ -216,11 +216,23 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.MoneyBalanceReply, 107, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, transactionType: 5008, transactionAmount: 7));
                 Assert.True((await paying).Success);
 
+                // Paying an object asks for its owner while somebody is muted; paying a muted resident unmutes them at once
+                await client.Chat.AddServerMuteAsync(recipient, "Muted Payee", ObjectMuteType.Agent, cancellationToken: token);
+                using var unmuted = client.Subscribe<MuteListAutoRemovedEvent>();
+                await using var unmutedReader = unmuted.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var payingAgain = client.Money.PayObjectAsync(s_objectId, 6, "object pay", token);
+                var ownerRequest = await grid.Simulator.ExpectAsync(MessageId.RequestObjectPropertiesFamily, token);
+                Assert.Equal(ObjectRequestFlags.Pay, BitConverter.ToUInt32(ownerRequest.Body, 32));
+                grid.Simulator.Send(MessageId.MoneyBalanceReply, 109, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, transactionType: 5008, transactionAmount: 6));
+                Assert.True((await payingAgain).Success);
+
                 var failing = client.Money.GiveAsync(recipient, 7, "rejected gift", token);
                 await grid.Simulator.ExpectAsync(MessageId.MoneyTransferRequest, token);
                 grid.Simulator.Send(MessageId.MoneyBalanceReply, 108, MoneyReplyBody(GridFixture.Agent, Guid.NewGuid(), 7, success: false, transactionType: 5001, transactionAmount: 7));
                 var failure = await Assert.ThrowsAsync<MoneyException>(() => failing);
                 Assert.Equal("MoneyTransferFailed", failure.Code);
+                var automatic = await ExpectEventAsync<MuteListAutoRemovedEvent>(unmutedReader, item => item.AgentId == recipient);
+                Assert.Equal(MuteAutoRemoval.Money, automatic.Reason);
             }
             finally
             {

@@ -116,6 +116,19 @@ namespace LibFopSLop.Tests
                 var stoppedUpdate = await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token);
                 Assert.Equal(0, stoppedUpdate.Body[56]);
                 grid.Simulator.Ack(111, stoppedRow.Sequence);
+
+                // Without the animation the typing state still goes out, and the stop moves nothing either
+                await client.Chat.SendTypingAsync(true, token, animate: false);
+                foreach (var kind in new byte[] { 4, 5 })
+                {
+                    var first = await grid.Simulator.ExpectAnyAsync([MessageId.AgentAnimation, MessageId.ChatFromViewer], token);
+                    Assert.Equal(MessageId.ChatFromViewer, first.Message);
+                    Assert.Equal(kind, first.Body[34]);
+                    if (kind == 4)
+                    {
+                        await client.Chat.SendTypingAsync(false, token, animate: false);
+                    }
+                }
             }
             finally
             {
@@ -136,6 +149,10 @@ namespace LibFopSLop.Tests
             await using var invitationReader = invitations.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var offerReader = offers.ReadAllAsync(token).GetAsyncEnumerator(token);
+            using var objectMessages = client.Subscribe<ObjectInstantMessageEvent>();
+            using var answers = client.Subscribe<DoNotDisturbMessageEvent>();
+            await using var objectReader = objectMessages.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var answerReader = answers.ReadAllAsync(token).GetAsyncEnumerator(token);
             var mutedGroup = Guid.Parse("11112222-3333-4444-5555-666666666666");
             var allowedGroup = Guid.Parse("77778888-9999-aaaa-bbbb-cccccccccccc");
             var mutedSender = Guid.Parse("dddd1111-2222-3333-4444-555555555555");
@@ -177,6 +194,34 @@ namespace LibFopSLop.Tests
                 decline = await grid.Simulator.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(decline.Body, out declined, out bucket));
                 Assert.Equal(InstantDialog.TaskInventoryDeclined, declined.Dialog);
+
+                // Do Not Disturb drops what other people's objects write, and keeps the user's own
+                var strangersObject = Guid.NewGuid();
+                var ownObject = Guid.NewGuid();
+                SendObjectMessage(strangersObject, allowedSender);
+                SendObjectMessage(ownObject, GridFixture.Agent);
+                var objectMessage = await ExpectEventAsync<ObjectInstantMessageEvent>(objectReader, _ => true);
+                Assert.Equal(ownObject, objectMessage.ObjectId);
+                await client.Agent.SetDoNotDisturbAsync(false, cancellationToken: token);
+                SendObjectMessage(strangersObject, allowedSender);
+                Assert.Equal(strangersObject, (await ExpectEventAsync<ObjectInstantMessageEvent>(objectReader, _ => true)).ObjectId);
+
+                // The automatic answer of a muted resident is not shown (llimprocessing.cpp:1189-1194)
+                SendAnswer(mutedSender);
+                SendAnswer(allowedSender);
+                Assert.Equal(allowedSender, (await ExpectEventAsync<DoNotDisturbMessageEvent>(answerReader, _ => true)).SenderId);
+
+                void SendObjectMessage(Guid objectId, Guid owner)
+                {
+                    var message = new SimInstantMessage(owner, GridFixture.Agent, objectId, InstantDialog.ObjectMessage, "Object", "Written", false);
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, SimMessages.InstantMessage(owner, Guid.Empty, message));
+                }
+
+                void SendAnswer(Guid sender)
+                {
+                    var message = new SimInstantMessage(sender, GridFixture.Agent, Guid.NewGuid(), InstantDialog.DoNotDisturb, "Sender", "Busy", false);
+                    grid.Simulator.Send(MessageId.ImprovedInstantMessage, sequence++, SimMessages.InstantMessage(sender, Guid.Empty, message));
+                }
 
                 void SendInvitation(Guid group, Guid invitation)
                 {

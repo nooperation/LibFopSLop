@@ -1177,7 +1177,9 @@ namespace LibFopSLop.Client.Voice
                             changed = true;
                         }
 
-                        if (data.TryGetProperty("m", out var moderatorMute) && moderatorMute.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        // A neighbouring server's word does not count (llvoicewebrtc.cpp:3522-3541)
+                        if ((_call is not null || participant.Region == region)
+                            && data.TryGetProperty("m", out var moderatorMute) && moderatorMute.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         {
                             participant.IsModeratorMuted = moderatorMute.GetBoolean();
                             changed = true;

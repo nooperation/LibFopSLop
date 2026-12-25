@@ -34,29 +34,38 @@ namespace LibFopSLop.Avalonia.Services
         internal const int RecallBytes = 20480;
 
         /// <summary>
-        /// The tail of the newest log for <paramref name="conversationTitle"/>, oldest line first, as
-        /// LLLogChat::loadChatHistoryExact reads it (lllogchat.cpp:497-530): seek to the last 20 KiB, drop the first
-        /// partial line, return whole lines. Each line is (local timestamp, text as it was displayed). Empty when
-        /// logging is off or there is no log. Reads the disk; call it off the UI thread.
+        /// The last <see cref="RecallBytes"/> of a conversation over all its days, oldest line first. Empty when nothing was
+        /// saved. <paramref name="isTitle"/> tells which files belong to it. The official viewer has one file for all days and
+        /// reads its end (LLLogChat::loadChatHistory, lllogchat.cpp:497-530). Reads the disk; call it off the UI thread.
         /// </summary>
-        public static IReadOnlyList<(DateTime Timestamp, string Text)> ReadRecentHistory(ViewerSettings settings, string conversationTitle)
+        public static IReadOnlyList<(DateTime Timestamp, string Text)> ReadTranscript(string folder, Func<string, bool> isTitle)
         {
-            if (settings.LogChat == false)
-            {
-                return [];
-            }
-
             Flush();
-            var folder = settings.ResolvedChatLogDirectory;
             if (Directory.Exists(folder) == false)
             {
                 return [];
             }
 
-            // Files are "yyyy-MM-dd - Title.log", so the ordinal maximum is the newest day.
-            var newest = Directory.EnumerateFiles(folder, $"* - {Sanitize(conversationTitle)}.log")
-                .Max(StringComparer.Ordinal);
-            return newest is null ? [] : ReadTail(newest);
+            var days = Directory.EnumerateFiles(folder, "*.log")
+                .Select(path => (Path: path, Fits: ChatLogSearch.TryParseName(Path.GetFileName(path), out var day, out var title) && isTitle(title), Day: day))
+                .Where(file => file.Fits)
+                .GroupBy(file => file.Day)
+                .OrderByDescending(day => day.Key);
+            var result = new List<(DateTime Timestamp, string Text)>();
+            var length = 0;
+            foreach (var day in days)
+            {
+                // A day can have several files, one for each name the chat was shown with
+                var lines = day.SelectMany(file => ReadTail(file.Path)).OrderBy(line => line.Timestamp).ToList();
+                result.InsertRange(0, lines);
+                length += lines.Sum(line => line.Text.Length);
+                if (length >= RecallBytes)
+                {
+                    break;
+                }
+            }
+
+            return result;
         }
 
         internal static IReadOnlyList<(DateTime Timestamp, string Text)> ReadTail(string path)
@@ -100,6 +109,15 @@ namespace LibFopSLop.Avalonia.Services
         {
             var safeTitle = Sanitize(conversationTitle);
             return Path.Combine(folder, $"{date:yyyy-MM-dd} - {safeTitle}.log");
+        }
+
+        /// <summary>True when the title of a file, as it was sanitized for the disk, is the conversation's.</summary>
+        internal static bool IsSameTitle(string fileTitle, string conversationTitle)
+        {
+            return string.Equals(
+                fileTitle,
+                Sanitize(conversationTitle),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         }
 
         internal static string FormatLine(ChatMessage message)

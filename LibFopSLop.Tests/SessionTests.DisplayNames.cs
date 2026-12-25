@@ -111,6 +111,7 @@ namespace LibFopSLop.Tests
                 nextObserverPoll.Batch.SetResult(Batch(22, Update(setter.Agent)));
 
                 var update = await ExpectEventAsync<DisplayNameUpdatedEvent>(observerEvents, _ => true);
+                Assert.Equal(update.Update.Name, observerClient.Names.FindLastDisplayName(update.Update.Name.AgentId));
                 Assert.Equal(new AvatarDisplayNameUpdate("Old & Name", new AvatarDisplayName(setter.Agent, "fixturebot", "Beep Boop", null)), update.Update);
                 Assert.False(change.IsCompleted);
                 nextSetterPoll.Batch.SetResult(Batch(12, Reply(200)));
@@ -267,7 +268,7 @@ namespace LibFopSLop.Tests
                             Assert.Equal("done", poll.Descendants("key").Last().Value);
                             if (poll.Descendants("boolean").Single().Value == "true")
                             {
-                                // A terminating ACK for an abandoned queue; counted so tests can assert when it is sent.
+                                // Ends the agent's queue for good, so nothing may send it; counted so tests can assert that.
                                 Interlocked.Increment(ref _terminatingPolls);
                                 return GridFixture.Ok("<llsd><undef /></llsd>");
                             }
@@ -679,7 +680,7 @@ namespace LibFopSLop.Tests
                             var sendPostcardCapability = SendPostcardHandler is null ? "" : "<key>SendPostcard</key><uri>https://example.invalid/send-postcard</uri>";
                             var imageCapability = ProfileImageHandler is null ? "" : "<key>UploadAgentProfileImage</key><uri>https://example.invalid/profile-image</uri>";
                             var assetUploadCapability = AssetUploadHandler is null ? "" : "<key>NewFileAgentInventory</key><uri>https://example.invalid/asset-upload</uri>";
-                            var inventoryCapability = InventoryHandler is null ? "" : "<key>InventoryAPIv3</key><uri>https://example.invalid/inventory</uri>";
+                            var inventoryCapability = InventoryHandler is null || _seedRequests == SeedRequestWithoutInventory ? "" : "<key>InventoryAPIv3</key><uri>https://example.invalid/inventory</uri>";
                             var legacyInventoryCapability = LegacyInventoryHandler is null ? "" : "<key>FetchInventory2</key><uri>https://example.invalid/legacy-inventory</uri>";
                             var legacyLibraryCapability = LegacyLibraryHandler is null ? "" : "<key>FetchLib2</key><uri>https://example.invalid/legacy-library</uri>";
                             var legacyInventoryFolderCapability = LegacyInventoryFolderHandler is null ? "" : "<key>FetchInventoryDescendents2</key><uri>https://example.invalid/legacy-inventory-folders</uri>";
@@ -764,8 +765,16 @@ namespace LibFopSLop.Tests
 
             private IDatagramTransport OpenTransport(IPEndPoint endpoint)
             {
+                if (NextSimulators.TryDequeue(out var next))
+                {
+                    return next;
+                }
+
                 return endpoint.Equals(NeighborEndPoint) ? Neighbor : Simulator;
             }
+
+            /// <summary>Simulators that answer the next connections, whatever address those go to.</summary>
+            public System.Collections.Concurrent.ConcurrentQueue<SimulatorFixture> NextSimulators { get; } = new();
 
             public Guid Agent { get; }
             public ViewerBenefits? Benefits { get; }
@@ -790,6 +799,9 @@ namespace LibFopSLop.Tests
             public int Lookups => Volatile.Read(ref _lookupCount);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
+
+            /// <summary>The seed request answered without InventoryAPIv3, as a simulator can right after a handover.</summary>
+            public int SeedRequestWithoutInventory { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupMemberHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? GroupApiHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? FriendshipHandler { get; set; }

@@ -842,6 +842,12 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public bool Preview { get; init; }
 
+        /// <summary>
+        /// Goes up when a picture made here changes under the same id (the own avatar's composed skin and clothing), so the
+        /// renderer uploads it again; the sizes alone are the same. Downloaded textures never change and stay at 0.
+        /// </summary>
+        public long Revision { get; init; }
+
         // 0 = not analyzed yet, 1 = not a mask, 2 = mask. `with` copies carry the field, so the verdict
         // survives WorldScene releasing the RGBA once the BC payload is resident.
         private int _alphaMaskState;

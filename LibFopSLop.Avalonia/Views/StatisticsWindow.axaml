@@ -12,6 +12,20 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Statistics">
   <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-    <StackPanel x:Name="Sections" Margin="10" Spacing="6" />
+    <StackPanel Margin="10" Spacing="6">
+      <StackPanel Spacing="2" Margin="4,0,4,4">
+        <TextBlock Text="Data used" FontWeight="SemiBold"
+                   ToolTip.Tip="Everything the viewer sends and receives: the grid, textures, voice and music. Packet headers are not counted, so your provider sees a little more." />
+        <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="2">
+          <TextBlock Text="Since the start" Classes="muted" />
+          <TextBlock x:Name="DataSessionText" Grid.Column="1" AutomationProperties.Name="Data used since the start" />
+          <TextBlock Grid.Row="1" Text="Today" Classes="muted" />
+          <TextBlock x:Name="DataTodayText" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="Data used today" />
+          <TextBlock Grid.Row="2" Text="This month" Classes="muted" />
+          <TextBlock x:Name="DataMonthText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" AutomationProperties.Name="Data used this month" />
+        </Grid>
+      </StackPanel>
+      <StackPanel x:Name="Sections" Spacing="6" />
+    </StackPanel>
   </ScrollViewer>
 </Window>

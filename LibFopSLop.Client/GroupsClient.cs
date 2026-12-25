@@ -313,6 +313,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Answers an invitation, also one from an earlier session that the caller kept: the official viewer answers from what
+        /// it saved with the notification (llviewermessage.cpp:584-670).
+        /// </summary>
+        public Task RespondToInvitationAsync(GroupInvitationEvent invitation, bool accept, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(invitation);
+            ArgumentOutOfRangeException.ThrowIfEqual(invitation.GroupId, Guid.Empty, nameof(invitation));
+            return GetConnectedSession().RespondToGroupInvitationAsync(invitation, accept, cancellationToken);
+        }
+
+        /// <summary>
         /// Answers an invitation that arrived offline through the AcceptGroupInvite or DeclineGroupInvite capability.
         /// Online invitations are answered with <see cref="RespondToInvitationAsync"/>.
         /// </summary>

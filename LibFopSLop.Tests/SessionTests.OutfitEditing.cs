@@ -206,6 +206,7 @@ namespace LibFopSLop.Tests
                 simulator.Ack(103, handshake.Sequence);
                 await connecting.WaitAsync(token);
 
+                using var outfits = client.Subscribe<CurrentOutfitChangedEvent>();
                 var activating = client.Appearance.SetGestureActiveAsync(gesture.TargetId, true, token);
                 var assetBytes = GestureCodec.Encode(new GestureFile(0xFF, 0, "wave", string.Empty, [new GestureChatStep("hello")]));
                 var transfer = await simulator.ExpectAsync(MessageId.TransferRequest, token);
@@ -226,6 +227,7 @@ namespace LibFopSLop.Tests
                 var result = await activating;
                 Assert.True(result.LinksChanged);
                 Assert.Equal(18, result.CurrentOutfit.Folder.Version);
+                Assert.Same(result.CurrentOutfit, (await outfits.ReadAsync(token)).CurrentOutfit);
                 Assert.Equal(gesture.TargetId, Assert.Single(result.CurrentOutfit.Links, link => link.TargetId == gesture.TargetId).TargetId);
                 Assert.Equal(1, result.SimulatorRequestsQueued);
                 Assert.Equal(OutfitInitializationStage.Unavailable, result.BakeStage);
@@ -239,6 +241,93 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1, packet.Body[36]);
                 Assert.Equal(gesture.TargetId, new Guid(packet.Body.AsSpan(37, 16), bigEndian: true));
                 Assert.Equal(asset, new Guid(packet.Body.AsSpan(53, 16), bigEndian: true));
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task AnObjectTakenOffBeforeItArrivesIsDetachedWhenItDoes(bool wornAgain)
+        {
+            // The region ignores the detach of an object that is still on its way
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var simulator = new SimulatorFixture();
+            var hud = new OutfitEntry(Guid.NewGuid(), "HUD", "", InventoryAis.Object, null);
+            var entries = RequiredBodyParts();
+            var linkIds = entries.ToDictionary(entry => entry.TargetId, _ => Guid.NewGuid());
+            linkIds[hud.TargetId] = Guid.NewGuid();
+            var worn = entries.ToArray();
+            var version = 17;
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                var uri = request.RequestUri!;
+                if (uri == GridFixture.Seed)
+                {
+                    return GridFixture.Ok("<llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri></map></llsd>");
+                }
+                if (uri.AbsolutePath == "/ais/category/current/links")
+                {
+                    return GridFixture.Ok(EditingOutfitSnapshot(worn, linkIds, version));
+                }
+                if (uri.AbsolutePath == $"/ais/item/{hud.TargetId:D}")
+                {
+                    return GridFixture.Ok(($"""
+                        <llsd><map>{EditingItem(hud)}<key>permissions</key><map><key>owner_id</key><uuid>{GridFixture.Agent:D}</uuid>
+                        <key>group_mask</key><integer>0</integer><key>everyone_mask</key><integer>0</integer>
+                        <key>next_owner_mask</key><integer>581632</integer></map></map></llsd>
+                        """));
+                }
+
+                Assert.Equal($"/ais/category/{s_cof:D}/links", uri.AbsolutePath);
+                var ids = XElement.Parse(await request.Content!.ReadAsStringAsync(ct)).Descendants("uuid").Select(node => Guid.Parse(node.Value)).ToArray();
+                worn = [.. ids.Select(id => entries.Append(hud).Single(entry => entry.TargetId == id))];
+                version++;
+                return GridFixture.Ok("<llsd><map/></llsd>");
+            }));
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var handshake = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent));
+                simulator.Ack(103, handshake.Sequence);
+                await connecting.WaitAsync(token);
+
+                simulator.Send(MessageId.ObjectUpdate, 104, SeatedAvatarBody(GridFixture.Agent, 0, new System.Numerics.Vector3(128, 128, 25), localId: 40));
+                while (client.Avatar.LocalId == 0)
+                {
+                    await Task.Delay(5, token);
+                }
+
+                await client.Appearance.AddItemAsync(hud.TargetId, cancellationToken: token);
+                await simulator.ExpectAsync(MessageId.RezMultipleAttachmentsFromInv, token);
+                await client.Appearance.RemoveItemsAsync([hud.TargetId], token);
+                await simulator.ExpectAsync(MessageId.DetachAttachmentIntoInv, token);
+                if (wornAgain)
+                {
+                    await client.Appearance.AddItemAsync(hud.TargetId, cancellationToken: token);
+                    await simulator.ExpectAsync(MessageId.RezMultipleAttachmentsFromInv, token);
+                }
+
+                simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(
+                    41,
+                    Guid.NewGuid(),
+                    System.Numerics.Vector3.Zero,
+                    ObjectFlags.None,
+                    parentLocalId: 40,
+                    state: 0xF8,
+                    nameValues: $"AttachItemID STRING RW S {hud.TargetId:D}\n"));
+                var detach = await simulator.TryExpectAsync(MessageId.ObjectDetach, TimeSpan.FromMilliseconds(400), token);
+                Assert.Equal(wornAgain, detach is null);
             }
             finally
             {
@@ -381,6 +470,25 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AGestureAskedForByALinkSaysWhatTheLinkPointsTo()
+        {
+            var link = Guid.NewGuid();
+            var target = Guid.NewGuid();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(link)
+                    ? GridFixture.Ok($"""
+                        <llsd><map><key>item_id</key><uuid>{link:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+                        <key>linked_id</key><uuid>{target:D}</uuid><key>type</key><string>link</string>
+                        <key>name</key><string>Link name</string><key>desc</key><string></string></map></llsd>
+                        """)
+                    : ManagementOrdinaryFolder(request)), async (client, token) =>
+                {
+                    var error = await Assert.ThrowsAsync<InventoryLinkException>(() => client.Inventory.GetGestureItemAsync(link, token));
+                    Assert.Equal(target, error.TargetId);
+                }, new SimulatorFixture(), time: TimeProvider.System);
+        }
+
+        [Fact]
         public async Task AttachItemRejectsANonObjectInventoryItem()
         {
             var peer = new SimulatorFixture();
@@ -404,6 +512,99 @@ namespace LibFopSLop.Tests
             var descriptionLength = row[nameLength + 2] - 1;
             var description = System.Text.Encoding.UTF8.GetString(row.Slice(nameLength + 3, descriptionLength));
             return (name, description);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task UndoWearsWhatWasWornBefore(bool deleted)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var simulator = new SimulatorFixture();
+            var shirt = new OutfitEntry(Guid.NewGuid(), "Shirt", "@400", InventoryAis.Clothing, 4);
+            var pants = new OutfitEntry(Guid.NewGuid(), "Pants", "@500", InventoryAis.Clothing, 5);
+            OutfitEntry[] all = [.. RequiredBodyParts(), shirt, pants];
+            var linkIds = all.ToDictionary(entry => entry.TargetId, _ => Guid.NewGuid());
+            var worn = all;
+            var version = 17;
+            using var http = new GridHttp(new StubHttpHandler(async (request, ct) =>
+            {
+                var uri = request.RequestUri!;
+                if (uri == GridFixture.Seed)
+                {
+                    return GridFixture.Ok("<llsd><map><key>InventoryAPIv3</key><uri>https://example.invalid/ais</uri></map></llsd>");
+                }
+
+                if (uri.AbsolutePath == "/ais/category/current/links")
+                {
+                    return GridFixture.Ok(EditingOutfitSnapshot(worn, linkIds, version));
+                }
+
+                if (uri.AbsolutePath.StartsWith("/ais/item/", StringComparison.Ordinal))
+                {
+                    var asked = uri.AbsolutePath.EndsWith(shirt.TargetId.ToString("D"), StringComparison.Ordinal) ? shirt : pants;
+                    return deleted && asked == shirt ? new HttpResponseMessage(System.Net.HttpStatusCode.NotFound) : GridFixture.Ok($"<llsd><map>{EditingItem(asked)}</map></llsd>");
+                }
+
+                Assert.Equal(HttpMethod.Put, request.Method);
+                var ids = XElement.Parse(await request.Content!.ReadAsStringAsync(ct)).Descendants("uuid").Select(node => Guid.Parse(node.Value)).ToArray();
+                worn = [.. ids.Select(id => all.Single(entry => entry.TargetId == id))];
+                version++;
+                return GridFixture.Ok("<llsd><map/></llsd>");
+            }));
+            await using var client = new SecondLifeClient(new SessionServices((_, _, _, _) => Task.FromResult(GridFixture.Login()), http.GrantSeedAsync, _ => simulator, new ManualClock(), http));
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                var opener = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                simulator.Ack(100, opener.Sequence);
+                await simulator.ExpectAsync(MessageId.CompleteAgentMovement, token);
+                simulator.Send(MessageId.RegionHandshake, 101, new byte[207]);
+                var handshake = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent));
+                simulator.Ack(103, handshake.Sequence);
+                await connecting.WaitAsync(token);
+
+                Assert.Null(await client.Appearance.UndoOutfitChangeAsync(token));
+                await client.Appearance.RemoveItemsAsync([shirt.TargetId], token);
+                await client.Appearance.RemoveItemsAsync([pants.TargetId], token);
+                Assert.Equal(4, worn.Length);
+                Assert.Equal(2, client.Appearance.RememberedOutfits);
+
+                var first = await client.Appearance.UndoOutfitChangeAsync(token);
+                Assert.Empty(first!.Missing);
+                Assert.Contains(pants, worn);
+                Assert.DoesNotContain(shirt, worn);
+
+                var second = await client.Appearance.UndoOutfitChangeAsync(token);
+                Assert.Equal(deleted, second is null);
+                Assert.Equal(deleted == false, worn.Contains(shirt));
+                Assert.Contains(pants, worn);
+                Assert.Equal(0, client.Appearance.RememberedOutfits);
+            }
+            finally
+            {
+                simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void RestoringAnOutfitKeepsABodyPartThatIsGone()
+        {
+            var now = RequiredBodyParts();
+            var shape = BodyPart(0);
+            var shirt = new OutfitEntry(Guid.NewGuid(), "Shirt", "@400", InventoryAis.Clothing, 4);
+            var pants = new OutfitEntry(Guid.NewGuid(), "Pants", "@500", InventoryAis.Clothing, 5);
+
+            // The skin, hair and eyes of the earlier outfit no longer exist
+            var restored = OutfitComposition.Restore([.. now, pants], [shape, shirt]);
+
+            Assert.Contains(shape, restored);
+            Assert.DoesNotContain(now[0], restored);
+            Assert.All(now.Skip(1), part => Assert.Contains(part, restored));
+            Assert.Contains(shirt, restored);
+            Assert.DoesNotContain(pants, restored);
         }
 
         private static OutfitEntry[] RequiredBodyParts()

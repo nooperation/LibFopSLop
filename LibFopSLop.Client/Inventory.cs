@@ -18,6 +18,9 @@ namespace LibFopSLop.Client
         /// <summary>The item's asset id when the folder response carried it.</summary>
         public Guid? AssetId { get; init; }
 
+        /// <summary>When the item was made or came into the inventory, in Unix seconds.</summary>
+        public uint? CreatedAt { get; init; }
+
         public Guid? CreatorId { get; init; }
         public Guid? OwnerId { get; init; }
         public Guid? GroupId { get; init; }
@@ -205,6 +208,7 @@ namespace LibFopSLop.Client
             return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map))
             {
                 AssetId = ReadAssetId(map),
+                CreatedAt = ReadCreationDate(map),
                 CreatorId = OptionalId(permissions, "creator_id"),
                 OwnerId = OptionalId(permissions, "owner_id"),
                 GroupId = OptionalId(permissions, "group_id"),
@@ -214,6 +218,17 @@ namespace LibFopSLop.Client
                 EveryoneMask = Bits(permissions, "everyone_mask"),
                 NextOwnerMask = Bits(permissions, "next_owner_mask"),
                 IsGroupOwned = (Field(permissions, "is_owner_group") as LlsdXml.Scalar<bool>)?.Data,
+            };
+        }
+
+        private static uint? ReadCreationDate(LlsdXml.Map map)
+        {
+            return (Field(map, "created_at") ?? Field(map, "creation_date")) switch
+            {
+                LlsdXml.Scalar<int> { Data: > 0 } seconds => (uint)seconds.Data,
+                LlsdXml.Scalar<uint> { Data: > 0 } seconds => seconds.Data,
+                LlsdXml.Scalar<DateTimeOffset> date when date.Data.ToUnixTimeSeconds() is > 0 and <= uint.MaxValue and var seconds => (uint)seconds,
+                _ => null,
             };
         }
 

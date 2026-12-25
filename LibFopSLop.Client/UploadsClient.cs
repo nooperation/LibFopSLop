@@ -1,3 +1,4 @@
+using LibFopSLop.Client.Models;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
@@ -71,6 +72,23 @@ namespace LibFopSLop.Client
                 FolderId = folderId,
                 Permissions = new AssetUploadPermissions(0, 0, 0x7FFFFFFF),
             }, cancellationToken);
+        }
+
+        /// <summary>
+        /// Sends a model to be weighed and priced. Nothing is charged or kept; the answer carries the address the upload
+        /// itself goes to, which the simulator holds for a while.
+        /// </summary>
+        public Task<ModelUploadQuote> GetModelQuoteAsync(ModelUpload upload, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(upload);
+            return _client.GetConnectedSession().GetModelQuoteAsync(upload, cancellationToken);
+        }
+
+        /// <summary>Uploads a quoted model as one object into the inventory and charges the quoted price. Never sent twice.</summary>
+        public Task<UploadedModel> UploadModelAsync(ModelUploadQuote quote, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(quote);
+            return _client.GetConnectedSession().UploadModelAsync(quote, cancellationToken);
         }
 
         /// <summary>Uploads one asset with explicit permissions and expected cost; the balance is checked before any request is sent.</summary>

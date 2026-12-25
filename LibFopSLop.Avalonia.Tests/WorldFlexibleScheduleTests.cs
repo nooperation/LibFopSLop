@@ -84,6 +84,22 @@ public sealed class WorldFlexibleScheduleTests
         Assert.Equal(0, simulator.FrozenUpdates + simulator.SkippedUpdates);
     }
 
+    [Fact]
+    public void ACalmSimulatorIgnoresTheWind()
+    {
+        var shape = new WorldFlexibleShape(Vector2.One, Vector2.One, 0f, 0f);
+        var scale = new Vector3(0.1f, 0.1f, 1f);
+        var id = Guid.NewGuid();
+        var held = new WorldFlexibleSimulator { IsCalm = true };
+        var still = new WorldFlexibleSimulator();
+        for (var time = 0f; time < 1f; time += 0.1f)
+        {
+            var inWind = Run(held, id, WorldFlexibleParameters.Default, shape, scale, 2f, WorldWindField.Uniform(8f, 3f), time);
+            var withoutWind = Run(still, id, WorldFlexibleParameters.Default, shape, scale, 2f, WorldWindField.Uniform(0f, 0f), time);
+            Assert.Equal(withoutWind, inWind);
+        }
+    }
+
     private static WorldFlexiblePathPoint[] Run(
         WorldFlexibleSimulator simulator,
         Guid id,

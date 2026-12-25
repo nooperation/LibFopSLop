@@ -16,6 +16,12 @@
             Assert.False(_rlv.Permissions.CanShare(null));
             Assert.True(_rlv.Permissions.CanShare(userId1));
             Assert.False(_rlv.Permissions.CanShare(userId2));
+            Assert.True(_rlv.Permissions.CanShareWithAnyone());
+
+            await _rlv.ProcessMessage($"@share:{userId1}=rem", _sender.Id, _sender.Name);
+            Assert.False(_rlv.Permissions.CanShareWithAnyone());
+            await _rlv.ProcessMessage("@share=y", _sender.Id, _sender.Name);
+            Assert.True(_rlv.Permissions.CanShareWithAnyone());
         }
         #endregion
     }

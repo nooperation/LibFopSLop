@@ -83,7 +83,7 @@ namespace LibFopSLop.Avalonia.Character
                     if (boneIndex >= 0)
                     {
                         var bone = skeleton.Bones[boneIndex];
-                        if (IsAboveThreshold(position, bone.Position) == false)
+                        if (IsAboveThreshold(position, bone.DefaultPosition) == false)
                         {
                             continue;
                         }

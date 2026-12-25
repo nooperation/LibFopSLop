@@ -1,0 +1,38 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:models="using:LibFopSLop.Avalonia.Models"
+        x:Class="LibFopSLop.Avalonia.Views.IdLookupWindow"
+        Title="What is this ID?"
+        Width="560"
+        Height="380"
+        MinWidth="380"
+        MinHeight="240"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="What is this ID?">
+  <DockPanel Margin="14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox x:Name="IdBox" PlaceholderText="Paste an ID, or a text with one in it" AutomationProperties.Name="ID" />
+      <Button x:Name="LookUpButton" Grid.Column="1" Content="Look up" IsDefault="True" Click="OnLookUpClick" />
+    </Grid>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,8" AutomationProperties.LiveSetting="Polite"
+               Text="People, groups, objects around you, your inventory, textures, sounds and other assets have IDs." />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,8,0,0">
+      <Button x:Name="OpenButton" Content="Open" Click="OnOpenClick" IsEnabled="False" />
+      <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" AutomationProperties.Name="Close" />
+    </StackPanel>
+    <ListBox x:Name="FoundList" Classes="roster" SelectionChanged="OnSelectionChanged" DoubleTapped="OnFoundDoubleTapped" AutomationProperties.Name="What was found">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="models:FoundId">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <StackPanel>
+              <TextBlock Text="{Binding Kind}" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding Name}" TextWrapping="Wrap" IsVisible="{Binding Name.Length}" />
+            </StackPanel>
+            <TextBlock Grid.Column="1" Text="{Binding ActionText}" Classes="muted" VerticalAlignment="Center" IsVisible="{Binding Action, Converter={x:Static ObjectConverters.NotEqual}, ConverterParameter={x:Static models:FoundIdAction.None}}" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

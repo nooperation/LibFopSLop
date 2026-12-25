@@ -255,6 +255,41 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData("A", "A", DirFindFlags.IncludePg | DirFindFlags.IncludeMature | DirFindFlags.IncludeAdult)]
+        [InlineData("A", "M", DirFindFlags.IncludePg | DirFindFlags.IncludeMature)]
+        [InlineData("M", "A", DirFindFlags.IncludePg | DirFindFlags.IncludeMature)]
+        [InlineData("A", "PG", DirFindFlags.IncludePg)]
+        public async Task APlainEventSearchCoversEveryRatingTheResidentChose(string maximum, string preferred, uint ratings)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var login = new Protocol.Http.LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                AgentAccessMax = maximum,
+                AgentRegionAccess = preferred,
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var searching = client.Directory.FindEventsAsync("music", cancellationToken: token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.DirFindQuery, token);
+                var queryId = new Guid(request.Body.AsSpan(32, 16), bigEndian: true);
+                var textSize = request.Body[48];
+                Assert.Equal("u|0|music", System.Text.Encoding.UTF8.GetString(request.Body, 49, textSize - 1));
+                Assert.Equal(DirFindFlags.DateEvents | ratings, BitConverter.ToUInt32(request.Body, 49 + textSize));
+                grid.Simulator.Send(MessageId.DirEventsReply, 106, EventsReplyBody(GridFixture.Agent, queryId, [], [0x2u]));
+                await AdvanceDelayAsync(grid, token, TimeSpan.FromMilliseconds(500));
+                Assert.Empty(await searching);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task DirPlacesStatusOnlyReplyIsPublishedAndMaturityFlagsAreAccepted()
         {

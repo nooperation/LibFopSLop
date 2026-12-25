@@ -4,7 +4,7 @@
         x:Class="LibFopSLop.Avalonia.Views.ObjectContentsWindow"
         x:DataType="vm:ObjectContentsViewModel"
         Title="{Binding Title}"
-        Width="580"
+        Width="640"
         Height="600"
         MinWidth="440"
         MinHeight="380"
@@ -29,19 +29,48 @@
                  AutomationProperties.LiveSetting="Assertive" />
     </StackPanel>
 
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
+    <WrapPanel DockPanel.Dock="Top" ItemSpacing="8" LineSpacing="6" Margin="0,0,0,10">
+      <Button x:Name="NewScriptButton" Content="New script" Click="OnNewScriptClick" />
+      <Button x:Name="NewLuaScriptButton" Content="New Lua script" Click="OnNewLuaScriptClick" />
+      <Button x:Name="NewNotecardButton" Content="New notecard" Click="OnNewNotecardClick" />
+      <Button x:Name="AddButton" Content="Add from inventory…" Click="OnAddClick" />
+      <Button x:Name="TakeAllButton" Content="Copy all to inventory" Click="OnTakeAllClick"
+              ToolTip.Tip="Puts everything you may copy into a new inventory folder named after the object" />
+    </WrapPanel>
+    <TextBox DockPanel.Dock="Top" x:Name="FilterBox" Text="{Binding Filter}" Watermark="Filter by name or kind" Margin="0,0,0,8"
+             AutomationProperties.Name="Filter the contents" />
+
+    <WrapPanel DockPanel.Dock="Bottom" ItemSpacing="8" LineSpacing="6" Margin="0,10,0,0">
+      <Button x:Name="OpenButton" Content="Open" Click="OnOpenClick" />
+      <Button x:Name="PlayButton" Content="Play" Click="OnPlayClick" ToolTip.Tip="Plays the sound at your avatar; people nearby hear it" />
+      <Button x:Name="PropertiesButton" Content="Properties…" Click="OnPropertiesClick" />
+      <Button x:Name="RenameButton" Content="Rename…" Click="OnRenameClick" />
+      <Button x:Name="TakeButton" Content="Copy to inventory" Click="OnTakeClick" />
+      <Button x:Name="DeleteButton" Content="Delete…" Click="OnDeleteClick" />
       <Button Content="Refresh" Command="{Binding RefreshCommand}" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
-    </StackPanel>
+    </WrapPanel>
 
-    <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
+    <ListBox x:Name="ContentsList" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
+             SelectionMode="Multiple" SelectionChanged="OnSelectionChanged"
              DoubleTapped="OnItemDoubleTapped" KeyDown="OnItemsKeyDown"
              AutomationProperties.Name="Object inventory items"
-             AutomationProperties.HelpText="Double-click a script, or press Enter on it, to edit it in the object.">
+             AutomationProperties.HelpText="Enter opens a script, notecard or texture, F2 renames, Delete removes.">
+      <ListBox.ContextMenu>
+        <ContextMenu Opening="OnMenuOpening">
+          <MenuItem x:Name="OpenMenu" Header="_Open" Click="OnOpenClick" />
+          <MenuItem x:Name="PlayMenu" Header="Pla_y" Click="OnPlayClick" />
+          <MenuItem x:Name="PropertiesMenu" Header="_Properties…" Click="OnPropertiesClick" />
+          <MenuItem x:Name="RenameMenu" Header="_Rename…" Click="OnRenameClick" />
+          <MenuItem x:Name="TakeMenu" Header="_Copy to inventory" Click="OnTakeClick" />
+          <Separator />
+          <MenuItem x:Name="DeleteMenu" Header="_Delete…" Click="OnDeleteClick" />
+        </ContextMenu>
+      </ListBox.ContextMenu>
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:ObjectContentsItemViewModel">
           <StackPanel Spacing="2" Margin="0,4">
-            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
             <TextBlock Text="{Binding Summary}" Classes="muted" TextWrapping="Wrap" />
             <TextBlock Text="{Binding Description}" IsVisible="{Binding HasDescription}"
                        TextWrapping="Wrap" />

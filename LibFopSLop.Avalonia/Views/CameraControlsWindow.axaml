@@ -1,0 +1,56 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.CameraControlsWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Camera controls"
+        SizeToContent="WidthAndHeight"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Camera controls">
+  <Window.Styles>
+    <Style Selector="Button.hold">
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+  </Window.Styles>
+  <StackPanel Margin="14" Spacing="10">
+    <StackPanel x:Name="Pads" Orientation="Horizontal" Spacing="18">
+      <StackPanel Spacing="6">
+        <TextBlock Text="Turn around" HorizontalAlignment="Center" Classes="muted" />
+        <Grid ColumnDefinitions="Auto,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="4" RowSpacing="4">
+          <Button Grid.Column="1" Classes="hold" Content="▲" Tag="OrbitUp" AutomationProperties.Name="Turn camera up" />
+          <Button Grid.Row="1" Classes="hold" Content="◀" Tag="OrbitLeft" AutomationProperties.Name="Turn camera left" />
+          <Button Grid.Row="1" Grid.Column="2" Classes="hold" Content="▶" Tag="OrbitRight" AutomationProperties.Name="Turn camera right" />
+          <Button Grid.Row="2" Grid.Column="1" Classes="hold" Content="▼" Tag="OrbitDown" AutomationProperties.Name="Turn camera down" />
+        </Grid>
+      </StackPanel>
+      <StackPanel Spacing="6">
+        <TextBlock Text="Zoom" HorizontalAlignment="Center" Classes="muted" />
+        <Button Classes="hold" Content="+" Tag="ZoomIn" AutomationProperties.Name="Zoom camera in" />
+        <Button Classes="hold" Content="−" Tag="ZoomOut" AutomationProperties.Name="Zoom camera out" />
+      </StackPanel>
+      <StackPanel Spacing="6">
+        <TextBlock Text="Move" HorizontalAlignment="Center" Classes="muted" />
+        <Grid ColumnDefinitions="Auto,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="4" RowSpacing="4">
+          <Button Grid.Column="1" Classes="hold" Content="▲" Tag="PanUp" AutomationProperties.Name="Move camera up" />
+          <Button Grid.Row="1" Classes="hold" Content="◀" Tag="PanLeft" AutomationProperties.Name="Move camera left" />
+          <Button Grid.Row="1" Grid.Column="2" Classes="hold" Content="▶" Tag="PanRight" AutomationProperties.Name="Move camera right" />
+          <Button Grid.Row="2" Grid.Column="1" Classes="hold" Content="▼" Tag="PanDown" AutomationProperties.Name="Move camera down" />
+        </Grid>
+      </StackPanel>
+    </StackPanel>
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+      <TextBlock Text="View" VerticalAlignment="Center" />
+      <ComboBox Grid.Column="1" ItemsSource="{Binding CameraViewNames}" SelectedIndex="{Binding CameraPresetIndex, Mode=TwoWay}"
+                HorizontalAlignment="Stretch" AutomationProperties.Name="Camera view" />
+      <Button x:Name="ResetButton" Grid.Column="2" Content="Reset" AutomationProperties.Name="Reset camera"
+              ToolTip.Tip="Puts the camera back behind your avatar." />
+    </Grid>
+  </StackPanel>
+</Window>

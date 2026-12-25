@@ -1,0 +1,23 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.BlueprintWindow"
+        Title="Build from a file"
+        Width="440"
+        Height="360"
+        MinWidth="360"
+        MinHeight="260"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Build from a file">
+  <DockPanel Margin="14">
+    <TextBlock x:Name="FileText" DockPanel.Dock="Top" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+    <TextBlock x:Name="SummaryText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,4,0,8" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="BuildButton" Content="Build in front of me" IsDefault="True" Click="OnBuildClick" />
+      <Button x:Name="CloseButton" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
+    <ProgressBar x:Name="Progress" DockPanel.Dock="Bottom" IsVisible="False" Margin="0,8,0,0" AutomationProperties.Name="Parts built" />
+    <ListBox x:Name="ObjectList" Classes="roster" AutomationProperties.Name="Objects in the file" />
+  </DockPanel>
+</Window>

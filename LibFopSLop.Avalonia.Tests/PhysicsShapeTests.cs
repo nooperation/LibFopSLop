@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
+using LibFopSLop.Client.Models;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
 

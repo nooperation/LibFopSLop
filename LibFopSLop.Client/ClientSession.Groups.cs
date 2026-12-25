@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
@@ -10,6 +11,7 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, GroupInvitationEvent> _groupInvitations = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<Guid>> _groupStarts = new();
         private readonly ConcurrentDictionary<Guid, Guid> _groupChats = new();
+        private readonly ConcurrentDictionary<Guid, byte> _groupEjectionChecks = new();
         private readonly ConcurrentDictionary<Guid, GroupRead> _groupReads = new();
         private readonly ConcurrentDictionary<Guid, GroupMemberRead> _groupMemberReads = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _groupLeaves = new();
@@ -283,15 +285,23 @@ namespace LibFopSLop.Client
             var body = Encoding.UTF8.GetBytes(LlsdXml.Write(new LlsdXml.Map(fields)));
             var reply = await SendCapabilityAsync("GroupAPIv1", HttpMethod.Post, token, body, LlsdXml.MediaType, $"?group_id={group:D}")
                 .ConfigureAwait(false);
-            var bans = reply.ReadLlsdXml() is LlsdXml.Map data && data.Entries.ContainsKey("ban_list")
-                ? ReadGroupBanList(data, group)
-                : Array.Empty<GroupBan>();
             if (refresh == true)
             {
                 return await GetGroupBanListAsync(group, token).ConfigureAwait(false);
             }
 
-            return bans;
+            // The status alone tells that the change was taken: the grid answers 201 without LLSD (llgroupmgr.cpp:2109-2120)
+            LlsdXml.Map? data;
+            try
+            {
+                data = reply.ReadLlsdXml() as LlsdXml.Map;
+            }
+            catch (GridException)
+            {
+                data = null;
+            }
+
+            return data?.Entries.ContainsKey("ban_list") == true ? ReadGroupBanList(data, group) : [];
         }
 
         private static IReadOnlyList<GroupBan> ReadGroupBanList(LlsdXml.Map data, Guid group)
@@ -424,6 +434,14 @@ namespace LibFopSLop.Client
             return QueueGroupPacketAsync(MessageId.InviteGroupRequest, SimMessages.InviteGroup(login.Agent, login.Session, group, invitee, role), token);
         }
 
+        public Task RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept, CancellationToken token)
+        {
+            var id = invitation.PendingId != Guid.Empty ? invitation.PendingId
+                : invitation.InvitationId != Guid.Empty ? invitation.InvitationId : invitation.GroupId;
+            _groupInvitations.TryAdd(id, invitation);
+            return RespondToGroupInvitationAsync(id, accept, token);
+        }
+
         public async Task RespondToGroupInvitationAsync(Guid id, bool accept, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -514,15 +532,14 @@ namespace LibFopSLop.Client
             {
                 var page = await ReadGroupMembersPageAsync(group, offset, pageSize, column, sortDescending, token).ConfigureAwait(false);
                 RememberGroupMembers(group, page.Select(member => member.AgentId));
+                var known = members.Count;
                 foreach (var member in page)
                 {
-                    if (!members.TryAdd(member.AgentId, member))
-                    {
-                        throw new GroupException("GroupRosterPaginationRepeatedMember");
-                    }
+                    members[member.AgentId] = member; // Comes again when somebody joined or left between two pages
                 }
 
-                if (page.Count < pageSize)
+                // Done with a page that is short or brings nobody new (llgroupmgr.cpp:2451)
+                if (page.Count < pageSize || members.Count == known)
                 {
                     return Array.AsReadOnly(members.Values.ToArray());
                 }
@@ -876,11 +893,14 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void PublishGroupInvitation(SimInstantMessage message, ReadOnlySpan<byte> bucket, Guid ownAgent)
+        private void PublishGroupInvitation(SimInstantMessage message, ReadOnlySpan<byte> bucket, Guid ownAgent, Guid auxId)
         {
-            if (!message.FromGroup
-                || message.Recipient != ownAgent
-                || message.Sender == Guid.Empty
+            // A row of ReadOfflineMsgs can come without the group mark: the sender is then the resident who invites and
+            // the group is in asset_id (group_id = from_group ? from_id : aux_id, llimprocessing.cpp:870).
+            var group = message.FromGroup ? message.Sender : auxId;
+            if (message.Recipient != ownAgent
+                || group == Guid.Empty
+                || (message.FromGroup == false && IsMuted(group, null, ObjectMuteFlags.DontMuteTextChat))
                 || !SimMessages.TryReadGroupInvitation(bucket, out var fee, out var role))
             {
                 return;
@@ -888,8 +908,8 @@ namespace LibFopSLop.Client
 
             // Offline invitations carry no session id; the group id is the only stable response key and the viewer
             // answers them through AcceptGroupInvite/DeclineGroupInvite (llimprocessing.cpp:870-873).
-            var pendingId = message.Conversation != Guid.Empty ? message.Conversation : message.Sender;
-            var invite = new GroupInvitationEvent(message.Sender, message.Conversation, role, message.SenderName, message.Text, fee)
+            var pendingId = message.Conversation != Guid.Empty ? message.Conversation : group;
+            var invite = new GroupInvitationEvent(group, message.Conversation, role, message.SenderName, message.Text, fee)
             {
                 PendingId = pendingId,
                 IsOffline = message.IsOffline,
@@ -1025,6 +1045,52 @@ namespace LibFopSLop.Client
             ApplyGroupMembershipEnded(group);
         }
 
+        /// <summary>
+        /// The grid tells an ejected member only in words: no AgentDropGroup follows (live, 2026-12-24). Anyone can send
+        /// those words, so the membership ends only when the roster no longer has this account.
+        /// </summary>
+        private void ObserveGroupEjection(string text)
+        {
+            const string prefix = "You have been ejected from '";
+            if (text.StartsWith(prefix, StringComparison.Ordinal) == false || _regionContext is not { } context)
+            {
+                return;
+            }
+
+            foreach (var membership in _groupMemberships.Values.Where(membership => text.AsSpan(prefix.Length).StartsWith(membership.Name + "' by ", StringComparison.Ordinal)))
+            {
+                if (_groupEjectionChecks.TryAdd(membership.GroupId, 0))
+                {
+                    _ = Task.Run(() => ConfirmGroupEjectionAsync(membership.GroupId, context.Token));
+                }
+            }
+        }
+
+        private async Task ConfirmGroupEjectionAsync(Guid group, CancellationToken token)
+        {
+            try
+            {
+                for (var attempt = 0; attempt < 3; attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(attempt == 0 ? 1 : 5), _services.Time, token).ConfigureAwait(false);
+                    var members = await GetGroupMembersAsync(group, token).ConfigureAwait(false);
+                    if (members.Count > 0 && members.All(member => member.AgentId != AgentId))
+                    {
+                        WriteInbox(new GroupEjectionConfirmed(group));
+                        return;
+                    }
+                }
+            }
+            catch (Exception error) when (error is GridException or GroupException or OperationCanceledException or InvalidOperationException or TimeoutException)
+            {
+                // Not confirmed: the group stays until the next sign-in, as in the official viewer
+            }
+            finally
+            {
+                _groupEjectionChecks.TryRemove(group, out _);
+            }
+        }
+
         private void ApplyGroupMembershipEnded(Guid group)
         {
             if (_groupMemberships.TryRemove(group, out _) == false)
@@ -1052,6 +1118,8 @@ namespace LibFopSLop.Client
                 _circuit.Send(MessageId.AgentDataUpdateRequest, SimMessages.Logout(login.Agent, login.Session), true, false, Now);
             }
         }
+
+        private sealed record GroupEjectionConfirmed(Guid Group) : Input;
 
         private sealed record GroupCommand(MessageId Kind, byte[] Body, CancellationToken Token, TaskCompletionSource Sent) : Input;
 

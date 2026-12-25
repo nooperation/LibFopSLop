@@ -46,7 +46,8 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
-            return GetConnectedSession().WearLibraryItemAsync(itemId, destinationFolderId, cancellationToken);
+            var session = GetConnectedSession();
+            return session.WearLibraryItemAsync(itemId, destinationFolderId, _client.Rlv.DemandWearLibraryItemAsync, cancellationToken);
         }
 
         /// <summary>Changes the stored outfit, queues simulator changes for attachments and gestures, and requests a bake.</summary>
@@ -59,8 +60,13 @@ namespace LibFopSLop.Client
             }
 
             var session = GetConnectedSession();
-            var demand = mode == OutfitFolderMode.Replace ? _client.Rlv.DemandReplaceOutfitAsync(cancellationToken) : Task.CompletedTask;
-            return RlvClient.Then(demand, () => session.ApplyOutfitFolderAsync(folderId, mode, cancellationToken));
+            return ApplyFolderWithinLocksAsync(session, folderId, mode, cancellationToken);
+        }
+
+        private async Task<OutfitChangeResult> ApplyFolderWithinLocksAsync(ClientSession session, Guid folderId, OutfitFolderMode mode, CancellationToken cancellationToken)
+        {
+            var filter = await _client.Rlv.GetOutfitFilterAsync(cancellationToken).ConfigureAwait(false);
+            return await session.ApplyOutfitFolderAsync(folderId, mode, cancellationToken, filter).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -78,8 +84,9 @@ namespace LibFopSLop.Client
             var attachmentPoint = (byte)((byte)point | (add ? 0x80 : 0));
             var session = GetConnectedSession();
             return RlvClient.Then(
-                _client.Rlv.DemandWearAsync([itemId], point, cancellationToken),
-                () => session.AttachInventoryObjectAsync(itemId, attachmentPoint, cancellationToken));
+                _client.Rlv.DemandWearAsync([itemId], point, replace: add == false, cancellationToken),
+                // The region would take a locked attachment off with the rest, so then the replacing is done from here
+                () => session.AttachInventoryObjectAsync(itemId, attachmentPoint, cancellationToken, id => _client.Rlv.ReplacesOnlyUnlocked(session, id)));
         }
 
         /// <summary>Adds a personal inventory item to the COF; with replace, replaces layers of the same clothing type.</summary>
@@ -88,7 +95,7 @@ namespace LibFopSLop.Client
             ValidateOutfitId(itemId);
             var session = GetConnectedSession();
             return RlvClient.Then(
-                _client.Rlv.DemandWearAsync([itemId], null, cancellationToken),
+                _client.Rlv.DemandWearAsync([itemId], null, replace, cancellationToken),
                 () => session.AddOutfitItemAsync(itemId, replace, cancellationToken));
         }
 
@@ -103,7 +110,7 @@ namespace LibFopSLop.Client
 
             var session = GetConnectedSession();
             return RlvClient.Then(
-                _client.Rlv.DemandWearAsync(itemIds, null, cancellationToken),
+                _client.Rlv.DemandWearAsync(itemIds, null, replace, cancellationToken),
                 () => session.AddOutfitItemsAsync(itemIds, replace, cancellationToken));
         }
 
@@ -118,6 +125,17 @@ namespace LibFopSLop.Client
             return RlvClient.Then(
                 _client.Rlv.DemandTakeOffFolderAsync(folderId, cancellationToken),
                 () => session.TakeOffOutfitFolderAsync(folderId, cancellationToken));
+        }
+
+        /// <summary>How many changes of outfit <see cref="UndoOutfitChangeAsync"/> can take back (this session, at most ten).</summary>
+        public int RememberedOutfits => _client.GetConnectedSessionOrNull()?.RememberedOutfits ?? 0;
+
+        /// <summary>Wears again what was worn before the last change of outfit, within the RLV locks. Null when there was none.</summary>
+        public async Task<OutfitUndoResult?> UndoOutfitChangeAsync(CancellationToken cancellationToken = default)
+        {
+            var session = GetConnectedSession();
+            var filter = await _client.Rlv.GetOutfitFilterAsync(cancellationToken).ConfigureAwait(false);
+            return await session.UndoOutfitChangeAsync(cancellationToken, filter).ConfigureAwait(false);
         }
 
         /// <summary>Removes the COF links of several target items in one rewrite, never deleting the items.</summary>
@@ -167,7 +185,7 @@ namespace LibFopSLop.Client
             async Task DemandReplaceAsync()
             {
                 await _client.Rlv.DemandRemoveLinkAsync(linkId, cancellationToken).ConfigureAwait(false);
-                await _client.Rlv.DemandWearAsync([itemId], null, cancellationToken).ConfigureAwait(false);
+                await _client.Rlv.DemandWearAsync([itemId], null, replace: false, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -200,6 +218,17 @@ namespace LibFopSLop.Client
         {
             InventoryClient.ValidateInventoryName(name);
             return GetConnectedSession().CreateOutfitFolderAsync(name, cancellationToken);
+        }
+
+        /// <summary>
+        /// Makes a new outfit in My Outfits, or in a plain folder below it, out of links to everything a folder holds. The
+        /// folder itself is unchanged. The new outfit may remain, empty, if a later step fails.
+        /// </summary>
+        public Task<InventoryContents> CreateOutfitFromFolderAsync(Guid sourceFolderId, Guid destinationFolderId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(sourceFolderId, Guid.Empty);
+            ArgumentOutOfRangeException.ThrowIfEqual(destinationFolderId, Guid.Empty);
+            return GetConnectedSession().CreateOutfitFromFolderAsync(sourceFolderId, destinationFolderId, cancellationToken);
         }
 
         public Task<SavedOutfitResult> SaveCurrentOutfitAsync(CancellationToken cancellationToken = default)

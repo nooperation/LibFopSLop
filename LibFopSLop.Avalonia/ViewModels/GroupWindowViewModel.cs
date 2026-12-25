@@ -124,85 +124,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string AccessibleName => $"{Name}, allowed";
     }
 
-    /// <summary>Human-readable names for group role powers.</summary>
-    public static class GroupPowerCatalog
-    {
-        public const ulong MemberInvite = 1UL << 1;
-        public const ulong MemberEject = 1UL << 2;
-        public const ulong RoleAssignMemberLimited = 1UL << 7;
-        public const ulong RoleAssignMember = 1UL << 8;
-        public const ulong RoleRemoveMember = 1UL << 9;
-        public const ulong GroupBanAccess = 1UL << 51;
-
-        public static IReadOnlyList<string> Describe(ulong powers)
-        {
-            var names = new List<string>();
-            foreach (var (mask, name) in Abilities)
-            {
-                if ((powers & mask) != 0)
-                {
-                    names.Add(name);
-                }
-            }
-
-            return names;
-        }
-
-        private static readonly (ulong Mask, string Name)[] Abilities =
-        [
-            (1UL << 1, "Invite people to the group"),
-            (1UL << 2, "Eject members from the group"),
-            (1UL << 3, "Change open enrollment and enrollment fee"),
-            (1UL << 4, "Create roles"),
-            (1UL << 5, "Delete roles"),
-            (1UL << 6, "Change role names, titles, and descriptions"),
-            (1UL << 7, "Assign members to their own roles"),
-            (1UL << 8, "Assign members to any role"),
-            (1UL << 9, "Remove members from roles"),
-            (1UL << 10, "Change role abilities"),
-            (1UL << 11, "Change group charter, insignia, and search listing"),
-            (1UL << 12, "Deed and buy land for the group"),
-            (1UL << 13, "Abandon group land"),
-            (1UL << 14, "Set group land for sale"),
-            (1UL << 15, "Subdivide and join parcels"),
-            (1UL << 16, "Join group chat"),
-            (1UL << 17, "Show group land in search and set category"),
-            (1UL << 18, "Change parcel name, description, and maturity"),
-            (1UL << 19, "Set landing point and teleport routing"),
-            (1UL << 20, "Change parcel music and media"),
-            (1UL << 21, "Toggle edit terrain"),
-            (1UL << 22, "Change parcel options"),
-            (1UL << 23, "Always allow edit terrain"),
-            (1UL << 24, "Always allow flight"),
-            (1UL << 25, "Always allow object creation"),
-            (1UL << 26, "Always allow landmark creation"),
-            (1UL << 27, "Use group voice chat"),
-            (1UL << 28, "Set home on group land"),
-            (1UL << 29, "Manage parcel access lists"),
-            (1UL << 30, "Manage parcel ban lists"),
-            (1UL << 31, "Manage parcel passes"),
-            (1UL << 32, "Eject and freeze avatars on group land"),
-            (1UL << 33, "Return group-set objects"),
-            (1UL << 34, "Return non-group objects"),
-            (1UL << 35, "Plant and move Linden trees"),
-            (1UL << 36, "Deed objects to the group"),
-            (1UL << 37, "Moderate group chat"),
-            (1UL << 38, "Manipulate group-owned objects"),
-            (1UL << 39, "Set group-owned objects for sale"),
-            (1UL << 40, "Pay group liabilities and receive dividends"),
-            (1UL << 41, "Host events on group land"),
-            (1UL << 42, "Send group notices"),
-            (1UL << 43, "Receive notices and view notice history"),
-            (1UL << 46, "Change group environment"),
-            (1UL << 47, "List the group in the member directory"),
-            (1UL << 48, "Return group-owned objects"),
-            (1UL << 49, "Administer group experiences"),
-            (1UL << 50, "Create group experiences"),
-            (1UL << 51, "Manage the group ban list"),
-            (1UL << 52, "Post links in group chat"),
-        ];
-    }
-
     public sealed class GroupExperienceRow
     {
         public GroupExperienceRow(ExperienceRow experience)
@@ -216,24 +137,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Description => Experience.Description;
         public string MaturityText => Experience.Mature == true ? "Mature" : "General";
         public string AccessibleName => $"{Name}, experience, {MaturityText}";
-    }
-
-    public sealed class GroupParcelRow
-    {
-        public GroupParcelRow(string name, string region, int area, string status)
-        {
-            Name = name;
-            Region = region;
-            Area = area;
-            Status = status;
-        }
-
-        public string Name { get; }
-        public string Region { get; }
-        public int Area { get; }
-        public string Status { get; }
-        public string DisplayName => $"{Name} — {Area:N0} m²";
-        public string AccessibleName => $"{Name}, {Area:N0} square metres, {Region}, {Status}";
     }
 
     public sealed class GroupNoticeRow
@@ -252,7 +155,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     }
 
     /// <summary>Group information, members, notices, and group actions.</summary>
-    public sealed class GroupWindowViewModel : ObservableObject
+    public sealed partial class GroupWindowViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
         private string _charter = string.Empty;
@@ -286,7 +189,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private Guid _founderId;
         private string _founderName = string.Empty;
         private string _founderText = string.Empty;
-        private string _myRoleText = string.Empty;
         private bool _acceptNotices;
         private bool _listInProfile;
         private string _contributionText = "0";
@@ -323,11 +225,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupByIdAsync(GroupId, GroupName), () => IsMember);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupByIdAsync(GroupId, GroupName), () => IsMember);
             JoinCommand = new AsyncRelayCommand(JoinAsync, () => IsMember == false && _openEnrollment, ReportError);
-            SendNoticeCommand = new AsyncRelayCommand(SendNoticeAsync, () => IsMember && NoticeSubject.Trim().Length > 0, ReportError);
+            SendNoticeCommand = new AsyncRelayCommand(SendNoticeAsync, () => CanSendNotices && NoticeSubject.Trim().Length > 0, ReportError);
             SaveSettingsCommand = new AsyncRelayCommand(SaveSettingsAsync, () => IsMember && !IsBusy, ReportError);
             AssignRoleCommand = new AsyncRelayCommand(() => ChangeRoleAsync(add: true), () => CanChangeRole, ReportError);
             RemoveRoleCommand = new AsyncRelayCommand(() => ChangeRoleAsync(add: false), () => CanChangeRole, ReportError);
-            SelectTitleCommand = new AsyncRelayCommand(SelectTitleAsync, () => IsMember && SelectedRole is not null, ReportError);
             EjectMemberCommand = new AsyncRelayCommand(EjectMemberAsync, () => CanEjectMember, ReportError);
             BanMemberCommand = new AsyncRelayCommand(() => SetMemberBannedAsync(banned: true), () => CanBanMember, ReportError);
             UnbanMemberCommand = new AsyncRelayCommand(() => SetMemberBannedAsync(banned: false), () => CanBanMember, ReportError);
@@ -342,6 +243,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             ReceiveNoticeAttachmentCommand = new RelayCommand(
                 ReceiveNoticeAttachment,
                 () => _selectedNoticeDetail is { AttachmentTransactionId: var transaction } && transaction != Guid.Empty);
+            CreateRoleCommands();
+            CreateInfoCommands();
+            CreateBanCommands();
+            CreatePaymentCommands();
             _owner.GroupNoticesUpdated += OnGroupNoticesUpdated;
             _owner.GroupNoticeDetailReceived += OnGroupNoticeDetailReceived;
         }
@@ -357,7 +262,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public ObservableCollection<GroupRoleRow> Roles { get; } = [];
         public ObservableCollection<GroupRoleAssignmentRow> AssignedRoles { get; } = [];
         public ObservableCollection<GroupAbilityRow> MemberAbilities { get; } = [];
-        public ObservableCollection<GroupParcelRow> GroupParcels { get; } = [];
+        public ObservableCollection<LandHoldingRow> GroupParcels { get; } = [];
         public ObservableCollection<GroupExperienceRow> Experiences { get; } = [];
 
         public string Charter
@@ -434,16 +339,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             private set => SetProperty(ref _founderText, value);
         }
 
-        public string MyRoleText
-        {
-            get => _myRoleText;
-            private set => SetProperty(ref _myRoleText, value);
-        }
-
         public bool AcceptNotices
         {
             get => _acceptNotices;
             set => SetProperty(ref _acceptNotices, value);
+        }
+
+        /// <summary>Whether the group's chat is quiet; applies at once, on this computer only.</summary>
+        public bool IsChatQuiet
+        {
+            get => _owner.IsGroupQuiet(GroupId);
+            set
+            {
+                _owner.SetGroupQuiet(GroupId, GroupName, value);
+                OnPropertyChanged();
+            }
         }
 
         public bool ListInProfile
@@ -798,7 +708,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         public AsyncRelayCommand SaveSettingsCommand { get; }
         public AsyncRelayCommand AssignRoleCommand { get; }
         public AsyncRelayCommand RemoveRoleCommand { get; }
-        public AsyncRelayCommand SelectTitleCommand { get; }
         public AsyncRelayCommand EjectMemberCommand { get; }
         public AsyncRelayCommand BanMemberCommand { get; }
         public AsyncRelayCommand UnbanMemberCommand { get; }
@@ -828,10 +737,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 var profile = await client.Groups.GetProfileAsync(GroupId, timeout.Token).ConfigureAwait(true);
                 Charter = string.IsNullOrWhiteSpace(profile.Settings.Charter) ? "No charter is shown." : profile.Settings.Charter;
+                _groupMemberCount = profile.MemberCount;
                 MemberCount = $"{profile.MemberCount:N0} members";
-                RoleCount = $"{profile.RoleCount:N0} roles";
+
+                // The grid leaves out the role everyone has (llgroupmgr.cpp:1127)
+                RoleCount = $"{profile.RoleCount + 1:N0} roles";
                 Balance = $"Group balance L${profile.Balance:N0}";
                 IsMember = client.Groups.Memberships.Any(membership => membership.GroupId == GroupId);
+                _groupSettings = profile.Settings;
                 _openEnrollment = profile.Settings.OpenEnrollment;
                 _enrollmentFee = profile.Settings.EnrollmentFee;
                 JoinCommand.RaiseCanExecuteChanged();
@@ -857,17 +770,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                         : "The group picture could not be loaded.";
                 }
 
-                var memberTitle = string.IsNullOrWhiteSpace(profile.MemberTitle) ? "none" : profile.MemberTitle;
                 _ownerRoleId = profile.OwnerRoleId;
-                Membership = IsMember == true
-                    ? $"Your title: {memberTitle}."
-                    : "You are not a member of this group.";
+                Membership = IsMember == true ? "You are a member." : "You are not a member of this group.";
                 RaiseAdminCommands();
-                MyRoleText = IsMember == true ? $"Your role title: {memberTitle}." : "You are not a member.";
                 var membership = client.Groups.Memberships.FirstOrDefault(entry => entry.GroupId == GroupId);
                 AcceptNotices = membership?.AcceptNotices ?? false;
                 ListInProfile = membership?.ListInProfile ?? false;
                 ContributionText = (membership?.Contribution ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                await LoadTitlesAsync(client, timeout.Token).ConfigureAwait(true);
                 FounderId = profile.FounderId;
                 FounderName = "Resolving…";
                 FounderText = string.Empty;
@@ -931,28 +841,96 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task InviteMemberAsync(Guid invitee, string? residentName = null)
+        /// <summary>LLPanelGroupInvite's limit per request, which matches the server's (llpanelgroupinvite.cpp:118).</summary>
+        private const int MaximumInvitations = 100;
+
+        /// <summary>
+        /// The roles someone may be invited to (LLPanelGroupInvite::impl::addRoleNames): an owner any role, Assign Members
+        /// to Any Role all but the owner role, Assign Members to Assigner's Roles their own, and everyone the Everyone role,
+        /// which comes first.
+        /// </summary>
+        internal static IReadOnlyList<ResidentPickerOption> InvitableRoles(
+            IEnumerable<GroupRoleRow> roles, ulong powers, bool isOwner, Guid ownerRoleId, IReadOnlySet<Guid> ownRoles)
         {
-            var client = _owner.Client;
-            if (client is null || invitee == Guid.Empty)
+            var assignsAny = (powers & GroupPowerCatalog.RoleAssignMember) != 0;
+            var assignsOwn = (powers & GroupPowerCatalog.RoleAssignMemberLimited) != 0;
+            var result = new List<ResidentPickerOption> { new(Guid.Empty, "Everyone") };
+            foreach (var role in roles)
             {
-                Status = "Enter a resident name or UUID to invite.";
-                return;
+                if (role.Id != Guid.Empty
+                    && (isOwner == true
+                        || (assignsAny == true && role.Id != ownerRoleId)
+                        || (assignsOwn == true && ownRoles.Contains(role.Id) == true)))
+                {
+                    result.Add(new ResidentPickerOption(role.Id, role.Name));
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>The picker for a group invitation, or null when this account may not invite.</summary>
+        public async Task<ResidentPickerViewModel?> CreateInvitePickerAsync()
+        {
+            if (_owner.Client is null)
+            {
+                return null;
             }
 
             if (CanInviteMember == false)
             {
                 Status = "You do not have permission to invite members to this group.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Assertive);
+                return null;
+            }
+
+            if (Roles.Count == 0)
+            {
+                await LoadRolesAsync().ConfigureAwait(true);
+            }
+
+            var self = _owner.SelfId;
+            var ownRoles = _roleMembers.Where(pair => pair.AgentId == self).Select(pair => pair.RoleId).ToHashSet();
+            var isOwner = _ownerRoleId != Guid.Empty && ownRoles.Contains(_ownerRoleId);
+            return _owner.CreateResidentPicker(new ResidentPickerRequest(
+                $"Invite people to {GroupName}",
+                "People who are already members are not listed.",
+                "Send invitations")
+            {
+                Excluded = Members.Select(member => member.AgentId).ToHashSet(),
+                Maximum = MaximumInvitations,
+                OptionLabel = "Role",
+                Options = InvitableRoles(Roles, MyPowers, isOwner, _ownerRoleId, ownRoles),
+            });
+        }
+
+        public async Task InvitePeopleAsync(IReadOnlyList<ResidentPickerEntry> residents, Guid roleId)
+        {
+            if (_owner.Client is not { } client || residents.Count == 0)
+            {
                 return;
             }
 
-            var invitedName = string.IsNullOrWhiteSpace(residentName) ? invitee.ToString("D") : residentName;
+            var names = string.Join(", ", residents.Select(resident => resident.Name));
+            if (roleId != Guid.Empty && roleId == _ownerRoleId
+                && (_owner.ConfirmAsync is null
+                    || await _owner.ConfirmAsync(
+                        $"Invite as an owner of {GroupName}?",
+                        $"Are you sure you want to invite new owners? This action is permanent. You chose {names}.").ConfigureAwait(true) == false))
+            {
+                return;
+            }
+
             try
             {
-                await client.Groups.InviteAsync(GroupId, invitee, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
-                Status = $"Invited {invitedName} to {GroupName}.";
+                foreach (var resident in residents)
+                {
+                    await client.Groups.InviteAsync(GroupId, resident.AgentId, roleId, _owner.SessionToken).ConfigureAwait(true);
+                }
+
+                Status = $"Invited {names} to {GroupName}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                DiagnosticsHub.Record("group", "Group invitations sent.", new { group = GroupId, role = roleId, members = residents.Select(resident => resident.AgentId) });
             }
             catch (Exception exception)
             {
@@ -1053,6 +1031,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 ApplyMemberFilter();
+                // The count of the profile can be a different one; the one of the list is shown then (llgroupmgr.cpp:2430)
+                _groupMemberCount = Members.Count;
+                MemberCount = $"{Members.Count:N0} members";
                 var owner = Members.FirstOrDefault(row => row.IsOwner);
                 if (owner is not null)
                 {
@@ -1103,6 +1084,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 await LoadRoleMembershipsAsync(client, timeout.Token).ConfigureAwait(true);
+                RebuildRoleEditors();
                 RolesStatus = $"{Roles.Count} role{(Roles.Count == 1 ? string.Empty : "s")}.";
                 Status = RolesStatus;
             }
@@ -1342,6 +1324,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SettingsStatus = "Saving your group settings…";
                 await client.Groups.SetAcceptNoticesAsync(GroupId, AcceptNotices, ListInProfile, _owner.SessionToken).ConfigureAwait(true);
                 await client.Groups.SetContributionAsync(GroupId, contribution, _owner.SessionToken).ConfigureAwait(true);
+                await SaveTitleAsync(client).ConfigureAwait(true);
                 SettingsStatus = "Your group settings were saved.";
                 _owner.Announcer.Announce(SettingsStatus, AnnouncementPriority.Polite);
             }
@@ -1378,27 +1361,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Status = add
                     ? $"Added {role.Name} to {member.Name}."
                     : $"Removed {role.Name} from {member.Name}.";
-                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        private async Task SelectTitleAsync()
-        {
-            var client = _owner.Client;
-            if (client is null || SelectedRole is not { } role)
-            {
-                return;
-            }
-
-            try
-            {
-                await client.Groups.SelectTitleAsync(GroupId, role.Id, _owner.SessionToken).ConfigureAwait(true);
-                MyRoleText = $"Your role title: {role.Title}.";
-                Status = $"Your group title is now {role.Title}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -1457,7 +1419,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Groups.SetBanAsync(GroupId, member.AgentId, banned, _owner.SessionToken).ConfigureAwait(true);
+                if (banned)
+                {
+                    await _owner.BanFromGroupAsync(client, GroupId, member.AgentId, isMember: true).ConfigureAwait(true);
+                    Members.Remove(member);
+                    SelectedMember = null;
+                    ApplyMemberFilter();
+                }
+                else
+                {
+                    await client.Groups.SetBanAsync(GroupId, member.AgentId, false, _owner.SessionToken).ConfigureAwait(true);
+                }
+
                 Status = banned
                     ? $"Banned {member.Name} from the group."
                     : $"Removed the group ban for {member.Name}.";
@@ -1478,12 +1451,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             IsBusy = true;
-            LandStatus = "Loading group land and money…";
+            _ = LoadLandAsync(client);
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                var summary = await client.Groups.GetAccountSummaryAsync(GroupId, cancellationToken: timeout.Token)
+                var summary = await client.Groups.GetAccountSummaryAsync(GroupId, WeekDays, _accountWeek, timeout.Token)
                     .WaitAsync(TimeSpan.FromSeconds(35), _owner.SessionToken)
                     .ConfigureAwait(true);
                 AccountSummaryText = string.Join(Environment.NewLine, new[]
@@ -1498,24 +1471,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     $"Non-exempt members: {summary.NonExemptMembers:N0}.",
                     $"Last tax date: {summary.LastTaxDate}; next: {summary.TaxDate}.",
                 });
-                GroupParcels.Clear();
-                if (_owner.CurrentParcel is { IsGroupOwned: true } parcel && parcel.GroupId == GroupId)
-                {
-                    GroupParcels.Add(new GroupParcelRow(
-                        string.IsNullOrWhiteSpace(parcel.Name) ? "Unnamed parcel" : parcel.Name,
-                        _owner.RegionName,
-                        parcel.Area,
-                        parcel.ForSale ? $"For sale L${parcel.SalePrice:N0}" : "Group owned"));
-                }
-
-                LandStatus = GroupParcels.Count == 0
-                    ? "The group owns no parcel where you are standing. The grid service does not expose a complete group parcel list."
-                    : $"Showing {GroupParcels.Count} group parcel{(GroupParcels.Count == 1 ? string.Empty : "s")} in this region.";
+                await LoadPaymentsAsync(client, timeout.Token).ConfigureAwait(true);
             }
             catch (Exception exception)
             {
-                AccountSummaryText = "The group account summary is not available to you.";
-                LandStatus = ErrorText.Describe(exception);
+                AccountSummaryText = $"The group account summary is not available to you. {ErrorText.Describe(exception)}";
             }
             finally
             {
@@ -1566,6 +1526,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RaiseAdminCommands()
         {
+            RaiseInfoState();
+            RaiseBanState();
+            RaiseRoleCommands();
+            EarlierWeekCommand.RaiseCanExecuteChanged();
+            LaterWeekCommand.RaiseCanExecuteChanged();
             OnPropertyChanged(nameof(CanInviteMember));
             OnPropertyChanged(nameof(CanEjectMember));
             OnPropertyChanged(nameof(CanBanMember));
@@ -1577,9 +1542,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RaiseMemberCommands()
         {
+            OnPropertyChanged(nameof(CanSendNotices));
+            SendNoticeCommand.RaiseCanExecuteChanged();
             AssignRoleCommand.RaiseCanExecuteChanged();
             RemoveRoleCommand.RaiseCanExecuteChanged();
-            SelectTitleCommand.RaiseCanExecuteChanged();
             EjectMemberCommand.RaiseCanExecuteChanged();
             BanMemberCommand.RaiseCanExecuteChanged();
             UnbanMemberCommand.RaiseCanExecuteChanged();
@@ -1703,9 +1669,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var item = NoticeItem;
             var confirmed = await _owner.ConfirmAsync(
                 "Send group notice?",
-                $"Send \"{subject}\" to every member of {GroupName}? This cannot be undone.").ConfigureAwait(true);
+                item is { } goesAlong
+                    ? $"Send \"{subject}\" with {goesAlong.Name} to every member of {GroupName}? Each of them can take a copy. This cannot be undone."
+                    : $"Send \"{subject}\" to every member of {GroupName}? This cannot be undone.").ConfigureAwait(true);
             if (confirmed == false)
             {
                 return;
@@ -1713,9 +1682,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Groups.SendNoticeAsync(GroupId, subject, NoticeBody, _owner.SessionToken).ConfigureAwait(true);
+                if (item is not null)
+                {
+                    await client.Groups.SendNoticeAsync(GroupId, subject, NoticeBody, item.Id, _owner.SessionToken).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Groups.SendNoticeAsync(GroupId, subject, NoticeBody, _owner.SessionToken).ConfigureAwait(true);
+                }
+
+                DiagnosticsHub.Record("group", "Notice sent.", new { group = GroupId, subject, item = item?.Id, itemName = item?.Name });
                 NoticeSubject = string.Empty;
                 NoticeBody = string.Empty;
+                NoticeItem = null;
                 Status = "Group notice sent.";
                 _owner.Announcer.Announce("Group notice sent.", AnnouncementPriority.Polite);
             }

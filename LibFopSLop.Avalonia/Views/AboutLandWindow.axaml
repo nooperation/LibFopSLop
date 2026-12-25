@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:client="using:LibFopSLop.Client"
         x:Class="LibFopSLop.Avalonia.Views.AboutLandWindow"
         x:DataType="vm:AboutLandViewModel"
         Title="{Binding WindowTitle}"
@@ -74,17 +75,21 @@
               <Border Classes="section">
                 <StackPanel Spacing="8">
                   <TextBlock Text="Parcel details" Classes="sectionTitle" />
-                  <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                  <Grid ColumnDefinitions="150,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                     <TextBlock Text="Region" Classes="muted" Margin="0,0,8,6" />
                     <TextBlock Grid.Column="1" Text="{Binding RegionName}" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="1" Text="Position" Classes="muted" Margin="0,0,8,6" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="2" Text="Area" Classes="muted" Margin="0,0,8,6" />
-                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AreaText}" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="3" Text="Parcel local ID" Classes="muted" Margin="0,0,8,6" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,6" />
-                    <HyperlinkButton Grid.Row="4" Grid.Column="1"
+                    <TextBlock Grid.Row="1" Text="Land type" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding LandTypeText}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="2" Text="Rating" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding RatingText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="3" Text="Position" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="4" Text="Area" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding AreaText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="5" Text="Parcel local ID" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="6" Text="Owner" Classes="muted" Margin="0,0,8,6" />
+                    <HyperlinkButton Grid.Row="6" Grid.Column="1"
                                      Content="{Binding OwnerName}"
                                      Click="OnOwnerClick"
                                      HorizontalAlignment="Left"
@@ -93,12 +98,15 @@
                                      AutomationProperties.AutomationId="OwnerProfileLink"
                                      AutomationProperties.Name="{Binding OwnerName, StringFormat='Open owner {0}'}"
                                      AutomationProperties.HelpText="Opens the owner's profile or group information." />
-                    <TextBlock Grid.Row="5" Text="Sale" Classes="muted" Margin="0,0,8,6" />
-                    <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SaleText}" TextWrapping="Wrap" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="6" Text="Claimed" Classes="muted" Margin="0,0,8,6" />
-                    <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding ClaimDateText}" Margin="0,0,0,6" />
-                    <TextBlock Grid.Row="7" Text="Prims" Classes="muted" Margin="0,0,8,0" />
-                    <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding PrimText}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Row="7" Text="Sale" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding SaleText}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="8" Text="Claimed" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="8" Grid.Column="1" Text="{Binding ClaimDateText}" Margin="0,0,0,6" />
+                    <TextBlock Grid.Row="9" Text="Traffic" Classes="muted" Margin="0,0,8,6" />
+                    <TextBlock Grid.Row="9" Grid.Column="1" Text="{Binding TrafficText}" Margin="0,0,0,6"
+                               AutomationProperties.HelpText="How much time visitors spent here, as the grid counts it once a day." />
+                    <TextBlock Grid.Row="10" Text="Prims" Classes="muted" Margin="0,0,8,0" />
+                    <TextBlock Grid.Row="10" Grid.Column="1" Text="{Binding PrimText}" TextWrapping="Wrap" />
                   </Grid>
                 </StackPanel>
               </Border>
@@ -133,9 +141,60 @@
       <TabItem Header="Objects" AutomationProperties.Name="Objects tab">
         <Border Classes="section" Margin="0,14,0,0">
           <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+              <Grid ColumnDefinitions="200,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="4" ColumnSpacing="8">
+                <TextBlock Text="In use in the region" Classes="muted" ToolTip.Tip="On all land the owner has in this region." />
+                <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding RegionCapacityText}" />
+                <TextBlock Grid.Row="1" Text="On this land" Classes="muted" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding LandUseText}" TextWrapping="Wrap" />
+                <TextBlock Grid.Row="2" Text="Of the land's owner" Classes="muted" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding OwnerObjectsText}" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="2" Grid.Column="2" Orientation="Horizontal" Spacing="6" IsEnabled="{Binding CanReturnOwned}">
+                  <Button Classes="compact" Content="Show" Tag="{x:Static client:ParcelReturnType.Owner}" Click="OnShowObjectsClick"
+                          ToolTip.Tip="Outlines them in the world." AutomationProperties.Name="Show objects: Of the land's owner" />
+                  <Button Classes="compact" Content="Return…" Tag="{x:Static client:ParcelReturnType.Owner}" Click="OnReturnObjectsClick"
+                          AutomationProperties.Name="Return objects: Of the land's owner" />
+                </StackPanel>
+                <TextBlock Grid.Row="3" Text="Set to the group" Classes="muted" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding GroupObjectsText}" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="3" Grid.Column="2" Orientation="Horizontal" Spacing="6" IsEnabled="{Binding CanReturnGroup}">
+                  <Button Classes="compact" Content="Show" Tag="{x:Static client:ParcelReturnType.Group}" Click="OnShowObjectsClick"
+                          ToolTip.Tip="Outlines them in the world." AutomationProperties.Name="Show objects: Set to the group" />
+                  <Button Classes="compact" Content="Return…" Tag="{x:Static client:ParcelReturnType.Group}" Click="OnReturnObjectsClick"
+                          AutomationProperties.Name="Return objects: Set to the group" />
+                </StackPanel>
+                <TextBlock Grid.Row="4" Text="Of others" Classes="muted" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding OtherObjectsText}" VerticalAlignment="Center" />
+                <StackPanel Grid.Row="4" Grid.Column="2" Orientation="Horizontal" Spacing="6" IsEnabled="{Binding CanReturnOther}">
+                  <Button Classes="compact" Content="Show" Tag="{x:Static client:ParcelReturnType.Other}" Click="OnShowObjectsClick"
+                          ToolTip.Tip="Outlines them in the world." AutomationProperties.Name="Show objects: Of others" />
+                  <Button Classes="compact" Content="Return…" Tag="{x:Static client:ParcelReturnType.Other}" Click="OnReturnObjectsClick"
+                          AutomationProperties.Name="Return objects: Of others" />
+                </StackPanel>
+                <TextBlock Grid.Row="5" Text="Selected or sat upon" Classes="muted" />
+                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SelectedObjectsText}" />
+              </Grid>
+              <TextBlock Text="{Binding AutoReturnSummary}" TextWrapping="Wrap" />
+              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanReturnAny}">
+                <TextBlock Text="Return them after" VerticalAlignment="Center" />
+                <TextBox Text="{Binding AutoReturnText, Mode=TwoWay}" Width="80" MaxLength="6"
+                         AutomationProperties.Name="Minutes until objects of others are returned" />
+                <TextBlock Text="minutes (0: never)" VerticalAlignment="Center" />
+                <Button Classes="compact" Content="Set" Click="OnSetAutoReturnClick" AutomationProperties.Name="Set the return time" />
+              </StackPanel>
+            </StackPanel>
+            <WrapPanel DockPanel.Dock="Bottom" ItemSpacing="8" LineSpacing="8" Margin="0,8,0,0">
+              <Button Classes="compact" Content="Read again" Click="OnRefreshObjectsClick" />
+              <Button Classes="compact" Content="Profile" Click="OnObjectOwnerClick" IsEnabled="{Binding HasSelectedOwner}"
+                      AutomationProperties.Name="Profile of the selected owner" />
+              <Button Classes="compact" Content="Show" Tag="{x:Static client:ParcelReturnType.List}" Click="OnShowObjectsClick"
+                      IsEnabled="{Binding CanReturnSelected}" AutomationProperties.Name="Show objects of the selected owner" />
+              <Button Classes="compact" Content="Return…" Tag="{x:Static client:ParcelReturnType.List}" Click="OnReturnObjectsClick"
+                      IsEnabled="{Binding CanReturnSelected}" AutomationProperties.Name="Return objects of the selected owner" />
+            </WrapPanel>
             <TextBlock DockPanel.Dock="Top" Text="{Binding ObjectsSummary}" Classes="muted"
                        TextWrapping="Wrap" Margin="0,0,0,8" />
-            <ListBox ItemsSource="{Binding ObjectOwners}" Classes="roster"
+            <ListBox ItemsSource="{Binding ObjectOwners}" Classes="roster" SelectedItem="{Binding SelectedOwner, Mode=TwoWay}"
                      AutomationProperties.Name="Object owners on this parcel">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:LandObjectOwnerRow">
@@ -325,30 +384,68 @@
       </TabItem>
 
       <TabItem Header="Access" AutomationProperties.Name="Access tab">
-        <Grid Margin="0,14,0,0" RowDefinitions="Auto,Auto,*,Auto,*" RowSpacing="8">
-          <TextBlock Text="{Binding AccessText}" TextWrapping="Wrap" />
-          <TextBlock Grid.Row="1" Text="Allowed residents" Classes="sectionTitle" />
-          <Border Grid.Row="2" Classes="section">
-            <ListBox ItemsSource="{Binding AllowedResidents}" Classes="roster"
-                     AutomationProperties.Name="Allowed residents">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:LandAccessRow">
-                  <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
+        <Grid Margin="0,14,0,0" RowDefinitions="Auto,*" ColumnDefinitions="*,*" RowSpacing="12" ColumnSpacing="12">
+          <Border Grid.ColumnSpan="2" Classes="section">
+            <StackPanel Spacing="4">
+              <CheckBox Content="Anyone can visit (otherwise ban lines are shown)" IsChecked="{Binding IsPublicAccess, Mode=TwoWay}"
+                        IsEnabled="{Binding CanManageAccess}" AutomationProperties.Name="Anyone can visit" />
+              <WrapPanel Margin="26,0,0,0">
+                <CheckBox Content="Must be 18 or older" IsChecked="{Binding NeedsAge, Mode=TwoWay}" IsEnabled="{Binding CanLimitVisitors}" Margin="0,0,18,0" />
+                <CheckBox Content="Must have payment info on file" IsChecked="{Binding NeedsPaymentInfo, Mode=TwoWay}" IsEnabled="{Binding CanLimitVisitors}" />
+              </WrapPanel>
+              <CheckBox Content="{Binding AllowGroupText}" IsChecked="{Binding AllowsGroup, Mode=TwoWay}" IsEnabled="{Binding CanAllowGroup}" />
+              <StackPanel Orientation="Horizontal" Spacing="10">
+                <CheckBox Content="Sell passes" IsChecked="{Binding SellsPasses, Mode=TwoWay}" IsEnabled="{Binding CanSellPasses}" />
+                <TextBlock Text="L$" VerticalAlignment="Center" />
+                <NumericUpDown Value="{Binding PassPrice, Mode=TwoWay}" Minimum="0" Maximum="500" Increment="1" FormatString="0" Width="120"
+                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass price in L$" />
+                <TextBlock Text="Hours" VerticalAlignment="Center" />
+                <NumericUpDown Value="{Binding PassHours, Mode=TwoWay}" Minimum="0" Maximum="24" Increment="0.25" FormatString="0.##" Width="120"
+                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass hours" />
+              </StackPanel>
+              <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="12" />
+            </StackPanel>
           </Border>
-          <TextBlock Grid.Row="3" Text="Banned residents" Classes="sectionTitle" />
-          <Border Grid.Row="4" Classes="section">
-            <ListBox ItemsSource="{Binding BannedResidents}" Classes="roster"
-                     AutomationProperties.Name="Banned residents">
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:LandAccessRow">
-                  <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding AccessibleName}" />
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </Border>
+          <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,*" ColumnSpacing="12">
+            <DockPanel Grid.Column="0">
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="0,0,0,6">
+                <TextBlock Text="Allowed residents" Classes="sectionTitle" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="compact" Content="Add…" Tag="allowed" IsEnabled="{Binding CanChangeAllowed}" Click="OnAddResidentClick"
+                        AutomationProperties.Name="Add allowed residents" />
+                <Button Grid.Column="2" Classes="compact" Content="Remove" Tag="allowed" IsEnabled="{Binding CanChangeAllowed}" Click="OnRemoveResidentClick"
+                        AutomationProperties.Name="Remove allowed residents" />
+              </Grid>
+              <Border Classes="section">
+                <ListBox x:Name="AllowedList" ItemsSource="{Binding AllowedResidents}" Classes="roster" SelectionMode="Multiple"
+                         AutomationProperties.Name="Allowed residents">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:LandAccessRow">
+                      <TextBlock Text="{Binding ShownName}" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Border>
+            </DockPanel>
+            <DockPanel Grid.Column="1">
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="0,0,0,6">
+                <TextBlock Text="Banned residents" Classes="sectionTitle" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="compact" Content="Add…" Tag="banned" IsEnabled="{Binding CanChangeBanned}" Click="OnAddResidentClick"
+                        AutomationProperties.Name="Ban residents" />
+                <Button Grid.Column="2" Classes="compact" Content="Remove" Tag="banned" IsEnabled="{Binding CanChangeBanned}" Click="OnRemoveResidentClick"
+                        AutomationProperties.Name="Remove bans" />
+              </Grid>
+              <Border Classes="section">
+                <ListBox x:Name="BannedList" ItemsSource="{Binding BannedResidents}" Classes="roster" SelectionMode="Multiple"
+                         AutomationProperties.Name="Banned residents">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:LandAccessRow">
+                      <TextBlock Text="{Binding ShownName}" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Border>
+            </DockPanel>
+          </Grid>
         </Grid>
       </TabItem>
 

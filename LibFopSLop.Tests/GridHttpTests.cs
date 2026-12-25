@@ -178,6 +178,36 @@ namespace LibFopSLop.Tests
             Assert.Equal(code, failure.Code);
             Assert.DoesNotContain(RemoteText, failure.ToString());
             Assert.Null(failure.InnerException);
+            if (code == GridErrorCode.LoginRejected)
+            {
+                // Only on request, for the user to read
+                Assert.Equal((RemoteText, reason), (failure.ServerMessage, failure.LoginReason));
+            }
+        }
+
+        [Fact]
+        public async Task AnswersToTheGridsQuestionsGoWithTheNextLogin()
+        {
+            var requests = new List<Dictionary<string, string>>();
+            using var grid = new GridHttp(new StubHttpHandler(async (request, token) =>
+            {
+                var xml = XElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                requests.Add(xml.Descendants("member").Where(member => member.Element("value")!.Element("array") is null)
+                    .ToDictionary(member => member.Element("name")!.Value, member => member.Element("value")!.Value));
+                return GridFixture.Ok(GridFixture.Response(
+                    ("login", "string", "false"), ("reason", "string", "tos"), ("message", "string", "New terms"), ("mfa_hash", "string", "proof")));
+            }));
+            var token = TestContext.Current.CancellationToken;
+            var credential = LoginCredential.FromPassword("abc");
+
+            var failure = await Assert.ThrowsAsync<GridException>(() => grid.LoginAsync("Example", credential, "last", token));
+            Assert.Equal((GridErrorCode.TermsRequired, "New terms", "proof"), (failure.Code, failure.ServerMessage, failure.MultifactorHash));
+            await Assert.ThrowsAsync<GridException>(() => grid.LoginAsync("Example", credential, "last",
+                new LoginAnswers { Token = "123456", MultifactorHash = "proof", AgreesToTerms = true, HasReadCriticalMessage = true }, token));
+
+            string[] names = ["token", "mfa_hash", "agree_to_tos", "read_critical"];
+            Assert.Equal(["", "", "0", "0"], names.Select(name => requests[0][name]));
+            Assert.Equal(["123456", "proof", "1", "1"], names.Select(name => requests[1][name]));
         }
 
         [Fact]

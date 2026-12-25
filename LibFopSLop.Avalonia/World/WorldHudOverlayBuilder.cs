@@ -15,7 +15,8 @@ namespace LibFopSLop.Avalonia.World
         public static WorldMesh? Build(
             WorldSceneSnapshot scene,
             Guid selfAvatarId,
-            float aspect)
+            float aspect,
+            WorldHudPlacement? placement = null)
         {
             ArgumentNullException.ThrowIfNull(scene);
             if (selfAvatarId == Guid.Empty || aspect <= 0)
@@ -44,6 +45,18 @@ namespace LibFopSLop.Avalonia.World
                 -1, 0, 0, 0,
                 0, 0, 1, 0,
                 0, 0, 0, 1);
+            Vector3 RootOffset(WorldSceneObject root) => (SecondLifeCoordinates.ResolveObjectTransform(root, objectsByLocalId) * inverseAvatar).Translation;
+            if (placement is not null)
+            {
+                foreach (var worldObject in scene.Objects)
+                {
+                    if (worldObject.ParentLocalId == selfAvatar.LocalId && WorldHudLayout.IsHudPoint(worldObject.AttachmentPoint))
+                    {
+                        placement.Add(worldObject.AttachmentPoint, WorldHudPlacement.PlaceOf(worldObject.AttachmentPoint, RootOffset(worldObject), aspect));
+                    }
+                }
+            }
+
             var vertices = new List<WorldVertex>();
             var indices = new List<uint>();
             var groups = new Dictionary<WorldSurfaceMaterial, List<uint>>();
@@ -74,6 +87,19 @@ namespace LibFopSLop.Avalonia.World
                     * Matrix4x4.CreateTranslation(hudPosition)
                     * hudToBuilder
                     * Matrix4x4.CreateTranslation((1f - aspect) * hudPoint.Y, 0, 0);
+                if (placement is not null)
+                {
+                    var rootOffset = RootOffset(root);
+                    var place = WorldHudPlacement.PlaceOf(root.AttachmentPoint, rootOffset, aspect);
+                    var placed = placement.Place(root.AttachmentPoint, place);
+                    // The vertices are still Z up here, with the depth in Y
+                    var depth = -(hudPoint.X + rootOffset.X);
+                    transform = transform
+                        * Matrix4x4.CreateTranslation(-place.X, -depth, -place.Y)
+                        * Matrix4x4.CreateScale(placement.Size)
+                        * Matrix4x4.CreateTranslation(placed.X, depth, placed.Y);
+                }
+
                 var faceMaterials = worldObject.FaceMaterials.Count == 0
                     ? [new WorldSurfaceMaterial { Color = worldObject.Color }]
                     : worldObject.FaceMaterials;

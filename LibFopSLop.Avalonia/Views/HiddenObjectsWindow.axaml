@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.HiddenObjectsWindow"
+        Title="Hidden objects"
+        Width="520"
+        Height="380"
+        MinWidth="360"
+        MinHeight="240"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Hidden objects">
+  <DockPanel Margin="14">
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="ShowButton" Content="Show again" Click="OnShowClick" />
+      <Button x:Name="ShowAllButton" Content="Show all" Click="OnShowAllClick" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+    <ListBox x:Name="ObjectList" SelectionMode="Multiple" AutomationProperties.Name="Hidden objects">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="6,3" />
+          <Setter Property="MinHeight" Value="0" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:HiddenObjectRow">
+          <StackPanel>
+            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

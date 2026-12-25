@@ -1,4 +1,5 @@
 using LibFopSLop.Client;
+using LibFopSLop.Client.Models;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
@@ -11,32 +12,72 @@ namespace LibFopSLop.Avalonia.Services
             return exception switch
             {
                 GridException grid => DescribeGrid(grid),
+                ConnectionException { InnerException: GridException refusal } => DescribeGrid(refusal),
                 ConnectionException connection =>
                     $"Could not enter the region during {Humanize(connection.Stage.ToString())} ({connection.Code}).",
                 RemoteTeleportException remote => DescribeRemoteTeleport(remote),
                 RegionException region => DescribeRegion(region),
+                ModelUploadException model => DescribeModelUpload(model),
+                ObjectException { Code: "ObjectNotObserved" } => "That object is not here, or has not loaded yet.",
+                ObjectException { Code: "ObjectCannotBeFlexible" } => "Only boxes, cylinders and prisms can be flexible.",
+                ObjectException { Code: "WorldRootCannotUseNoneShape" } => "Only a linked part can have no physics shape, not the root.",
+                ObjectException { Code: "ObjectPhysicsShapeUnsupportedByRegion" } => "This region does not know that physics shape.",
+                ObjectException { Code: { } code } when code.EndsWith("ReadbackTimeout", StringComparison.Ordinal) => "The region did not confirm the change.",
                 ObjectException { Detail: { Length: > 0 } detail } objectError => $"{objectError.Code}: {detail}",
+                AssetUploadException { Code: "AssetUploadTooLarge" } => "The file is too large to upload.",
+                AssetUploadException { Detail: { Length: > 0 } reason } => $"The upload did not work. The grid says: {reason}",
+                AssetUploadException { Code: "AssetUploadCapabilityNotGranted" } => "This region does not take uploads.",
+                AssetUploadException { Code: "AssetUploadNotJpeg2000" } => "The file is not an image that can be uploaded.",
+                AssetUploadException { Code: "AssetUploadEmpty" } => "The file is empty.",
+                AssetUploadException => "The upload did not work. The grid did not say why.",
+                MuteListException { Code: "MuteListLimitReached" } => "The mute list is full.",
+                MuteListException { Code: "MuteListLindenUnsupported" } => "Text from Linden Lab staff cannot be muted.",
+                MuteListException { Code: "MuteListSelfUnsupported" } => "You cannot mute yourself.",
+                MuteListException { Code: "MuteListEntryNotApplied" } => "That entry is no longer on the mute list.",
+                { Message: "InventoryAssetTransferUnknownSource" } => "The grid no longer has the contents of this item.",
+                { Message: "LandmarkRegionUnavailable" } => "The region of this landmark is gone.",
                 OperationCanceledException => "The operation was cancelled.",
                 TimeoutException => "The operation timed out.",
                 UnauthorizedAccessException => "The file or folder could not be accessed.",
                 IOException io => $"A file operation failed: {io.Message}",
                 _ => string.IsNullOrWhiteSpace(exception.Message)
                     ? "The operation failed."
-                    : exception.Message,
+                    : IsCode(exception.Message) ? $"The operation failed: {Humanize(exception.Message)}." : exception.Message,
+            };
+        }
+
+        private static string DescribeModelUpload(ModelUploadException error)
+        {
+            return error.Code switch
+            {
+                "InsufficientFunds" => "There are not enough L$ for the upload fee.",
+                _ when error.Detail is { Length: > 0 } detail => error.Identifier is { Length: > 0 } identifier ? $"{detail} ({identifier})" : detail,
+                _ => $"The model was refused ({error.Code}).",
             };
         }
 
         public static string DescribeGrid(GridException error)
         {
+            if (error is { Code: GridErrorCode.LoginRejected, ServerMessage: { Length: > 0 } reason })
+            {
+                // The grid's own words say what to do: a wrong password, an account on hold, still being logged out
+                return reason;
+            }
+
+            if (error is { Code: GridErrorCode.ProxyFailure, ServerMessage: { } fault })
+            {
+                return $"The SOCKS proxy cannot be used. {fault} Its settings are in Preferences, Network.";
+            }
+
             var message = error.Code switch
             {
                 GridErrorCode.InvalidCredentials => "The account name or password was not accepted.",
                 GridErrorCode.InvalidStart => "The start location is not valid. Use last, home, a region name, or Region/X/Y/Z.",
                 GridErrorCode.TransportFailure => "The login service could not be reached. Check the network connection.",
-                GridErrorCode.MfaRequired => "This account requires multi-factor authentication. Complete that step in the official viewer or on the web, then try again.",
-                GridErrorCode.TermsRequired => "This account must accept updated terms of service before it can sign in.",
+                GridErrorCode.MfaRequired => "This account needs the code of its authenticator app. Sign in from the sign-in form.",
+                GridErrorCode.TermsRequired => "Second Life has new terms to agree to. Sign in from the sign-in form.",
                 GridErrorCode.UpdateRequired => "The grid requires a newer viewer version.",
-                GridErrorCode.CriticalMessageRequired => "The grid requires a required message to be acknowledged in the official viewer.",
+                GridErrorCode.CriticalMessageRequired => "Second Life has a message to read first. Sign in from the sign-in form.",
                 GridErrorCode.LoginRejected => "The grid rejected the login.",
                 GridErrorCode.CapabilityNotGranted => "The region did not grant the capability needed for that action.",
                 GridErrorCode.SeedRejected => "The region refused the capability seed.",
@@ -58,6 +99,16 @@ namespace LibFopSLop.Avalonia.Services
 
         private static string DescribeRemoteTeleport(RemoteTeleportException error)
         {
+            if (error.Code == RemoteTeleportException.Cancelled)
+            {
+                return "Teleport cancelled.";
+            }
+
+            if (error.RefusedRating is { } rating)
+            {
+                return $"The region has {RegionAlertText.RatingName(rating)} content, which your content rating does not allow.";
+            }
+
             var reason = error.Detail.Trim();
             var known = reason switch
             {
@@ -104,6 +155,10 @@ namespace LibFopSLop.Avalonia.Services
                 _ => $"The region request failed ({error.Code}).",
             };
         }
+
+        /// <summary>A code of the library, such as InventoryItemNotFound, instead of a sentence.</summary>
+        private static bool IsCode(string message) =>
+            char.IsAsciiLetterUpper(message[0]) && message.All(char.IsAsciiLetterOrDigit) && message.Skip(1).Any(char.IsAsciiLetterUpper);
 
         private static string Humanize(string value)
         {

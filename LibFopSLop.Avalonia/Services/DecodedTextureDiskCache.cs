@@ -34,10 +34,14 @@ namespace LibFopSLop.Avalonia.Services
         // of the 10-15k textures it demands, so a return visit fetched and decoded most of them again. The official
         // viewer reserves ~65% of its 6 GB CacheSize for textures (app_settings/settings.xml CacheSize,
         // DiskCachePercentOfTotal), stored as JPEG2000 that it decodes again on every load.
-        private static readonly long MaximumBytes =
+        private static readonly long? s_environmentBytes =
             long.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_DECODED_TEXTURE_CACHE_MB"), out var megabytes) && megabytes > 0
                 ? megabytes * 1024 * 1024
-                : 4096L * 1024 * 1024;
+                : null;
+
+        private long _maximumBytes = s_environmentBytes ?? 4096L * 1024 * 1024;
+
+        private long MaximumBytes => Volatile.Read(ref _maximumBytes);
         private const int HeaderSizeV1 = 8 + 4 + 4 + 4 + 4;
         private const int HeaderSizeV3 = 8 + 6 * 4;
         private const int HeaderSizeV4 = 8 + 7 * 4;
@@ -844,13 +848,52 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Directory listings made to check the cache's size (<see cref="DiskCacheTrimSchedule"/>).</summary>
         public long TrimScans => _trimSchedule.Scans;
 
-        private void TrimIfDue(long writtenBytes)
+        /// <summary>A new limit; a smaller one deletes the oldest files right away, in the background.</summary>
+        public void SetLimit(long bytes)
         {
-            if (_trimSchedule.ShouldScan(writtenBytes, DateTime.UtcNow) == false)
+            if (s_environmentBytes is not null || Interlocked.Exchange(ref _maximumBytes, bytes) <= bytes)
             {
                 return;
             }
 
+            _ = Task.Run(Trim);
+        }
+
+        public long Measure() => DiskCacheFolder.Measure(_directory, "*.rgba");
+
+        /// <summary>Deletes what is kept of one texture, so that it comes from the grid again.</summary>
+        public void Remove(Guid assetId)
+        {
+            _index.TryRemove(assetId, out _);
+            foreach (var name in ListEntries(assetId))
+            {
+                try
+                {
+                    File.Delete(Path.Combine(_directory, name));
+                }
+                catch (Exception exception) when (IsStorageFailure(exception))
+                {
+                }
+            }
+        }
+
+        public long Clear()
+        {
+            // First, so that nothing is looked for that is about to go; what is written meanwhile adds itself again
+            _index.Clear();
+            return DiskCacheFolder.Clear(_directory, "*.rgba");
+        }
+
+        private void TrimIfDue(long writtenBytes)
+        {
+            if (_trimSchedule.ShouldScan(writtenBytes, DateTime.UtcNow))
+            {
+                Trim();
+            }
+        }
+
+        private void Trim()
+        {
             long bytes = 0;
             try
             {
@@ -859,6 +902,7 @@ namespace LibFopSLop.Avalonia.Services
                     return;
                 }
 
+                DiskCacheTrimSchedule.DeleteAbandonedTemporaryFiles(_directory, DateTime.UtcNow);
                 var files = new DirectoryInfo(_directory).EnumerateFiles("*.rgba").ToArray();
                 foreach (var file in files)
                 {

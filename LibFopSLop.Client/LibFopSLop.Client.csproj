@@ -12,6 +12,12 @@
     <ProjectReference Include="..\LibFopSLop.Opus\LibFopSLop.Opus.csproj" />
     <ProjectReference Include="..\LibFopSLop.Rlv\LibFopSLop.Rlv.csproj" />
     <InternalsVisibleTo Include="LibFopSLop.Tests" />
+    <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- One copy of the avatar skeleton; the viewer draws with the same file. -->
+    <EmbeddedResource Include="..\LibFopSLop.Avalonia\Character\Assets\avatar_skeleton.xml" LogicalName="LibFopSLop.Client.Models.avatar_skeleton.xml" />
   </ItemGroup>
 
 </Project>

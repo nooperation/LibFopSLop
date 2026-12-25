@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
@@ -107,9 +108,25 @@ public partial class MainWindow
         await LaunchBrowserAsync(address);
     }
 
-    /// <summary>Plays a parcel's music after the saved rules or the resident agree.</summary>
-    internal async Task<string> PlayParcelMusicAsync(string? url)
+    /// <summary>What the player does: <c>stopped</c>, <c>connecting</c>, <c>playing</c>, <c>blocked</c> or <c>failed</c>.</summary>
+    private void SetMusicState(string state)
     {
+        _musicState = state;
+        if (_viewModel is { } viewModel)
+        {
+            viewModel.IsMusicOn = state is "connecting" or "playing";
+        }
+    }
+
+    /// <summary>Plays a parcel's music after the saved rules or the resident agree.</summary>
+    internal Task<string> PlayParcelMusicAsync(string? url) => PlayMusicAsync(url, station: null);
+
+    /// <summary>Plays one of the user's own stations. Only a rule that blocks it stops that: they entered the address themselves.</summary>
+    internal Task<string> PlayStationAsync(MusicStation station) => PlayMusicAsync(station.Url, station.Name);
+
+    private async Task<string> PlayMusicAsync(string? url, string? station)
+    {
+        var source = station ?? "Parcel music";
         if (_viewModel is not { } viewModel)
         {
             return "no session";
@@ -135,7 +152,7 @@ public partial class MainWindow
             return "blocked";
         }
 
-        if (verdict == UrlVerdict.Ask)
+        if (verdict == UrlVerdict.Ask && station is null)
         {
             var parcel = viewModel.CurrentParcel?.Name;
             var request = new UrlPermissionRequest(
@@ -153,37 +170,86 @@ public partial class MainWindow
 
         try
         {
-            _musicState = "connecting";
-            _parcelMusic.Volume = viewModel.ParcelMusicGain;
-            if (await _parcelMusic.PlayStreamAsync(address, ApproveMusicHopAsync) == false)
+            SetMusicState("connecting");
+            _parcelMusic.Volume = 0;
+            if (await _parcelMusic.PlayStreamAsync(address, (from, to, knownHost) => ApproveMusicHopAsync(from, to, knownHost || (station is not null && MusicStation.IsSameSite(address, to)))) == false)
             {
                 return "stopped";
             }
 
-            _musicState = "playing";
-            DiagnosticsHub.Record("parcel-music", "Parcel music started.", new { source = _parcelMusic.MusicStream?.Source.AbsoluteUri, type = _parcelMusic.MusicStream?.ContentType });
-            viewModel.Announcer.Announce("Parcel music started.", AnnouncementPriority.Polite);
+            SetMusicState("playing");
+            FadeParcelMusic();
+            DiagnosticsHub.Record("parcel-music", "Music started.", new { station, source = _parcelMusic.MusicStream?.Source.AbsoluteUri, type = _parcelMusic.MusicStream?.ContentType });
+            viewModel.Announcer.Announce(station is null ? "Parcel music started." : $"Playing {station}.", AnnouncementPriority.Polite);
             return "playing";
         }
         catch (MusicStreamBlockedException exception)
         {
-            _musicState = "blocked";
+            SetMusicState("blocked");
             viewModel.Announcer.Announce(exception.Message, AnnouncementPriority.Assertive);
             return "blocked";
         }
         catch (Exception exception)
         {
-            _musicState = "failed";
+            SetMusicState("failed");
             DiagnosticsHub.Record("parcel-music", "Parcel music failed.", new { error = exception.Message });
-            viewModel.Announcer.Announce($"Parcel music could not be played: {exception.Message}", AnnouncementPriority.Assertive);
+            viewModel.Announcer.Announce($"{source} could not be played: {exception.Message}", AnnouncementPriority.Assertive);
             return "failed";
+        }
+    }
+
+    /// <summary>Brings the music to its volume within a second and a half, so that it neither bursts in nor breaks off.</summary>
+    private void FadeParcelMusic()
+    {
+        if (_parcelMusic.IsPlaying == false)
+        {
+            return;
+        }
+
+        if (_musicFade is null)
+        {
+            _musicFade = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            _musicFade.Tick += (_, _) =>
+            {
+                const float Step = 0.05f / 1.5f;
+                var wanted = _viewModel?.ParcelMusicGain ?? 0;
+                var missing = wanted - _parcelMusic.Volume;
+                if (_parcelMusic.IsPlaying == false || Math.Abs(missing) <= Step)
+                {
+                    _parcelMusic.Volume = wanted;
+                    _musicFade.Stop();
+                    return;
+                }
+
+                _parcelMusic.Volume += MathF.CopySign(Step, missing);
+            };
+        }
+
+        _musicFade.Start();
+    }
+
+    private DispatcherTimer? _musicFade;
+
+    private void OnMusicTitleChanged()
+    {
+        if (_viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        // The station's own words: no control or direction characters, and not without end
+        viewModel.MusicTitle = Plain(_parcelMusic.MusicStream?.Title ?? string.Empty);
+        if (viewModel.MusicTitle.Length > 0)
+        {
+            viewModel.Songs.Add(viewModel.MusicTitle, DateTimeOffset.Now);
+            DiagnosticsHub.Record("parcel-music", "Song title.", new { title = viewModel.MusicTitle });
         }
     }
 
     internal void StopParcelMusic()
     {
         _parcelMusic.Stop();
-        _musicState = "stopped";
+        SetMusicState("stopped");
     }
 
     internal object DescribeParcelMusic()
@@ -193,8 +259,10 @@ public partial class MainWindow
             // The stream can end by itself when the server closes it.
             state = _musicState == "playing" && _parcelMusic.IsPlaying == false ? "ended" : _musicState,
             playing = _parcelMusic.IsPlaying,
+            volume = _parcelMusic.Volume,
             source = _parcelMusic.MusicStream?.Source.AbsoluteUri,
             contentType = _parcelMusic.MusicStream?.ContentType,
+            title = _parcelMusic.MusicStream?.Title,
             bytes = _parcelMusic.MusicStream?.BytesRelayed ?? 0,
             parcelUrl = _viewModel?.CurrentParcel?.MusicUrl,
         };
@@ -239,7 +307,7 @@ public partial class MainWindow
             _urlPermissionWindow = window;
             try
             {
-                answer = await window.ShowDialog<UrlPermissionAnswer?>(this);
+                answer = await window.ShowDialog<UrlPermissionAnswer?>(DialogOwner);
             }
             finally
             {
@@ -336,6 +404,6 @@ public partial class MainWindow
     private void OnStopParcelMusicClick(object? sender, RoutedEventArgs e)
     {
         StopParcelMusic();
-        _viewModel?.Announcer.Announce("Parcel music stopped.", AnnouncementPriority.Polite);
+        _viewModel?.Announcer.Announce("Music stopped.", AnnouncementPriority.Polite);
     }
 }

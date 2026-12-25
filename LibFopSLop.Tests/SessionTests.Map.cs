@@ -160,6 +160,46 @@ namespace LibFopSLop.Tests
             Assert.False(SimMessages.TryReadMapRegions(body.AsSpan(0, body.Length - 1), out _, out _, out _));
         }
 
+        [Theory]
+        [InlineData("Fix", "fix")]
+        [InlineData("Fi", "fi#")]
+        public async Task FindsEveryRegionANameBegins(string typed, string asked)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var search = client.Map.FindRegionsAsync(typed, token);
+                var request = await grid.Simulator.ExpectAsync(MessageId.MapNameRequest, token);
+                Assert.Equal(asked, Encoding.UTF8.GetString(request.Body.AsSpan(42, request.Body[41] - 1)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 105, MapRowsBody(("Fixture B", 1001, 13), ("Other", 1002, 13)));
+                grid.Simulator.Send(MessageId.MapBlockReply, 106, MapRowsBody(("fixture a", 1003, 254), ("Fixture C", 0, byte.MaxValue)));
+                Assert.Equal(["fixture a", "Fixture B"], (await search).Select(static region => region.Name));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static byte[] MapRowsBody(params (string Name, ushort X, byte Access)[] rows)
+        {
+            using var body = new MemoryStream();
+            using var writer = new BinaryWriter(body);
+            writer.Write(GridFixture.Agent.ToByteArray(bigEndian: true));
+            writer.Write(2u);
+            writer.Write((byte)rows.Length);
+            foreach (var (name, x, access) in rows)
+            {
+                WriteMapRegion(writer, name, x, 1100, access);
+            }
+
+            return body.ToArray();
+        }
+
         private static byte[] MapReplyBody(Guid agentId, string name, uint flags = 2, byte access = 13)
         {
             using var body = new MemoryStream();

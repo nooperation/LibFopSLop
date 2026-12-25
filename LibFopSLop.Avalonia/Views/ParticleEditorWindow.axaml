@@ -1,0 +1,100 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.ParticleEditorWindow"
+        x:DataType="vm:ParticleEditorViewModel"
+        Title="Particles"
+        Width="470"
+        Height="640"
+        MinWidth="400"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Particles">
+  <Window.DataTemplates>
+    <DataTemplate x:DataType="vm:ParticleNumber">
+      <Grid ColumnDefinitions="*,120" RowDefinitions="Auto,Auto" Margin="0,0,0,6">
+        <TextBlock Text="{Binding Label}" FontSize="12" Grid.ColumnSpan="2" />
+        <Slider Grid.Row="1" Minimum="{Binding SliderLeast}" Maximum="{Binding SliderMost}" Value="{Binding Slide}"
+                SmallChange="{Binding Step}" LargeChange="{Binding Step}" VerticalAlignment="Center" Margin="0,0,10,0"
+                AutomationProperties.Name="{Binding Label}" />
+        <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="{Binding Least}" Maximum="{Binding Most}" Value="{Binding Exact}"
+                       Increment="0.1" FormatString="0.###" ClipValueToMinMax="True" VerticalAlignment="Center"
+                       AutomationProperties.Name="{Binding BoxName}" />
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:DataType="vm:ParticleSwitch">
+      <CheckBox Content="{Binding Label}" IsChecked="{Binding IsOn}" />
+    </DataTemplate>
+  </Window.DataTemplates>
+  <DockPanel Margin="14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="0,0,0,8">
+      <TextBlock Text="Begin with" VerticalAlignment="Center" />
+      <ComboBox x:Name="TemplateBox" Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding Templates}"
+                SelectionChanged="OnTemplateChanged" PlaceholderText="Choose an effect" AutomationProperties.Name="Begin with" />
+    </Grid>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Classes="muted" AutomationProperties.Name="Particle status"
+                 AutomationProperties.LiveSetting="Polite" />
+      <WrapPanel HorizontalAlignment="Right">
+        <Button Content="End particles" Click="OnStopClick" IsEnabled="{Binding IsReady}" Margin="0,0,8,0"
+                AutomationProperties.HelpText="Takes the particles off the object, for everyone." />
+        <Button Content="Copy script" Click="OnCopyClick" Margin="0,0,8,0" />
+        <Button Content="Put into object" Click="OnSaveClick" IsEnabled="{Binding IsReady}" Classes="accent" Margin="0,0,8,0"
+                AutomationProperties.HelpText="Saves a script in the object, so that everyone sees the particles." />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" />
+      </WrapPanel>
+    </StackPanel>
+    <TabControl AutomationProperties.Name="Particle settings">
+      <TabItem Header="Look">
+        <ScrollViewer>
+          <StackPanel Margin="0,8,20,0" Spacing="6">
+            <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="6">
+              <TextBlock Text="Texture" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding Texture}" Tag="Texture" LostFocus="OnTextLeft" PlaceholderText="Round dot" AutomationProperties.Name="Particle texture id" />
+              <Button Grid.Column="2" Content="Pick…" Click="OnPickTextureClick" AutomationProperties.Name="Pick a texture" />
+              <TextBlock Grid.Row="1" Text="Colour at the start" VerticalAlignment="Center" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding StartColor}" Tag="StartColor" LostFocus="OnTextLeft" AutomationProperties.Name="Colour at the start" />
+              <Button Grid.Row="1" Grid.Column="2" Content="Pick…" Click="OnPickStartColorClick" AutomationProperties.Name="Pick the colour at the start" />
+              <TextBlock Grid.Row="2" Text="Colour at the end" VerticalAlignment="Center" />
+              <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding EndColor}" Tag="EndColor" LostFocus="OnTextLeft" AutomationProperties.Name="Colour at the end" />
+              <Button Grid.Row="2" Grid.Column="2" Content="Pick…" Click="OnPickEndColorClick" AutomationProperties.Name="Pick the colour at the end" />
+              <TextBlock Grid.Row="3" Text="Mixing" VerticalAlignment="Center" />
+              <ComboBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" ItemsSource="{Binding Blends}"
+                        SelectedItem="{Binding Blend}" PlaceholderText="Set by a script" AutomationProperties.Name="Mixing" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding LookSwitches}" />
+            <ItemsControl ItemsSource="{Binding Look}" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Emission">
+        <ScrollViewer>
+          <StackPanel Margin="0,8,20,0" Spacing="6">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+              <TextBlock Text="Pattern" VerticalAlignment="Center" />
+              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding Patterns}" SelectedItem="{Binding Pattern}"
+                        PlaceholderText="Set by a script" AutomationProperties.Name="Pattern" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Emission}" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Movement">
+        <ScrollViewer>
+          <StackPanel Margin="0,8,20,0" Spacing="6">
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6">
+              <TextBlock Text="Target" VerticalAlignment="Center" />
+              <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding Targets}" SelectedItem="{Binding Target}"
+                        AutomationProperties.Name="Target" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding TargetId}" Tag="TargetId" LostFocus="OnTextLeft" IsVisible="{Binding HasTargetId}"
+                       PlaceholderText="Id of an object or resident" AutomationProperties.Name="Target id" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding MovementSwitches}" />
+            <ItemsControl ItemsSource="{Binding Movement}" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

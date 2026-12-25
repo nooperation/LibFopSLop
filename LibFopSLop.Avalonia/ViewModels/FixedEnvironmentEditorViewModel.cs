@@ -30,6 +30,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _applied;
         private bool _active;
 
+        /// <summary>The session, for the pickers of the window.</summary>
+        internal MainViewModel Session => _owner;
+
         public FixedEnvironmentEditorViewModel(MainViewModel owner, SettingsEditorKind kind, InventoryItem? item = null, InventorySource source = InventorySource.Personal)
         {
             _owner = owner;

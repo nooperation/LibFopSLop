@@ -89,12 +89,17 @@ namespace LibFopSLop.Client
         internal Task SendAnimationRequestAsync(Guid animationId, bool playing, CancellationToken token)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(animationId, Guid.Empty);
+            return SendAnimationRequestsAsync([(animationId, playing)], token);
+        }
+
+        internal Task SendAnimationRequestsAsync(IReadOnlyList<(Guid Animation, bool Playing)> requests, CancellationToken token)
+        {
             if (_ready == false || _closing == true || _login is not { } login)
             {
                 throw new InvalidOperationException("Sending an animation requires a ready session.");
             }
 
-            return QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimation(login.Agent, login.Session, animationId, playing), token);
+            return QueueObjectPacketAsync(MessageId.AgentAnimation, SimMessages.SetAnimations(login.Agent, login.Session, requests), token);
         }
 
         public async Task<AvatarAnimationState> SetAnimationPlayingAsync(Guid animationId, bool playing, Func<EventSubscription<AvatarAnimationStateEvent>> subscribe, CancellationToken token)

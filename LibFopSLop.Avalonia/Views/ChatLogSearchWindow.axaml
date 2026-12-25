@@ -1,0 +1,45 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.ChatLogSearchWindow"
+        Title="Search saved chat"
+        Width="720"
+        Height="560"
+        MinWidth="420"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Search saved chat">
+  <DockPanel Margin="14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox x:Name="QueryBox" PlaceholderText="Find a word or phrase in every saved chat" AutomationProperties.Name="Text to find" />
+      <Button x:Name="SearchButton" Grid.Column="1" Content="Search" IsDefault="True" Click="OnSearchClick" />
+    </Grid>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,6,0,6"
+               AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Search status" />
+    <Button DockPanel.Dock="Bottom" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90"
+            HorizontalAlignment="Right" Margin="0,8,0,0" />
+    <Grid RowDefinitions="3*,Auto,2*">
+      <ListBox x:Name="HitList" AutomationProperties.Name="Lines found, newest day first"
+               AutomationProperties.HelpText="Select a line to read the chat around it below.">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="6,3" />
+            <Setter Property="MinHeight" Value="0" />
+          </Style>
+        </ListBox.Styles>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:ChatLogHitRow">
+            <StackPanel>
+              <TextBlock Text="{Binding Line}" TextTrimming="CharacterEllipsis" MaxLines="1" />
+              <TextBlock Text="{Binding Conversation}" Classes="muted" FontSize="12" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <GridSplitter Grid.Row="1" Height="8" ResizeDirection="Rows" Background="Transparent" />
+      <TextBox x:Name="ContextBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+               AutomationProperties.Name="Chat around the selected line" />
+    </Grid>
+  </DockPanel>
+</Window>

@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.ViewerPanelsWindow"
         x:DataType="vm:MainViewModel"
         Title="People and world"
@@ -35,12 +36,24 @@
               </StackPanel>
               <Button Grid.Column="1" Classes="compact" Content="Add friend…"
                       Command="{Binding AddFriendCommand}" VerticalAlignment="Center"
-                      AutomationProperties.Name="Add friend by name" />
+                      AutomationProperties.Name="Add friend" />
             </Grid>
           </Border>
 
           <Border Grid.Row="1" Classes="section">
             <DockPanel>
+              <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,0,0,8">
+                <TextBox Text="{Binding FriendFilter.Text, Mode=TwoWay}" PlaceholderText="Filter friends"
+                         AutomationProperties.Name="Filter friends"
+                         AutomationProperties.HelpText="Shows only friends whose names contain this text." />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding FriendListChoices}" SelectedIndex="{Binding FriendListIndex, Mode=TwoWay}"
+                          MinWidth="130" MaxWidth="220" AutomationProperties.Name="Which friends to show"
+                          ToolTip.Tip="Right-click friends to put them on a list of your own" />
+                <Button x:Name="PeopleListButton" Grid.Column="2" Content="List…" Click="OnPeopleListClick" IsVisible="{Binding ShowsPeopleList}"
+                        AutomationProperties.Name="Actions for this list" />
+              </Grid>
+              <TextBlock DockPanel.Dock="Top" Text="No friend to show here." Classes="muted" IsVisible="{Binding FriendFilter.FindsNothing}"
+                         AutomationProperties.LiveSetting="Polite" />
               <Grid DockPanel.Dock="Top" ColumnDefinitions="44,*,72,72,72" Margin="0,0,16,4">
                 <TextBlock Grid.Column="1" Text="Friend" Classes="muted" FontSize="11" />
                 <TextBlock Grid.Column="2" Text="Online" Classes="muted" FontSize="11"
@@ -51,14 +64,16 @@
                            HorizontalAlignment="Center" />
               </Grid>
               <ListBox x:Name="FriendsList"
-                       ItemsSource="{Binding Friends}"
+                       ItemsSource="{Binding FriendFilter.Shown}"
+                       SelectionMode="Multiple"
                        Classes="roster"
                        ContextRequested="OnFriendsContextRequested"
                        AutomationProperties.Name="Friends list"
-                       AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
+                       AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Hold Ctrl or Shift to select several. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:FriendViewModel">
                     <Grid ColumnDefinitions="44,*,72,72,72" ColumnSpacing="2" Margin="0,0,18,0"
+                          views:PersonCardTip.AgentId="{Binding AgentId}" views:PersonCardTip.PersonName="{Binding FormattedName}"
                           AutomationProperties.Name="{Binding AccessibleName}">
                       <Border Width="32" Height="32" CornerRadius="4" Background="#35506A"
                               HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -74,8 +89,12 @@
                         </Panel>
                       </Border>
                       <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis" />
+                        <Grid ColumnDefinitions="Auto,*">
+                          <Ellipse Width="9" Height="9" Margin="0,0,5,0" VerticalAlignment="Center" Fill="{Binding LabelBrush}"
+                                   IsVisible="{Binding HasLabelBrush}" AutomationProperties.AccessibilityView="Raw" />
+                          <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                     TextTrimming="CharacterEllipsis" />
+                        </Grid>
                         <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="11" />
                       </StackPanel>
                       <CheckBox Grid.Column="2" IsChecked="{Binding CanSeeOnline, Mode=TwoWay}"
@@ -109,6 +128,11 @@
           </Border>
           <Border Grid.Row="1" Classes="section">
             <DockPanel>
+              <TextBox DockPanel.Dock="Top" Text="{Binding GroupFilter.Text, Mode=TwoWay}" PlaceholderText="Filter groups"
+                       Margin="0,0,0,8" AutomationProperties.Name="Filter groups"
+                       AutomationProperties.HelpText="Shows only groups whose names contain this text." />
+              <TextBlock DockPanel.Dock="Top" Text="No group has this in the name." Classes="muted" IsVisible="{Binding GroupFilter.FindsNothing}"
+                         AutomationProperties.LiveSetting="Polite" />
               <Button DockPanel.Dock="Top"
                       Background="Transparent"
                       BorderThickness="0"
@@ -138,12 +162,13 @@
                 </Grid>
               </Button>
               <ListBox x:Name="GroupsList"
-                       ItemsSource="{Binding Groups}"
+                       ItemsSource="{Binding GroupFilter.Shown}"
+                       SelectionMode="Multiple"
                        Classes="roster"
                        DoubleTapped="OnGroupsDoubleTapped"
                        ContextRequested="OnGroupsContextRequested"
                        AutomationProperties.Name="Groups list"
-                       AutomationProperties.HelpText="Double-click a group to open Group Info. Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
+                       AutomationProperties.HelpText="Double-click a group to open Group Info. Hold Ctrl or Shift to select several. Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:GroupViewModel">
                     <Grid ColumnDefinitions="42,*,Auto" Margin="0,2,14,2"
@@ -161,12 +186,10 @@
                                  AutomationProperties.Name="{Binding InsigniaAlt}" />
                         </Panel>
                       </Border>
-                      <TextBlock Grid.Column="1"
-                                 Text="{Binding DisplayName}"
-                                 FontWeight="SemiBold"
-                                 VerticalAlignment="Center"
-                                 TextWrapping="Wrap"
-                                 Margin="2,0,0,0" />
+                      <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="2,0,0,0">
+                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="11" IsVisible="{Binding StatusText.Length}" />
+                      </StackPanel>
                       <Border Grid.Column="2"
                               IsVisible="{Binding IsActive}"
                               Background="{DynamicResource ViewerSuccessForeground}"

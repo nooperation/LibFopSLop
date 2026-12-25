@@ -116,6 +116,13 @@ namespace LibFopSLop.Client
             var inventory = await ReadObjectInventoryAsync(objectId, token).ConfigureAwait(false);
             var item = inventory.Items.SingleOrDefault(item => item.Details.Item.Id == itemId)
                 ?? throw new ObjectException("ObjectInventoryItemNotFound", objectId);
+            if (item.Details.Item.AssetType == 7 && AllowsTaskItemPermission(item.Details, ObjectPermissionBits.Copy)
+                && (item.Details.AssetId ?? Guid.Empty) == Guid.Empty)
+            {
+                // Never saved: an empty page to write on (llpreviewnotecard.cpp:260-269)
+                return new ObjectNotecard(objectId, itemId, Guid.Empty, string.Empty, 0);
+            }
+
             var asset = await DownloadObjectNotecardAsync(objectId, item.Details, token).ConfigureAwait(false);
             var contents = NotecardCodec.DecodeContents(asset.Data.Span);
             var result = new ObjectNotecard(objectId, itemId, asset.AssetId, contents.Text, asset.PacketCount)

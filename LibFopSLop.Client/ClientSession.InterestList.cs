@@ -16,11 +16,12 @@ namespace LibFopSLop.Client
     {
         private readonly Lock _interestListGate = new();
         private string _interestListMode = "default";
+        private RegionContext? _interestListRegion;
 
         /// <summary>
         /// LLViewerRegion::setInterestListMode (llviewerregion.cpp:3619-3654): posts {"mode": "default"|"360"} to the
-        /// InterestList capability, skipping the request when the cached mode is unchanged. The initial mode is
-        /// "default", so setting Default first sends nothing.
+        /// InterestList capability, skipping the request when the cached mode is unchanged. The initial mode of each
+        /// region is "default", so setting Default first sends nothing.
         /// </summary>
         internal async Task SetInterestListModeAsync(InterestListMode mode, CancellationToken token)
         {
@@ -31,8 +32,15 @@ namespace LibFopSLop.Client
                 _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unknown interest-list mode."),
             };
 
+            var region = GetRegionContext();
             lock (_interestListGate)
             {
+                if (_interestListRegion != region)
+                {
+                    _interestListRegion = region;
+                    _interestListMode = "default";
+                }
+
                 if (string.Equals(_interestListMode, wireMode, StringComparison.Ordinal) == true)
                 {
                     return;

@@ -22,6 +22,8 @@ public sealed class InventoryItemActionTests
     {
         var target = new LandmarkTarget("Home", "Dore Island", 0, 1000, 1000, 127.6f, 3.2f, 24.5f);
         Assert.Equal("https://maps.secondlife.com/secondlife/Dore%20Island/128/3/24", InventoryViewModel.LandmarkSlurl(target));
+        Assert.Throws<InvalidOperationException>(() => InventoryViewModel.RequireLandmarkSlurl(target));
+        Assert.Equal(InventoryViewModel.LandmarkSlurl(target), InventoryViewModel.RequireLandmarkSlurl(target with { IsRegionKnown = true }));
     }
 
     [Fact]

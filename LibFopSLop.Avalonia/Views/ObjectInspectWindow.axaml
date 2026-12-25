@@ -3,9 +3,9 @@
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ObjectInspectWindow"
         Title="Object details"
-        Width="760"
+        Width="900"
         Height="520"
-        MinWidth="520"
+        MinWidth="640"
         MinHeight="320"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
@@ -17,28 +17,35 @@
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Object details status" />
     </StackPanel>
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+    <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="6" Margin="0,10,0,0">
+      <Button x:Name="EditButton" Content="Edit part" Click="OnEditClick"
+              ToolTip.Tip="Selects the parts in the world and opens the editor for them, with &quot;Edit linked parts&quot; on" />
+      <Button x:Name="RenameButton" Content="Rename…" Click="OnRenameClick" ToolTip.Tip="All selected parts at once; # in the name counts them" />
+      <Button x:Name="CopyButton" Content="Copy list" Click="OnCopyClick" ToolTip.Tip="Link numbers and names, one part a line" />
       <Button x:Name="OwnerButton" Content="See owner profile…" Click="OnOwnerClick" />
       <Button x:Name="CreatorButton" Content="See creator profile…" Click="OnCreatorClick" />
       <Button x:Name="RefreshButton" Content="Refresh" Click="OnRefreshClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
-    </StackPanel>
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="2*,1.4*,1.4*,1.2*" Margin="10,0,10,4">
-      <TextBlock Grid.Column="0" Text="Object name" Classes="muted" FontWeight="SemiBold" />
-      <TextBlock Grid.Column="1" Text="Owner name" Classes="muted" FontWeight="SemiBold" />
-      <TextBlock Grid.Column="2" Text="Creator name" Classes="muted" FontWeight="SemiBold" />
-      <TextBlock Grid.Column="3" Text="Creation date" Classes="muted" FontWeight="SemiBold" />
+    </WrapPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="46,2*,1.4*,1.4*,184" Margin="10,0,10,4">
+      <TextBlock Grid.Column="0" Text="Link" Classes="muted" FontWeight="SemiBold" Background="Transparent"
+                 ToolTip.Tip="What llGetLinkNumber gives. It can be wrong when someone linked the parts since the object was rezzed, except by this viewer since you signed in." />
+      <TextBlock Grid.Column="1" Text="Object name" Classes="muted" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="2" Text="Owner name" Classes="muted" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="3" Text="Creator name" Classes="muted" FontWeight="SemiBold" />
+      <TextBlock Grid.Column="4" Text="Creation date" Classes="muted" FontWeight="SemiBold" />
     </Grid>
-    <ListBox x:Name="RowList" Classes="roster"
+    <ListBox x:Name="RowList" Classes="roster" SelectionMode="Multiple"
              AutomationProperties.Name="Selected prims, root first"
-             AutomationProperties.HelpText="Select a prim, then open its owner's or creator's profile.">
+             AutomationProperties.HelpText="Select prims to edit or rename them, or one to open its owner's or creator's profile.">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:ObjectInspectRow">
-          <Grid ColumnDefinitions="2*,1.4*,1.4*,1.2*">
-            <TextBlock Grid.Column="0" Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
-            <TextBlock Grid.Column="1" Text="{Binding OwnerName}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
-            <TextBlock Grid.Column="2" Text="{Binding CreatorName}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
-            <TextBlock Grid.Column="3" Text="{Binding CreationDate}" TextTrimming="CharacterEllipsis" />
+          <Grid ColumnDefinitions="46,2*,1.4*,1.4*,184">
+            <TextBlock Grid.Column="0" Text="{Binding LinkNumber}" />
+            <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+            <TextBlock Grid.Column="2" Text="{Binding OwnerName}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+            <TextBlock Grid.Column="3" Text="{Binding CreatorName}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+            <TextBlock Grid.Column="4" Text="{Binding CreationDate}" TextTrimming="CharacterEllipsis" />
           </Grid>
         </DataTemplate>
       </ListBox.ItemTemplate>

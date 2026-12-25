@@ -25,6 +25,9 @@ namespace LibFopSLop.Avalonia.Views
         private TreeViewItem? _dropHighlight;
         private bool _dragging;
 
+        /// <summary>The window the rows now being dragged come from; it may be another one than they are dropped on.</summary>
+        private static InventoryWindow? s_dragSource;
+
         private void WireDragDrop()
         {
             InventoryTree.AddHandler(PointerPressedEvent, OnTreeDragPointerPressed, RoutingStrategies.Tunnel);
@@ -100,11 +103,13 @@ namespace LibFopSLop.Avalonia.Views
                 transfer.Add(DataTransferItem.Create(InventoryDragFormat, string.Join(",", rows.Select(row => row.Id))));
                 // IN5: the world view reads the dragged rows from the view model while the drag is over it.
                 _viewModel.ActiveDragRows = rows;
+                s_dragSource = this;
                 await DragDrop.DoDragDropAsync(press, transfer, DragDropEffects.Move | DragDropEffects.Copy);
             }
             finally
             {
                 _viewModel.ActiveDragRows = null;
+                s_dragSource = null;
                 _dragging = false;
                 _dragPress = null;
                 _dragRows = null;
@@ -128,8 +133,17 @@ namespace LibFopSLop.Avalonia.Views
         private void OnTreeDragOver(object? sender, DragEventArgs e)
         {
             var destination = InventoryViewModel.DropFolderFor(RowAt(e.Source, out var item));
-            var effect = _dragRows is { } rows && e.DataTransfer.Contains(InventoryDragFormat)
-                ? InventoryViewModel.DropEffect(rows, destination)
+            if (ObjectContentsWindow.ActiveDrag is { } contents)
+            {
+                var takes = InventoryViewModel.TakesFromObject(contents.AssetTypes, destination);
+                e.DragEffects = takes ? DragDropEffects.Copy : DragDropEffects.None;
+                SetDropHighlight(takes == false ? null : destination == item?.DataContext ? item : item?.FindAncestorOfType<TreeViewItem>());
+                e.Handled = true;
+                return;
+            }
+
+            var effect = s_dragSource is { _dragRows: { } rows } source && e.DataTransfer.Contains(InventoryDragFormat)
+                ? InventoryViewModel.DropEffect(rows, source.OwnRow(destination))
                 : null;
             e.DragEffects = effect switch
             {
@@ -145,14 +159,46 @@ namespace LibFopSLop.Avalonia.Views
         {
             SetDropHighlight(null);
             var destination = InventoryViewModel.DropFolderFor(RowAt(e.Source, out _));
-            if (_viewModel is null || _dragRows is not { } rows || destination is null || InventoryViewModel.DropEffect(rows, destination) is null)
+            if (ObjectContentsWindow.ActiveDrag is { } contents)
+            {
+                e.Handled = true;
+                if (destination is { } folder && InventoryViewModel.TakesFromObject(contents.AssetTypes, folder))
+                {
+                    await contents.Contents.TakeAsync(contents.Items, intoNewFolder: false, folder.Id);
+                }
+
+                return;
+            }
+
+            if (_viewModel is null || s_dragSource is not { _dragRows: { } rows, _viewModel: { } from } source || source.OwnRow(destination) is not { } target
+                || InventoryViewModel.DropEffect(rows, target) is null)
             {
                 e.DragEffects = DragDropEffects.None;
                 return;
             }
 
             e.Handled = true;
-            await _viewModel.DropAsync(rows, destination);
+            await DropFromAsync(from, rows, target);
+        }
+
+        /// <summary>
+        /// The window the rows belong to moves them, among its own rows; this one follows, as it does for any change made
+        /// elsewhere.
+        /// </summary>
+        internal async Task DropFromAsync(InventoryViewModel from, IReadOnlyList<InventoryTreeNodeViewModel> rows, InventoryTreeNodeViewModel target)
+        {
+            var isOwn = ReferenceEquals(from, _viewModel);
+            await from.DropAsync(rows, target, goThere: isOwn);
+            if (isOwn == false)
+            {
+                _viewModel?.ShowDropResult(from);
+            }
+        }
+
+        /// <summary>This window's row for a folder that another window may show.</summary>
+        private InventoryTreeNodeViewModel? OwnRow(InventoryTreeNodeViewModel? folder)
+        {
+            return folder is null ? null : _viewModel?.FindFolderById(folder.Id);
         }
 
         private void SetDropHighlight(TreeViewItem? item)

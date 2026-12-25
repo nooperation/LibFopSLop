@@ -1,25 +1,47 @@
 using LibFopSLop.Client;
+using LibFopSLop.Client.Models;
 using LibFopSLop.Jpeg2000;
 using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Services
 {
+    public enum BulkUploadKind
+    {
+        Texture,
+        Sound,
+        Animation,
+
+        /// <summary>A glTF file: its materials with their textures, not its shape.</summary>
+        Materials,
+    }
+
+    /// <summary>A texture that materials need. Equal keys are uploaded, and paid for, once.</summary>
+    public sealed record BulkMaterialTexture(string Key, int Cost, bool Large);
+
+    /// <summary>What a glTF file adds to a bulk upload.</summary>
+    public sealed record BulkMaterials(int Count, IReadOnlyList<BulkMaterialTexture> Textures);
+
     /// <summary>One file a bulk upload will send.</summary>
     public sealed record BulkUploadEntry(
         string Path,
-        AssetUploadKind Kind,
+        BulkUploadKind Kind,
         string AssetName,
         int SourceWidth,
         int SourceHeight,
         int TargetWidth,
         int TargetHeight,
-        int Cost)
+        int Cost,
+        BulkMaterials? Materials = null)
     {
+        /// <summary>How many inventory items it makes, apart from the textures of materials.</summary>
+        public int ItemCount => Materials?.Count ?? 1;
+
         /// <summary>A texture at or above MIN_2K_TEXTURE_AREA (llagentbenefits.h:39).</summary>
-        public bool Large => Kind == AssetUploadKind.Texture && (long)TargetWidth * TargetHeight >= BulkUploadPlanner.Min2KTextureArea;
+        public bool Large => (Kind == BulkUploadKind.Texture && (long)TargetWidth * TargetHeight >= BulkUploadPlanner.Min2KTextureArea)
+            || Materials?.Textures.Any(static texture => texture.Large) == true;
 
         /// <summary>The texture is scaled to fit the maximum dimension (the ImageUploadResized case).</summary>
-        public bool Downscaled => Kind == AssetUploadKind.Texture && (SourceWidth > TargetWidth || SourceHeight > TargetHeight);
+        public bool Downscaled => Kind == BulkUploadKind.Texture && (SourceWidth > TargetWidth || SourceHeight > TargetHeight);
     }
 
     /// <summary>The checked list and its total, the input of the bulk upload confirmation (LLFloaterBulkUpload).</summary>
@@ -53,9 +75,9 @@ namespace LibFopSLop.Avalonia.Services
 
     /// <summary>
     /// File > Upload > Multiple files… / Folder… (LLFileUploadBulk, LLFileUploadBulkFolder; upload_bulk,
-    /// get_bulk_upload_expected_cost and do_bulk_upload in llviewermenufile.cpp:540-909). Divergences: sounds are
-    /// sent as Ogg Vorbis files because the viewer has no WAV encoder, textures are encoded losslessly (the official
-    /// encoder is lossy unless LosslessJ2CUpload), and glTF materials are not bulk-uploaded.
+    /// get_bulk_upload_expected_cost and do_bulk_upload in llviewermenufile.cpp:540-909). Divergences: sounds may
+    /// also be Ogg Vorbis files, textures are encoded losslessly (the official
+    /// encoder is lossy unless LosslessJ2CUpload), and a texture that several materials share is paid for once.
     /// </summary>
     public static class BulkUploadPlanner
     {
@@ -74,31 +96,35 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumImageSize = 4096;
 
         /// <summary>The asset kind for a file's extension, or null when bulk upload does not take it.</summary>
-        public static AssetUploadKind? Classify(string path)
+        public static BulkUploadKind? Classify(string path)
         {
             var extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
             if (LocalImageDecoder.Extensions.Contains(extension))
             {
-                return AssetUploadKind.Texture;
+                return BulkUploadKind.Texture;
             }
 
             return extension switch
             {
-                ".ogg" => AssetUploadKind.Sound,
-                ".anim" => AssetUploadKind.Animation,
+                ".wav" or ".ogg" => BulkUploadKind.Sound,
+                ".anim" => BulkUploadKind.Animation,
+                ".gltf" or ".glb" => BulkUploadKind.Materials,
                 _ => null,
             };
         }
 
         /// <summary>
         /// get_bulk_upload_expected_cost: each usable file's cost, the BVH count and the large-texture count. A texture
-        /// whose dimensions cannot be read is left out, like an image the official loader cannot open.
+        /// whose dimensions cannot be read is left out, like an image the official loader cannot open, and so is a sound that
+        /// <paramref name="isUsableSound"/> refuses and a glTF file without materials.
         /// </summary>
         public static BulkUploadPlan Plan(
             IReadOnlyList<string> paths,
             ViewerBenefits? benefits,
             bool allow2k,
-            Func<string, (int Width, int Height)?> readTextureDimensions)
+            Func<string, (int Width, int Height)?> readTextureDimensions,
+            Func<string, bool>? isUsableSound = null,
+            Func<string, BulkMaterials?>? readMaterials = null)
         {
             ArgumentNullException.ThrowIfNull(paths);
             ArgumentNullException.ThrowIfNull(readTextureDimensions);
@@ -106,6 +132,7 @@ namespace LibFopSLop.Avalonia.Services
             var total = 0;
             var bvh = 0;
             var large = 0;
+            var paidTextures = new HashSet<string>(StringComparer.Ordinal);
             foreach (var path in paths)
             {
                 if (string.Equals(System.IO.Path.GetExtension(path), ".bvh", StringComparison.OrdinalIgnoreCase))
@@ -119,9 +146,14 @@ namespace LibFopSLop.Avalonia.Services
                     continue;
                 }
 
+                if (kind == BulkUploadKind.Sound && isUsableSound?.Invoke(path) == false)
+                {
+                    continue;
+                }
+
                 var name = SanitizeAssetName(System.IO.Path.GetFileNameWithoutExtension(path));
                 BulkUploadEntry entry;
-                if (kind == AssetUploadKind.Texture)
+                if (kind == BulkUploadKind.Texture)
                 {
                     if (readTextureDimensions(path) is not { } size || size.Width <= 0 || size.Height <= 0)
                     {
@@ -135,9 +167,22 @@ namespace LibFopSLop.Avalonia.Services
                         large++;
                     }
                 }
+                else if (kind == BulkUploadKind.Materials)
+                {
+                    if (readMaterials?.Invoke(path) is not { Count: > 0 } materials)
+                    {
+                        continue;
+                    }
+
+                    entry = new BulkUploadEntry(path, kind, name, 0, 0, 0, 0, materials.Textures.Where(texture => paidTextures.Add(texture.Key)).Sum(static texture => texture.Cost), materials);
+                    if (entry.Large)
+                    {
+                        large++;
+                    }
+                }
                 else
                 {
-                    var cost = kind == AssetUploadKind.Sound ? benefits?.SoundUploadCost : benefits?.AnimationUploadCost;
+                    var cost = kind == BulkUploadKind.Sound ? benefits?.SoundUploadCost : benefits?.AnimationUploadCost;
                     entry = new BulkUploadEntry(path, kind, name, 0, 0, 0, 0, cost ?? 0);
                 }
 
@@ -146,6 +191,24 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return new BulkUploadPlan(entries, paths.Count, total, bvh, large);
+        }
+
+        /// <summary>What a glTF file would add, or null when it cannot be used.</summary>
+        internal static BulkMaterials? ReadMaterials(string path, ViewerBenefits? benefits, bool allow2k)
+        {
+            try
+            {
+                var surfaces = ImportedSurfaces.Load(path).Surfaces;
+                var textures = surfaces.SelectMany(surface => SurfaceTexturePreparation.Plan(surface, allow2k).Textures).DistinctBy(static texture => texture.Key);
+                return new BulkMaterials(surfaces.Count, [.. textures.Select(texture => new BulkMaterialTexture(
+                    texture.Key,
+                    TextureCost(texture.Width, texture.Height, benefits),
+                    (long)texture.Width * texture.Height >= Min2KTextureArea))]);
+            }
+            catch (Exception exception) when (exception is ModelImportException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         /// <summary>
@@ -228,7 +291,13 @@ namespace LibFopSLop.Avalonia.Services
             var rgba = decoded.Width == targetWidth && decoded.Height == targetHeight
                 ? decoded.Rgba
                 : LocalImageDecoder.Scale(decoded.Rgba, decoded.Width, decoded.Height, targetWidth, targetHeight);
-            if (LocalImageDecoder.HasAlpha(rgba))
+            return EncodeTexture(rgba, targetWidth, targetHeight, LocalImageDecoder.HasAlpha(rgba));
+        }
+
+        /// <summary>Encodes pixels as a texture, with or without their alpha.</summary>
+        internal static byte[] EncodeTexture(byte[] rgba, int targetWidth, int targetHeight, bool withAlpha)
+        {
+            if (withAlpha)
             {
                 return Jpeg2000Encoder.EncodeLossless(rgba, targetWidth, targetHeight, 4);
             }

@@ -1,6 +1,7 @@
 using System.Numerics;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -23,6 +24,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private ulong _currentParcelRegionHandle;
 
+        private TeleportHistoryEntry? _teleportOrigin;
+
+        /// <summary>The agent's place at the last world tick: at a region change the new one is known already.</summary>
+        private AvatarLocation? _lastSeenLocation;
+
         private sealed record PendingHistoryArrival(ulong RegionHandle, string RegionName, DateTimeOffset Arrived)
         {
             /// <summary>The agent's position the first time it was seen in the arrival region.</summary>
@@ -40,6 +46,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task LoadTeleportHistoryAsync()
         {
+            _teleportOrigin = null;
+            _lastSeenLocation = null;
             _teleportHistory.Clear();
             _teleportHistoryLoaded = false;
             var path = Path.Combine(ViewerPaths.AccountDirectory(_settings.PathAccountName), TeleportHistoryStore.FileName);
@@ -111,6 +119,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void TickTeleportHistory()
         {
+            _lastSeenLocation = Client?.Avatar.Location ?? _lastSeenLocation;
             if (_pendingHistoryArrival is not { } pending)
             {
                 return;
@@ -206,6 +215,29 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ReportError(exception);
             }
+        }
+
+        /// <summary>Whether there is a teleport to go back from.</summary>
+        public bool CanTeleportBack => _teleportOrigin is not null && IsConnected;
+
+        /// <summary>Goes back to the spot the last teleport left from. That is a teleport too, so doing it twice returns.</summary>
+        public Task TeleportBackAsync()
+        {
+            return _teleportOrigin is { } origin ? TeleportToHistoryEntryAsync(origin) : Task.CompletedTask;
+        }
+
+        private void RememberTeleportOrigin(ulong regionHandle, Vector3 position)
+        {
+            // RLV @showloc: the name of the place stays out of sight, as in the history
+            var title = _rlv is { Enabled: true } rlv && rlv.Permissions.CanShowLoc() == false ? "the last place" : RegionName;
+            _teleportOrigin = new TeleportHistoryEntry(
+                title,
+                (double)(regionHandle >> 32) + position.X,
+                (double)(regionHandle & 0xFFFFFFFFUL) + position.Y,
+                position.Z,
+                DateTimeOffset.UtcNow);
+            TeleportBackCommand.RaiseCanExecuteChanged();
+            DiagnosticsHub.Record("teleport-history", "Teleport origin kept.", new { title, x = position.X, y = position.Y, z = position.Z });
         }
 
         public void ShowTeleportHistoryEntryOnMap(TeleportHistoryEntry entry)

@@ -39,7 +39,10 @@ namespace LibFopSLop.Client
     /// <summary>One glTF override update in a batched ModifyMaterialParams request.</summary>
     public sealed record ObjectMaterialFaceUpdate(Guid ObjectId, int Face, string GltfJson);
 
-    /// <summary>One material-asset application in a batched ModifyMaterialParams request.</summary>
+    /// <summary>
+    /// One material-asset application in a batched ModifyMaterialParams request. An empty asset id takes the material off the
+    /// face (LLGLTFMaterialList::queueApply with a null id, llgltfmateriallist.cpp:340-352).
+    /// </summary>
     public sealed record ObjectMaterialAssetUpdate(Guid ObjectId, int Face, Guid AssetId, string? GltfJson = null);
 
     internal sealed partial class ClientSession
@@ -105,7 +108,6 @@ namespace LibFopSLop.Client
                 ArgumentOutOfRangeException.ThrowIfEqual(update.ObjectId, Guid.Empty);
                 ArgumentOutOfRangeException.ThrowIfNegative(update.Face);
                 ArgumentOutOfRangeException.ThrowIfGreaterThan(update.Face, 255);
-                ArgumentOutOfRangeException.ThrowIfEqual(update.AssetId, Guid.Empty);
                 ValidateGltfJson(update.GltfJson ?? string.Empty);
                 rows.Add(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>(StringComparer.Ordinal)
                 {
@@ -329,7 +331,6 @@ namespace LibFopSLop.Client
             if (LlsdNotation.TryRead(System.Text.Encoding.UTF8.GetString(data), out var value) == false
                 || value is not LlsdXml.Map map
                 || map.Entries.GetValueOrDefault("id") is not LlsdXml.Scalar<int> id
-                || id.Data < 0
                 || map.Entries.GetValueOrDefault("te") is not LlsdXml.Array facesArray
                 || map.Entries.GetValueOrDefault("od") is not LlsdXml.Array overrides)
             {
@@ -350,6 +351,7 @@ namespace LibFopSLop.Client
                 records.Add(ReadMaterialOverride(face.Data, overrides.Items[index] as LlsdXml.Map));
             }
 
+            // LLSD has no unsigned integer, so a local id above 2^31 arrives negative (llgltfmateriallist.cpp:153).
             localId = unchecked((uint)id.Data);
             faces = records.AsReadOnly();
             return true;

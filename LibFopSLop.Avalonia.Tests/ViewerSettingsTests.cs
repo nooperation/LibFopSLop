@@ -220,4 +220,25 @@ public sealed class ViewerSettingsTests
         Assert.DoesNotContain("secret", protectedValue, StringComparison.Ordinal);
         Assert.Equal("secret", CredentialProtector.Unprotect(protectedValue));
     }
+
+    [Fact]
+    public void AnUnreadableSettingsFileIsKeptAside()
+    {
+        var directory = Directory.CreateTempSubdirectory("fopslop-settings-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "settings.json");
+            File.WriteAllText(path, "{ \"Theme\": \"NoSuchTheme\" }");
+
+            var moved = ViewerSettings.MoveAside(path, new DateTime(2026, 12, 24, 1, 2, 3));
+
+            Assert.Equal(path + ".bad-20261224-010203", moved);
+            Assert.False(File.Exists(path));
+            Assert.Contains("NoSuchTheme", File.ReadAllText(moved!));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }

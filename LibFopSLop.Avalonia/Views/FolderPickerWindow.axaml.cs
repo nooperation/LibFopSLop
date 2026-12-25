@@ -11,9 +11,16 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public FolderPickerWindow(IReadOnlyList<InventoryTreeNodeViewModel> roots)
+        /// <param name="heading">What the folder is for, instead of a place to put something.</param>
+        public FolderPickerWindow(IReadOnlyList<InventoryTreeNodeViewModel> roots, string? heading = null)
             : this()
         {
+            if (heading is not null)
+            {
+                HeadingText.Text = heading;
+                global::Avalonia.Automation.AutomationProperties.SetName(this, heading);
+            }
+
             FolderTree.ItemsSource = roots;
             Opened += (_, _) =>
             {

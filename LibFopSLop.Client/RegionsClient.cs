@@ -54,6 +54,16 @@ namespace LibFopSLop.Client
         public IReadOnlyList<ulong> Neighbors => _client.GetConnectedSession().NeighborRegions;
 
         /// <summary>
+        /// Whether a request that needs the region's capabilities can be sent now: false between a crossing and the
+        /// destination's entry, for a child region whose seed has not answered, and for an unknown region. A periodic
+        /// request can skip its turn on false instead of failing. Zero is the agent's region.
+        /// </summary>
+        public bool HasCapabilities(ulong regionHandle = 0)
+        {
+            return _client.GetActiveSessionOrNull()?.HasRegionCapabilities(regionHandle) ?? false;
+        }
+
+        /// <summary>
         /// The SimulatorFeatures document for one connected region (the active region or a seeded child
         /// region), or null before that region reports it. Each simulator advertises its own feature set;
         /// child regions are fetched from their EstablishAgentCommunication seed.

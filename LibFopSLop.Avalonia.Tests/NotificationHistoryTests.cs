@@ -28,6 +28,17 @@ public sealed class NotificationHistoryTests
     }
 
     [Fact]
+    public void GivingAnItemIsNotAPayment()
+    {
+        var gift = new MoneyTransaction(5009, s_self, false, s_other, false, 0, string.Empty);
+        var free = new MoneyTransaction(5000, s_self, false, s_other, false, 0, "Chair");
+
+        Assert.Null(NotificationHistoryViewModel.DescribePayment(gift, true, s_self, "Bob", false));
+        Assert.Null(NotificationHistoryViewModel.DescribePayment(gift, true, s_other, "Bob", false));
+        Assert.Equal("You paid Bob L$0 for Chair.", NotificationHistoryViewModel.DescribePayment(free, true, s_self, "Bob", false)!.Value.Message);
+    }
+
+    [Fact]
     public void SystemChargesHaveNoName()
     {
         var upload = new MoneyTransaction(1101, s_self, false, Guid.Empty, false, 10, string.Empty);

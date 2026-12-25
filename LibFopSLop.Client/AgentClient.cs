@@ -117,6 +117,12 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().SetAgentLanguageAsync(language, languageIsPublic, cancellationToken);
         }
 
+        /// <summary>The highest content rating the account may see, from the login response.</summary>
+        public Protocol.Http.MaturityPreference MaximumContentAccess => _client.GetConnectedSession().MaximumContentAccess;
+
+        /// <summary>The highest content rating the resident chose to see (LLAgentAccess::canAccessMature and canAccessAdult).</summary>
+        public Protocol.Http.MaturityPreference PreferredContentAccess => _client.GetConnectedSession().PreferredContentAccess;
+
         /// <summary>
         /// Writes the maximum maturity preference through UpdateAgentInformation and returns the value the server echoes
         /// back. The echo is the only readback the capability offers.
@@ -155,6 +161,9 @@ namespace LibFopSLop.Client
 
         private uint _pauseSerialNumber;
         private float? _fieldOfView;
+        private volatile ViewportSize? _viewportSize;
+
+        private sealed record ViewportSize(ushort Height, ushort Width);
 
         internal float? FieldOfView => _fieldOfView;
 
@@ -197,6 +206,7 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(height, ushort.MaxValue);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(width, ushort.MaxValue);
+            _viewportSize = new ViewportSize((ushort)height, (ushort)width);
             return SendRawAsync(MessageId.AgentHeightWidth, SimMessages.AgentHeightWidth(login.Agent, login.Session, login.CircuitCode, (ushort)height, (ushort)width), true, false, token);
         }
 

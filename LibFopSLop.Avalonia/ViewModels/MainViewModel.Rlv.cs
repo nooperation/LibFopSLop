@@ -4,6 +4,7 @@ using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using System.Numerics;
 using LibFopSLop.Rlv;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -18,6 +19,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed partial class MainViewModel
     {
         private const int RlvCommandLogLimit = 200;
+        private const long RlvBlockedNoticeMilliseconds = 5000;
         private const string RlvHiddenText = "(Hidden)";
 
         private static readonly string[] s_rlvAnonyms =
@@ -63,11 +65,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             DetachRlv();
             var rlv = client.Rlv;
             _rlv = rlv;
+            AttachRlvEffects(rlv);
             rlv.Host = new RlvViewerHost(this);
             rlv.CommandProcessed += OnRlvCommandProcessed;
             rlv.ReplySent += OnRlvReplySent;
             rlv.RestrictionChanged += OnRlvRestrictionChanged;
             rlv.ActionFailed += OnRlvActionFailed;
+            rlv.ActionBlocked += OnRlvActionBlocked;
             rlv.ScriptPermissionAnswered += OnRlvScriptPermissionAnswered;
             rlv.Enabled = _settings.RlvEnabled;
             rlv.AnswerInstantMessageQueries = _settings.RlvAnswerInstantMessageQueries;
@@ -131,9 +135,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             rlv.ReplySent -= OnRlvReplySent;
             rlv.RestrictionChanged -= OnRlvRestrictionChanged;
             rlv.ActionFailed -= OnRlvActionFailed;
+            rlv.ActionBlocked -= OnRlvActionBlocked;
             rlv.ScriptPermissionAnswered -= OnRlvScriptPermissionAnswered;
             rlv.Host = null;
             _rlv = null;
+            AttachRlvEffects(null);
+            RefreshRlvEffects();
         }
 
         /// <summary>The user's RLV choices the engine reads (the reference's RestrainedLove and RLVa settings).</summary>
@@ -145,6 +152,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.SharedWear = _settings.RlvSharedWear;
             settings.ForbidGiveToRlv = _settings.RlvForbidGiveToRlv;
             settings.NoSetEnv = _settings.RlvNoSetEnv;
+            settings.HideLockedLayers = _settings.RlvHideLockedLayers;
+            settings.HideLockedAttachments = _settings.RlvHideLockedAttachments;
+            settings.ShowRedirectedChatTyping = _settings.RlvShowRedirectedChatTyping;
+            settings.TouchThisIgnoresClicks = _settings.RlvTouchThisIgnoresClicks;
             settings.TemporaryAttachments = _settings.RlvTemporaryAttachments;
         }
 
@@ -157,6 +168,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 queries.SplitRedirectedChat = _settings.RlvSplitRedirectedChat;
                 queries.RenameSharedItemsOnWear = _settings.RlvRenameSharedItemsOnWear;
                 ApplyRlvSettings(queries);
+                OnPropertyChanged(nameof(WorldClickPassThrough));
             }
 
             if (_rlv is { } rlv && rlv.Enabled != _settings.RlvEnabled)
@@ -177,6 +189,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _rlvReplyLog.Dequeue();
                 }
             }
+
+            Dispatcher.UIThread.Post(() => RlvWindowModel?.ReplySent(channel, text));
         }
 
         private void OnRlvCommandProcessed(RlvCommandResult result)
@@ -198,6 +212,71 @@ namespace LibFopSLop.Avalonia.ViewModels
                 succeeded = result.Succeeded,
                 error = result.Error?.Message,
             });
+            Dispatcher.UIThread.Post(() =>
+            {
+                RlvWindowModel?.CommandProcessed(result);
+                if (_settings.RlvShowCommands)
+                {
+                    AddSystemMessage(
+                        $"RLV {result.SenderName}: @{result.Command.TrimStart('@')} {(result.Succeeded ? "executed" : "failed")}.",
+                        ChatMessageKind.Notice);
+                }
+            });
+        }
+
+        private readonly Dictionary<string, long> _rlvBlockedNotices = [];
+
+        /// <summary>
+        /// Says in the transcript why an action did nothing. Held keys and repeated clicks say it once per few seconds.
+        /// </summary>
+        private void OnRlvActionBlocked(string behaviour, string message)
+        {
+            DiagnosticsHub.Record("rlv", "RLV blocked an action.", new { behaviour, message });
+            Dispatcher.UIThread.Post(() =>
+            {
+                var now = Environment.TickCount64;
+                if (_rlvBlockedNotices.TryGetValue(message, out var last) && now - last < RlvBlockedNoticeMilliseconds)
+                {
+                    return;
+                }
+
+                _rlvBlockedNotices[message] = now;
+                AddSystemMessage(message, ChatMessageKind.Notice);
+            });
+        }
+
+        /// <summary>The model of the open RLV window, which follows the session's state.</summary>
+        internal RlvWindowViewModel? RlvWindowModel { get; set; }
+
+        internal RlvClient? RlvClientOrNull => _rlv;
+
+        internal bool RlvPreferenceEnabled => _settings.RlvEnabled;
+
+        /// <summary>The name behind an id in a restriction: a resident or an object in view; null when unknown.</summary>
+        internal string? RlvNameOfId(Guid id)
+        {
+            var resident = DisplayNameFor(id, string.Empty);
+            if (resident.Length > 0)
+            {
+                return resident;
+            }
+
+            return _session.Client?.Objects.TryGetObservedById(id, out var observed) == true ? observed?.Properties?.Name : null;
+        }
+
+        /// <summary>Everything linked in the current outfit, with its name.</summary>
+        internal async Task<IReadOnlyList<(Guid ItemId, string Name)>> WornItemNamesAsync()
+        {
+            if (_session.Client is not { } client)
+            {
+                return [];
+            }
+
+            var outfit = await client.Appearance.FetchCurrentOutfitAsync(_sessionLifetime.Token).ConfigureAwait(true);
+            return outfit.Links
+                .Where(link => link.IsFolderLink == false)
+                .Select(link => (link.TargetId, link.Item?.Name ?? link.TargetId.ToString()))
+                .ToList();
         }
 
         private void OnRlvRestrictionChanged(RlvRestriction restriction, bool added)
@@ -259,16 +338,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                 OnPropertyChanged(nameof(RlvStatusText));
                 OnPropertyChanged(nameof(WorldShowNameTags));
                 OnPropertyChanged(nameof(WorldNameTagPermit));
+                OnPropertyChanged(nameof(WorldClickPermit));
+                OnPropertyChanged(nameof(WorldClickPassThrough));
+                RegionTeleportCommand.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(RlvAllowsTeleportToLocation));
                 RefreshRlvHoverTextFilter();
                 OnPropertyChanged(nameof(WorldHideSelf));
                 OnPropertyChanged(nameof(WorldHideSelfHead));
                 OnPropertyChanged(nameof(RlvAllowsBuying));
                 OnPropertyChanged(nameof(RlvBlocksBuying));
+                OnPropertyChanged(nameof(RlvAllowsGiving));
                 RefreshRlvNearbyList();
                 OnPropertyChanged(nameof(LocalMapVisible));
                 OnPropertyChanged(nameof(NearbyRegionsSummary));
                 // The reference switches these views off when the restriction arrives; lifting it does not bring them back
                 ApplyRlvCameraLimits();
+                RefreshRlvEffects();
+                RlvWindowModel?.Refresh();
+                InvalidateJellyScan();
                 if (_rlv is { Enabled: true } current)
                 {
                     _worldWireframe &= current.Permissions.CanViewWireframe();
@@ -277,6 +364,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 RefreshMovementCommandStates();
+                RefreshRlvNames();
+                RefreshRlvLocation();
+                _ = RefreshRlvOutfitLocksAsync();
 
                 OnPropertyChanged(nameof(WorldWireframe));
                 OnPropertyChanged(nameof(WorldHighlightTransparent));
@@ -369,7 +459,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public string RlvNameFor(Guid agentId, string name)
         {
-            if (_rlv is not { Enabled: true } rlv || agentId == Guid.Empty || agentId == _selfId || rlv.Permissions.CanShowNames(agentId) == true)
+            if (RlvHidesName(agentId) == false)
             {
                 return name;
             }
@@ -475,7 +565,33 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>A region or parcel name, or "(Hidden)" under <c>@showloc</c>.</summary>
         public string RlvLocationText(string text)
         {
-            return _rlv is { Enabled: true } rlv && rlv.Permissions.CanShowLoc() == false ? RlvHiddenText : text;
+            return RlvHidesLocation ? RlvHiddenText : text;
+        }
+
+        /// <summary>Whether <c>@showloc</c> keeps from the user where the avatar is.</summary>
+        public bool RlvHidesLocation => _rlv is { Enabled: true } rlv && rlv.Permissions.CanShowLoc() == false;
+
+        private bool _rlvLocationWasHidden;
+
+        /// <summary>Redraws what names the place when <c>@showloc</c> arrives or goes.</summary>
+        private void RefreshRlvLocation()
+        {
+            var hidden = RlvHidesLocation;
+            if (hidden == _rlvLocationWasHidden)
+            {
+                return;
+            }
+
+            _rlvLocationWasHidden = hidden;
+            OnPropertyChanged(nameof(PositionText));
+            OnPropertyChanged(nameof(MapLabels));
+            OnPropertyChanged(nameof(RlvHidesLocation));
+            foreach (var avatar in NearbyAvatars)
+            {
+                avatar.RefreshRegionName();
+            }
+
+            RaiseChatLinkLabelsChanged();
         }
 
         /// <summary>
@@ -486,12 +602,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             || rlv.Restrictions.GetRestrictionsByType(LibFopSLop.Rlv.RlvRestrictionType.SendIm).Count == 0;
 
         /// <summary>
-        /// How long the window stays unfocused before the avatar goes away: AFKTimeout (300 s), or half an hour under
+        /// How long nobody touches the viewer before the avatar goes away: AFKTimeout (zero is never), or half an hour under
         /// <c>@allowidle</c> (llappviewer.cpp idle AFK check).
         /// </summary>
         public TimeSpan AwayTimeout => _rlv is { Enabled: true } rlv && rlv.Permissions.CanAllowIdle() == false
             ? TimeSpan.FromMinutes(30)
-            : TimeSpan.FromSeconds(300);
+            : TimeSpan.FromSeconds(_settings.AwaySeconds);
 
         private bool RlvAllowsFlying => _rlv is not { Enabled: true } rlv || rlv.Permissions.CanFly() == true;
 
@@ -509,6 +625,34 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private bool RlvAllowsTeleportHome => _rlv is not { Enabled: true } rlv
             || ((rlv.Permissions.CanTpLm() == true || rlv.Permissions.CanTpLoc() == true) && rlv.IsHeldInSeat == false);
+
+        /// <summary>
+        /// Runs a movement command from a key or a menu. Its button is greyed while RLV forbids it; a key has nothing to
+        /// grey, so the transcript says why nothing happened.
+        /// </summary>
+        public void ExecuteOrExplain(AsyncRelayCommand command)
+        {
+            if (command.CanExecute(null))
+            {
+                command.Execute(null);
+                return;
+            }
+
+            var (behaviour, what) = (command, RlvActive) switch
+            {
+                (_, false) => (string.Empty, string.Empty),
+                _ when command == FlyCommand && IsFlying == false && RlvAllowsFlying == false => ("fly", "fly"),
+                _ when command == SitGroundCommand && RlvAllowsSitting == false => ("sit", "sit down"),
+                _ when command == StandCommand && RlvAllowsStanding == false => ("unsit", "stand up"),
+                _ when command == SitStandCommand && IsSeated && RlvAllowsStanding == false => ("unsit", "stand up"),
+                _ when command == HomeCommand && RlvAllowsTeleportHome == false => ("tploc", "teleport home"),
+                _ => (string.Empty, string.Empty),
+            };
+            if (what.Length > 0)
+            {
+                OnRlvActionBlocked(behaviour, $"Unable to {what} due to RLV restrictions.");
+            }
+        }
 
         private bool RlvAllowsNameTags => _rlv is not { Enabled: true } rlv || rlv.Permissions.CanShowNameTags(null) == true;
 
@@ -532,6 +676,53 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private Func<Guid, float, bool>? _rlvNameTagPermit;
+
+        /// <summary>Which objects a click may touch, or sit on (true), for the hover cursor. Null without restrictions.</summary>
+        public Func<Guid, bool, bool>? WorldClickPermit
+        {
+            get
+            {
+                if (_rlv is not { Enabled: true } rlv || rlv.Restrictions.FindRestrictions().Count == 0)
+                {
+                    return null;
+                }
+
+                _rlvClickPermit ??= (objectId, sits) =>
+                    _rlv is not { } current || (sits ? current.CanSitOn(objectId) : current.CanTouch(objectId));
+                return _rlvClickPermit;
+            }
+        }
+
+        private Func<Guid, bool, bool>? _rlvClickPermit;
+
+        /// <summary>Which objects clicks and the pointer pass through. Null while no object is blocked that way.</summary>
+        public Func<Guid, bool>? WorldClickPassThrough
+        {
+            get
+            {
+                if (_rlv is not { Enabled: true } rlv || _settings.RlvTouchThisIgnoresClicks == false
+                    || rlv.Restrictions.GetRestrictionsByType(RlvRestrictionType.TouchThis).Count == 0)
+                {
+                    return null;
+                }
+
+                _rlvClickPassThrough ??= objectId => _rlv?.PassesClicksThrough(objectId) == true;
+                return _rlvClickPassThrough;
+            }
+        }
+
+        private Func<Guid, bool>? _rlvClickPassThrough;
+
+        /// <summary>The teleport box takes a region name or a map location, so <c>@tploc</c> and a held seat close it.</summary>
+        public bool RlvAllowsTeleportToLocation => _rlv is not { Enabled: true } rlv
+            || (rlv.Permissions.CanTpLoc() == true && rlv.IsHeldInSeat == false);
+
+        /// <summary>Whether <c>@tplm</c> and the seat leave teleporting by a landmark open.</summary>
+        public bool RlvAllowsTeleportToLandmark => _rlv is not { Enabled: true } rlv
+            || (rlv.Permissions.CanTpLm() == true && rlv.IsHeldInSeat == false);
+
+        /// <summary>Whether <c>@showinv</c> leaves the inventory open; asks without telling the user.</summary>
+        public bool RlvAllowsInventory => _rlv is not { Enabled: true } rlv || rlv.Permissions.CanShowInv();
 
         private bool _rlvHidesNearby;
 
@@ -652,6 +843,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RlvViewerFeature.Mouselook => (permissions.GetCameraRestrictions().CanMouselook, "enter mouselook"),
                 RlvViewerFeature.BuyObject => (permissions.CanBuy(), "buy or pay objects"),
                 RlvViewerFeature.PayResident => (permissions.CanPay(), "pay residents"),
+                RlvViewerFeature.LocationDetails => (permissions.CanShowLoc(), "see where you are"),
                 _ => (true, string.Empty),
             };
             if (allowed == false)
@@ -669,17 +861,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void EndConversationForRlv(Guid agentId)
         {
             var conversation = Conversations.FirstOrDefault(item => item.Kind == ConversationKind.Direct && item.TargetId == agentId);
-            var name = conversation?.Title ?? DisplayNameFor(agentId, string.Empty);
-            if (conversation is not null)
-            {
-                var selected = SelectedConversation;
-                SelectedConversation = conversation;
-                CloseSelectedConversation();
-                if (selected is not null && selected != conversation && Conversations.Contains(selected))
-                {
-                    SelectedConversation = selected;
-                }
-            }
+            var name = conversation?.Title ?? ResidentNameFor(agentId, string.Empty);
+            CloseConversation(conversation);
 
             AddSystemMessage($"{name} has remotely closed the IM conversation with @stopim.", ChatMessageKind.Notice);
         }
@@ -702,6 +885,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             return false;
         }
 
+        /// <summary>The RLV client while RLV is on, else null.</summary>
+        internal RlvClient? ActiveRlv => _rlv is { Enabled: true } rlv ? rlv : null;
+
+        /// <summary>
+        /// Whether the user may open a conversation with this resident, silently: the menu entries and buttons are greyed
+        /// by it, as the reference does. One that is already open can still be shown.
+        /// </summary>
+        public bool RlvAllowsConversation(Guid agentId) =>
+            _rlv is not { Enabled: true } rlv || rlv.CanStartConversation(agentId) == true || HasDirectConversation(agentId);
+
+        /// <summary>Whether <c>@share</c> leaves anyone the user may give inventory to (RlvActions::canGiveInventory()).</summary>
+        public bool RlvAllowsGiving => _rlv is not { Enabled: true } rlv || rlv.Permissions.CanShareWithAnyone();
+
         /// <summary>Whether RLV lets these objects be deleted, taken or returned (rlvCanDeleteOrReturn), silently.</summary>
         public bool RlvAllowsDeleteOrReturn(IEnumerable<Guid> objectIds) =>
             _rlv is not { Enabled: true } rlv || objectIds.All(rlv.CanDeleteOrReturn);
@@ -722,10 +918,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             return false;
         }
 
+        /// <summary>Whether the user may edit these objects, silently: it greys the menu entries.</summary>
+        public bool RlvAllowsEditing(IEnumerable<Guid> objectIds) =>
+            _rlv is not { Enabled: true } rlv || objectIds.All(rlv.CanEdit) == true;
+
         /// <summary>Whether the user may edit these objects; says why not in the transcript.</summary>
         public bool RlvPermitsEditing(IEnumerable<Guid> objectIds)
         {
-            if (_rlv is not { Enabled: true } rlv || objectIds.All(rlv.CanEdit) == true)
+            if (RlvAllowsEditing(objectIds) == true)
             {
                 return true;
             }
@@ -910,8 +1110,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 hoverText = WorldHoverTextFilter is { } hoverTextFilter
                     ? new { hoverTextFilter.HideAll, hoverTextFilter.HideWorld, hoverTextFilter.HideHud, hiddenObjects = hoverTextFilter.HiddenObjects }
                     : null,
+                effects = RlvEffectsSnapshot(),
                 camera = new
                 {
+                    eye = RenderCamera.CapturePose().Eye.ToString(),
+                    focus = RenderCamera.CapturePose().Focus.ToString(),
+                    offsets = new
+                    {
+                        eye = RenderCamera.RlvLimits.Offsets.Eye?.ToString(),
+                        eyeScale = RenderCamera.RlvLimits.Offsets.EyeScale,
+                        focus = RenderCamera.RlvLimits.Offsets.Focus?.ToString(),
+                    },
                     limits = RenderCamera.RlvLimits,
                     fieldOfView = RenderCamera.CaptureFieldOfView(),
                     avatarDistance = IsMouselook ? 0f : RenderCamera.AvatarDistance(),
@@ -984,7 +1193,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             public async Task<bool> SetEnvironmentSettingAsync(string name, string value, CancellationToken cancellationToken)
             {
-                return await Dispatcher.UIThread.InvokeAsync(() => owner.SetRlvEnvironmentSetting(name, value));
+                return await Dispatcher.UIThread.InvokeAsync(() => name is "asset" or "preset" or "daycycle"
+                    ? owner.ApplyRlvEnvironmentAssetAsync(name, value)
+                    : Task.FromResult(owner.SetRlvEnvironmentSetting(name, value)));
             }
 
             public bool TryGetDebugSetting(string name, out string value)
@@ -1006,6 +1217,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             public async Task<bool> SetCameraFieldOfViewAsync(float fieldOfViewRadians, CancellationToken cancellationToken)
             {
                 return await Dispatcher.UIThread.InvokeAsync(() => owner.SetRlvFieldOfView(fieldOfViewRadians));
+            }
+
+            public void CameraOffsetsChanged()
+            {
+                Dispatcher.UIThread.Post(owner.ApplyRlvCameraLimits);
+            }
+
+            public async Task<bool> SetCameraFocusAsync(
+                Guid? target,
+                Vector3? position,
+                float? distance,
+                Vector3? direction,
+                CancellationToken cancellationToken)
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => owner.SetRlvCameraFocus(target, position, distance, direction));
+            }
+
+            public async Task<bool> SetCameraModeAsync(RlvCameraMode mode, CancellationToken cancellationToken)
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => owner.SetRlvCameraMode(mode));
             }
 
             public void InstantMessageSessionEnded(Guid agentId)
@@ -1132,6 +1363,40 @@ namespace LibFopSLop.Avalonia.ViewModels
             return true;
         }
 
+        /// <summary>
+        /// <c>@setenv_asset:&lt;uuid&gt;</c>, and <c>preset</c> (a sky) and <c>daycycle</c> by asset id or by the name of a
+        /// settings item in the Library or, failing that, in the user's own inventory.
+        /// </summary>
+        private async Task<bool> ApplyRlvEnvironmentAssetAsync(string kind, string option)
+        {
+            var name = option.Trim();
+            var applied = false;
+            if (Guid.TryParse(name, out var assetId))
+            {
+                applied = assetId != Guid.Empty && await LoadLocalEnvironmentAsync(Guid.Empty, assetId, "a script's environment").ConfigureAwait(true);
+            }
+            else if (kind != "asset" && name.Length > 0)
+            {
+                var wanted = kind == "preset" ? EnvironmentItemKind.Sky : EnvironmentItemKind.DayCycle;
+                foreach (var source in new[] { InventorySource.Library, InventorySource.Personal })
+                {
+                    var item = InventoryCache.FindItems(source, candidate =>
+                            MyEnvironmentsViewModel.IsSettingsItem(candidate)
+                            && MyEnvironmentsViewModel.KindOf(candidate) == wanted
+                            && string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
+                        .FirstOrDefault();
+                    if (item is not null)
+                    {
+                        applied = await LoadLocalEnvironmentAsync(item.Id, item.AssetId ?? Guid.Empty, item.Name).ConfigureAwait(true);
+                        break;
+                    }
+                }
+            }
+
+            DiagnosticsHub.Record("rlv-setenv", "RLV environment setting.", new { name = kind, option, applied });
+            return applied;
+        }
+
         private bool SetRlvDayTime(string option)
         {
             if (RlvSkyCommands.TryParseFloats(option, 1, out var parsed) == false)
@@ -1174,13 +1439,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_rlv is { Enabled: true } rlv)
             {
                 var camera = rlv.Permissions.GetCameraRestrictions();
-                limits = new WorldCameraRlvLimits(camera.AvDistMin, camera.AvDistMax, camera.FieldOfViewMin, camera.FieldOfViewMax, camera.IsLocked);
+                limits = new WorldCameraRlvLimits(camera.AvDistMin, camera.AvDistMax, camera.FieldOfViewMin, camera.FieldOfViewMax, camera.IsLocked)
+                {
+                    OriginDistanceMin = camera.OriginDistMin,
+                    OriginDistanceMax = camera.OriginDistMax,
+                    Offsets = camera.Offsets,
+                };
                 canMouselook = camera.CanMouselook;
             }
 
             if (RenderCamera.RlvLimits != limits)
             {
                 RenderCamera.SetRlvLimits(limits);
+                if (limits != default)
+                {
+                    StopCameraPath();
+                }
+
                 DiagnosticsHub.Record("rlv-camera", "RLV camera limits changed.", new
                 {
                     distanceMin = limits.DistanceMin,
@@ -1188,6 +1463,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     fieldOfViewMin = limits.FieldOfViewMin,
                     fieldOfViewMax = limits.FieldOfViewMax,
                     focusLocked = limits.FocusLocked,
+                    originDistanceMin = limits.OriginDistanceMin,
+                    originDistanceMax = limits.OriginDistanceMax,
+                    eyeOffset = limits.Offsets.Eye?.ToString(),
+                    eyeOffsetScale = limits.Offsets.EyeScale,
+                    focusOffset = limits.Offsets.Focus?.ToString(),
                 });
             }
 
@@ -1244,6 +1524,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Raised on the UI thread after a script changed the outfit, with the outfit as it now stands.</summary>
         public event EventHandler<OutfitChangeResult>? RlvOutfitChanged;
+
+        /// <summary>Raised on the UI thread after every change of what is worn, whoever made it, with the outfit as it now stands.</summary>
+        public event EventHandler<InventoryContents>? CurrentOutfitChanged;
     }
 
     /// <summary>Things the viewer opens or shows that an RLV restriction can take away.</summary>

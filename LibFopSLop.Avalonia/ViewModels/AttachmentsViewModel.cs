@@ -235,6 +235,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<Guid, string> _names = [];
         private readonly HashSet<Guid> _resolving = [];
         private readonly HashSet<Guid> _resolvingAttachmentNames = [];
+
+        /// <summary>Names asked for, by object. The filter needs them also for attachments that have no row.</summary>
+        private readonly Dictionary<Guid, string> _attachmentNames = [];
         private AttachmentScopeOption _selectedScope;
         private AttachmentAvatarOption _selectedAvatar;
         private ObjectDistanceOption _selectedDistance;
@@ -341,6 +344,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 Attachments.Clear();
                 _rows.Clear();
+                _attachmentNames.Clear();
                 _matchingCount = 0;
                 Status = "Sign in to browse attachments.";
                 OnPropertyChanged(nameof(CountSummary));
@@ -393,7 +397,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var name = root.Properties?.Name;
                     if (string.IsNullOrWhiteSpace(name))
                     {
-                        name = root.Text;
+                        _attachmentNames.TryGetValue(root.Id, out name);
                     }
 
                     var distance = ownerId == _owner.SelfId
@@ -425,6 +429,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var selectedOwner = SelectedAvatar?.AgentId;
                 var scope = SelectedScope?.Mode ?? 0;
                 var rows = new List<AttachmentRowViewModel>();
+                var unnamed = new List<Candidate>();
                 foreach (var candidate in candidates)
                 {
                     if (scope == 1 && candidate.OwnerId != _owner.SelfId)
@@ -447,6 +452,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                         && measured > maximum)
                     {
                         continue;
+                    }
+
+                    if (candidate.Name.Length == 0)
+                    {
+                        unnamed.Add(candidate);
                     }
 
                     var avatarName = GetAvatarName(candidate.OwnerId);
@@ -473,15 +483,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : "Attachment list updated.";
                 OnPropertyChanged(nameof(CountSummary));
                 ResolveNames(avatarIds);
-                var unnamed = ordered
-                    .Where(row => row.AttachmentName.StartsWith("Attachment #", StringComparison.Ordinal))
-                    .Select(row => candidates.First(candidate => candidate.ObjectId == row.ObjectId))
+                var asked = unnamed
+                    .OrderBy(candidate => candidate.Distance ?? double.MaxValue)
                     .Where(candidate => _resolvingAttachmentNames.Add(candidate.ObjectId))
                     .Take(50)
                     .ToArray();
-                if (unnamed.Length > 0)
+                if (asked.Length > 0)
                 {
-                    _ = ResolveAttachmentNamesAsync(unnamed);
+                    _ = ResolveAttachmentNamesAsync(asked);
                 }
             }
             catch (InvalidOperationException)
@@ -718,15 +727,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                             var properties = await client.Objects
                                 .GetPropertiesAsync(candidate.ObjectId, _owner.SessionToken)
                                 .ConfigureAwait(true);
-                            name = properties.Name;
+                            name = string.IsNullOrWhiteSpace(properties.Name) ? "(no name)" : properties.Name; // Else it is asked for again and again
                         }
                         catch (Exception exception) when (exception is not OperationCanceledException)
                         {
                         }
                     }
 
-                    if (string.IsNullOrWhiteSpace(name) == false
-                        && _rows.TryGetValue(candidate.ObjectId, out var row))
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        continue;
+                    }
+
+                    _attachmentNames[candidate.ObjectId] = name;
+                    if (_rows.TryGetValue(candidate.ObjectId, out var row))
                     {
                         row.UpdateAttachmentName(name);
                     }

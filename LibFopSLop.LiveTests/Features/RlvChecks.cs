@@ -247,7 +247,7 @@ namespace LibFopSLop.LiveTests.Features
                 await CommandAsync(owner, "@tploc=n,touchall=n,rez=n,setgroup=n,sendim=n", token);
                 await WaitAsync(() => owner.Rlv.Permissions.CanSetGroup() == false, "RlvSecondBatchNotApplied", token);
                 var here = owner.Avatar.Location ?? throw new LiveCheckException("RlvLocationUnavailable");
-                await ExpectRefusedAsync(refused, "tploc", () => owner.Teleport.ToRegionAsync(here.RegionHandle, here.Position, System.Numerics.Vector3.UnitX, token));
+                await ExpectRefusedAsync(refused, "tploc", () => owner.Teleport.ToRegionAsync(here.RegionHandle + 256, here.Position, System.Numerics.Vector3.UnitX, token));
                 await ExpectRefusedAsync(refused, "touch", () => owner.Objects.RequestTouchAsync(objectId, token));
                 await ExpectRefusedAsync(refused, "setgroup", () => owner.Groups.ActivateAsync(Guid.Empty, token));
                 await ExpectRefusedAsync(refused, "sendim", () => owner.Chat.SendDirectAsync(observer.Avatar.Id, "blocked", token));

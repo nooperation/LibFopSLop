@@ -30,11 +30,19 @@ namespace LibFopSLop.Avalonia.World
         TakeCopySeparate,
         /// <summary>Build > Object > Save Back to Object Contents (LLToolsSaveToObjectInventory).</summary>
         SaveBackToContents,
+        /// <summary>Save the selected objects as a file to build them from again; only for what the user made.</summary>
+        SaveToFile,
+        /// <summary>The particle editor, for one part of an own object.</summary>
+        Particles,
+        /// <summary>Show a model file in the object's place, on this screen only.</summary>
+        TryModel,
         Delete,
         Return,
         MuteObject,
         UnmuteObject,
         Derender,
+        /// <summary>Derender that lasts beyond the region and the session.</summary>
+        DerenderAlways,
         /// <summary>List every selected prim's name, owner, creator and creation date (LLFloaterInspect).</summary>
         InspectObject,
         ShowInRegionObjects,
@@ -60,6 +68,8 @@ namespace LibFopSLop.Avalonia.World
         ResetSkeleton,
         ResetSkeletonAndAnimations,
         ReloadAvatar,
+        /// <summary>Load every texture of the clicked object from the grid again. Not in the official viewer.</summary>
+        ReloadObjectTextures,
         /// <summary>Write the avatar appearance genepool XML (menu_avatar_*.xml "Dump XML").</summary>
         DumpAvatarXml,
         /// <summary>menu_avatar_self.xml "Shape...": the appearance editor on the worn shape.</summary>
@@ -80,6 +90,11 @@ namespace LibFopSLop.Avalonia.World
         StartScripts,
         /// <summary>Set every modifiable script in the clicked linkset not running (Tools.SelectedScriptAction "stop").</summary>
         StopScripts,
+        /// <summary>Delete every script in the selected linksets for good, after a question. This client's addition.</summary>
+        DeleteScripts,
+        /// <summary>Turn the own avatar to face the clicked resident. This client's addition.</summary>
+        TurnToward,
+        WornList,
         /// <summary>Recompile every modifiable script as Mono, LSL2, LSL-on-Lua or Lua (Tools.SelectedScriptAction "compile ...").</summary>
         CompileScriptsMono,
         CompileScriptsLsl,
@@ -89,6 +104,11 @@ namespace LibFopSLop.Avalonia.World
         ReportObject,
         /// <summary>Rez one primitive kind at the clicked surface (menu_land.xml / menu_object.xml "Build").</summary>
         CreatePrimitive,
+        /// <summary>Remember the selected objects, to put copies of them elsewhere from the Build menu.</summary>
+        RememberForCopies,
+        /// <summary>Put a copy of what was remembered at the clicked surface (LLToolPlacer::addDuplicate); the second one turns it like the clicked object ("Rotate Copy").</summary>
+        PlaceCopies,
+        PlaceCopiesTurned,
         /// <summary>menu_object.xml "Edit PBR material": the Edit window on its PBR tab.</summary>
         EditPbrMaterial,
         /// <summary>menu_avatar_other.xml "Invite to Group": the group is <see cref="WorldContextMenuItem.TargetId"/>.</summary>
@@ -214,6 +234,7 @@ namespace LibFopSLop.Avalonia.World
         // menu_avatar_self.xml Take off > Clothes: one entry per clothing type, enabled when worn.
         IReadOnlyList<WorldContextMenuClothing>? TakeOffClothing = null,
         bool HasWornAttachments = false,
+        Func<AttachmentPoint, bool>? CanAttachTo = null,
         // Attachment.PointFilled: the points with at least one worn object.
         IReadOnlySet<AttachmentPoint>? FilledAttachPoints = null,
         // menu_object.xml "Edit PBR material" (enable_object_edit_gltf_material): modify rights and every face PBR.
@@ -224,7 +245,13 @@ namespace LibFopSLop.Avalonia.World
         // RLV @buy (buying and paying objects) and @pay (paying residents): the entries are disabled, and a Buy or
         // Pay click action falls back to touch (lltoolpie.cpp fnRlvCheck, llviewermenu.cpp enable_pay_*).
         bool CanBuyObjects = true,
-        bool CanPayResidents = true);
+        bool CanPayResidents = true,
+        // RLV @startim: no new conversation with this resident.
+        bool CanMessage = true,
+        // Greys the edit entries: RLV @edit and its variants (enable_object_edit)
+        bool EditPermitted = true,
+        // What was remembered for copies and is still here; null hides the entries.
+        string? CopySourceName = null);
 
     /// <summary>A group offered under Invite to Group.</summary>
     public readonly record struct WorldContextMenuGroup(Guid Id, string Name);
@@ -315,7 +342,7 @@ namespace LibFopSLop.Avalonia.World
                         items.Add(new WorldContextMenuItem(
                             WorldContextMenuAction.Submenu,
                             "Build",
-                            Children: BuildPrimitiveItems()));
+                            Children: BuildItems(info)));
                     }
 
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
@@ -390,8 +417,16 @@ namespace LibFopSLop.Avalonia.World
             if (info.IsSelfAttachment == true)
             {
                 // menu_attachment_self.xml: the clicked attachment's own entries, then the self avatar menu's
-                // outfit head and sit/fly/skeleton tail, and Drop item last. Edit item needs an attachment-space
-                // editor (the Edit window is region-space only).
+                // outfit head and sit/fly/skeleton tail, and Drop item last.
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditObject, "Edit item", info.CanEdit && info.EditPermitted));
+                if (info.ShowPbrMaterial)
+                {
+                    items.Add(new WorldContextMenuItem(
+                        WorldContextMenuAction.EditPbrMaterial,
+                        "Edit PBR material",
+                        info.CanEditPbrMaterial));
+                }
+
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.DetachAttachment,
                     "Detach item",
@@ -400,6 +435,7 @@ namespace LibFopSLop.Avalonia.World
                     WorldContextMenuAction.TouchAttachment,
                     "Touch item",
                     info.HandlesTouch));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.TryModel, "Try a model file…"));
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.ShowAttachmentInInventory,
                     "Show in inventory",
@@ -441,7 +477,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Profile, "Profile"));
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.InstantMessage, "IM"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.InstantMessage, "IM", info.CanMessage));
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.AddFriend,
                     "Add Friend",
@@ -467,6 +503,8 @@ namespace LibFopSLop.Avalonia.World
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…", info.CanPayResidents));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.TurnToward, "Turn Towards"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.WornList, "What they wear…"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 AddRenderModeItems();
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
@@ -510,7 +548,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 // menu_object.xml Object.Edit (Object.Edit / EnableEdit): opens the build floater on
                 // the selection. Our scoped editor edits the focused root's position/rotation/scale.
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditObject, "Edit"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.EditObject, "Edit", info.EditPermitted));
             }
 
             if (info.ShowPbrMaterial)
@@ -567,7 +605,7 @@ namespace LibFopSLop.Avalonia.World
                 // menu_object.xml "Put on": Wear/Add attach the root to its default location and the
                 // Attach/Attach HUD submenus pick a point. llvoavatarself.cpp buildMenus groups the
                 // body points by body part and lists the screen points under Object Attach HUD.
-                items.Add(new WorldContextMenuItem(
+                items.Add(PermitAttachPoints(info.CanAttachTo, new WorldContextMenuItem(
                     WorldContextMenuAction.Submenu,
                     "Put on",
                     Children:
@@ -589,7 +627,7 @@ namespace LibFopSLop.Avalonia.World
                             WorldContextMenuAction.Submenu,
                             "Attach HUD",
                             Children: BuildHudPointItems()),
-                    ]));
+                    ])));
             }
 
             if (info.CanScript == true && info.IsAttachment == false)
@@ -625,6 +663,9 @@ namespace LibFopSLop.Avalonia.World
                         new WorldContextMenuItem(
                             WorldContextMenuAction.StopScripts,
                             "Set Scripts to Not Running"),
+                        new WorldContextMenuItem(
+                            WorldContextMenuAction.DeleteScripts,
+                            "Delete Scripts…"),
                     ]));
             }
 
@@ -635,7 +676,7 @@ namespace LibFopSLop.Avalonia.World
                 items.Add(new WorldContextMenuItem(
                     WorldContextMenuAction.Submenu,
                     "Build",
-                    Children: BuildPrimitiveItems()));
+                    Children: BuildItems(info)));
             }
 
             if (info.IsAttachment == false)
@@ -672,6 +713,18 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
+                if (info.OwnedBySelf && info.CanCopy)
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.RememberForCopies, "Remember for copies"));
+                }
+
+                if (info.OwnedBySelf)
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.SaveToFile, "Save to a file…", info.IsAttachment == false));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.Particles, "Particles…", info.EditPermitted));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.TryModel, "Try a model file…"));
+                }
+
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Delete, "Delete", info.CanDelete));
                 if (info.CanReturn == true)
                 {
@@ -696,8 +749,9 @@ namespace LibFopSLop.Avalonia.World
                 if (info.CanDerender == true)
                 {
                     // Alternate-viewer Derender: a local-only hide of the selected linkset; the
-                    // simulator is never told. Clear by changing region or the derender diagnostics.
+                    // simulator is never told. View, Hidden objects shows it again.
                     items.Add(new WorldContextMenuItem(WorldContextMenuAction.Derender, "Derender"));
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.DerenderAlways, "Derender and keep hidden"));
                 }
             }
 
@@ -717,6 +771,7 @@ namespace LibFopSLop.Avalonia.World
             // LLFloaterInspect, the properties panel's Details button (llsidepaneltaskinfo.cpp
             // onDetailsButtonClicked): every selected prim's owner, creator and creation date.
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.InspectObject, "Object details…"));
+            items.Add(new WorldContextMenuItem(WorldContextMenuAction.ReloadObjectTextures, "Reload textures"));
             items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
             if (info.ShowPathfindingLinksets)
             {
@@ -907,6 +962,23 @@ namespace LibFopSLop.Avalonia.World
             ];
         }
 
+        /// <summary>Greys the points an attachment lock keeps free.</summary>
+        private static WorldContextMenuItem PermitAttachPoints(Func<AttachmentPoint, bool>? permit, WorldContextMenuItem item)
+        {
+            if (permit is null)
+            {
+                return item;
+            }
+
+            if (item.Children is { Count: > 0 } children)
+            {
+                var permitted = children.Select(child => PermitAttachPoints(permit, child)).ToList();
+                return item with { Children = permitted, IsEnabled = permitted.Exists(static child => child.IsEnabled) };
+            }
+
+            return item.AttachPoint is { } point ? item with { IsEnabled = item.IsEnabled && permit(point) } : item;
+        }
+
         private static WorldContextMenuItem AttachPointItem(AttachmentPoint point, string label)
         {
             return new WorldContextMenuItem(WorldContextMenuAction.AttachObject, label, AttachPoint: point);
@@ -916,6 +988,24 @@ namespace LibFopSLop.Avalonia.World
         /// The official build tool's volume-shape buttons in floater_tools.xml order (Cube through
         /// Ring). Tree and grass are not volume prims and are omitted.
         /// </summary>
+        private static IReadOnlyList<WorldContextMenuItem> BuildItems(WorldObjectContextMenuInfo info)
+        {
+            if (info.CopySourceName is not { } name)
+            {
+                return BuildPrimitiveItems();
+            }
+
+            var items = new List<WorldContextMenuItem> { new(WorldContextMenuAction.PlaceCopies, $"Copy of {name}") };
+            if (info.HasObject)
+            {
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.PlaceCopiesTurned, $"Copy of {name}, turned like this object"));
+            }
+
+            items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+            items.AddRange(BuildPrimitiveItems());
+            return items;
+        }
+
         private static IReadOnlyList<WorldContextMenuItem> BuildPrimitiveItems()
         {
             return

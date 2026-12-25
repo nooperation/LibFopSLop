@@ -11,6 +11,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly InventorySource _source;
         private InventoryItemDetails? _details;
         private string _name = string.Empty;
+        private string _note = string.Empty;
         private string _description = string.Empty;
         private string _status = "Loading properties…";
         private string _errorMessage = string.Empty;
@@ -30,6 +31,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _itemId = itemId;
             _source = source;
             _name = name;
+            _note = owner.ItemNote(itemId) ?? string.Empty;
             IsReadOnly = source != InventorySource.Personal;
             SaveCommand = new AsyncRelayCommand(SaveAsync, () => CanSave, ReportError);
             CopyToInventoryCommand = new AsyncRelayCommand(CopyToInventoryAsync, () => IsReadOnly && !IsBusy, ReportError);
@@ -64,6 +66,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _description;
             set => SetProperty(ref _description, value);
+        }
+
+        public bool HasNote => _source == InventorySource.Personal;
+
+        /// <summary>The user's own note, which stays on this computer.</summary>
+        public string Note
+        {
+            get => _note;
+            set => SetProperty(ref _note, value ?? string.Empty);
+        }
+
+        /// <summary>Called when the window is done with the note; nothing happens when it is as before.</summary>
+        public void KeepNote()
+        {
+            if (HasNote && _owner.SetItemNote(_itemId, Note) is { } problem)
+            {
+                ErrorMessage = problem;
+            }
         }
 
         public string Status
@@ -238,6 +258,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Description = _details.Item.Description;
                 ApplyMasks(_details.OwnerMask, _details.NextOwnerMask);
                 NotifyDetailsChanged();
+                DiagnosticsHub.Record("item-properties", "Item properties saved.", new
+                {
+                    itemId = _itemId,
+                    nameChanged,
+                    descriptionChanged,
+                    owner = $"{ownerMask:x8} -> {_details.OwnerMask:x8}",
+                    next = $"{nextMask:x8} -> {_details.NextOwnerMask:x8}",
+                });
                 Status = "Item properties saved.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 Saved?.Invoke(this, _details.Item.Name);

@@ -6,6 +6,17 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class ObjectTransformFieldsTests
 {
     [Fact]
+    public void AWholeTransformGoesThroughTheClipboard()
+    {
+        var text = ObjectTransformFields.FormatTransform("<1.5, 2, 3>", "<0, 90, -45>", "<0.5, 0.5, 10>");
+        Assert.True(ObjectTransformFields.TryParseTransform(text.Replace("\n", "\r\n"), out var position, out var rotation, out var size));
+        Assert.Equal((new Vector3(1.5f, 2, 3), new Vector3(0, 90, -45), new Vector3(0.5f, 0.5f, 10)), (position, rotation, size));
+        Assert.False(ObjectTransformFields.TryParseTransform("<1, 2, 3>", out _, out _, out _));
+        Assert.False(ObjectTransformFields.TryParseTransform("<1, 2, 3> <a, 0, 0> <1, 1, 1>", out _, out _, out _));
+        Assert.False(ObjectTransformFields.TryParseTransform(null, out _, out _, out _));
+    }
+
+    [Fact]
     public void ValidFieldsParseInvariantly()
     {
         Assert.True(ObjectTransformFields.TryParsePosition("12.5", "0", "4096", out var position, out var positionError));
@@ -42,6 +53,54 @@ public sealed class ObjectTransformFieldsTests
     {
         Assert.False(ObjectTransformFields.TryParseScale(x, y, z, out _, out var error));
         Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void LinkedPartsTakeNegativeOffsets()
+    {
+        Assert.True(ObjectTransformFields.TryParsePosition("-4", "0.5", "-12", out var position, out _, ObjectPositionSpace.Linkset));
+        Assert.Equal(new Vector3(-4, 0.5f, -12), position);
+        Assert.False(ObjectTransformFields.TryParsePosition("NaN", "0", "0", out _, out _, ObjectPositionSpace.Linkset));
+    }
+
+    [Fact]
+    public void WornRootsAreKeptWithinReachOfTheirAttachmentPoint()
+    {
+        Assert.True(ObjectTransformFields.TryParsePosition("-0.1", "0", "0.2", out var near, out _, ObjectPositionSpace.AttachmentPoint));
+        Assert.Equal(new Vector3(-0.1f, 0, 0.2f), near);
+        Assert.True(ObjectTransformFields.TryParsePosition("0", "-9", "0", out var far, out _, ObjectPositionSpace.AttachmentPoint));
+        Assert.Equal(-3.5f, far.Y, 3);
+    }
+
+    [Theory]
+    [InlineData("<1, -2.5, 3>")]
+    [InlineData("1,-2.5,3")]
+    [InlineData(" 1 -2.5\t3 ")]
+    public void PastedVectorsAreRead(string text)
+    {
+        Assert.True(ObjectTransformFields.TryParseVector(text, out var value));
+        Assert.Equal(new Vector3(1, -2.5f, 3), value);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("<1, 2>")]
+    [InlineData("<1, 2, 3")]
+    [InlineData("<1, 2, 3, 4>")]
+    [InlineData("a, b, c")]
+    public void OtherClipboardTextIsNotAVector(string? text)
+    {
+        Assert.False(ObjectTransformFields.TryParseVector(text, out _));
+    }
+
+    [Fact]
+    public void CopiedVectorsPasteBack()
+    {
+        var text = ObjectTransformFields.FormatVector("0.01726", " -2", "3");
+        Assert.Equal("<0.01726, -2, 3>", text);
+        Assert.True(ObjectTransformFields.TryParseVector(text, out var value));
+        Assert.Equal(new Vector3(0.01726f, -2, 3), value);
     }
 
     [Fact]

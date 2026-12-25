@@ -1,0 +1,47 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.FolderCompareWindow"
+        Title="Compare folders"
+        Width="640"
+        Height="520"
+        MinWidth="440"
+        MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Compare folders">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
+      <TextBlock x:Name="FirstText" TextWrapping="Wrap" />
+      <TextBlock x:Name="SecondText" TextWrapping="Wrap" />
+      <ComboBox x:Name="KindBox" MinWidth="380" AutomationProperties.Name="Show" />
+      <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="ShowButton" Content="Show in inventory" Click="OnShowClick" IsEnabled="False" />
+      <Button x:Name="CopyButton" Content="Copy this list" Click="OnCopyClick" IsEnabled="False" />
+      <Button Content="Compare again" Click="OnAgainClick" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+    <ListBox x:Name="ItemList" AutomationProperties.Name="Items" AutomationProperties.HelpText="Enter shows the item in the inventory.">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="6,4" />
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:FolderCompareRow">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,0,10,0">
+            <StackPanel>
+              <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+              <TextBlock Text="{Binding Place}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPlace}" ToolTip.Tip="{Binding Place}" />
+            </StackPanel>
+            <TextBlock Grid.Column="1" Text="{Binding Type}" Classes="muted" VerticalAlignment="Center" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

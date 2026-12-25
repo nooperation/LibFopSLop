@@ -246,6 +246,7 @@ namespace LibFopSLop.Tests
         [InlineData("group")]
         [InlineData("script")]
         [InlineData("missing")]
+        [InlineData("never-saved")]
         public async Task TaskNotecardReadUsesTaskAuthorizedCopyableNotecardTransfer(string outcome)
         {
             var peer = new SimulatorFixture();
@@ -254,7 +255,7 @@ namespace LibFopSLop.Tests
             var bytes = outcome == "embedded"
                 ? Encoding.UTF8.GetBytes(NotecardCodecTests.EmbeddedNotecard(text))
                 : content;
-            var taskAsset = Guid.NewGuid();
+            var taskAsset = outcome == "never-saved" ? Guid.Empty : Guid.NewGuid();
             var item = NotecardItemMap(
                 s_notecardTask,
                 s_objectId,
@@ -286,6 +287,13 @@ namespace LibFopSLop.Tests
                 if (outcome is "no-copy" or "group" or "script")
                 {
                     Assert.Equal("OwnedCopyableTaskNotecardRequired", (await Assert.ThrowsAsync<ObjectException>(() => reading)).Code);
+                    return;
+                }
+
+                if (outcome == "never-saved")
+                {
+                    var empty = await reading.WaitAsync(token);
+                    Assert.Equal((Guid.Empty, string.Empty), (empty.AssetId, empty.Text));
                     return;
                 }
 

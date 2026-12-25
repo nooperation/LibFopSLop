@@ -14,7 +14,7 @@
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
       <TextBlock Text="Search directory" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <Grid ColumnDefinitions="Auto,*,Auto">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto">
         <ComboBox ItemsSource="{Binding Categories}"
                   SelectedIndex="{Binding CategoryIndex}"
                   MinWidth="130"
@@ -24,13 +24,35 @@
                  Text="{Binding Query, Mode=TwoWay}"
                  PlaceholderText="Search text"
                  AutomationProperties.Name="Search text" />
-        <Button Grid.Column="2"
+        <Button x:Name="RecentButton" Grid.Column="2" Content="Recent" Margin="8,0,0,0"
+                ToolTip.Tip="Search again for what you searched before"
+                AutomationProperties.Name="Recent searches" Click="OnRecentClick" />
+        <Button Grid.Column="3"
                 Content="Search"
                 Command="{Binding SearchCommand}"
                 IsDefault="True"
                 Margin="8,0,0,0"
                 MinWidth="90" />
       </Grid>
+      <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsEventSearch}">
+        <TextBlock Text="When" VerticalAlignment="Center" />
+        <ComboBox ItemsSource="{Binding EventDays}"
+                  SelectedIndex="{Binding EventDayIndex}"
+                  MinWidth="150"
+                  AutomationProperties.Name="Event day"
+                  AutomationProperties.HelpText="Leave the search text empty to list every event of the day." />
+      </StackPanel>
+      <WrapPanel>
+        <ComboBox ItemsSource="{Binding Topics}" SelectedIndex="{Binding TopicIndex}" IsVisible="{Binding HasTopics}" MinWidth="190" Margin="0,0,12,6"
+                  AutomationProperties.Name="Topic" />
+        <StackPanel Orientation="Horizontal" Spacing="12" IsVisible="{Binding HasRatings}" Margin="0,0,12,6">
+          <CheckBox Content="General" IsChecked="{Binding ShowGeneral}" />
+          <CheckBox Content="Moderate" IsChecked="{Binding ShowModerate}" IsVisible="{Binding MayShowModerate}" />
+          <CheckBox Content="Adult" IsChecked="{Binding ShowAdult}" IsVisible="{Binding MayShowAdult}" />
+        </StackPanel>
+        <ComboBox ItemsSource="{Binding Orders}" SelectedIndex="{Binding OrderIndex}" MinWidth="190" Margin="0,0,0,6"
+                  AutomationProperties.Name="Order of the results" />
+      </WrapPanel>
       <TextBlock Text="{Binding Status}" Classes="muted"
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Search status" />
@@ -49,10 +71,14 @@
                IsVisible="{Binding HasDetail}"
                AutomationProperties.Name="Search result details" />
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="More results" Command="{Binding MoreCommand}" IsVisible="{Binding HasMore}" MinWidth="120" />
         <Button Content="{Binding PrimaryLabel}" Command="{Binding PrimaryCommand}"
                 IsVisible="{Binding ShowPrimaryAction}" MinWidth="140" />
         <Button Content="{Binding SecondaryLabel}" Command="{Binding SecondaryCommand}"
                 IsVisible="{Binding ShowSecondaryAction}" MinWidth="140" />
+        <Button Content="{Binding ReminderLabel}" Command="{Binding ReminderCommand}"
+                IsVisible="{Binding ShowReminderAction}" MinWidth="140"
+                AutomationProperties.HelpText="Reminds you five minutes before the event starts." />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
       </StackPanel>
     </StackPanel>
@@ -62,8 +88,10 @@
              SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
              Classes="roster"
              ContextRequested="OnResultContextRequested"
+             DoubleTapped="OnResultDoubleTapped"
+             KeyDown="OnResultKeyDown"
              AutomationProperties.Name="Search results"
-             AutomationProperties.HelpText="Choose a result. People use the standard resident right-click menu, or Shift+F10, for profile, messaging, teleport, friend, pay, and block actions.">
+             AutomationProperties.HelpText="Choose a result. People use the standard resident right-click menu, or Shift+F10, for profile, messaging, teleport, friend, pay, and block actions. Enter or a double click opens a result.">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:SearchResultRow">
           <Grid ColumnDefinitions="Auto,*">
@@ -90,7 +118,7 @@
             <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
               <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
                          AutomationProperties.Name="{Binding AccessibleName}" />
-              <TextBlock Text="{Binding Subtitle}" Classes="muted" FontSize="12" />
+              <TextBlock Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" Classes="muted" FontSize="12" />
             </StackPanel>
           </Grid>
         </DataTemplate>

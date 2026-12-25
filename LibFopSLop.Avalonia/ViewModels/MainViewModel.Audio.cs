@@ -82,8 +82,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else if (TryGetAudioScenePosition(trigger.RegionHandle, trigger.Position, out var scene))
             {
+                NoteHeardSound(trigger.ObjectId, trigger.SoundId, trigger.OwnerId, trigger.RegionHandle, trigger.Position, loops: false);
                 EnsureAudioFetcher();
-                if (_audio.Trigger(trigger.SoundId, trigger.OwnerId, trigger.Gain, AudioCategory.Sfx, scene, AudioNow) is null)
+                if (IsSoundSilenced(trigger.SoundId))
+                {
+                    dropped = "silenced";
+                }
+                else if (_audio.Trigger(trigger.SoundId, trigger.OwnerId, trigger.Gain, AudioCategory.Sfx, scene, AudioNow) is null)
                 {
                     // Muted (settling cover, mute settings) or every voice busy with higher priority.
                     dropped = "engine-muted-or-full";

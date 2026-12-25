@@ -126,7 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("permissions", [objectId], exception.Message);
+                return CompleteEditAction("permissions", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -150,7 +150,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("sale", [objectId], exception.Message);
+                return CompleteEditAction("sale", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -179,7 +179,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("locked", ids, exception.Message);
+                return CompleteEditAction("locked", ids, ErrorText.Describe(exception));
             }
         }
 
@@ -398,6 +398,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     oppositeCorner = new[] { oppositeCorner.X, oppositeCorner.Y, oppositeCorner.Z },
                     success = true,
                 });
+                FitTextures([.. targets.SelectMany(target => WithLinkedParts(target.Snapshot, observedList))
+                    .Select(part => new Resized(part.Id, part.Scale!.Value, part.Scale.Value * clamped))]);
                 return new ObjectTransformBatchOutcome(true, confirmed);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -425,6 +427,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyList<Guid> rootIds,
             Vector3 axis,
             float deltaMeters,
+            bool bothSides,
             IReadOnlyDictionary<Guid, WorldRigidPose>? attachmentFrames = null)
         {
             var client = _session.Client;
@@ -501,6 +504,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     worldRotation,
                     snapshot.Scale!.Value,
                     clampedDelta,
+                    bothSides,
                     out var scaledPosition,
                     out var scaledScale);
                 if (snapshot.ParentLocalId == 0)
@@ -532,8 +536,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     parts = partTargets.Select(part => part.Id).ToArray(),
                     axis = new[] { axis.X, axis.Y, axis.Z },
                     deltaMeters = clampedDelta,
+                    bothSides,
                     success = true,
                 });
+                FitTextures(ResizedBy(rootTransforms, partTargets, observed));
                 return new ObjectTransformBatchOutcome(true, confirmed);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -598,7 +604,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("click-action", ids, exception.Message);
+                return CompleteEditAction("click-action", ids, ErrorText.Describe(exception));
             }
         }
 
@@ -650,7 +656,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("show-in-search", ids, exception.Message);
+                return CompleteEditAction("show-in-search", ids, ErrorText.Describe(exception));
             }
         }
 
@@ -669,7 +675,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("shape", [objectId], exception.Message);
+                return CompleteEditAction("shape", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -689,7 +695,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("sculpt", [objectId], exception.Message);
+                return CompleteEditAction("sculpt", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -709,7 +715,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("sculpt", [objectId], exception.Message);
+                return CompleteEditAction("sculpt", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -732,7 +738,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("shape-parameters", [objectId], exception.Message);
+                return CompleteEditAction("shape-parameters", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -757,7 +763,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("link", ids, exception.Message);
+                return CompleteEditAction("link", ids, ErrorText.Describe(exception));
             }
         }
 
@@ -776,7 +782,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("unlink", [objectId], exception.Message);
+                return CompleteEditAction("unlink", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -798,7 +804,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("name-description", [objectId], exception.Message);
+                return CompleteEditAction("name-description", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -817,7 +823,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("light", [objectId], exception.Message);
+                return CompleteEditAction("light", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -836,7 +842,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("light-clear", [objectId], exception.Message);
+                return CompleteEditAction("light-clear", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -850,12 +856,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.SetFlexibleAsync(objectId, flexible, _sessionLifetime.Token).ConfigureAwait(true);
+                await client.Objects.SwitchFlexibleAsync(objectId, flexible, _sessionLifetime.Token).ConfigureAwait(true);
                 return CompleteEditAction("flexible", [objectId], null);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("flexible", [objectId], exception.Message);
+                return CompleteEditAction("flexible", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -869,12 +875,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.ClearFlexibleAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                await client.Objects.SwitchFlexibleAsync(objectId, null, _sessionLifetime.Token).ConfigureAwait(true);
                 return CompleteEditAction("flexible-clear", [objectId], null);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("flexible-clear", [objectId], exception.Message);
+                return CompleteEditAction("flexible-clear", [objectId], ErrorText.Describe(exception));
             }
         }
 
@@ -897,7 +903,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return CompleteEditAction("texture-face", [objectId], exception.Message);
+                return CompleteEditAction("texture-face", [objectId], ErrorText.Describe(exception));
             }
         }
 

@@ -77,9 +77,8 @@ namespace LibFopSLop.Client
                 // A region next to the destination stays a child: its queue keeps being polled from the reopened link
                 // (the viewer's LLEventPoll survives the change, lleventpoll.cpp:200-207), and that first child request
                 // acknowledges the transition batch. Any other region's queue is abandoned here, so acknowledge the
-                // transition batch with a terminating request; otherwise the simulator redelivers it when the agent
-                // next enters the region (a phantom second crossing). Sending done=true to a queue the agent keeps
-                // as a child left the region with no working event queue when the agent came back.
+                // transition batch with one last request; otherwise the simulator redelivers it when the agent
+                // next enters the region (a phantom second crossing).
                 var previousStaysChild = _maximumNeighborRegions > 0 && RegionGridDistance(previous.RegionHandle, simulator.RegionHandle) == 1;
                 if (previousStaysChild == false)
                 {
@@ -119,6 +118,7 @@ namespace LibFopSLop.Client
                 CloseCapabilities();
                 BeginPromotedRegionCapabilities();
                 var destinationHandle = simulator.RegionHandle;
+                ObjectController.DepartedObject[] departedObjects = [];
                 if (previousStaysChild)
                 {
                     // LLWorld keeps every LLViewerRegion that is still in range when the agent region changes
@@ -130,7 +130,7 @@ namespace LibFopSLop.Client
                 }
                 else
                 {
-                    CloseAllNeighbors("RegionChanged");
+                    SetNeighborsAside();
                     _scene.Reset(destinationHandle);
                 }
 
@@ -143,9 +143,14 @@ namespace LibFopSLop.Client
                 }
                 else
                 {
+                    // Only a simulator that was offered the object cache keeps count of what this client holds.
+                    departedObjects = _offeredObjectCache ? Objects.CopyRegionObjects(previous.RegionHandle) : [];
                     Objects.Reset();
                 }
+
+                _offeredObjectCache = false;
                 ResetRegionScopedSessionState();
+                ReturnToDepartedRegions(destinationHandle, previous);
                 _activeEnvironment = destinationEnvironment;
 
                 // The region being left becomes a neighbor of the destination. The destination
@@ -180,6 +185,7 @@ namespace LibFopSLop.Client
                 var stale = _transport;
                 _login = next;
                 RetireCircuitTraffic(_circuit.TotalPacketsIn, _circuit.PacketsOut, _circuit.BytesIn, _circuit.BytesOut);
+                var staleCircuit = _circuit;
                 _circuit = new ReliableCircuit();
                 Volatile.Write(ref _transport, transport);
                 _useCircuit = null;
@@ -206,7 +212,14 @@ namespace LibFopSLop.Client
                 Volatile.Write(ref _avatarMotion, null);
 
                 _ = ReceiveAsync(transport, _stopToken);
-                RetireTransport(stale);
+                if (previousStaysChild || stale is null)
+                {
+                    RetireTransport(stale);
+                }
+                else
+                {
+                    KeepDepartedRegion(previous.RegionHandle, stale, staleCircuit, departedObjects);
+                }
 
                 _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
                 DrainOutput();

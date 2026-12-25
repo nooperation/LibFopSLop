@@ -171,6 +171,28 @@ namespace LibFopSLop.Client
             stop.Token.ThrowIfCancellationRequested();
             return accepted;
         }
+        // What the server confirmed since the login response
+        private volatile string? _confirmedMaturity;
+
+        private int PreferredMaturityValue => MaturityValue(_confirmedMaturity ?? _login?.AgentRegionAccess);
+
+        /// <summary>The highest content rating the account may see.</summary>
+        public MaturityPreference MaximumContentAccess => ContentAccess(MaturityValue(_login?.AgentAccessMax));
+
+        /// <summary>The highest content rating the resident wants to see, never above what the account may see.</summary>
+        public MaturityPreference PreferredContentAccess
+            => ContentAccess(Math.Min(MaturityValue(_login?.AgentAccessMax), PreferredMaturityValue));
+
+        private static MaturityPreference ContentAccess(int value)
+        {
+            return value switch
+            {
+                >= 42 => MaturityPreference.Adult,
+                >= 21 => MaturityPreference.Mature,
+                _ => MaturityPreference.Pg,
+            };
+        }
+
         /// <summary>Writes the maximum maturity preference through UpdateAgentInformation and returns the server echo.</summary>
         public async Task<MaturityPreference> SetMaturityPreferenceAsync(MaturityPreference preference, CancellationToken token)
         {
@@ -178,6 +200,12 @@ namespace LibFopSLop.Client
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var confirmed = await _services.CapabilitiesHttp!.SetMaturityPreferenceAsync(context.Grants, preference, stop.Token).ConfigureAwait(false);
             stop.Token.ThrowIfCancellationRequested();
+            _confirmedMaturity = confirmed switch
+            {
+                MaturityPreference.Adult => "A",
+                MaturityPreference.Mature => "M",
+                _ => "PG",
+            };
             return confirmed;
         }
     }

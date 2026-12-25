@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -46,6 +47,35 @@ namespace LibFopSLop.Rlv
         /// <param name="fovInRadians">Field of view in radians</param>
         /// <param name="cancellationToken">Cancellation token</param>
         Task SetCamFOVAsync(float fovInRadians, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// A force command changed the default camera's offsets; read them from
+        /// <see cref="CameraRestrictions.Offsets"/>.
+        /// </summary>
+        Task CameraOffsetsChangedAsync(CancellationToken cancellationToken)
+        {
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// <c>@setcam_focus</c>: look at an object, an avatar's head or a place in the region.
+        /// </summary>
+        /// <param name="target">The object or avatar, or null for a place</param>
+        /// <param name="position">The place, region-local</param>
+        /// <param name="distance">Metres between camera and focus; null means the target's size (0 for a place)</param>
+        /// <param name="direction">From the focus to the camera; null keeps the direction the camera looks from now</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <returns>False when the target is not known</returns>
+        Task<bool> SetCamFocusAsync(Guid? target, Vector3? position, float? distance, Vector3? direction, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(false);
+        }
+
+        /// <summary><c>@setcam_mode</c>: into mouselook, out of it, or the default view.</summary>
+        Task SetCamModeAsync(RlvCameraMode mode, CancellationToken cancellationToken)
+        {
+            return Task.CompletedTask;
+        }
 
         /// <summary>
         /// Teleports the avatar to the specified location
@@ -128,7 +158,8 @@ namespace LibFopSLop.Rlv
         /// <param name="settingName">Name of the environment setting</param>
         /// <param name="settingValue">Value to set</param>
         /// <param name="cancellationToken">Cancellation token</param>
-        Task SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken);
+        /// <returns>False when the setting or the value is not one the viewer can apply.</returns>
+        Task<bool> SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken);
 
         /// <summary>
         /// Sets a debug setting
@@ -136,6 +167,7 @@ namespace LibFopSLop.Rlv
         /// <param name="settingName">Name of the debug setting</param>
         /// <param name="settingValue">Value to set</param>
         /// <param name="cancellationToken">Cancellation token</param>
-        Task SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken);
+        /// <returns>False when the setting or the value is not one the viewer can apply.</returns>
+        Task<bool> SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken);
     }
 }

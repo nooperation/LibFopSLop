@@ -10,7 +10,7 @@ namespace LibFopSLop.LiveTests.Features
             IReadOnlyList<DirectoryEvent> events;
             try
             {
-                events = await owner.Directory.FindEventsAsync("0|music", cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                events = await owner.Directory.FindEventsAsync("music", "u", 0, cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
             }
             catch (Exception error) when (error is ObjectException or TimeoutException)
             {

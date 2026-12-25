@@ -35,9 +35,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal(43u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(66)));
 
                 await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
-                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, groupId, "Root", group: groupId));
+                grid.Simulator.Send(MessageId.ObjectProperties, 107, ObjectPropertiesBody(s_objectId, Guid.Empty, "Root", group: groupId));
                 var confirmed = await deeding;
-                Assert.Equal(groupId, confirmed.OwnerId);
+                // The grid reports a group-owned object without an owner
+                Assert.Equal(Guid.Empty, confirmed.OwnerId);
                 Assert.Equal(groupId, confirmed.GroupId);
             }
             finally

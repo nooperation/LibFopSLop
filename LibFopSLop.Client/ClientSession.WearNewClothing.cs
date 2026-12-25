@@ -77,6 +77,9 @@ namespace LibFopSLop.Client
             _ = WearNewClothingAsync(wearables);
         }
 
+        /// <summary>Asked before new clothing is put on by itself; RLV locks may keep it off.</summary>
+        internal Func<Guid, CancellationToken, Task<bool>>? WearNewClothingPermitted { get; set; }
+
         private async Task WearNewClothingAsync(IReadOnlyList<Guid> itemIds)
         {
             foreach (var itemId in itemIds)
@@ -85,6 +88,11 @@ namespace LibFopSLop.Client
                 {
                     try
                     {
+                        if (WearNewClothingPermitted is { } permitted && await permitted(itemId, _stopToken).ConfigureAwait(false) == false)
+                        {
+                            break;
+                        }
+
                         // The AIS row can trail the UDP notification; the viewer has the item locally already.
                         await AddOutfitItemAsync(itemId, replace: true, _stopToken).ConfigureAwait(false);
                         break;

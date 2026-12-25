@@ -5,10 +5,16 @@ using LibFopSLop.Client;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>One Parcel tab row (<c>panel_script_limits_region_memory.xml</c> columns).</summary>
-    public sealed record ScriptInfoParcelRow(Guid ObjectId, int SizeKb, int Urls, string Name, string Owner, string Parcel, string Location, System.Numerics.Vector3? Position);
+    public sealed record ScriptInfoParcelRow(Guid ObjectId, int SizeKb, int Urls, string Name, string Owner, string Parcel, string Location, System.Numerics.Vector3? Position)
+    {
+        public override string ToString() => $"{Name}, {SizeKb} kb, {Urls} URLs, owner {Owner}, {Parcel}, {Location}";
+    }
 
     /// <summary>One My avatar tab row (<c>panel_script_limits_my_avatar.xml</c> columns).</summary>
-    public sealed record ScriptInfoAttachmentRow(Guid ObjectId, int SizeKb, int Urls, string Name, string Location);
+    public sealed record ScriptInfoAttachmentRow(Guid ObjectId, int SizeKb, int Urls, string Name, string Location)
+    {
+        public override string ToString() => $"{Name}, {SizeKb} kb, {Urls} URLs, {Location}";
+    }
 
     /// <summary>A loaded Parcel tab: header lines plus rows.</summary>
     public sealed record ScriptInfoParcelView(string ParcelsListed, string MemoryUsed, string UrlsUsed, IReadOnlyList<ScriptInfoParcelRow> Rows);
@@ -78,6 +84,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 foreach (var item in parcel.Objects)
                 {
                     var owner = item.OwnerName ?? names.GetValueOrDefault(item.OwnerId) ?? string.Empty;
+                    owner = item.GroupOwned ? owner : RlvNameFor(item.OwnerId, owner);
                     var where = item.Location is { } p
                         ? string.Create(CultureInfo.InvariantCulture, $"<{p.X:0}, {p.Y:0}, {p.Z:0}>")
                         : string.Empty;

@@ -34,6 +34,18 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task OnlyTheServerSomeoneBelongsToCanTurnTheirVoiceOff()
+        {
+            await using var client = new SecondLifeClient();
+            var session = new VoiceSession(client);
+            session.ApplyData($"{{\"{Alice}\":{{\"j\":{{\"p\":true}}}}}}", region: 1);
+            session.ApplyData($"{{\"{Alice}\":{{\"m\":true}}}}", region: 2);
+            Assert.False(Assert.Single(session.Participants).IsModeratorMuted);
+            session.ApplyData($"{{\"{Alice}\":{{\"m\":true}}}}", region: 1);
+            Assert.True(Assert.Single(session.Participants).IsModeratorMuted);
+        }
+
+        [Fact]
         public async Task NonPrimaryJoinAndUnknownUpdatesAreIgnored()
         {
             await using var client = new SecondLifeClient();

@@ -56,7 +56,7 @@ namespace LibFopSLop.LiveTests.Features
             string? eventName = null;
             try
             {
-                var found = await owner.Directory.FindEventsAsync("0|music", cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
+                var found = await owner.Directory.FindEventsAsync("music", "u", 0, cancellationToken: token).WaitAsync(TimeSpan.FromSeconds(25), token);
                 events = found.Count;
                 eventName = found.FirstOrDefault()?.Name;
                 eventsCode = "LegacyDirectoryEventsAnswered";

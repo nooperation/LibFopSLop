@@ -35,6 +35,7 @@ namespace LibFopSLop.Avalonia.Views
         public ImageViewerWindow()
         {
             InitializeComponent();
+            SetUpZoom();
         }
 
         /// <summary>Opens a resident profile from the uploader link.</summary>
@@ -138,10 +139,10 @@ namespace LibFopSLop.Avalonia.Views
         {
             _assetId = assetId;
             CopyAssetButton.IsVisible = assetId != Guid.Empty;
-            ImageView.Source = image;
-            ImageView.IsVisible = true;
+            PictureScroll.IsVisible = true;
             LoadingPanel.IsVisible = false;
-            AutomationProperties.SetName(ImageView, DescriptionText.Text ?? Title ?? "Picture");
+            ShowPicture(image);
+            AutomationProperties.SetName(ImageView, string.IsNullOrWhiteSpace(DescriptionText.Text) ? Title ?? "Picture" : DescriptionText.Text);
             DimensionsText.Text = $"Dimensions: {image.PixelSize.Width} × {image.PixelSize.Height} pixels.";
         }
 

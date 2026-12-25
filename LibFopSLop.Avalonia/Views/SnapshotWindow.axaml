@@ -18,9 +18,9 @@
       <ComboBox x:Name="SizeChoice" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Snapshot size" />
       <TextBlock Grid.Row="1" Text="Custom" VerticalAlignment="Center" />
       <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6">
-        <NumericUpDown x:Name="CustomWidth" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1920" Width="120" AutomationProperties.Name="Custom width" />
+        <NumericUpDown x:Name="CustomWidth" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1920" Width="150" AutomationProperties.Name="Custom width" />
         <TextBlock Text="×" VerticalAlignment="Center" />
-        <NumericUpDown x:Name="CustomHeight" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1080" Width="120" AutomationProperties.Name="Custom height" />
+        <NumericUpDown x:Name="CustomHeight" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1080" Width="150" AutomationProperties.Name="Custom height" />
       </StackPanel>
       <TextBlock Grid.Row="2" Text="Format" VerticalAlignment="Center" />
       <ComboBox x:Name="FormatChoice" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Image format" />
@@ -29,9 +29,18 @@
     </Grid>
     <CheckBox x:Name="IncludeInterface" Content="Include interface (name tags, hover text, beacons)" AutomationProperties.Name="Include interface" />
     <CheckBox x:Name="IncludeHud" Content="Include HUD attachments" AutomationProperties.Name="Include HUD attachments" />
+    <CheckBox x:Name="HideAvatars" Content="Leave out avatars, also your own" AutomationProperties.Name="Leave out avatars" />
+    <DockPanel>
+      <Button x:Name="FolderButton" DockPanel.Dock="Right" Content="Folder…" AutomationProperties.Name="Choose the folder for snapshots to disk" />
+      <Button x:Name="ShowFolderButton" DockPanel.Dock="Right" Content="Show" Margin="6,0" AutomationProperties.Name="Show the folder for snapshots to disk" />
+      <TextBlock x:Name="FolderText" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" Classes="muted" />
+    </DockPanel>
     <TextBlock x:Name="Status" TextWrapping="Wrap" Classes="muted" AutomationProperties.LiveSetting="Polite" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="TimerButton" Content="In 10 seconds" MinWidth="110" HorizontalContentAlignment="Center"
+              AutomationProperties.HelpText="Takes the picture after ten seconds, so that you can start a dance or a gesture, or take your place." />
       <Button x:Name="RefreshButton" Content="Refresh preview" />
+      <Button x:Name="CopyButton" Content="Copy" AutomationProperties.Name="Copy snapshot" AutomationProperties.HelpText="Puts the picture on the clipboard." />
       <Button x:Name="SaveButton" Content="Save…" Classes="accent" />
     </StackPanel>
   </StackPanel>

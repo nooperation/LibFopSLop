@@ -37,6 +37,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string Text => _text;
 
+        public override string ToString() => Label;
+
         public int LineCount => _lines.Count;
 
         public void Append(string line)
@@ -109,9 +111,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public ScriptDebugSource Add(Guid objectId, string senderName, string label, string message)
         {
             // Handle /me messages as the official viewer does.
-            var text = message.StartsWith("/me ", StringComparison.Ordinal) || message.StartsWith("/me'", StringComparison.Ordinal)
-                ? senderName + message[3..]
-                : message;
+            var text = Models.Emote.WithName(senderName, message);
             All.Append(text);
             if (objectId == Guid.Empty)
             {

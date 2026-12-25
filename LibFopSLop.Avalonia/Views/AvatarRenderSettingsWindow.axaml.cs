@@ -8,7 +8,10 @@ using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Views
 {
-    public sealed record RenderExceptionRow(Guid AgentId, string Name, string Setting);
+    public sealed record RenderExceptionRow(Guid AgentId, string Name, string Setting)
+    {
+        public override string ToString() => Setting.Length == 0 ? Name : $"{Name}, {Setting}";
+    }
 
     /// <summary>
     /// Avatar display exceptions (<c>LLFloaterAvatarRenderSettings</c>, llfloateravatarrendersettings.cpp:126-246):

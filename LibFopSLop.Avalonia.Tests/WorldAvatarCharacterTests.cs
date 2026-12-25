@@ -90,8 +90,8 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Contains(SecondLifeAvatarGeometryBuilder.LowerBodyMaterialFace, geometry.MaterialSlots);
 
             var bounds = Bounds(geometry);
-            Assert.InRange(bounds.Min.Z, -0.05f, 0.05f);
-            Assert.InRange(bounds.Max.Z, 1.8f, 2f);
+            Assert.InRange(bounds.Min.Z, -1.12f, -1.02f);
+            Assert.InRange(bounds.Max.Z, 0.73f, 0.93f);
             Assert.InRange(bounds.Min.Y, -0.9f, -0.5f);
             Assert.InRange(bounds.Max.Y, 0.5f, 0.9f);
         }
@@ -170,8 +170,8 @@ namespace LibFopSLop.Avalonia.Tests
             }
 
             Assert.True(eyePositions.Count > 200);
-            Assert.InRange(eyePositions.Min(position => position.Z), 1.65f, 1.85f);
-            Assert.InRange(eyePositions.Max(position => position.Z), 1.7f, 1.9f);
+            Assert.InRange(eyePositions.Min(position => position.Z), 0.58f, 0.78f);
+            Assert.InRange(eyePositions.Max(position => position.Z), 0.63f, 0.83f);
         }
 
         [Fact]

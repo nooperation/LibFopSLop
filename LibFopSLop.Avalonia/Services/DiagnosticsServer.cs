@@ -234,8 +234,42 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Whether a request may be answered at all. A web page open in a browser on this computer can send simple
+        /// requests here without asking anyone; a browser adds <c>Origin</c> to those, and a page that reaches this port
+        /// through a name of its own (DNS rebinding) sends that name as <c>Host</c>. The tools send neither.
+        /// </summary>
+        internal static bool IsLocalToolRequest(IReadOnlyDictionary<string, string> headers)
+        {
+            if (headers.ContainsKey("Origin") == true)
+            {
+                return false;
+            }
+
+            // Fetch metadata: "none" is an address typed by the user; everything else comes from a page.
+            if (headers.TryGetValue("Sec-Fetch-Site", out var site) == true
+                && string.Equals(site, "none", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                return false;
+            }
+
+            if (headers.TryGetValue("Host", out var host) == false || host.Length == 0)
+            {
+                // HTTP/1.0 tools; a browser always sends one.
+                return true;
+            }
+
+            return Uri.TryCreate("http://" + host + "/", UriKind.Absolute, out var address) == true
+                && address.IsLoopback == true;
+        }
+
         private async Task<HttpResponse> RouteAsync(HttpRequest request, CancellationToken token)
         {
+            if (IsLocalToolRequest(request.Headers) == false)
+            {
+                return JsonResponse(403, new { error = "Requests from web pages are refused." });
+            }
+
             if (DiagnosticsHub.AccessToken is { } tokenValue && IsTokenAuthorized(request, tokenValue) == false)
             {
                 return JsonResponse(401, new { error = "Unauthorized" });
@@ -262,6 +296,7 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/pbr") => await PbrMaterialResponse(request.Query, token).ConfigureAwait(false),
                     ("GET", "/textures") => await TexturesResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/avatars") => await AvatarsResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/nearby") => await NearbyResponse().ConfigureAwait(false),
                     ("GET", "/pathfinding") => await PathfindingResponse(request.Query).ConfigureAwait(false),
                     ("GET", "/avatarxml") => AvatarXmlResponse(request.Query),
                     ("GET", "/objects") => await ObjectsResponse(request.Query).ConfigureAwait(false),
@@ -733,6 +768,7 @@ namespace LibFopSLop.Avalonia.Services
                     busy = _viewModel.Login.IsBusy,
                     status = _viewModel.Login.StatusText,
                     error = _viewModel.Login.ErrorMessage,
+                    startLocation = _viewModel.Login.StartLocation,
                 },
                 diagnostics = new
                 {
@@ -1457,6 +1493,9 @@ namespace LibFopSLop.Avalonia.Services
             } : SnapshotFormat.Png;
             WorldViewportCapture? capture;
             double renderMilliseconds;
+            // panorama=<width> renders everything around the camera instead; a JPEG of it carries the 360 degree marking
+            var panoramaWidth = Int(query, "panorama", 0);
+            double? compass = null;
             try
             {
                 (capture, renderMilliseconds) = await Dispatcher.UIThread.InvokeAsync(async () =>
@@ -1467,12 +1506,20 @@ namespace LibFopSLop.Avalonia.Services
                         return ((WorldViewportCapture?)null, 0.0);
                     }
 
+                    if (panoramaWidth > 0)
+                    {
+                        var panorama = await viewport.CapturePanoramaAsync(Math.Clamp(panoramaWidth, 64, 8192), TimeSpan.FromSeconds(60), Int(query, "avatars", 1) == 0, token);
+                        compass = panorama?.CompassDegrees;
+                        return (panorama?.Image, viewport.LastSnapshotMilliseconds);
+                    }
+
                     var scaling = TopLevel.GetTopLevel(viewport)?.RenderScaling ?? 1;
                     var options = new WorldSnapshotOptions(
                         Int(query, "width", (int)Math.Round(viewport.Bounds.Width * scaling)),
                         Int(query, "height", (int)Math.Round(viewport.Bounds.Height * scaling)),
                         Int(query, "ui", 0) != 0,
-                        Int(query, "hud", 0) != 0);
+                        Int(query, "hud", 0) != 0,
+                        Int(query, "avatars", 1) == 0);
                     var result = await viewport.CaptureSnapshotAsync(options, TimeSpan.FromSeconds(20), token);
                     return (result, viewport.LastSnapshotMilliseconds);
                 }).ConfigureAwait(false);
@@ -1489,6 +1536,11 @@ namespace LibFopSLop.Avalonia.Services
 
             var encodeStart = Stopwatch.GetTimestamp();
             var bytes = await Task.Run(() => SnapshotEncoder.Encode(capture, format, Int(query, "quality", 90)), token).ConfigureAwait(false);
+            if (compass is { } degrees && format == SnapshotFormat.Jpeg)
+            {
+                bytes = PanoramaComposer.AddMetadata(bytes, capture.Width, capture.Height, degrees);
+            }
+
             DiagnosticsHub.Record("snapshot", "Rendered an offscreen snapshot.", new
             {
                 width = capture.Width,
@@ -2545,6 +2597,7 @@ namespace LibFopSLop.Avalonia.Services
                 clickAction = snapshot.ClickAction?.ToString(),
                 material = snapshot.Material?.ToString(),
                 materialFlags = snapshot.MaterialFlags,
+                hoverText = string.IsNullOrWhiteSpace(snapshot.Text) ? null : snapshot.Text,
                 extendedMeshFlags = snapshot.ExtraParams?.ExtendedMesh?.Flags,
                 attachmentState = snapshot.AttachmentState,
                 attachmentItemId = snapshot.AttachmentItemId,
@@ -2608,6 +2661,7 @@ namespace LibFopSLop.Avalonia.Services
                             alphaMode = face.AlphaMode,
                             alphaCutoff = face.AlphaCutoff,
                             doubleSided = face.DoubleSided,
+                            transforms = face.TextureTransforms,
                         }).ToArray(),
                     },
                 scene = sceneObject is null ? null : new
@@ -3701,6 +3755,21 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>The Nearby list as built, before its filter: coarse rows have no full avatar update.</summary>
+        private async Task<HttpResponse> NearbyResponse()
+        {
+            var rows = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.NearbyAvatars.Select(avatar => new
+            {
+                id = avatar.AgentId,
+                name = avatar.Name,
+                distance = avatar.Distance,
+                region = avatar.RegionHandle,
+                position = avatar.Position is { } position ? new[] { position.X, position.Y, position.Z } : null,
+                coarse = _viewModel.GetAvatarNameValues(avatar.AgentId) is null,
+            }).ToArray());
+            return JsonResponse(200, new { count = rows.Length, avatars = rows });
+        }
+
         private async Task<HttpResponse> AvatarsResponse(IReadOnlyDictionary<string, string> query)
         {
             var limit = 100;
@@ -4589,9 +4658,10 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>Finds the first control matching an automation id/x:Name and/or automation name.</summary>
-        private Control? FindUiControl(string? id, string? name)
+        private Control? FindUiControl(string? id, string? name) => FindUiControl(GetUiTopLevel(), id, name);
+
+        private static Control? FindUiControl(TopLevel? top, string? id, string? name)
         {
-            var top = GetUiTopLevel();
             if (top is not Visual root || (string.IsNullOrEmpty(id) && string.IsNullOrEmpty(name)))
             {
                 return null;
@@ -4838,7 +4908,7 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     var menuHeaders = linkMenu.Length > 0 ? main.DescribeChatLinkMenu(linkMenu) : null;
-                    bool? hovering = root.TryGetProperty("hover", out _) == true ? main.HoverTranscriptLink(ReadString(root, "hover", string.Empty)) : null;
+                    bool? hovering = root.TryGetProperty("hover", out _) == true ? main.Transcript.HoverTranscriptLink(ReadString(root, "hover", string.Empty)) : null;
                     var windows = linkWindows == true ? LibFopSLop.Avalonia.Views.LinkText.DescribeOpenWindows() : null;
                     return new
                     {
@@ -4858,7 +4928,7 @@ namespace LibFopSLop.Avalonia.Services
                             unread = conversation.UnreadCount,
                             unreadMention = conversation.HasUnreadMention,
                         }).ToArray(),
-                        transcript = main.DescribeTranscriptLinks(linkRows),
+                        transcript = main.Transcript.DescribeTranscriptLinks(linkRows),
                     };
                 });
                 return JsonResponse(200, new { ok = true, action = "chatLinks", result = linkResult });
@@ -4899,6 +4969,12 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "parcelMusic", result = musicResult });
             }
 
+            if (string.Equals(action, "translation", StringComparison.Ordinal) == true)
+            {
+                var translation = await Dispatcher.UIThread.InvokeAsync(() => RunTranslationAsync(root));
+                return JsonResponse(200, new { ok = true, action = "translation", result = translation });
+            }
+
             if (string.Equals(action, "chatAlerts", StringComparison.Ordinal) == true)
             {
                 // Chat text alerts (TA1): {texts?: [..], sound?, highlight?} change them for the session; {sample?: text}
@@ -4915,6 +4991,1226 @@ namespace LibFopSLop.Avalonia.Services
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SetRlvEnabled(rlvEnabled));
                 DiagnosticsHub.Record("rlv", rlvEnabled ? "RLV enabled by diagnostics." : "RLV disabled by diagnostics.", new { enabled = rlvEnabled });
                 return JsonResponse(200, new { ok = true, action = "rlvEnable", enabled = rlvEnabled });
+            }
+
+            if (string.Equals(action, "rlvWindow", StringComparison.Ordinal) == true)
+            {
+                // Opens the RLV restrictions window; the window action (type RlvWindow) reads and drives it.
+                var rlvWindowOpen = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowRlvWindow() is not null);
+                DiagnosticsHub.Record("rlv", "RLV window opened by diagnostics.", new { open = rlvWindowOpen });
+                return JsonResponse(200, new { ok = rlvWindowOpen, action = "rlvWindow" });
+            }
+
+            if (action is "personLabel" or "settingsFile")
+            {
+                // personLabel {id, name?, color? "#RRGGBB"}: the user's own label for a resident; both empty removes it.
+                // settingsFile {path, load?: true}: File, Save settings to a file / Load settings from a file.
+                var done = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (action == "personLabel")
+                    {
+                        _viewModel.SetPersonLabel(Guid.Parse(ReadString(root, "id")), ReadString(root, "name", string.Empty), ReadString(root, "color", string.Empty));
+                        return true;
+                    }
+
+                    return GetUiTopLevel() is MainWindow main
+                        && (ReadFlag(root, "load") ? main.ImportSettings(ReadString(root, "path")) : main.ExportSettings(ReadString(root, "path")));
+                });
+                DiagnosticsHub.Record("window", "Settings file or label changed by diagnostics.", new { action, done });
+                return JsonResponse(200, new { ok = done, action });
+            }
+
+            if (action == "modelUpload")
+            {
+                // modelUpload {path?, medium?, low?, lowest?, physics?}: opens File, Upload mesh model, loads the file, then
+                // the files for its levels and physics shape, and waits for the result. The window
+                // action (type ModelUploadWindow) sets the options and presses the buttons.
+                var path = ReadString(root, "path", string.Empty);
+                var state = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if ((GetUiTopLevel() as MainWindow)?.ShowModelUploadWindow()?.ViewModel is not { } upload)
+                    {
+                        return null;
+                    }
+
+                    if (path.Length > 0)
+                    {
+                        await upload.LoadAsync(path).ConfigureAwait(true);
+                    }
+
+                    foreach (var (key, level) in new[] { ("medium", upload.MediumFile), ("low", upload.LowFile), ("lowest", upload.LowestFile), ("physics", upload.PhysicsFile) })
+                    {
+                        if (ReadString(root, key, string.Empty) is { Length: > 0 } file)
+                        {
+                            await upload.LoadLevelAsync(level, file).ConfigureAwait(true);
+                        }
+                    }
+
+                    return upload.Describe();
+                });
+                DiagnosticsHub.Record("upload", "Model upload window opened by diagnostics.", new { path, state });
+                return JsonResponse(200, new { ok = state is not null, action, state });
+            }
+
+            if (string.Equals(action, "volumeLevels", StringComparison.Ordinal) == true)
+            {
+                // The status bar's volume levels: {open?, shot? path, level? label, percent?, muted?}.
+                var levels = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        var popup = (GetUiTopLevel() as MainWindow)?.OpenVolumeLevels();
+                        if (popup is not null && ReadString(root, "shot", string.Empty) is { Length: > 0 } levelsShot)
+                        {
+                            popup.UpdateLayout();
+                            SaveWindowPicture(popup, levelsShot);
+                        }
+                    }
+
+                    var wanted = ReadString(root, "level", string.Empty);
+                    if (_viewModel.VolumeLevels.FirstOrDefault(level => level.Label == wanted) is { } chosen)
+                    {
+                        if (TryReadNumber(root, "percent", out var levelPercent))
+                        {
+                            chosen.Percent = levelPercent;
+                        }
+
+                        if (root.TryGetProperty("muted", out _))
+                        {
+                            chosen.IsMuted = ReadFlag(root, "muted");
+                        }
+                    }
+
+                    return _viewModel.VolumeLevels.Select(static level => new { level.Label, level.Percent, level.IsMuted }).ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action, levels });
+            }
+
+            if (string.Equals(action, "flood", StringComparison.Ordinal) == true)
+            {
+                // {kind: ObjectChat|Request, count, owner?, object?}: made-up chat lines or dialogs, on this computer only.
+                // One "object" sends all dialogs, otherwise each comes from another one.
+                var floodKind = Enum.Parse<FloodKind>(ReadString(root, "kind", nameof(FloodKind.ObjectChat)));
+                var floodOwner = Guid.TryParse(ReadString(root, "owner", string.Empty), out var givenOwner) ? givenOwner : Guid.NewGuid();
+                var floodObject = Guid.TryParse(ReadString(root, "object", string.Empty), out var givenObject) ? givenObject : Guid.Empty;
+                var floodCount = TryReadNumber(root, "count", out var wantedCount) ? (int)Math.Clamp(wantedCount, 1, 1000) : 1;
+                var flood = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ActOutFlood(floodKind, floodCount, floodOwner, floodObject));
+                return JsonResponse(200, new { ok = true, action = "flood", result = flood });
+            }
+
+            if (string.Equals(action, "rosterFilter", StringComparison.Ordinal) == true)
+            {
+                // The filter boxes of the friends and groups lists: {friends?, groups?, show?: list by name, putOn?/takeOff?: list with
+                // {id}, rename? with {to}, paint? with {color: "#RRGGBB" or ""}, delete?, tell?: the only list told about, "" for all, along?: the list whose teleport offers are accepted, "" for none}. Reports the names shown and the lists.
+                var roster = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _viewModel.FriendFilter.Text = ReadString(root, "friends", _viewModel.FriendFilter.Text);
+                    _viewModel.GroupFilter.Text = ReadString(root, "groups", _viewModel.GroupFilter.Text);
+                    if (ReadString(root, "putOn", string.Empty) is { Length: > 0 } putOn)
+                    {
+                        _viewModel.SetOnPeopleList(putOn, [Guid.Parse(ReadString(root, "id"))], on: true);
+                    }
+
+                    if (ReadString(root, "takeOff", string.Empty) is { Length: > 0 } takeOff)
+                    {
+                        _viewModel.SetOnPeopleList(takeOff, [Guid.Parse(ReadString(root, "id"))], on: false);
+                    }
+
+                    if (ReadString(root, "rename", string.Empty) is { Length: > 0 } renamed)
+                    {
+                        _viewModel.RenamePeopleList(renamed, ReadString(root, "to"));
+                    }
+
+                    if (ReadString(root, "paint", string.Empty) is { Length: > 0 } painted)
+                    {
+                        _viewModel.SetPeopleListColor(painted, ReadString(root, "color", string.Empty));
+                    }
+
+                    if (ReadString(root, "delete", string.Empty) is { Length: > 0 } deleted)
+                    {
+                        _viewModel.DeletePeopleList(deleted);
+                    }
+
+                    if (root.TryGetProperty("tell", out _))
+                    {
+                        _viewModel.FriendNoticeList = ReadString(root, "tell") is { Length: > 0 } tell ? tell : null;
+                    }
+
+                    if (root.TryGetProperty("along", out _))
+                    {
+                        _viewModel.TeleportAcceptList = ReadString(root, "along") is { Length: > 0 } along ? along : null;
+                    }
+
+                    if (ReadString(root, "show", string.Empty) is { Length: > 0 } show)
+                    {
+                        _viewModel.FriendListIndex = _viewModel.FriendListChoices.ToList().IndexOf(show);
+                    }
+
+                    return new
+                    {
+                        lists = _viewModel.FriendListChoices,
+                        toldAbout = _viewModel.FriendNoticeList,
+                        goesAlongWith = _viewModel.TeleportAcceptList,
+                        shownList = _viewModel.FriendListChoices[_viewModel.FriendListIndex],
+                        friends = _viewModel.FriendFilter.Shown.Select(static friend => new { friend.AgentId, friend.FormattedName, friend.Online }).ToArray(),
+                        groups = _viewModel.GroupFilter.Shown.Select(static group => group.Name).ToArray(),
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action = "rosterFilter", result = roster });
+            }
+
+            if (string.Equals(action, "groupQuiet", StringComparison.Ordinal) == true)
+            {
+                // Quiet group chat: {group, quiet?, seconds?: quiet for so long}. Reports the setting and the conversations with their unread counts.
+                var quietGroup = Guid.Parse(ReadString(root, "group"));
+                var quietState = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadOptionalFlag(root, "quiet") is { } quiet)
+                    {
+                        _viewModel.SetGroupQuiet(quietGroup, "The group", quiet);
+                    }
+
+                    if (TryReadNumber(root, "seconds", out var pauseSeconds))
+                    {
+                        _viewModel.PauseGroup(quietGroup, "The group", TimeSpan.FromSeconds(pauseSeconds));
+                    }
+
+                    return new
+                    {
+                        quiet = _viewModel.IsGroupQuiet(quietGroup),
+                        selected = _viewModel.SelectedConversation?.Title,
+                        conversations = _viewModel.Conversations.Select(static conversation => new { conversation.Title, kind = conversation.Kind.ToString(), conversation.UnreadCount }).ToArray(),
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action, state = quietState });
+            }
+
+            if (string.Equals(action, "chatModeration", StringComparison.Ordinal) == true)
+            {
+                // A participant's "Stop text chat" / "Allow text chat": {group, agent, mute}. chat-moderation events report the
+                // outcome, the chat snapshot the list. {group, open:true} opens the group's chat first.
+                var moderatedGroup = Guid.Parse(ReadString(root, "group"));
+                if (ReadFlag(root, "open"))
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.OpenGroupChatByIdAsync(moderatedGroup, "Group"));
+                    return JsonResponse(200, new { ok = true, action });
+                }
+
+                if (ReadOptionalFlag(root, "voice") is { } stopVoice)
+                {
+                    // {group, voice: true stops, false allows, agent: one person, none for everyone}; for everyone it asks first
+                    var voiceAgent = ReadString(root, "agent", string.Empty) is { Length: > 0 } voiceId ? Guid.Parse(voiceId) : Guid.Empty;
+                    var canModerateVoice = await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (_viewModel.Conversations.FirstOrDefault(candidate => candidate.TargetId == moderatedGroup) is not { } chat || _viewModel.CanModerateVoice(chat) == false)
+                        {
+                            return false;
+                        }
+
+                        _ = voiceAgent == Guid.Empty
+                            ? _viewModel.SetEveryonesVoiceStoppedAsync(chat, stopVoice)
+                            : _viewModel.SetVoiceStoppedAsync(chat, voiceAgent, voiceAgent.ToString("D"), stopVoice);
+                        return true;
+                    });
+                    return JsonResponse(200, new { ok = true, action, canModerateVoice, stopped = _viewModel.IsVoiceStopped(voiceAgent) });
+                }
+
+                var moderatedAgent = Guid.Parse(ReadString(root, "agent"));
+                if (ReadString(root, "say", string.Empty) is { Length: > 0 } madeUpLine)
+                {
+                    // {group, agent, say}: a made-up line of that resident, on this computer only
+                    var madeUpName = ReadString(root, "name", "Someone");
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.HandleGroupChat(new GroupChatMessageEvent(moderatedGroup, moderatedAgent, madeUpName, madeUpLine)));
+                    return JsonResponse(200, new { ok = true, action });
+                }
+
+                var isMute = ReadFlag(root, "mute");
+                var isModerator = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if (_viewModel.Conversations.FirstOrDefault(candidate => candidate.TargetId == moderatedGroup) is not { } chat
+                        || chat.Participants.FirstOrDefault(candidate => candidate.AgentId == moderatedAgent) is not { } person)
+                    {
+                        return false;
+                    }
+
+                    await _viewModel.SetParticipantTextMutedAsync(chat, person, isMute);
+                    return _viewModel.CanModerateChat(chat, moderatedAgent);
+                });
+                return JsonResponse(200, new { ok = true, action, isModerator });
+            }
+
+            if (string.Equals(action, "gridStatus", StringComparison.Ordinal) == true)
+            {
+                // Opens Grid status; the grid-status event reports what the status page said.
+                await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowGridStatus());
+                return JsonResponse(200, new { ok = true, action });
+            }
+
+            if (string.Equals(action, "recentPeople", StringComparison.Ordinal) == true)
+            {
+                // Who spoke or was written to: {open?}.
+                var recent = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowRecentPeople();
+                    }
+
+                    return _viewModel.ListRecentPeople();
+                });
+                return JsonResponse(200, new { ok = true, action, people = recent });
+            }
+
+            if (string.Equals(action, "blueprint", StringComparison.Ordinal) == true)
+            {
+                // Saved objects: {save: path, ids: [root...]} | {open: path} shows the window | {build: path, x, y, z} builds it there.
+                try
+                {
+                    if (ReadString(root, "save", string.Empty) is { Length: > 0 } savePath)
+                    {
+                        var ids = root.TryGetProperty("ids", out var idList) ? idList.EnumerateArray().Select(static id => id.GetGuid()).ToArray() : [];
+                        var capture = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.CaptureObjectsAsync(ids));
+                        await File.WriteAllTextAsync(savePath, capture.Blueprint.Write()).ConfigureAwait(false);
+                        return JsonResponse(200, new { ok = true, action, message = MainViewModel.DescribeCapture(capture, savePath) });
+                    }
+
+                    if (ReadString(root, "open", string.Empty) is { Length: > 0 } openPath)
+                    {
+                        var shown = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowBuildFromFile(openPath) == true);
+                        return JsonResponse(200, new { ok = shown, action });
+                    }
+
+                    var blueprint = LibFopSLop.Client.Blueprints.ObjectBlueprint.Read(await File.ReadAllTextAsync(ReadString(root, "build", string.Empty)).ConfigureAwait(false));
+                    var place = new Vector3(
+                        TryReadNumber(root, "x", out var placeX) ? (float)placeX : 128,
+                        TryReadNumber(root, "y", out var placeY) ? (float)placeY : 128,
+                        TryReadNumber(root, "z", out var placeZ) ? (float)placeZ : 25);
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    var roots = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.BuildObjectsAsync(blueprint, place));
+                    return JsonResponse(200, new { ok = true, action, roots, milliseconds = clock.ElapsedMilliseconds });
+                }
+                catch (Exception exception) when (exception is not HttpRequestException)
+                {
+                    return JsonResponse(200, new { ok = false, action, error = ErrorText.Describe(exception) });
+                }
+            }
+
+            if (string.Equals(action, "quickActions", StringComparison.Ordinal) == true)
+            {
+                // {sitAgain:true} {touchAgain:true} {inventoryList: path} {onBattery: true|false, until the next look} {idleSeconds: pretend} {touch:true} and the state they leave.
+                var listPath = ReadString(root, "inventoryList", string.Empty);
+                var quick = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if (ReadOptionalFlag(root, "onBattery") is { } onBattery)
+                    {
+                        _viewModel.SetOnBattery(onBattery);
+                    }
+
+                    if (TryReadNumber(root, "dataUsedGigabytes", out var pretendedData))
+                    {
+                        _viewModel.CheckDataLimit((long)(pretendedData * DataLimit.Gigabyte));
+                    }
+
+                    if (ReadFlag(root, "randomOutfit"))
+                    {
+                        await _viewModel.WearRandomOutfitAsync();
+                    }
+
+                    if (ReadOptionalFlag(root, "inBackground") is { } inBackground)
+                    {
+                        _viewModel.SetInBackground(inBackground);
+                    }
+
+                    if (GetUiTopLevel() is MainWindow watched)
+                    {
+                        watched.WatchesForeground = ReadOptionalFlag(root, "watchForeground") ?? watched.WatchesForeground;
+                    }
+
+                    if (TryReadNumber(root, "idleSeconds", out var idleSeconds))
+                    {
+                        IdleClock.Pretend(TimeSpan.FromSeconds(idleSeconds));
+                        (GetUiTopLevel() as MainWindow)?.CheckAway();
+                    }
+
+                    if (ReadFlag(root, "touch"))
+                    {
+                        IdleClock.Touch();
+                    }
+
+                    if (ReadFlag(root, "sitAgain"))
+                    {
+                        await _viewModel.SitAgainAsync();
+                    }
+
+                    if (ReadFlag(root, "touchAgain"))
+                    {
+                        await _viewModel.TouchAgainAsync();
+                    }
+
+                    var friendsPath = ReadString(root, "friendList", string.Empty);
+                    var savedFriends = friendsPath.Length > 0 && GetUiTopLevel() is MainWindow shell ? await shell.SaveFriendListAsync(friendsPath) : null;
+                    var chatPath = ReadString(root, "chat", string.Empty);
+                    var savedChat = chatPath.Length > 0 && GetUiTopLevel() is MainWindow chatWindow && _viewModel.SelectedConversation is { } chat ? await chatWindow.SaveChatAsync(chat, chatPath) : null;
+                    _viewModel.HoldsStill = ReadOptionalFlag(root, "holdStill") ?? _viewModel.HoldsStill;
+                    var list = listPath.Length > 0 && GetUiTopLevel() is MainWindow main ? await main.SaveInventoryListAsync(listPath) : null;
+                    return new
+                    {
+                        location = _viewModel.DescribeMyLocation(),
+                        _viewModel.IsSeated,
+                        _viewModel.HoldsStill,
+                        savedFriends,
+                        savedChat,
+                        _viewModel.IsOnBattery,
+                        _viewModel.IsInBackground,
+                        _viewModel.IsAway,
+                        idle = Math.Round(IdleClock.Idle.TotalSeconds),
+                        awayAfter = _viewModel.AwayTimeout.TotalSeconds,
+                        viewAngle = _viewportAccessor()?.FieldOfViewDegrees,
+                        frameRateCap = _viewportAccessor()?.MaximumFrameRate,
+                        listItems = list?.Items,
+                        listUnread = list?.UnreadFolders,
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action = "quickActions", state = quick });
+            }
+
+            if (string.Equals(action, "mapMenu", StringComparison.Ordinal) == true)
+            {
+                // The menu of a point of the open world map {regionX, regionY} in regions, 1000.5 being the middle of column 1000, and the
+                // words the pointer shows there. {pick: entry} picks from it.
+                var mapMenu = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var windows = (global::Avalonia.Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Windows;
+                    if (windows?.OfType<Views.MapWindow>().FirstOrDefault() is not { } map
+                        || TryReadNumber(root, "regionX", out var mapX) == false || TryReadNumber(root, "regionY", out var mapY) == false)
+                    {
+                        return null;
+                    }
+
+                    var hover = map.WorldMap.HoverTextRequested?.Invoke(mapX, mapY, null);
+                    var entries = map.BuildPointMenu(mapX, mapY).Items.OfType<global::Avalonia.Controls.MenuItem>().ToArray();
+                    var names = entries.Select(static entry => (((entry.Header as global::Avalonia.Controls.TextBlock)?.Text) ?? string.Empty) + (entry.IsEnabled ? string.Empty : " (disabled)")).ToArray();
+                    if (ReadString(root, "pick", string.Empty) is { Length: > 0 } wanted && Array.IndexOf(names, wanted) is >= 0 and var index)
+                    {
+                        Views.InventoryWindow.InvokeMenuItem(entries[index]);
+                    }
+
+                    return new { hover, entries = names };
+                });
+                return JsonResponse(200, new { ok = mapMenu is not null, action = "mapMenu", mapMenu });
+            }
+
+            if (string.Equals(action, "automatic", StringComparison.Ordinal) == true)
+            {
+                // Acts out what the viewer waits for: {clock: "22:05"} for Do Not Disturb by the clock, {scripts: n} for the scripts of the
+                // region, {awayMinutes: n} for signing out. The preferences decide what happens then. {blockAgent: id, name, blockHours: n}
+                // blocks someone for a while and {blocksAfterHours: n} ends the blocks that are over n hours from now. {themeClock: "22:05"}
+                // lets the theme follow that time, "now" the clock again.
+                var automatic = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if (ReadString(root, "clock", string.Empty) is { Length: > 0 } clock)
+                    {
+                        _viewModel.FollowQuietHours(TimeOnly.Parse(clock, CultureInfo.InvariantCulture));
+                    }
+
+                    if (TryReadNumber(root, "scripts", out var scripts) && _viewModel.Client?.Diagnostics.LastSimStats is { } lastStats)
+                    {
+                        _viewModel.NoteScriptCount(lastStats with { Stats = new Dictionary<uint, float> { [ScriptCountWatch.StatId] = (float)scripts } });
+                    }
+
+                    if (TryReadNumber(root, "awayMinutes", out var awayMinutes))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.PretendAwayFor(TimeSpan.FromMinutes(awayMinutes));
+                    }
+
+                    if (ReadString(root, "themeClock", string.Empty) is { Length: > 0 } themeClock && GetUiTopLevel() is MainWindow themed)
+                    {
+                        var pretended = themeClock == "now" ? (TimeOnly?)null : TimeOnly.Parse(themeClock, CultureInfo.InvariantCulture);
+                        ViewerThemeManager.Clock = () => pretended ?? TimeOnly.FromDateTime(DateTime.Now);
+                        App.FollowThemeClock(_viewModel.Settings, themed);
+                    }
+
+                    if (TryReadNumber(root, "blockHours", out var blockHours))
+                    {
+                        await _viewModel.BlockResidentForAsync(Guid.Parse(ReadString(root, "blockAgent")), ReadString(root, "name", "Someone"), TimeSpan.FromHours(blockHours));
+                    }
+
+                    if (TryReadNumber(root, "blocksAfterHours", out var hoursLater))
+                    {
+                        await _viewModel.EndTimedBlocksAsync(DateTimeOffset.Now.AddHours(hoursLater));
+                    }
+
+                    await Task.Delay(500);
+                    return new
+                    {
+                        _viewModel.IsDoNotDisturb,
+                        holdsDoNotDisturb = _viewModel.QuietHours.IsHolding,
+                        _viewModel.IsAway,
+                        _viewModel.IsConnected,
+                        signOutAfterMinutes = _viewModel.SignOutAfterAway.TotalMinutes,
+                        keepsAwake = (GetUiTopLevel() as MainWindow)?.KeepsComputerAwake,
+                        notes = _viewModel.NoteCount,
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action = "automatic", state = automatic });
+            }
+
+            if (string.Equals(action, "picture", StringComparison.Ordinal) == true)
+            {
+                // The picture viewer that is open: what it shows. {savePath: file} writes the picture where a person would be asked for a
+                // file, if the viewer offers that.
+                var picture = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var windows = (global::Avalonia.Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Windows;
+                    var viewer = windows?.OfType<Views.ImageViewerWindow>().LastOrDefault();
+                    var maySave = viewer?.SaveButton.IsVisible == true;
+                    if (maySave && ReadString(root, "savePath", string.Empty) is { Length: > 0 } savePath)
+                    {
+                        using var file = File.Create(savePath);
+                        viewer!.SavePicture(file);
+                    }
+
+                    return new
+                    {
+                        open = viewer is not null,
+                        maySave,
+                        zoom = viewer?.ShownZoom,
+                        size = viewer is null ? null : new[] { viewer.ShownSize.Width, viewer.ShownSize.Height },
+                        offset = viewer is null ? null : new[] { viewer.PictureScroll.Offset.X, viewer.PictureScroll.Offset.Y },
+                    };
+                });
+                return JsonResponse(200, new { ok = picture.open, action = "picture", picture });
+            }
+
+            if (string.Equals(action, "chatWindow", StringComparison.Ordinal) == true)
+            {
+                // Opens the chat with a resident or group {id} (none: Nearby) in its own window. "window" {type: ChatWindow} does the rest.
+                // `look` tells how see-through it is; {active:false} gives the main window the focus first.
+                var windowChatId = root.TryGetProperty("id", out _) ? Guid.Parse(ReadString(root, "id")) : Guid.Empty;
+                var opened = await Dispatcher.UIThread.InvokeAsync(() =>
+                    _viewModel.Conversations.FirstOrDefault(conversation => conversation.TargetId == windowChatId) is { } chat
+                        ? (GetUiTopLevel() as MainWindow)?.OpenChatWindow(chat)
+                        : null);
+                if (opened is not null && ReadOptionalFlag(root, "active") == false)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.Activate());
+                    await Task.Delay(300);
+                }
+
+                var look = opened is null ? null : await Dispatcher.UIThread.InvokeAsync(opened.DescribeLook);
+                return JsonResponse(200, new { ok = opened is not null, action = "chatWindow", look });
+            }
+
+            if (string.Equals(action, "pinChat", StringComparison.Ordinal) == true)
+            {
+                // Pins the open chat with a resident or group {id}, or unpins it with pinned:false.
+                var chatId = Guid.Parse(ReadString(root, "id"));
+                var chats = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_viewModel.Conversations.FirstOrDefault(conversation => conversation.TargetId == chatId) is { } chat)
+                    {
+                        _viewModel.SetChatPinned(chat, ReadOptionalFlag(root, "pinned") ?? true);
+                    }
+
+                    return _viewModel.Conversations.Select(conversation => new { conversation.Title, conversation.TargetId, conversation.IsPinned, selected = ReferenceEquals(conversation, _viewModel.SelectedConversation) }).ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action = "pinChat", chats });
+            }
+
+            if (string.Equals(action, "turnToward", StringComparison.Ordinal) == true)
+            {
+                // Turns the avatar to a resident {id}, to a {heading} in degrees, or to the nearest person.
+                var status = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    await (Guid.TryParse(ReadString(root, "id", string.Empty), out var resident)
+                        ? _viewModel.TurnTowardResidentAsync(resident, "them")
+                        : TryReadNumber(root, "heading", out var heading)
+                        ? _viewModel.TurnToHeadingAsync((float)heading)
+                        : _viewModel.TurnToNearestPersonAsync()).ConfigureAwait(true);
+                    return _viewModel.MovementStatus;
+                });
+                return JsonResponse(200, new { ok = true, action = "turnToward", status });
+            }
+
+            if (string.Equals(action, "syncAnimations", StringComparison.Ordinal) == true)
+            {
+                // Avatar > Restart everyone's animations; the avatar-animation event counts them.
+                await Dispatcher.UIThread.InvokeAsync(_viewModel.RestartAvatarAnimations);
+                return JsonResponse(200, new { ok = true, action = "syncAnimations" });
+            }
+
+            if (string.Equals(action, "animationFile", StringComparison.Ordinal) == true)
+            {
+                // Opens an animation file {path} like File > Upload an animation; go on with `window` and AnimationFileWindow.
+                var animationPath = ReadString(root, "path");
+                var refused = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowAnimationFileAsync(animationPath) ?? Task.FromResult<string?>("No window."));
+                return JsonResponse(200, new { ok = refused is null, action = "animationFile", refused });
+            }
+
+            if (string.Equals(action, "film", StringComparison.Ordinal) == true)
+            {
+                // Filming the world view: {start?, stop?: waits for the file}. Without either it reports how the film goes.
+                var filmed = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    var problem = ReadOptionalFlag(root, "start") == true ? main.StartFilm() : null;
+                    return ReadOptionalFlag(root, "stop") == true ? await main.StopFilmAsync() : main.DescribeFilm(problem);
+                });
+                return JsonResponse(200, new { ok = true, action = "film", result = filmed });
+            }
+
+            if (string.Equals(action, "tryModel", StringComparison.Ordinal) == true)
+            {
+                // A model file on an object: {id, name?, path?} opens the window and shows the file; go on with `window` and LocalModelWindow.
+                if (Guid.TryParse(ReadString(root, "id"), out var modelObject) == false)
+                {
+                    throw new HttpRequestException(400, "tryModel needs an object id.");
+                }
+
+                var modelPath = ReadString(root, "path", string.Empty);
+                await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var modelWindow = (GetUiTopLevel() as MainWindow)?.ShowLocalModels(modelObject, ReadString(root, "name", "Object"));
+                    if (modelWindow is not null && modelPath.Length > 0)
+                    {
+                        await modelWindow.OpenAsync(modelPath).ConfigureAwait(true);
+                    }
+                });
+                return JsonResponse(200, new { ok = true, action = "tryModel", uses = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.LocalModels.Select(static use => use.ToString()).ToArray()) });
+            }
+
+            if (string.Equals(action, "materialFile", StringComparison.Ordinal) == true)
+            {
+                // Opens a glTF file {path} like File > Upload materials; go on with `window` and MaterialFileWindow.
+                var materialPath = ReadString(root, "path");
+                var refused = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowMaterialFileAsync(materialPath) ?? Task.FromResult<string?>("No window."));
+                return JsonResponse(200, new { ok = refused is null, action = "materialFile", refused });
+            }
+
+            if (string.Equals(action, "inventoryWindows", StringComparison.Ordinal) == true)
+            {
+                // The open inventory windows: {another?: true} opens one more; {drop: item id, to: folder id, from?: 0, on?: 1}
+                // drags a row of window `from` onto a folder in window `on`; {watch?: folder id} lists that folder in each.
+                var windowsReply = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    if (ReadFlag(root, "another"))
+                    {
+                        main.OpenAnotherInventoryWindow();
+                        await Task.Delay(1500);
+                    }
+
+                    var windows = main.InventoryWindows;
+                    if (Guid.TryParse(ReadString(root, "drop", string.Empty), out var dragged) && Guid.TryParse(ReadString(root, "to", string.Empty), out var toFolder))
+                    {
+                        var from = windows[TryReadNumber(root, "from", out var fromIndex) ? (int)fromIndex : 0].ViewModel!;
+                        var on = windows[TryReadNumber(root, "on", out var onIndex) ? (int)onIndex : 1];
+                        await from.RevealForDiagnosticsAsync(dragged, isFolder: ReadFlag(root, "folder"));
+                        from.SelectForDiagnostics([dragged]);
+                        var target = from.FindFolderById(toFolder) ?? throw new HttpRequestException(400, "No such folder.");
+                        await on.DropFromAsync(from, from.SelectionTargets(), target);
+                        await Task.Delay(2500);
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "watch", string.Empty), out var watched) == false)
+                    {
+                        watched = Guid.Empty;
+                    }
+
+                    return windows.Select(window => new
+                    {
+                        title = window.Title,
+                        position = window.Position.ToString(),
+                        status = window.ViewModel?.Status,
+                        error = window.ViewModel?.ErrorMessage,
+                        selected = window.ViewModel?.SelectedNode?.Name,
+                        filter = window.ViewModel?.FilterText,
+                        watched = window.ViewModel?.FindFolderById(watched) is { } row
+                            ? new { row.Name, row.IsLoaded, folders = row.Subfolders.Select(static node => node.Name).ToArray(), items = row.ItemNodes.Select(static node => node.Name).ToArray() }
+                            : null,
+                    }).ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action = "inventoryWindows", windows = windowsReply });
+            }
+
+            if (string.Equals(action, "muteFile", StringComparison.Ordinal) == true)
+            {
+                // In the open Mute list window, past the system's file dialog: {save: path} or {add: path}. Adding asks first,
+                // in a ConfirmWindow; go on with `window`.
+                var saveMutes = ReadString(root, "save", string.Empty);
+                var addMutes = ReadString(root, "add", string.Empty);
+                var told = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if ((GetUiTopLevel() as MainWindow)?.OwnedWindows.OfType<Views.MutesWindow>().FirstOrDefault()?.DataContext is not MutesViewModel mutes || _viewModel.Client is not { } muteClient)
+                    {
+                        return false;
+                    }
+
+                    if (saveMutes.Length > 0)
+                    {
+                        await mutes.SaveToAsync(muteClient, saveMutes);
+                    }
+                    else if (addMutes.Length > 0)
+                    {
+                        _ = mutes.AddFromFileAsync(addMutes);
+                    }
+
+                    return true;
+                });
+                return JsonResponse(told ? 200 : 409, new { ok = told, action = "muteFile" });
+            }
+
+            if (string.Equals(action, "expression", StringComparison.Ordinal) == true)
+            {
+                // Shows a face on a classic avatar, here only: {name: express_smile, id?: avatar}; without a name only counts.
+                var face = ReadString(root, "name", string.Empty);
+                var began = face.Length > 0 && await Dispatcher.UIThread.InvokeAsync(() => _viewModel.TryExpression(face, Guid.TryParse(ReadString(root, "id", string.Empty), out var faceAvatar) ? faceAvatar : null));
+                return JsonResponse(200, new { ok = true, action = "expression", began, builds = _viewModel.ExpressionBuilds });
+            }
+
+            if (string.Equals(action, "selectionDetail", StringComparison.Ordinal) == true)
+            {
+                // The level of detail selected meshes are shown at: {index} 0 by distance, 1 high ... 4 lowest.
+                if (TryReadNumber(root, "index", out var detail) == true)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.SelectionDetailIndex = (int)detail);
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "selectionDetail",
+                    index = _viewModel.SelectionDetailIndex,
+                    meshes = _viewModel.SelectedMeshDetail().Select(static mesh => new { id = mesh.Id, lod = mesh.Lod, triangles = mesh.Triangles }),
+                });
+            }
+
+            if (string.Equals(action, "nameCache", StringComparison.Ordinal) == true)
+            {
+                // Names known without asking the grid, and those of one resident: {id?}.
+                var names = _viewModel.Client?.Names ?? throw new InvalidOperationException("Not connected.");
+                Guid.TryParse(ReadString(root, "id", string.Empty), out var named);
+                var state = names.DescribeCache(named);
+                var known = new { state, name = names.FindCachedAgentName(named)?.FullName, displayName = names.FindLastDisplayName(named)?.DisplayName };
+                DiagnosticsHub.Record("name-cache", "Name cache.", known);
+                return JsonResponse(200, new { ok = true, action = "nameCache", result = known });
+            }
+
+            if (string.Equals(action, "uploadFile", StringComparison.Ordinal) == true)
+            {
+                // Chooses a file in the open "Upload asset" window, past the system's file dialog: {path}. Uploads nothing.
+                var uploadPath = ReadString(root, "path");
+                var chosen = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var upload = (GetUiTopLevel() as MainWindow)?.OwnedWindows.OfType<Views.UploadWindow>().FirstOrDefault()?.DataContext as UploadViewModel;
+                    if (upload is not null)
+                    {
+                        upload.FilePath = uploadPath;
+                    }
+
+                    return upload is null ? null : new { upload.KindIndex, upload.Name, upload.FormatHelp, upload.EstimatedCost };
+                });
+                return JsonResponse(chosen is null ? 409 : 200, new { ok = chosen is not null, action = "uploadFile", chosen });
+            }
+
+            if (string.Equals(action, "dropFiles", StringComparison.Ordinal) == true)
+            {
+                // Drops files on the main window at a point, by the toolkit's own route: {paths: [...], x, y}
+                var dropPaths = root.GetProperty("paths").EnumerateArray().Select(static entry => entry.GetString() ?? string.Empty).ToArray();
+                var dropPoint = new Point(ReadNumber(root, "x"), ReadNumber(root, "y"));
+                var dropEffects = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var window = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not open.");
+                    var transfer = new DataTransfer();
+                    foreach (var path in dropPaths)
+                    {
+                        global::Avalonia.Platform.Storage.IStorageItem? item = Directory.Exists(path)
+                            ? await window.StorageProvider.TryGetFolderFromPathAsync(new Uri(path))
+                            : await window.StorageProvider.TryGetFileFromPathAsync(new Uri(path));
+                        transfer.Add(DataTransferItem.CreateFile(item ?? throw new FileNotFoundException(path)));
+                    }
+
+                    return DragProbe.Send(window, dropPoint, transfer, KeyModifiers.None, drop: true);
+                });
+                return JsonResponse(200, new { ok = true, action = "dropFiles", effects = dropEffects.ToString() });
+            }
+
+            if (string.Equals(action, "accountAge", StringComparison.Ordinal) == true)
+            {
+                // `id` with `since` (a date) makes an age up, here only; the answer lists the ages known
+                var hasDate = Guid.TryParse(ReadString(root, "id", string.Empty), out var dated) & DateOnly.TryParse(ReadString(root, "since", string.Empty), out var since);
+                var people = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (hasDate)
+                    {
+                        _viewModel.NoteAccountDate(dated, since);
+                    }
+
+                    return _viewModel.NearbyAvatars
+                        .Select(avatar => new { avatar.AgentId, avatar.DisplayName, age = _viewModel.AccountAgeText(avatar.AgentId), line = avatar.DistanceAndRegionText })
+                        .ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action = "accountAge", people });
+            }
+
+            if (string.Equals(action, "regionAlert", StringComparison.Ordinal) == true)
+            {
+                // Makes up an alert of the region on this computer: {message, name?, parameters?: {key: text}, modal?}.
+                var alertParameters = root.TryGetProperty("parameters", out var givenParameters) && givenParameters.ValueKind == JsonValueKind.Object
+                    ? givenParameters.EnumerateObject().ToDictionary(static item => item.Name, static item => item.Value.ToString())
+                    : [];
+                var alertName = ReadString(root, "name", string.Empty);
+                var madeUp = new SimulatorAlertEvent(
+                    ReadString(root, "message", string.Empty),
+                    ReadFlag(root, "modal"),
+                    false,
+                    alertName.Length == 0 ? [] : [new SimulatorAlertInfo(alertName, string.Empty) { Parameters = alertParameters }]);
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.HandleSimulatorAlert(madeUp));
+                return JsonResponse(200, new { ok = true, action = "regionAlert", shown = RegionAlertText.Read(madeUp), refusedRating = RegionAlertText.RefusedRating(madeUp)?.ToString() });
+            }
+
+            if (string.Equals(action, "contentRating", StringComparison.Ordinal) == true)
+            {
+                // The account's content preference: {set?: Pg|Mature|Adult}. Setting really saves it on the grid.
+                if (ReadString(root, "set", string.Empty) is { Length: > 0 } wantedRating)
+                {
+                    var rating = Enum.Parse<MaturityPreference>(wantedRating, ignoreCase: true);
+                    await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ApplyContentRatingAsync(rating));
+                }
+
+                return JsonResponse(200, new
+                {
+                    ok = true,
+                    action = "contentRating",
+                    preferred = _viewModel.Client?.Agent.PreferredContentAccess.ToString(),
+                    maximum = _viewModel.Client?.Agent.MaximumContentAccess.ToString(),
+                });
+            }
+
+            if (string.Equals(action, "teleportRetry", StringComparison.Ordinal) == true)
+            {
+                // The strip after a full region: {actOut?: name, start?, seconds?, stop?}. Acting out makes up the refusal;
+                // starting really repeats the last teleport asked for.
+                var retry = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadString(root, "actOut", string.Empty) is { Length: > 0 } full)
+                    {
+                        _viewModel.OfferTeleportRetry(new TeleportRegionFullEvent(0, full));
+                    }
+
+                    if (ReadFlag(root, "start"))
+                    {
+                        _ = _viewModel.KeepTryingTeleportAsync(TimeSpan.FromSeconds(Math.Clamp(root.TryGetProperty("seconds", out _) ? ReadNumber(root, "seconds") : 30, 5, 60)));
+                    }
+
+                    if (ReadFlag(root, "stop"))
+                    {
+                        _viewModel.StopTeleportRetry();
+                    }
+
+                    return new { shown = _viewModel.IsTeleportRetryShown, trying = _viewModel.IsRetryingTeleport, text = _viewModel.TeleportRetryText, canTryAgain = _viewModel.Client?.Teleport.CanTryAgain };
+                });
+                return JsonResponse(200, new { ok = true, action = "teleportRetry", retry });
+            }
+
+            if (string.Equals(action, "regionWatch", StringComparison.Ordinal) == true)
+            {
+                // Watched regions: {open?, add?, remove?, check?, actOut?: "offline"|"online" with name}. Acting out changes nothing on the grid.
+                var problem = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowRegionWatch();
+                    }
+
+                    if (ReadString(root, "remove", string.Empty) is { Length: > 0 } removed)
+                    {
+                        _viewModel.StopWatchingRegion(removed);
+                    }
+
+                    var result = ReadString(root, "add", string.Empty) is { Length: > 0 } added ? await _viewModel.WatchRegionAsync(added).ConfigureAwait(true) : null;
+                    if (ReadFlag(root, "check"))
+                    {
+                        await _viewModel.CheckWatchedRegionsAsync().ConfigureAwait(true);
+                    }
+
+                    if (ReadString(root, "actOut", string.Empty) is { Length: > 0 } acted
+                        && _viewModel.RegionWatch.Regions.FirstOrDefault(region => region.Name == ReadString(root, "name", string.Empty)) is { Region: { } known } watched)
+                    {
+                        _viewModel.ReportWatchedRegion(watched.Name, known with { Access = acted == "offline" ? RegionWatch.AccessDown : (byte)13 });
+                    }
+
+                    return result;
+                });
+                var regions = await Dispatcher.UIThread.InvokeAsync(() =>
+                    _viewModel.RegionWatch.Regions.Select(static region => new { region.Name, state = region.State.ToString(), region.Since, access = region.Region?.Access }).ToArray());
+                return JsonResponse(200, new { ok = problem is null, action, problem, regions });
+            }
+
+            if (string.Equals(action, "playingAnimations", StringComparison.Ordinal) == true)
+            {
+                // What plays on the own avatar and who started it: {open?}.
+                var playing = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowPlayingAnimations();
+                    }
+
+                    return _viewModel.ListPlayingAnimations();
+                });
+                return JsonResponse(200, new { ok = true, action, playing });
+            }
+
+            if (string.Equals(action, "gestureList", StringComparison.Ordinal) == true)
+            {
+                // The Gestures window: {open?} shows it, {play|toggle|trash: item id} do what its buttons do, {rename: id, name}, {create: name}.
+                var outcome = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowGestures();
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "play", string.Empty), out var played))
+                    {
+                        return await _viewModel.PlayOrStopGestureAsync(played, "gesture").ConfigureAwait(true);
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "toggle", string.Empty), out var toggled))
+                    {
+                        return await _viewModel.ToggleGesturesAsync([toggled]).ConfigureAwait(true);
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "trash", string.Empty), out var trashed))
+                    {
+                        return await _viewModel.TrashGesturesAsync([trashed]).ConfigureAwait(true);
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "rename", string.Empty), out var renamed))
+                    {
+                        await _viewModel.RenameGestureAsync(renamed, ReadString(root, "name", string.Empty)).ConfigureAwait(true);
+                        return "Renamed.";
+                    }
+
+                    return ReadString(root, "create", string.Empty) is { Length: > 0 } created
+                        ? (await _viewModel.CreateGestureAsync(created).ConfigureAwait(true))?.Id.ToString()
+                        : null;
+                });
+                var gestures = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ListGestureItems()
+                    .Select(item =>
+                    {
+                        var row = new GestureRow(item.Id);
+                        _viewModel.UpdateGestureRow(row, item);
+                        return new { row.ItemId, row.Name, row.Trigger, key = row.KeyText, active = row.IsActive, playing = row.IsPlaying };
+                    })
+                    .ToArray());
+                return JsonResponse(200, new { ok = true, action, result = outcome, gestures });
+            }
+
+            if (string.Equals(action, "objectSearch", StringComparison.Ordinal) == true)
+            {
+                // The Find objects window: {text?, in?: ObjectSearchText, sort?: ObjectSearchSort, descending?, look?: id, save?: path, limit?}.
+                // Its other fields are set with the window action.
+                var search = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    if ((GetUiTopLevel() as MainWindow)?.ShowObjectsWindow() is not { Search: { } model } window)
+                    {
+                        throw new HttpRequestException(409, "The window did not open.");
+                    }
+
+                    if (Enum.TryParse<ObjectSearchText>(ReadString(root, "in", string.Empty), ignoreCase: true, out var textIn))
+                    {
+                        model.SelectedTextIn = model.TextOptions.First(option => option.Value == textIn);
+                    }
+
+                    if (root.TryGetProperty("text", out _))
+                    {
+                        model.FilterText = ReadString(root, "text", string.Empty);
+                    }
+
+                    if (Enum.TryParse<ObjectSearchSort>(ReadString(root, "sort", string.Empty), ignoreCase: true, out var sort)
+                        && (model.Sort != sort || model.IsDescending != ReadFlag(root, "descending")))
+                    {
+                        do
+                        {
+                            model.SortBy(sort);
+                        }
+                        while (model.IsDescending != ReadFlag(root, "descending"));
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "look", string.Empty), out var looked)
+                        && model.Matching.FirstOrDefault(found => found.Id == looked) is { Position: { } place })
+                    {
+                        _viewModel.ZoomToObject(looked, place);
+                    }
+
+                    await model.Refreshed.ConfigureAwait(true);
+                    if (ReadString(root, "save", string.Empty) is { Length: > 0 } path)
+                    {
+                        window.SaveList(path);
+                    }
+
+                    var limit = TryReadNumber(root, "limit", out var number) ? (int)number : 20;
+                    return new
+                    {
+                        model.Status,
+                        refreshMs = model.RefreshMilliseconds.Last,
+                        longestRefreshMs = model.RefreshMilliseconds.Longest,
+                        summary = model.CountSummary,
+                        matching = model.Matching.Count,
+                        known = model.Matching.Count(static found => found.IsKnown),
+                        rows = model.Objects.Take(limit).Select(static row => new
+                        {
+                            row.Found.Id,
+                            row.Name,
+                            row.Description,
+                            row.Distance,
+                            row.Price,
+                            row.LandImpact,
+                            row.Parts,
+                            row.Person,
+                            row.Found.IsWorn,
+                            row.Found.IsPart,
+                        }).ToArray(),
+                    };
+                });
+                return JsonResponse(200, new { ok = true, action, search });
+            }
+
+            if (string.Equals(action, "moneyLog", StringComparison.Ordinal) == true)
+            {
+                // The L$ paid and received: {open?}.
+                var payments = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowMoneyLog();
+                    }
+
+                    return _viewModel.FindPayments(null, null).Take(50).ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action, payments });
+            }
+
+            if (string.Equals(action, "chatFilter", StringComparison.Ordinal) == true)
+            {
+                // Texts whose chat lines are left out: {texts?:[], objectsOnly?}.
+                var filter = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var settings = _viewModel.Settings;
+                    settings.HiddenChatObjectsOnly = ReadOptionalFlag(root, "objectsOnly") ?? settings.HiddenChatObjectsOnly;
+                    if (root.TryGetProperty("texts", out var texts) == true && texts.ValueKind == JsonValueKind.Array)
+                    {
+                        settings.HiddenChatTexts = [.. ChatAlertMatcher.Clean(texts.EnumerateArray().Select(static text => text.GetString() ?? string.Empty))];
+                    }
+
+                    _viewModel.ApplyChatFilter();
+                    return new { ok = true, action, texts = settings.HiddenChatTexts, objectsOnly = settings.HiddenChatObjectsOnly, hidden = _viewModel.HiddenChatLines };
+                });
+                return JsonResponse(200, filter);
+            }
+
+            if (string.Equals(action, "protectFolder", StringComparison.Ordinal) == true)
+            {
+                // Protects the folder selected in the inventory window: {protect?}. Returns what may still be done with the selection.
+                var protection = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if ((GetUiTopLevel() as MainWindow)?.InventoryWindowInstance?.ViewModel is not { SelectedNode: { } node } inventory)
+                    {
+                        return new { ok = false, action, name = string.Empty, isProtected = false, kept = false, canTrash = false, canCut = false, canUngroup = false };
+                    }
+
+                    if (ReadOptionalFlag(root, "protect") is { } protect)
+                    {
+                        inventory.SetFolderProtected(node, protect);
+                    }
+
+                    return new
+                    {
+                        ok = true,
+                        action,
+                        name = node.Name,
+                        isProtected = node.IsProtected,
+                        kept = InventoryViewModel.IsKeptInPlace(node),
+                        canTrash = inventory.TrashSelectedCommand.CanExecute(null),
+                        canCut = inventory.CutClipboardCommand.CanExecute(null),
+                        canUngroup = InventoryViewModel.CanUngroupFolder(node),
+                    };
+                });
+                return JsonResponse(200, protection);
+            }
+
+            if (string.Equals(action, "landHoldings", StringComparison.Ordinal) == true)
+            {
+                // Opens My land; the land-holdings event reports what the grid answered.
+                var landOpen = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.ShowLandHoldings() is not null);
+                return JsonResponse(200, new { ok = landOpen, action });
+            }
+
+            if (string.Equals(action, "nearbySounds", StringComparison.Ordinal) == true)
+            {
+                // What was heard: {open?, silence? sound id, hear? sound id, forget?}.
+                var heard = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadFlag(root, "open"))
+                    {
+                        (GetUiTopLevel() as MainWindow)?.ShowNearbySounds();
+                    }
+
+                    if (ReadFlag(root, "forget"))
+                    {
+                        _viewModel.ForgetHeardSounds();
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "silence", string.Empty), out var silence))
+                    {
+                        _viewModel.SilenceSound(silence, "diagnostics", silence: true);
+                    }
+
+                    if (Guid.TryParse(ReadString(root, "hear", string.Empty), out var hear))
+                    {
+                        _viewModel.SilenceSound(hear, string.Empty, silence: false);
+                    }
+
+                    return _viewModel.HeardSounds.Select(entry =>
+                    {
+                        var row = new NearbySoundRow(entry);
+                        _viewModel.DescribeHeardSound(row);
+                        return new { entry.SourceId, entry.SoundId, entry.OwnerId, entry.Loops, entry.Times, row.Name, row.Detail, row.IsPlaying, row.IsSilenced };
+                    }).ToArray();
+                });
+                return JsonResponse(200, new { ok = true, action, heard });
+            }
+
+            if (string.Equals(action, "transcriptWheel", StringComparison.Ordinal) == true)
+            {
+                // The mouse wheel over the transcript: {delta, ctrl}. Ctrl changes the chat text size.
+                var delta = TryReadNumber(root, "delta", out var wheelDelta) ? wheelDelta : 0;
+                var sizes = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.WheelOverTranscript(delta, ReadFlag(root, "ctrl")));
+                return JsonResponse(200, new { ok = sizes is not null, action, sizes });
+            }
+
+            if (string.Equals(action, "messageMenu", StringComparison.Ordinal) == true)
+            {
+                // The right-click menu of the last message with a text in the open chat: {text, choose?: entry}.
+                var entries = await Dispatcher.UIThread.InvokeAsync(() =>
+                    (GetUiTopLevel() as MainWindow)?.UseMessageMenu(ReadString(root, "text", string.Empty), ReadString(root, "choose", string.Empty)));
+                return JsonResponse(200, new { ok = entries is { Count: > 0 }, action, entries });
+            }
+
+            if (string.Equals(action, "scriptLayout", StringComparison.Ordinal) == true)
+            {
+                // Compares the coloured layout of the open script, made with the kept lines, with one made anew.
+                var layoutDifferences = await Dispatcher.UIThread.InvokeAsync(() =>
+                    ((GetUiTopLevel() as Window)?.OwnedWindows.OfType<LibFopSLop.Avalonia.Views.EditorWindow>().LastOrDefault()?.SyntaxPresenter
+                        ?? throw new HttpRequestException(400, "No script is open.")).CompareWithFreshLayout());
+                return JsonResponse(200, new { ok = true, action, differences = layoutDifferences });
+            }
+
+            if (string.Equals(action, "uiStalls", StringComparison.Ordinal) == true)
+            {
+                // Times in which the UI thread answered nothing: {watch?: bool, atLeastMs? = 60, note?: text for those that follow, clear?: bool}.
+                var stallWatch = UiStallWatch.Shared;
+                if (root.TryGetProperty("watch", out _))
+                {
+                    if (ReadFlag(root, "watch"))
+                    {
+                        stallWatch.Start(TryReadNumber(root, "atLeastMs", out var atLeast) ? atLeast : 60);
+                    }
+                    else
+                    {
+                        stallWatch.Stop();
+                    }
+                }
+
+                var stalls = stallWatch.Take(ReadFlag(root, "clear"));
+                if (root.TryGetProperty("note", out _))
+                {
+                    stallWatch.Note = ReadString(root, "note", string.Empty);
+                }
+
+                return JsonResponse(200, new { ok = true, action, watching = stallWatch.IsRunning, stalls });
+            }
+
+            if (string.Equals(action, "personCard", StringComparison.Ordinal) == true)
+            {
+                // The card of a resident on a row of the main window: {id, open? = true}. Ask twice: the profile comes later.
+                var cardOf = Guid.TryParse(ReadString(root, "id", string.Empty), out var cardId) ? cardId : Guid.Empty;
+                var openCard = root.TryGetProperty("open", out _) == false || ReadFlag(root, "open");
+                var cardText = await Dispatcher.UIThread.InvokeAsync(() => GetUiTopLevel() is { } top ? LibFopSLop.Avalonia.Views.PersonCardTip.OpenOnRow(top, cardOf, openCard) : null);
+                return JsonResponse(200, new { ok = cardText is not null, action, text = cardText });
+            }
+
+            if (string.Equals(action, "transcript", StringComparison.Ordinal) == true)
+            {
+                // Where the open chat of the main window is scrolled to: {to?: offset, -1 for the end;
+                // point?: text to press at, clicks? = 1, dragTo?: text;
+                // sender?: rests the pointer on the name of the last line with a text, empty leaves it}.
+                double? scrollTo = TryReadNumber(root, "to", out var transcriptOffset) ? transcriptOffset : null;
+                var scrolled = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.Transcript.ScrollState(scrollTo));
+                bool? pointed = root.TryGetProperty("point", out _)
+                    ? await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.Transcript.Point(
+                        ReadString(root, "point", string.Empty), TryReadNumber(root, "clicks", out var clicks) ? (int)clicks : 1, ReadString(root, "dragTo", string.Empty)))
+                    : null;
+                bool? onSender = root.TryGetProperty("sender", out _)
+                    ? await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.Transcript.HoverSender(ReadString(root, "sender", string.Empty)))
+                    : null;
+                var cardOpen = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.Transcript.IsCardOpen);
+                return JsonResponse(200, new { ok = scrolled is not null, action, scrolled, pointed, onSender, cardOpen });
+            }
+
+            if (string.Equals(action, "eventReminders", StringComparison.Ordinal) == true)
+            {
+                // Event reminders: {test?: name, inSeconds?} adds one here only, not on the grid, to see it come due.
+                var upcoming = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ReadString(root, "test", string.Empty) is { Length: > 0 } testName)
+                    {
+                        var starts = DateTimeOffset.UtcNow.AddSeconds(TryReadNumber(root, "inSeconds", out var inSeconds) ? inSeconds : 240);
+                        _viewModel.EventReminders.Add(new EventReminder(uint.MaxValue, testName, "2026-01-01 00:00:00", starts));
+                    }
+
+                    return _viewModel.EventReminders.Upcoming;
+                });
+                return JsonResponse(200, new { ok = true, action, upcoming });
+            }
+
+            if (string.Equals(action, "animationOverrider", StringComparison.Ordinal) == true)
+            {
+                var overrider = await Dispatcher.UIThread.InvokeAsync(() => RunAnimationOverriderAsync(root, token));
+                DiagnosticsHub.Record("animation-overrider", "Animation overrider state.", overrider);
+                return JsonResponse(200, new { ok = true, action, overrider });
+            }
+
+            if (action is "quickSwitch" or "chatLogSearch")
+            {
+                // Opens the quick switcher or the saved-chat search; the window action reads and drives it.
+                // quickSwitch {go: "text"} types the text and opens the first match, as Enter does.
+                var go = ReadString(root, "go", string.Empty);
+                var opened = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (GetUiTopLevel() is not MainWindow main)
+                    {
+                        return false;
+                    }
+
+                    if (action == "chatLogSearch")
+                    {
+                        return main.ShowChatLogSearch() is not null;
+                    }
+
+                    var switcher = main.ShowQuickSwitch();
+                    if (go.Length > 0 && switcher?.DataContext is ViewModels.QuickSwitchViewModel switchModel)
+                    {
+                        switchModel.Query = go;
+                        switcher.OpenSelected();
+                    }
+
+                    return switcher is not null;
+                });
+                DiagnosticsHub.Record("window", "Window opened by diagnostics.", new { action, opened });
+                return JsonResponse(200, new { ok = opened, action });
             }
 
             if (string.Equals(action, "rlvCommand", StringComparison.Ordinal) == true)
@@ -4961,6 +6257,7 @@ namespace LibFopSLop.Avalonia.Services
                     throw new HttpRequestException(400, "say needs text.");
                 }
 
+                await Dispatcher.UIThread.InvokeAsync(() => RefusePublicChat(root, sayText));
                 var sayKind = ReadString(root, "kind", "normal") switch
                 {
                     "whisper" => NearbyChatKind.Whisper,
@@ -4969,6 +6266,30 @@ namespace LibFopSLop.Avalonia.Services
                 };
                 await sayClient.Chat.SendNearbyAsync(sayText, sayKind, token).ConfigureAwait(false);
                 return JsonResponse(200, new { ok = true, action = "say", kind = sayKind.ToString() });
+            }
+
+            if (string.Equals(action, "hearChat", StringComparison.Ordinal) == true)
+            {
+                // Made-up nearby chat on this computer only: {text, kind? = normal|whisper|shout, id?, name?, object?: true}.
+                var heardObject = ReadFlag(root, "object");
+                var heardId = Guid.TryParse(ReadString(root, "id", string.Empty), out var givenId) ? givenId : Guid.NewGuid();
+                var heardKind = ReadString(root, "kind", "normal") switch
+                {
+                    "whisper" => NearbyChatKind.Whisper,
+                    "shout" => NearbyChatKind.Shout,
+                    _ => NearbyChatKind.Normal,
+                };
+                var heard = new NearbyChatEvent(
+                    ReadString(root, "name", "Diagnostics Tester"),
+                    heardId,
+                    heardObject ? _viewModel.SelfId : heardId,
+                    heardObject ? ChatSource.Object : ChatSource.Agent,
+                    heardKind,
+                    ChatAudibility.Fully,
+                    ReadString(root, "text"),
+                    Vector3.Zero);
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.InjectNearbyChat(heard));
+                return JsonResponse(200, new { ok = true, action = "hearChat", id = heardId });
             }
 
             if (string.Equals(action, "worldChat", StringComparison.Ordinal) == true)
@@ -5037,6 +6358,33 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "localMap", StringComparison.Ordinal) == true)
+            {
+                // The Nearby map: {cameraAtTop?, objects?, parcels?, physical?, scripted?, ranges?} set its choices, {person?} takes the menu of that avatar's
+                // dot. Reports the layers, the view cone, the rotation and the menu.
+                var mapResult = await Dispatcher.UIThread.InvokeAsync(async () =>
+                {
+                    var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    _viewModel.LocalMapCameraAtTop = ReadOptionalFlag(root, "cameraAtTop") ?? _viewModel.LocalMapCameraAtTop;
+                    _viewModel.LocalMapShowsObjects = ReadOptionalFlag(root, "objects") ?? _viewModel.LocalMapShowsObjects;
+                    _viewModel.LocalMapMarksPhysical = ReadOptionalFlag(root, "physical") ?? _viewModel.LocalMapMarksPhysical;
+                    _viewModel.LocalMapMarksScripted = ReadOptionalFlag(root, "scripted") ?? _viewModel.LocalMapMarksScripted;
+                    _viewModel.LocalMapShowsParcels = ReadOptionalFlag(root, "parcels") ?? _viewModel.LocalMapShowsParcels;
+                    _viewModel.LocalMapShowsRanges = ReadOptionalFlag(root, "ranges") ?? _viewModel.LocalMapShowsRanges;
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    await _viewModel.RefreshLocalMapLayersAsync();
+                    var refreshMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    var person = ReadString(root, "person", string.Empty);
+                    return new { refreshMs, map = main.DescribeLocalMap(person.Length == 0 ? null : person) };
+                });
+                return JsonResponse(200, new { ok = true, action = "localMap", result = mapResult });
+            }
+
+            if (string.Equals(action, "window", StringComparison.Ordinal) == true)
+            {
+                return JsonResponse(200, await Dispatcher.UIThread.InvokeAsync(() => RunWindowActionAsync(root)));
+            }
+
             if (string.Equals(action, "uiFocus", StringComparison.Ordinal) == true)
             {
                 // Focus the first control matching {id (automation id/x:Name) or name (automation
@@ -5069,6 +6417,26 @@ namespace LibFopSLop.Avalonia.Services
                 // Drives the main Chat composer: {text?, focus?, send?}. Text sets the bound
                 // InputText, focus targets the composer TextBox, and send runs SendCommand. Pair it
                 // with `key key=Enter sourceId=MessageComposer` to verify the Enter tunnel handler.
+                // conversation (a target id) selects that chat first; nothing is typed when it is not open.
+                if (root.TryGetProperty("conversation", out _))
+                {
+                    var composerTarget = Guid.Parse(ReadString(root, "conversation"));
+                    var isSelected = await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (_viewModel.Conversations.FirstOrDefault(candidate => candidate.TargetId == composerTarget) is not { } wanted)
+                        {
+                            return false;
+                        }
+
+                        _viewModel.SelectedConversation = wanted;
+                        return true;
+                    });
+                    if (isSelected == false)
+                    {
+                        return JsonResponse(404, new { error = "That conversation is not open." });
+                    }
+                }
+
                 if (root.TryGetProperty("text", out _))
                 {
                     var composerText = ReadString(root, "text");
@@ -5122,7 +6490,11 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     if (derenderClear)
                     {
-                        _viewModel.ClearDerenderedObjects();
+                        foreach (var hidden in _viewModel.HiddenObjects)
+                        {
+                            _viewModel.ShowHiddenObject(hidden.Id);
+                        }
+
                         return (Ok: true, Id: Guid.Empty, Error: (string?)null);
                     }
 
@@ -5143,7 +6515,7 @@ namespace LibFopSLop.Avalonia.Services
                         return (Ok: false, Id: Guid.Empty, Error: (string?)"No object matched id/localId.");
                     }
 
-                    _viewModel.DerenderObject(objectId);
+                    _viewModel.DerenderObject(objectId, always: ReadFlag(root, "always"));
                     return (Ok: true, Id: objectId, Error: (string?)null);
                 });
                 return JsonResponse(200, new
@@ -5255,7 +6627,13 @@ namespace LibFopSLop.Avalonia.Services
                         }
                         else
                         {
-                            invokeMain.InvokeObjectMenuEntryForDiagnostics(contextMenuId, leaf);
+                            // point/camera "<x, y, z>" act as the clicked surface and the eye; onLand:true as the ground there
+                            invokeMain.InvokeObjectMenuEntryForDiagnostics(
+                                contextMenuId,
+                                leaf,
+                                World.ObjectTransformFields.TryParseVector(ReadString(root, "point", string.Empty), out var clickedPoint) ? clickedPoint : null,
+                                World.ObjectTransformFields.TryParseVector(ReadString(root, "camera", string.Empty), out var clickedFrom) ? clickedFrom : null,
+                                ReadFlag(root, "onLand"));
                         }
                     });
                     contextInvoked = leaf.Action.ToString();
@@ -6007,11 +7385,12 @@ namespace LibFopSLop.Avalonia.Services
                     "reset" => ObjectScriptAction.Reset,
                     "start" or "running" => ObjectScriptAction.Start,
                     "stop" or "notrunning" => ObjectScriptAction.Stop,
+                    "delete" => ObjectScriptAction.Delete,
                     "compilemono" or "mono" => ObjectScriptAction.CompileMono,
                     "compilelsl" or "lsl" or "lsl2" => ObjectScriptAction.CompileLsl,
                     "compilelslluau" or "lsl-luau" => ObjectScriptAction.CompileLslLuau,
                     "compilelua" or "luau" => ObjectScriptAction.CompileLua,
-                    _ => throw new HttpRequestException(400, "scripts op must be reset, start, stop, mono, lsl, lsl-luau or luau."),
+                    _ => throw new HttpRequestException(400, "scripts op must be reset, start, stop, delete, mono, lsl, lsl-luau or luau."),
                 };
                 var scriptOutcome = await Dispatcher.UIThread.InvokeAsync(() =>
                 {
@@ -6214,6 +7593,28 @@ namespace LibFopSLop.Avalonia.Services
                     viewport.MaximumFrameRate = cap;
                 });
                 return JsonResponse(200, new { ok = true, action = "frameCap", value = cap });
+            }
+
+            if (string.Equals(action, "loginForm", StringComparison.Ordinal) == true)
+            {
+                // The saved accounts of the sign-in form (QL17): {account?: index} chooses one, {forget?: true} removes the
+                // chosen one. Never a password, only whether there is one.
+                var loginForm = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var login = _viewModel.Login;
+                    if (root.TryGetProperty("account", out var accountIndex) == true)
+                    {
+                        login.SavedAccountIndex = accountIndex.GetInt32();
+                    }
+
+                    if (ReadFlag(root, "forget") == true)
+                    {
+                        login.ForgetSavedAccount();
+                    }
+
+                    return new { login.SavedAccounts, login.SavedAccountIndex, login.AccountName, hasPassword = login.Password.Length > 0, login.RememberPassword };
+                });
+                return JsonResponse(200, new { ok = true, action = "loginForm", state = loginForm });
             }
 
             if (string.Equals(action, "login", StringComparison.Ordinal) == true)
@@ -7185,8 +8586,12 @@ namespace LibFopSLop.Avalonia.Services
                     case "delete":
                         await lifecycleClient.Objects.DeleteAsync(lifecycleId, token).ConfigureAwait(false);
                         break;
+                    case "link":
+                        // The object becomes the root of the object in `child`
+                        await lifecycleClient.Objects.LinkAsync(lifecycleId, [Guid.Parse(ReadString(root, "child", string.Empty))], token).ConfigureAwait(false);
+                        break;
                     default:
-                        throw new HttpRequestException(400, "objectLifecycle op must be attach, wear, drop, delete or take.");
+                        throw new HttpRequestException(400, "objectLifecycle op must be attach, wear, drop, delete, link or take.");
                 }
 
                 DiagnosticsHub.Record("object-lifecycle", "Object lifecycle action.", new { id = lifecycleId, op = lifecycleOp, resultId = lifecycleResult?.Id, itemId = lifecycleItemId });
@@ -7633,8 +9038,10 @@ namespace LibFopSLop.Avalonia.Services
                             throw new ArgumentException($"Unknown Avalonia key '{keyText}'.");
                         }
 
-                        var keyDown = root.TryGetProperty("down", out var downProperty) == false
-                            || downProperty.ValueKind != JsonValueKind.False;
+                        // "up": true is the same as "down": false.
+                        var keyDown = (root.TryGetProperty("down", out var downProperty) == false
+                                || downProperty.ValueKind != JsonValueKind.False)
+                            && ReadFlag(root, "up") == false;
                         var keyViewport = RequireViewport();
                         // Use the window accessor: the World viewport is unattached while the Chat tab
                         // is selected, which made TopLevel.GetTopLevel(viewport) return null.
@@ -7661,6 +9068,21 @@ namespace LibFopSLop.Avalonia.Services
                             KeyModifiers = ReadCameraModifiers(root),
                             Source = keySource,
                         };
+                        // The keyboard device offers a key to the KeyBindings from the focused control up before it raises it
+                        if (keyDown)
+                        {
+                            for (var holder = TopLevel.GetTopLevel(keySource) is null ? keyWindow : keySource; holder is not null && keyEvent.Handled == false; holder = holder.GetVisualParent())
+                            {
+                                foreach (var keyBinding in (holder as InputElement)?.KeyBindings.ToArray() ?? [])
+                                {
+                                    if (keyEvent.Handled == false)
+                                    {
+                                        keyBinding.TryHandle(keyEvent);
+                                    }
+                                }
+                            }
+                        }
+
                         // Raise on the source, not the window: the route then runs the window's tunnel
                         // handlers first and the source control's own KeyDown handlers after, which is
                         // how a real focused control receives a key. Raising on the window alone never
@@ -8443,11 +9865,15 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         // Types `text` into a control (sourceId/sourceName, default MessageComposer) as one real
                         // TextInput event per character, so the TextBox inserts it and bubble handlers such as
-                        // auto-replace run exactly as for keyboard typing. Records the resulting text and caret.
+                        // auto-replace run exactly as for keyboard typing. Records the resulting text and caret. `window`: the
+                        // type of another window; `line`: where to type in a long text, else at its end.
                         var typedText = ReadString(root, "text");
                         var typeSourceId = root.TryGetProperty("sourceId", out _) ? ReadString(root, "sourceId") : "MessageComposer";
                         var typeSourceName = root.TryGetProperty("sourceName", out _) ? ReadString(root, "sourceName") : null;
-                        if (FindUiControl(typeSourceId, typeSourceName) is not TextBox typeBox)
+                        var typeWindow = ReadString(root, "window", string.Empty) is { Length: > 0 } wantedWindow
+                            ? (GetUiTopLevel() as Window)?.OwnedWindows.LastOrDefault(owned => owned.GetType().Name == wantedWindow)
+                            : GetUiTopLevel();
+                        if (FindUiControl(typeWindow, typeSourceId, typeSourceName) is not TextBox typeBox)
                         {
                             throw new HttpRequestException(400, "No TextBox matched sourceId/sourceName.");
                         }
@@ -8459,6 +9885,17 @@ namespace LibFopSLop.Avalonia.Services
 
                         typeBox.Focus();
                         typeBox.CaretIndex = typeBox.Text?.Length ?? 0;
+                        if (TryReadNumber(root, "line", out var typeLine))
+                        {
+                            var lineStart = 0;
+                            for (var passed = 1; passed < typeLine && lineStart >= 0; passed++)
+                            {
+                                lineStart = (typeBox.Text ?? string.Empty).IndexOf('\n', lineStart) + 1;
+                            }
+
+                            typeBox.CaretIndex = lineStart;
+                        }
+
                         var typeElements = System.Globalization.StringInfo.GetTextElementEnumerator(typedText);
                         while (typeElements.MoveNext())
                         {
@@ -9394,6 +10831,7 @@ namespace LibFopSLop.Avalonia.Services
                         {
                             open = statsWindow is not null,
                             feeding = viewport?.FrameStatistics is not null,
+                            dataUsed = DataUse.Current is { } used ? new { session = used.Session, today = used.Today, month = used.ThisMonth } : null,
                             values = statsWindow?.CurrentValues.Select(row => new { section = row.Section, label = row.Label, text = row.Text }).ToArray(),
                         });
                         break;
@@ -9556,7 +10994,7 @@ namespace LibFopSLop.Avalonia.Services
                         var daySnapshot = day?.Snapshot();
                         if (ReadFlag(root, "close"))
                         {
-                            dayMain?.OpenDayCycleEditorWindow?.Close();
+                            CloseWithoutAsking(dayMain?.OpenDayCycleEditorWindow);
                         }
 
                         var dayLighting = _viewModel.RenderEnvironmentLighting;
@@ -9684,7 +11122,7 @@ namespace LibFopSLop.Avalonia.Services
                         var editorSnapshot = editor?.Snapshot();
                         if (ReadFlag(root, "close"))
                         {
-                            editorMain?.OpenEnvironmentEditorWindow?.Close();
+                            CloseWithoutAsking(editorMain?.OpenEnvironmentEditorWindow);
                         }
 
                         var editorLighting = _viewModel.RenderEnvironmentLighting;
@@ -9865,6 +11303,14 @@ namespace LibFopSLop.Avalonia.Services
                         });
                         break;
                     }
+                    case "cancelTeleport":
+                    {
+                        // The Cancel button of the teleport strip; the "teleport" events carry each stage's text.
+                        var couldCancel = _viewModel.CanCancelTeleport;
+                        await _viewModel.CancelTeleportAsync();
+                        DiagnosticsHub.Record("teleport", "Teleport cancel.", new { couldCancel, isTeleporting = _viewModel.IsTeleporting, status = _viewModel.StatusDetail });
+                        break;
+                    }
                     case "landmark":
                     {
                         // LM1: `create` makes a landmark for the agent's position (records "Landmark created." with the
@@ -9882,6 +11328,129 @@ namespace LibFopSLop.Avalonia.Services
                             _ = AwaitIgnoringErrorsAsync(TeleportWithLandmarkItemAsync(landmarkClient, landmarkItem));
                         }
 
+                        break;
+                    }
+                    case "signInQuestion":
+                    {
+                        // Shows the question the grid would ask at sign-in, without signing in: `kind` MfaRequired, TermsRequired or
+                        // CriticalMessageRequired, `message`. The window action answers it (type SignInQuestionWindow).
+                        var signInQuestion = new SignInQuestion(Enum.Parse<GridErrorCode>(ReadString(root, "kind", "MfaRequired")), ReadString(root, "message", string.Empty));
+                        if (_viewModel.AskSignInQuestionAsync is { } askSignIn)
+                        {
+                            _ = askSignIn(signInQuestion).ContinueWith(answer => DiagnosticsHub.Record("sign-in", "Question answered.", new
+                            {
+                                kind = signInQuestion.Kind.ToString(),
+                                isAnswered = answer.Result is not null,
+                                tokenLength = answer.Result?.Token.Length,
+                                answer.Result?.RemembersComputer,
+                            }), TaskScheduler.Default);
+                        }
+
+                        break;
+                    }
+                    case "notificationArea":
+                    {
+                        // `enabled` sets the preference; `minimize` minimises the window; `restore` clicks the icon.
+                        if (TopLevelAccessor?.Invoke() is MainWindow trayMain)
+                        {
+                            if (root.TryGetProperty("enabled", out _))
+                            {
+                                _viewModel.MinimizesToNotificationArea = ReadFlag(root, "enabled");
+                            }
+
+                            if (ReadFlag(root, "minimize"))
+                            {
+                                trayMain.WindowState = WindowState.Minimized;
+                            }
+
+                            if (ReadFlag(root, "restore"))
+                            {
+                                trayMain.RestoreFromNotificationArea();
+                            }
+
+                            DiagnosticsHub.Record("notification-area", "Notification area state.", new
+                            {
+                                trayMain.IsInNotificationArea,
+                                trayMain.NotificationAreaText,
+                                state = trayMain.WindowState.ToString(),
+                                owned = trayMain.OwnedWindows.Count,
+                            });
+                        }
+
+                        break;
+                    }
+                    case "reconnect":
+                    {
+                        // `lose` acts as if the connection was lost; `automatic` sets the preference; `now` and `stop` press
+                        // the buttons of the bar. Records what the bar shows.
+                        if (root.TryGetProperty("automatic", out _))
+                        {
+                            _viewModel.ReconnectAutomatically = ReadFlag(root, "automatic");
+                        }
+
+                        if (ReadFlag(root, "lose"))
+                        {
+                            _viewModel.LoseConnection();
+                        }
+
+                        if (ReadFlag(root, "now"))
+                        {
+                            _ = _viewModel.ReconnectAsync();
+                        }
+
+                        if (ReadFlag(root, "stop"))
+                        {
+                            _viewModel.StopReconnecting();
+                        }
+
+                        DiagnosticsHub.Record("reconnect", "Reconnect state.", new
+                        {
+                            state = _viewModel.State.ToString(),
+                            _viewModel.CanReconnect,
+                            _viewModel.IsReconnecting,
+                            _viewModel.ReconnectAutomatically,
+                            _viewModel.ReconnectText,
+                        });
+                        break;
+                    }
+                    case "particleEditor":
+                    {
+                        // Opens the particle editor on `object`, or with `close` closes it; the `window` action (type
+                        // ParticleEditorWindow) does the rest. Records what the region reports for the object and the script.
+                        var particleObject = Guid.Parse(ReadString(root, "object", string.Empty));
+                        var particleWindow = (GetUiTopLevel() as MainWindow)?.ShowParticleEditor(particleObject, ReadString(root, "name", "Object"));
+                        if (ReadFlag(root, "close"))
+                        {
+                            particleWindow?.Close();
+                        }
+
+                        var reported = _viewModel.GetParticles(particleObject);
+                        DiagnosticsHub.Record("particle-editor", "Particle editor state.", new
+                        {
+                            script = particleWindow?.Editor?.Script,
+                            reportedScript = reported is null ? null : ParticleScript.Write(reported, reported.TargetId == Guid.Empty ? ParticleTarget.None : ParticleTarget.Id),
+                            reported?.SourceFlags,
+                            particleFlags = reported?.Particle.Flags,
+                        });
+                        break;
+                    }
+                    case "favoritePlaces":
+                    {
+                        // `add` makes a landmark for the agent's position in Favorites; `teleport` takes a place's name.
+                        // Reads the folder again and records the places.
+                        if (ReadFlag(root, "add"))
+                        {
+                            await _viewModel.AddFavoritePlaceAsync().ConfigureAwait(true);
+                        }
+
+                        var hasReadPlaces = await _viewModel.RefreshFavoritePlacesAsync().ConfigureAwait(true);
+                        if (root.TryGetProperty("teleport", out var placeName)
+                            && _viewModel.FavoritePlaces.FirstOrDefault(place => place.Name == placeName.GetString()) is { } favoritePlace)
+                        {
+                            _ = _viewModel.TeleportToLandmarkAsync(favoritePlace.ItemId, InventorySource.Personal, favoritePlace.Name);
+                        }
+
+                        DiagnosticsHub.Record("favorite-places", "Favourite places.", new { hasRead = hasReadPlaces, places = _viewModel.FavoritePlaces, status = _viewModel.StatusDetail });
                         break;
                     }
                     case "teleportHistory":
@@ -9943,10 +11512,21 @@ namespace LibFopSLop.Avalonia.Services
                     }
                     case "cameraPreset":
                     {
-                        // CP1: `preset` 0 Rear, 1 Front, 2 Side (persisted like the View panel's Camera view).
+                        // CP1: `preset` 0 Rear, 1 Front, 2 Side, 3 and up the saved views (persisted like the View panel's
+                        // Camera view); `save` a name keeps the present view, `delete` removes the chosen one.
                         if (TryReadNumber(root, "preset", out var presetValue))
                         {
                             _viewModel.CameraPresetIndex = (int)presetValue;
+                        }
+
+                        if (ReadString(root, "save", string.Empty) is { Length: > 0 } viewName && _viewModel.MeasureCameraView() is { } viewOffsets)
+                        {
+                            _viewModel.SaveCameraView(viewName, viewOffsets.Eye, viewOffsets.Focus);
+                        }
+
+                        if (ReadFlag(root, "delete"))
+                        {
+                            _viewModel.DeleteCameraView();
                         }
 
                         var presetPose = _viewModel.RenderCamera.CapturePose();
@@ -9954,6 +11534,8 @@ namespace LibFopSLop.Avalonia.Services
                         DiagnosticsHub.Record("camera", "Camera preset state.", new
                         {
                             preset = _viewModel.RenderCamera.Preset.ToString(),
+                            index = _viewModel.CameraPresetIndex,
+                            views = _viewModel.CameraViewNames,
                             eye = new[] { presetPose.Eye.X, presetPose.Eye.Y, presetPose.Eye.Z },
                             focus = new[] { presetPose.Focus.X, presetPose.Focus.Y, presetPose.Focus.Z },
                             avatar = new[] { presetView.Position.X, presetView.Position.Y, presetView.Position.Z },
@@ -10973,6 +12555,9 @@ namespace LibFopSLop.Avalonia.Services
                         // model so the persisted preference and the UI toggle stay in sync.
                         _viewModel.WorldShowPropertyLines = ReadFlag(root, "enabled");
                         break;
+                    case "lessMotion":
+                        _viewModel.WorldLessMotion = ReadFlag(root, "enabled");
+                        break;
                     case "parcelOwners":
                         // ShowParcelOwners: tint terrain with the ParcelOverlay ownership texture.
                         _viewModel.WorldShowParcelOwners = ReadFlag(root, "enabled");
@@ -10980,7 +12565,7 @@ namespace LibFopSLop.Avalonia.Services
                     case "bulkUpload":
                         // File > Upload > Multiple files / Folder without the pickers: `files` (paths) or `folder`
                         // opens the confirmation; `scale1024` toggles the 1024 px checkbox; `prepare:true` encodes every
-                        // texture without uploading and decodes it back; `close:true` closes. `upload:true` presses
+                        // texture and sound without uploading and decodes it back; `close:true` closes. `upload:true` presses
                         // Upload and spends the shown L$.
                         {
                             var bulkMain = GetUiTopLevel() as MainWindow
@@ -11001,11 +12586,17 @@ namespace LibFopSLop.Avalonia.Services
                                 bulk.ScaleTo1024 = scale1024;
                             }
 
+                            if (bulk is not null)
+                            {
+                                await bulk.Planned;
+                            }
+
                             object? prepared = null;
+                            object? preparedSounds = null;
                             if (bulk is not null && ReadOptionalFlag(root, "prepare") == true)
                             {
                                 var plan = bulk.Plan;
-                                prepared = await Task.Run(() => plan.Entries.Where(entry => entry.Kind == AssetUploadKind.Texture).Select(entry =>
+                                prepared = await Task.Run(() => plan.Entries.Where(entry => entry.Kind == BulkUploadKind.Texture).Select(entry =>
                                 {
                                     var started = Stopwatch.GetTimestamp();
                                     var codestream = BulkUploadPlanner.PrepareTexture(File.ReadAllBytes(entry.Path), entry.TargetWidth, entry.TargetHeight);
@@ -11018,6 +12609,24 @@ namespace LibFopSLop.Avalonia.Services
                                         encodeMs = Math.Round(encodeMs, 1),
                                         decodedWidth = decoded?.Width,
                                         decodedHeight = decoded?.Height,
+                                    };
+                                }).ToArray()).ConfigureAwait(true);
+                            }
+
+                            if (bulk is not null && ReadOptionalFlag(root, "prepare") == true)
+                            {
+                                var plan = bulk.Plan;
+                                preparedSounds = await Task.Run(() => plan.Entries.Where(entry => entry.Kind == BulkUploadKind.Sound).Select(entry =>
+                                {
+                                    var started = Stopwatch.GetTimestamp();
+                                    var sound = SoundFiles.Prepare(File.ReadAllBytes(entry.Path));
+                                    var encodeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                                    return new
+                                    {
+                                        entry.AssetName,
+                                        bytes = sound.Length,
+                                        encodeMs = Math.Round(encodeMs, 1),
+                                        seconds = SoundPreviewService.ReadInfo(sound).Duration.TotalSeconds,
                                     };
                                 }).ToArray()).ConfigureAwait(true);
                             }
@@ -11045,6 +12654,7 @@ namespace LibFopSLop.Avalonia.Services
                                 status = bulk?.Status,
                                 uploaded = bulk?.Uploaded,
                                 failed = bulk?.Failed,
+                                failures = bulk?.Failures,
                                 charged = bulk?.Charged,
                                 entries = bulk?.Plan.Entries.Select(entry => new
                                 {
@@ -11053,10 +12663,12 @@ namespace LibFopSLop.Avalonia.Services
                                     entry.AssetName,
                                     source = new[] { entry.SourceWidth, entry.SourceHeight },
                                     target = new[] { entry.TargetWidth, entry.TargetHeight },
+                                    items = entry.ItemCount,
                                     entry.Cost,
                                     entry.Large,
                                 }).ToArray(),
                                 prepared,
+                                preparedSounds,
                             });
                         }
 
@@ -11067,6 +12679,8 @@ namespace LibFopSLop.Avalonia.Services
                         {
                             if (ReadOptionalFlag(root, "ownedOnly") is { } ownedOnly) _viewModel.WorldSelectOwnedOnly = ownedOnly;
                             if (ReadOptionalFlag(root, "movableOnly") is { } movableOnly) _viewModel.WorldSelectMovableOnly = movableOnly;
+                            if (ReadOptionalFlag(root, "copyableOnly") is { } copyableOnly) _viewModel.WorldSelectCopyableOnly = copyableOnly;
+                            if (ReadOptionalFlag(root, "lockedOnly") is { } lockedOnly) _viewModel.WorldSelectLockedOnly = lockedOnly;
                             if (ReadOptionalFlag(root, "invisible") is { } invisible) _viewModel.WorldSelectInvisibleObjects = invisible;
                             if (ReadOptionalFlag(root, "reflectionProbes") is { } probes) _viewModel.WorldSelectReflectionProbes = probes;
                             if (ReadOptionalFlag(root, "surround") is { } surround) _viewModel.WorldRectangleSelectInclusive = surround;
@@ -11075,6 +12689,8 @@ namespace LibFopSLop.Avalonia.Services
                             {
                                 ownedOnly = filterViewport?.SelectOwnedOnly,
                                 movableOnly = filterViewport?.SelectMovableOnly,
+                                copyableOnly = filterViewport?.SelectCopyableOnly,
+                                lockedOnly = filterViewport?.SelectLockedOnly,
                                 invisible = filterViewport?.SelectInvisibleObjects,
                                 reflectionProbes = filterViewport?.SelectReflectionProbes,
                                 surround = filterViewport?.RectangleSelectInclusive,
@@ -11100,6 +12716,7 @@ namespace LibFopSLop.Avalonia.Services
                             var mode = (int)ReadNumber(root, "mode");
                             _viewModel.WorldShowNameTags = mode != 0;
                             _viewModel.WorldBriefNameTags = mode == 2;
+                            _viewModel.WorldNameTagDistance = ReadFlag(root, "distance");
                         }
 
                         break;
@@ -11436,7 +13053,12 @@ namespace LibFopSLop.Avalonia.Services
                             TryReadNumber(root, "x", out var sitX) ? (float)sitX : 0f,
                             TryReadNumber(root, "y", out var sitY) ? (float)sitY : 0f,
                             TryReadNumber(root, "z", out var sitZ) ? (float)sitZ : 0f);
-                        await _viewModel.SitOnObjectAsync(sitObjectId, "object", sitOffset).ConfigureAwait(true);
+                        // read:true only reports, for a seat whose script moves the sitter later
+                        if (ReadFlag(root, "read") == false)
+                        {
+                            await _viewModel.SitOnObjectAsync(sitObjectId, "object", sitOffset).ConfigureAwait(true);
+                        }
+
                         await Task.Delay(TimeSpan.FromMilliseconds(TryReadNumber(root, "settleMs", out var settle) ? Math.Clamp(settle, 0, 20000) : 3000)).ConfigureAwait(true);
                         // The render scene is what the renderer places, so read the self avatar and its seat from it.
                         var sitScene = _viewModel.RenderScene.Capture(includeAttachmentState: false);
@@ -11477,6 +13099,7 @@ namespace LibFopSLop.Avalonia.Services
                             kind = "sitOn",
                             seat = sitObjectId,
                             seated = _viewModel.IsSeated,
+                            clientPosition = _viewModel.Client?.Avatar.Location is { } sitLocation ? new[] { sitLocation.Position.X, sitLocation.Position.Y, sitLocation.Position.Z } : null,
                             placement,
                             lastSitResponse = _viewModel.LastSitResponse,
                         };
@@ -11490,12 +13113,12 @@ namespace LibFopSLop.Avalonia.Services
                         // Sit the local avatar on the ground (tests the sit/stand pose, hover
                         // suppression and velocity-zeroing paths without a UI click). "stand" is
                         // handled earlier because it predates this switch.
-                        _viewModel.SitGroundCommand.Execute(null);
+                        _viewModel.ExecuteOrExplain(_viewModel.SitGroundCommand);
                         break;
                     case "inventoryMenu":
                     {
                         // Inventory context menu (round 18): id selects that personal item (folder:true for a folder) and
-                        // items:[ids] selects a set; the inventory-menu event lists every header ("Parent/Child" for submenus,
+                        // items:[ids] selects a set of items and folders; the inventory-menu event lists every header ("Parent/Child" for submenus,
                         // " (disabled)" when greyed). invoke:"Header" runs that entry as a click would, autoConfirm answers its
                         // confirmation with yes, promptText answers its text prompt, and the action waits up to 90 s for an
                         // async command to finish. savePath replaces the file picker (a file for Save as…, a folder for
@@ -11594,6 +13217,21 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "openPay":
+                    {
+                        // Opens the pay window for an object or resident. It pays nothing: read and drive it with `window`.
+                        var payTarget = Guid.Parse(ReadString(root, "id"));
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                            _viewModel.RequestPayAsync(payTarget, ReadString(root, "name", "Object"), isObject: ReadFlag(root, "resident") == false));
+                        break;
+                    }
+                    case "openBuy":
+                    {
+                        // Opens the buy window for an object that is for sale. It buys nothing: read it with `window`.
+                        var buyTarget = Guid.Parse(ReadString(root, "id"));
+                        await Dispatcher.UIThread.InvokeAsync(() => _viewModel.RequestBuyAsync(buyTarget, ReadString(root, "name", "Object")));
+                        break;
+                    }
                     case "openIm":
                     {
                         // Opens (or shows) a direct conversation the way the profile/list IM buttons do, so the RLV
@@ -11635,7 +13273,32 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "inventoryTrash":
                         // Move one inventory item to Trash; purge:true deletes it immediately. Used to
-                        // clean up test items received by inventoryRespond.
+                        // clean up test items received by inventoryRespond. {folder} does the same with a whole folder.
+                        if (Guid.TryParse(ReadString(root, "folder", string.Empty), out var foreignFolderId))
+                        {
+                            var folderClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                            var trashId = folderClient.Inventory.GetSkeleton()?.Folders.FirstOrDefault(static folder => folder.PreferredType == 14)?.Id
+                                ?? throw new InvalidOperationException("The inventory has no Trash.");
+                            await folderClient.Inventory.MoveFolderAsync(foreignFolderId, trashId).ConfigureAwait(true);
+                            if (ReadFlag(root, "purge"))
+                            {
+                                for (var attempt = 1; ; attempt++)
+                                {
+                                    try
+                                    {
+                                        await folderClient.Inventory.DeleteTrashedFolderAsync(foreignFolderId).ConfigureAwait(true);
+                                        break;
+                                    }
+                                    catch (InvalidOperationException) when (attempt < 5)
+                                    {
+                                        await Task.Delay(500).ConfigureAwait(true); // The grid has not moved it yet
+                                    }
+                                }
+                            }
+
+                            break;
+                        }
+
                         if (Guid.TryParse(ReadString(root, "item", string.Empty), out var trashItemId) == false)
                         {
                             throw new ArgumentException("Pass the inventory item UUID as \"item\".");
@@ -11646,7 +13309,11 @@ namespace LibFopSLop.Avalonia.Services
                             throw new InvalidOperationException("Not connected.");
                         }
 
-                        _ = TrashInventoryItemAsync(trashClient, trashItemId, ReadFlag(root, "purge"));
+                        if (await TrashInventoryItemAsync(trashClient, trashItemId, ReadFlag(root, "purge")).ConfigureAwait(true) is { } trashError)
+                        {
+                            throw new InvalidOperationException(trashError);
+                        }
+
                         break;
                     case "gamepad":
                     {
@@ -11725,7 +13392,7 @@ namespace LibFopSLop.Avalonia.Services
 
                         if (ReadFlag(root, "close"))
                         {
-                            appearanceOwner.AppearanceEditor?.Close();
+                            CloseWithoutAsking(appearanceOwner.AppearanceEditor);
                             DiagnosticsHub.Record("appearance-editor", "Appearance editor closed.", new { open = false });
                             break;
                         }
@@ -11758,6 +13425,17 @@ namespace LibFopSLop.Avalonia.Services
                         if (root.TryGetProperty("name", out var nameElement) && nameElement.GetString() is { } editName)
                         {
                             editor.Name = editName;
+                        }
+
+                        // loadNumbers / saveNumbers: a path, as the buttons do after their file picker.
+                        if (ReadString(root, "loadNumbers", string.Empty) is { Length: > 0 } loadNumbers)
+                        {
+                            await editorWindow.LoadNumbersAsync(loadNumbers).ConfigureAwait(true);
+                        }
+
+                        if (ReadString(root, "saveNumbers", string.Empty) is { Length: > 0 } saveNumbers)
+                        {
+                            await editorWindow.SaveNumbersAsync(saveNumbers).ConfigureAwait(true);
                         }
 
                         // color: "#RRGGBB" goes through the colour section's swatch hex box; male: true|false the shape sex.
@@ -12352,7 +14030,7 @@ namespace LibFopSLop.Avalonia.Services
                         var dropTarget = dropPick is { } pickValue
                             ? dropInventory.ResolveWorldDropTarget(pickValue.ObjectId, pickValue.Face, pickValue.IsHud, pickValue.IsLand)
                             : WorldDropTarget.None;
-                        var dropPlan = InventoryViewModel.PlanWorldDrop(dropRows, dropTarget, dropModifiers);
+                        var dropPlan = dropInventory.PlanWorldDrop(dropRows, dropTarget, dropModifiers);
                         if (ReadFlag(root, "planOnly") == false && dropPlan.CanDrop && dropPick is { } performed)
                         {
                             await dropInventory.DropOnWorldAsync(dropRows, dropTarget, performed.Hit, performed.Camera, dropModifiers).ConfigureAwait(true);
@@ -12364,10 +14042,92 @@ namespace LibFopSLop.Avalonia.Services
                             target = new { kind = dropTarget.Kind.ToString(), avatarId = dropTarget.AvatarId, hitId = dropTarget.Object?.HitId, rootId = dropTarget.Object?.RootId, face = dropTarget.Object?.Face, canModify = dropTarget.Object?.CanModify, youOwn = dropTarget.Object?.YouOwn, attachment = dropTarget.Object?.IsAttachment },
                             acceptance = dropPlan.Acceptance.ToString(),
                             canDrop = dropPlan.CanDrop,
+                            heldByRlv = dropPlan.HeldByRlv,
                             steps = dropPlan.Steps.Select(step => new { id = step.Row.Id, name = step.Row.Name, action = step.Action.ToString(), acceptance = step.Acceptance.ToString() }).ToArray(),
                             status = dropInventory.Status,
                             error = dropInventory.ErrorMessage,
                         });
+                        break;
+                    }
+
+                    case "panelDrop":
+                    {
+                        // Drags inventory rows over a window as the mouse would: items (ids) or folder (id) pick the rows; window
+                        // (type name, default MainWindow) and person (a name in a list or chat) or control (its name) or x/y
+                        // give the point; drop:true lets go. Reports the answer of the window. A gift then asks first.
+                        // contents (names) drags those items out of the open contents window instead.
+                        var panelMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        var panelInventory = panelMain.InventoryWindowInstance?.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        if (root.TryGetProperty("items", out var panelItems) && panelItems.ValueKind == JsonValueKind.Array)
+                        {
+                            var ids = panelItems.EnumerateArray().Select(value => Guid.Parse(value.GetString()!)).ToArray();
+                            foreach (var id in ids)
+                            {
+                                await panelInventory.RevealForDiagnosticsAsync(id, isFolder: false).ConfigureAwait(true);
+                            }
+
+                            panelInventory.SelectForDiagnostics(ids);
+                        }
+                        else if (ReadString(root, "folder", string.Empty) is { Length: > 0 } panelFolder)
+                        {
+                            await panelInventory.SelectFolderForDiagnosticsAsync(Guid.Parse(panelFolder)).ConfigureAwait(true);
+                        }
+
+                        var panelType = ReadString(root, "window", nameof(MainWindow));
+                        var panelWindow = (Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Windows
+                            .LastOrDefault(open => open.GetType().Name == panelType) ?? throw new InvalidOperationException($"No {panelType} is open.");
+                        Point panelPoint;
+                        if (ReadString(root, "person", ReadString(root, "control", string.Empty)) is { Length: > 0 } panelName)
+                        {
+                            var panelControl = panelWindow.GetVisualDescendants().OfType<Control>().FirstOrDefault(control => control.IsEffectivelyVisible
+                                && (control.Name == panelName || AutomationProperties.GetName(control)?.Contains(panelName, StringComparison.OrdinalIgnoreCase) == true
+                                    || (control is TextBlock { Text: { } shownText } && shownText.Contains(panelName, StringComparison.OrdinalIgnoreCase))))
+                                ?? throw new InvalidOperationException($"{panelName} is not shown in {panelType}.");
+                            panelPoint = panelControl.TranslatePoint(new Point(Math.Min(8, panelControl.Bounds.Width / 2), panelControl.Bounds.Height / 2), panelWindow) ?? default;
+                        }
+                        else
+                        {
+                            panelPoint = new Point(ReadNumber(root, "x"), ReadNumber(root, "y"));
+                        }
+
+                        if (root.TryGetProperty("contents", out var contentNames) && contentNames.ValueKind == JsonValueKind.Array)
+                        {
+                            var names = contentNames.EnumerateArray().Select(value => value.GetString() ?? string.Empty).ToArray();
+                            var contentsWindow = (Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Windows
+                                .OfType<Views.ObjectContentsWindow>().LastOrDefault() ?? throw new InvalidOperationException("No contents window is open.");
+                            contentsWindow.DragForDiagnostics(names, () =>
+                            {
+                                var answer = DragProbe.Send(panelWindow, panelPoint, new DataTransfer(), KeyModifiers.None, ReadFlag(root, "drop"));
+                                DiagnosticsHub.Record("panel-drop", "Object contents drag over a window.", new
+                                {
+                                    window = panelType,
+                                    point = panelPoint.ToString(),
+                                    items = Views.ObjectContentsWindow.ActiveDrag?.Items.Select(static item => item.Name).ToArray(),
+                                    answer = answer.ToString(),
+                                    dropped = ReadFlag(root, "drop"),
+                                });
+                            });
+                            break;
+                        }
+
+                        panelInventory.ActiveDragRows = panelInventory.SelectionTargets();
+                        try
+                        {
+                            var panelAnswer = DragProbe.Send(panelWindow, panelPoint, new DataTransfer(), KeyModifiers.None, ReadFlag(root, "drop"));
+                            DiagnosticsHub.Record("panel-drop", "Inventory drag over a window.", new
+                            {
+                                window = panelType,
+                                point = panelPoint.ToString(),
+                                rows = panelInventory.ActiveDragRows.Select(static row => row.Name).ToArray(),
+                                answer = panelAnswer.ToString(),
+                                dropped = ReadFlag(root, "drop"),
+                            });
+                        }
+                        finally
+                        {
+                            panelInventory.ActiveDragRows = null;
+                        }
+
                         break;
                     }
 
@@ -12675,7 +14435,13 @@ namespace LibFopSLop.Avalonia.Services
                     case "groups":
                     {
                         // Group membership (live invite checks): lists the agent's groups; leave:"<group id>" leaves that
-                        // group through the same path as Groups > Leave, with its confirmation answered yes.
+                        // group through the same path as Groups > Leave, with its confirmation answered yes; info:"<group id>"
+                        // opens that group's window.
+                        if (Guid.TryParse(ReadString(root, "info", string.Empty), out var infoId) == true)
+                        {
+                            _viewModel.RequestGroupInfo(infoId, _viewModel.Groups.FirstOrDefault(group => group.GroupId == infoId)?.Name ?? "Group");
+                        }
+
                         var leaveText = ReadString(root, "leave", string.Empty);
                         object? left = null;
                         if (leaveText.Length > 0)
@@ -13063,6 +14829,87 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     }
 
+                    case "inventorySearch":
+                    {
+                        // The inventory window's Search tab (QL19): {text?, kind?, age?, order?, trash?, favorites?} set the fields,
+                        // {deep?: text|landmarks} starts a search that reads the items, deep:report only reports,
+                        // {reveal?: row} selects one in the folder tree. Reports the status line and the first rows.
+                        var searchMain = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                        searchMain.OpenInventoryWindow();
+                        var searchWindow = searchMain.InventoryWindowInstance ?? throw new InvalidOperationException("The inventory window did not open.");
+                        var searchInventory = searchWindow.ViewModel ?? throw new InvalidOperationException("The inventory is not loaded.");
+                        searchWindow.ShowSearch();
+                        searchInventory.SearchText = ReadString(root, "text", searchInventory.SearchText);
+                        searchInventory.SearchKindIndex = root.TryGetProperty("kind", out var searchKind) ? searchKind.GetInt32() : searchInventory.SearchKindIndex;
+                        searchInventory.SearchAgeIndex = root.TryGetProperty("age", out var searchAge) ? searchAge.GetInt32() : searchInventory.SearchAgeIndex;
+                        searchInventory.SearchOrderIndex = root.TryGetProperty("order", out var searchOrder) ? searchOrder.GetInt32() : searchInventory.SearchOrderIndex;
+                        searchInventory.SearchFieldIndex = root.TryGetProperty("field", out var searchField) ? searchField.GetInt32() : searchInventory.SearchFieldIndex;
+                        searchInventory.SearchRightsIndex = root.TryGetProperty("rights", out var searchRights) ? searchRights.GetInt32() : searchInventory.SearchRightsIndex;
+                        searchInventory.SearchOriginIndex = root.TryGetProperty("origin", out var searchOrigin) ? searchOrigin.GetInt32() : searchInventory.SearchOriginIndex;
+                        if (ReadString(root, "save", string.Empty) is { Length: > 0 } saveSearch)
+                        {
+                            searchInventory.SaveSearch(saveSearch);
+                        }
+
+                        if (ReadString(root, "forget", string.Empty) is { Length: > 0 } forgetSearch)
+                        {
+                            searchInventory.DeleteSearch(forgetSearch);
+                        }
+
+                        if (ReadString(root, "use", string.Empty) is { Length: > 0 } useSearch)
+                        {
+                            searchInventory.UseSearch(searchInventory.SavedSearches.First(saved => saved.Name == useSearch));
+                        }
+
+                        searchInventory.SearchesTrash = ReadOptionalFlag(root, "trash") ?? searchInventory.SearchesTrash;
+                        searchInventory.SearchesFavorites = ReadOptionalFlag(root, "favorites") ?? searchInventory.SearchesFavorites;
+                        var searchClock = System.Diagnostics.Stopwatch.StartNew();
+                        switch (ReadString(root, "deep", string.Empty))
+                        {
+                            case "":
+                                searchInventory.RunSearch();
+                                break;
+                            case "text":
+                                _ = searchInventory.SearchInsideAsync();
+                                break;
+                            case "landmarks":
+                                _ = searchInventory.FindDeadLandmarksAsync();
+                                break;
+                            case "links":
+                                _ = searchInventory.FindBrokenLinksAsync();
+                                break;
+                            case "folders":
+                                _ = searchInventory.FindEmptyFoldersAsync();
+                                break;
+                            case "copies":
+                                searchInventory.FindCopies();
+                                break;
+                            // "report": the rows as they are
+                        }
+
+                        var searchTime = searchClock.Elapsed.TotalMilliseconds;
+                        string? searchSelected = null;
+                        if (root.TryGetProperty("reveal", out var searchReveal))
+                        {
+                            searchInventory.SelectedSearchRow = searchInventory.SearchRows[searchReveal.GetInt32()];
+                            searchSelected = await searchInventory.SelectSearchRowAsync(searchInventory.SelectedSearchRow).ConfigureAwait(true)
+                                ? searchInventory.SelectedNode?.Name
+                                : "not found";
+                        }
+
+                        DiagnosticsHub.Record("inventory-search", "Inventory search.", new
+                        {
+                            status = searchInventory.SearchStatus,
+                            text = searchInventory.SearchText,
+                            field = searchInventory.SearchFieldIndex,
+                            rights = searchInventory.SearchRightsIndex,
+                            saved = searchInventory.SavedSearches.Select(static saved => saved.Name),
+                            milliseconds = Math.Round(searchTime, 1),
+                            selected = searchSelected,
+                            rows = searchInventory.SearchRows.Take(20).Select(row => new { row.Name, id = row.IsFolder ? row.Id : row.TargetId, isFolder = row.IsFolder, row.Description, note = row.SearchNote, folder = row.FolderPathText, created = row.CreatedText, row.KindText, row.IsWorn }),
+                        });
+                        break;
+                    }
                     case "inventoryFavorite":
                     {
                         // Inventory favourites (IS1): open:true opens the inventory; createProbe:true makes a throwaway
@@ -13199,6 +15046,16 @@ namespace LibFopSLop.Avalonia.Services
                         if (root.TryGetProperty("subUnit", out var gridSubUnit) && gridSubUnit.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         {
                             _viewModel.GridSubUnit = gridSubUnit.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("stretchTextures", out var stretchTextures) && stretchTextures.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.StretchTextures = stretchTextures.ValueKind == JsonValueKind.True;
+                        }
+
+                        if (root.TryGetProperty("bothSides", out var bothSides) && bothSides.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        {
+                            _viewModel.StretchBothSides = bothSides.ValueKind == JsonValueKind.True;
                         }
 
                         if (root.TryGetProperty("mode", out _))
@@ -13430,6 +15287,9 @@ namespace LibFopSLop.Avalonia.Services
                                 && editorWindow.ApplyTemplate(template);
                         }
 
+                        // external: File > Open in another program, with the command from the settings.
+                        bool? openedExternally = ReadFlag(root, "external") ? editorWindow.OpenExternally() : null;
+
                         if (ReadFlag(root, "restoreDraft"))
                         {
                             editorWindow.RestoreDraftForDiagnostics();
@@ -13498,6 +15358,8 @@ namespace LibFopSLop.Avalonia.Services
                             pendingDraft = editorView.HasPendingDraft,
                             pendingDraftNote = editorView.PendingDraftNote,
                             helpUrl = editorWindow.HelpUrlForCaret(),
+                            openedExternally,
+                            externalFile = editorWindow.ExternalFilePath,
                             templateApplied,
                             closeAttempt,
                             selectedError = editorWindow.SelectedErrorIndex,
@@ -13627,6 +15489,17 @@ namespace LibFopSLop.Avalonia.Services
                         if (root.TryGetProperty("appendText", out var appendValue) && appendValue.ValueKind == JsonValueKind.String)
                         {
                             embedView.Text += appendValue.GetString();
+                        }
+
+                        if (root.TryGetProperty("keys", out var embedKeys) && embedKeys.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var step in embedKeys.EnumerateArray())
+                            {
+                                embedWindow.SimulateInput(step.GetString() ?? string.Empty);
+                                await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
+                            }
+
+                            await Task.Delay(1500).ConfigureAwait(true);
                         }
 
                         Guid? copiedItem = null;
@@ -13898,6 +15771,7 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         // Gesture trigger autocomplete: target chat|world; text replaces the box text (a '/prefix' opens the
                         // list); key up|down|tab|enter|escape drives it (enter fills in the trigger but does not send here).
+                        // mentions:true looks at the people list that an "@" opens instead.
                         if (GetUiTopLevel() is not MainWindow gestureWindow)
                         {
                             throw new InvalidOperationException("The main window is not available.");
@@ -13909,7 +15783,13 @@ namespace LibFopSLop.Avalonia.Services
                             _viewModel.WorldChatOpen = true;
                         }
 
-                        var gestureCompletion = gestureWorld ? gestureWindow.WorldChatGestureCompletion : gestureWindow.ComposerGestureCompletion;
+                        LibFopSLop.Avalonia.Views.CompletionListController gestureCompletion = (ReadFlag(root, "mentions"), gestureWorld) switch
+                        {
+                            (true, true) => gestureWindow.WorldChatMentionCompletion,
+                            (true, false) => gestureWindow.ComposerMentionCompletion,
+                            (false, true) => gestureWindow.WorldChatGestureCompletion,
+                            _ => gestureWindow.ComposerGestureCompletion,
+                        };
                         var gestureBox = gestureWindow.FindControl<TextBox>(gestureWorld ? "WorldChatComposer" : "Composer")
                             ?? throw new InvalidOperationException("The chat box is not available.");
                         if (root.TryGetProperty("text", out _))
@@ -14039,7 +15919,7 @@ namespace LibFopSLop.Avalonia.Services
                         _ = RunLinkReplaceAsync(linkReplaceClient, _viewModel.InventoryCache, linkReplaceSource, linkReplaceTarget, ReadFlag(root, "scan"));
                         break;
                     case "inventoryRespond":
-                        // Accept (into the inventory root) or decline a pending inventory offer.
+                        // Accept (into the folder of its type; open:true also opens it) or decline a pending inventory offer.
                         if (Guid.TryParse(ReadString(root, "transactionId", string.Empty), out var inventoryTransactionId) == false)
                         {
                             throw new ArgumentException("Pass the offer transaction UUID as \"transactionId\".");
@@ -14058,7 +15938,8 @@ namespace LibFopSLop.Avalonia.Services
 
                         _ = _viewModel.RespondToInventoryOfferAsync(
                             pendingInventoryOffer,
-                            inventoryAcceptProperty.ValueKind == JsonValueKind.True);
+                            inventoryAcceptProperty.ValueKind == JsonValueKind.True,
+                            ReadFlag(root, "open"));
                         break;
                     case "teleportRespond":
                         // Accept (teleports to the lure) or decline a pending teleport offer.
@@ -14123,6 +16004,14 @@ namespace LibFopSLop.Avalonia.Services
                         var lureText = ReadString(root, "message", "Teleport offer from the viewer diagnostics.");
                         _ = AwaitIgnoringErrorsAsync(lureClient.Teleport.OfferAsync(lureAgentId, lureText));
                         break;
+                    case "conferenceStart":
+                    {
+                        // Starts a conference with `agents` (UUIDs), as the resident picker does for several people.
+                        var members = root.GetProperty("agents").EnumerateArray().Select(agent => agent.GetGuid()).ToArray();
+                        var conference = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.StartConferenceAsync(members, null));
+                        chatResult = new { conference };
+                        break;
+                    }
                     case "conversationSend":
                     {
                         // Selects the open conversation whose target is `target` (agent, group or conference id) and
@@ -14147,6 +16036,7 @@ namespace LibFopSLop.Avalonia.Services
                             throw new ArgumentException("sendChat needs text.");
                         }
 
+                        await Dispatcher.UIThread.InvokeAsync(() => RefusePublicChat(root, chatText));
                         _ = _viewModel.SendNearbyChatFromComposerAsync(chatText);
                         chatResult = new { queued = chatText, composer = true };
                         break;
@@ -14266,6 +16156,127 @@ namespace LibFopSLop.Avalonia.Services
                             resetAnimations,
                             self = resetObject == _viewModel.SelfId,
                         };
+                        break;
+                    }
+                    case "reloadTextures":
+                    {
+                        // {id}: an object's context menu entry "Reload textures"; reports through a texture-reload event.
+                        await _viewModel.ReloadObjectTexturesAsync(Guid.Parse(ReadString(root, "id", string.Empty)));
+                        break;
+                    }
+                    case "lookAtParcel":
+                    {
+                        // {x, y}: asks for the parcel there, as a right-click on the ground does. Records land with it and the parcel the viewer says the user is on.
+                        var lookClient = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
+                        var looked = await lookClient.Parcels.GetParcelAtAsync(new Vector3((float)ReadNumber(root, "x"), (float)ReadNumber(root, "y"), 0)).ConfigureAwait(true);
+                        await Task.Delay(500).ConfigureAwait(true);
+                        DiagnosticsHub.Record("land", "Looked at a parcel.", new { looked.LocalId, looked.Name, here = _viewModel.CurrentParcel?.LocalId, hereName = _viewModel.ParcelName });
+                        break;
+                    }
+                    case "visitors":
+                    {
+                        // {open, save: path}. Records visitors with those of every region.
+                        if (GetUiTopLevel() is MainWindow visitorsMain)
+                        {
+                            if (ReadFlag(root, "open"))
+                            {
+                                visitorsMain.ShowVisitors();
+                            }
+
+                            if (ReadString(root, "save", string.Empty) is { Length: > 0 } visitorsFile)
+                            {
+                                visitorsMain.OwnedWindows.OfType<Views.VisitorsWindow>().FirstOrDefault()?.Save(visitorsFile);
+                            }
+                        }
+
+                        var visitors = _viewModel.ListVisitors();
+                        DiagnosticsHub.Record("visitors", "Visitors.", new { count = visitors.Count, here = visitors.Count(static visitor => visitor.IsHere), rows = visitors.Take(20).Select(static visitor => VisitorLog.Describe(visitor, true, true)).ToArray() });
+                        break;
+                    }
+                    case "screenPrivacy":
+                    {
+                        // {mode: Off | OtherWindows | AllWindows}. Records screen-privacy with what the system says of each open window.
+                        if (Application.Current?.ApplicationLifetime is not global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime privacyDesktop)
+                        {
+                            throw new InvalidOperationException("There are no windows.");
+                        }
+
+                        if (Enum.TryParse<ScreenPrivacyMode>(ReadString(root, "mode", string.Empty), out var privacyMode))
+                        {
+                            _viewModel.Settings.ScreenPrivacy = privacyMode;
+                            ScreenPrivacy.SetMode(privacyMode, privacyDesktop.Windows);
+                        }
+
+                        DiagnosticsHub.Record("screen-privacy", "Screen privacy.", new
+                        {
+                            mode = ScreenPrivacy.Mode.ToString(),
+                            windows = privacyDesktop.Windows.Select(static window => new { type = window.GetType().Name, hidden = ScreenPrivacy.IsHidden(window), x = window.Position.X, y = window.Position.Y, handle = window.TryGetPlatformHandle()?.Handle.ToInt64() }).ToArray(),
+                        });
+                        break;
+                    }
+                    case "lagHistory":
+                    {
+                        // {open, range: 0 to 2, choose: index of a shown sample or -1, save: path, close}. Records lag-history with the text and the last sample.
+                        if (GetUiTopLevel() is not MainWindow lagMain)
+                        {
+                            throw new InvalidOperationException("The main window is not available.");
+                        }
+
+                        if (ReadFlag(root, "open"))
+                        {
+                            lagMain.ShowLagHistory();
+                        }
+
+                        var lagWindow = lagMain.OpenLagHistoryWindow;
+                        if (TryReadNumber(root, "choose", out var lagIndex))
+                        {
+                            lagWindow?.Choose((int)lagIndex);
+                        }
+
+                        if (ReadString(root, "save", string.Empty) is { Length: > 0 } lagFile)
+                        {
+                            lagWindow?.Save(lagFile);
+                        }
+
+                        DiagnosticsHub.Record("lag-history", "Lag history.", new
+                        {
+                            samples = _viewModel.LagHistory.Samples.Count,
+                            shown = lagWindow?.ShownSamples,
+                            text = lagWindow?.StatusLine,
+                            last = _viewModel.LagHistory.Samples.Count > 0 ? LagHistory.ToCsv([_viewModel.LagHistory.Samples.Last()]) : null,
+                        });
+                        if (ReadFlag(root, "close"))
+                        {
+                            lagWindow?.Close();
+                        }
+
+                        break;
+                    }
+                    case "closeReadMessages":
+                    {
+                        // The menu command of the chat list, as if used on the chosen chat.
+                        await _viewModel.CloseFinishedMessagesAsync(_viewModel.SelectedConversation);
+                        break;
+                    }
+                    case "colorVision":
+                    {
+                        // {mode: None, HelpRed, HelpGreen, HelpBlue, ShowWithoutRed, ShowWithoutGreen or ShowWithoutBlue, strength: 0 to 100}
+                        _viewModel.ColorVisionMode = Enum.Parse<Models.ColorVisionMode>(ReadString(root, "mode", "None"), ignoreCase: true);
+                        if (TryReadNumber(root, "strength", out var visionStrength))
+                        {
+                            _viewModel.ColorVisionStrength = (int)visionStrength;
+                        }
+
+                        await Task.Delay(200).ConfigureAwait(true);
+                        var visionCost = (GetUiTopLevel() as MainWindow)?.ColorVisionCost ?? default;
+                        DiagnosticsHub.Record("color-vision", _viewModel.ColorVisionMode.ToString(), new { strength = _viewModel.ColorVisionStrength, runs = visionCost.Runs, milliseconds = visionCost.Milliseconds });
+                        break;
+                    }
+                    case "markAllRead":
+                    {
+                        // The menu command: takes the unread count off every chat.
+                        _viewModel.MarkAllRead();
+                        DiagnosticsHub.Record("chat", "All chats marked as read.", new { summary = _viewModel.UnreadSummary });
                         break;
                     }
                     case "reloadAvatar":
@@ -14861,7 +16872,7 @@ namespace LibFopSLop.Avalonia.Services
                     alertId = remoteFailure?.AlertId,
                     regionName = remoteFailure?.RegionName,
                 });
-                return JsonResponse(409, new { error = exception.Message, detail = remoteFailure?.Detail, alertId = remoteFailure?.AlertId });
+                return JsonResponse(409, new { error = exception.Message, detail = remoteFailure?.Detail, alertId = remoteFailure?.AlertId, alertParameters = remoteFailure?.AlertParameters });
             }
         }
 
@@ -14966,6 +16977,7 @@ namespace LibFopSLop.Avalonia.Services
                 eye = new[] { pose.Eye.X, pose.Eye.Y, pose.Eye.Z },
                 focus = new[] { pose.Focus.X, pose.Focus.Y, pose.Focus.Z },
                 followingAvatar = camera.IsFollowingAvatar,
+                path = camera.PathProgress is { } progress ? new { seconds = progress.Seconds, duration = double.IsFinite(progress.Duration) ? progress.Duration : 0 } : null,
                 transitioning = camera.IsTransitioning,
                 flycamOrbitFocus = camera.FlycamOrbitFocus is { } orbitFocus ? new[] { orbitFocus.X, orbitFocus.Y, orbitFocus.Z } : null,
                 rollDegrees = camera.RollAngle * (180f / MathF.PI),
@@ -15160,9 +17172,10 @@ namespace LibFopSLop.Avalonia.Services
             {
                 await client.Movement.TeleportWithinRegionAsync(position, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is InvalidOperationException or ArgumentOutOfRangeException or OperationCanceledException)
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentOutOfRangeException or OperationCanceledException or LocalTeleportException)
             {
                 // Exploration is best-effort; a closing session or invalid point must not fault the server.
+                DiagnosticsHub.Record("teleport", "Local teleport failed.", new { type = exception.GetType().Name, exception.Message });
             }
         }
 
@@ -15652,8 +17665,10 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private static async Task TrashInventoryItemAsync(SecondLifeClient client, Guid itemId, bool purge)
+        /// <returns>What went wrong, or null. A list of items to clean up goes on after a failure.</returns>
+        private static async Task<string?> TrashInventoryItemAsync(SecondLifeClient client, Guid itemId, bool purge)
         {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 await client.Inventory.TrashItemAsync(itemId).ConfigureAwait(false);
@@ -15661,10 +17676,15 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     await client.Inventory.DeleteTrashedItemAsync(itemId).ConfigureAwait(false);
                 }
+
+                DiagnosticsHub.Record("inventory-trash", purge ? "Item purged." : "Item put in the Trash.", new { itemId, milliseconds = clock.ElapsedMilliseconds });
+                return null;
             }
-            catch
+            catch (Exception exception)
             {
-                // Diagnostics-only cleanup: a failed trash is visible through GET /inventory.
+                var error = ErrorText.Describe(exception);
+                DiagnosticsHub.Record("inventory-trash", "Could not remove the item.", new { itemId, milliseconds = clock.ElapsedMilliseconds, error });
+                return error;
             }
         }
 

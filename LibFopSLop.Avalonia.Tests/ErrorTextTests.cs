@@ -5,6 +5,15 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class ErrorTextTests
 {
+    [Theory]
+    [InlineData("InventoryItemNotFound", "The operation failed: inventory item not found.")]
+    [InlineData("Failed", "Failed")]
+    [InlineData("The script may not be read.", "The script may not be read.")]
+    public void ALibraryCodeIsPutIntoWords(string message, string expected)
+    {
+        Assert.Equal(expected, ErrorText.Describe(new InvalidOperationException(message)));
+    }
+
     [Fact]
     public void StaleLandmarkReasonExplainsTheMissingRegion()
     {

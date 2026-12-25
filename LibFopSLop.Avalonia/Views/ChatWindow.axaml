@@ -1,0 +1,58 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.ChatWindow"
+        x:DataType="vm:ConversationViewModel"
+        Title="{Binding ShownTitle}"
+        Width="420"
+        Height="460"
+        MinWidth="240"
+        MinHeight="180"
+        Background="Transparent"
+        AutomationProperties.Name="{Binding TranscriptName}">
+  <Panel>
+  <!-- The backgrounds are elements of their own, so that they can fade while the text stays as it is. -->
+  <Border x:Name="WindowBackdrop" Background="{DynamicResource ViewerWindowBackground}" />
+  <Grid RowDefinitions="Auto,*,Auto" Margin="6" RowSpacing="4">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+      <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="11" Margin="4,0" VerticalAlignment="Center"
+                 TextTrimming="CharacterEllipsis" />
+      <ComboBox Grid.Column="1" x:Name="SolidityBox" FontSize="11" MinHeight="0" Padding="8,2" VerticalAlignment="Center"
+                SelectionChanged="OnSolidityChanged"
+                ToolTip.Tip="How much shows through chat windows while you are not using them"
+                AutomationProperties.Name="See-through when not in use">
+        <ComboBoxItem Content="Solid" Tag="100" />
+        <ComboBoxItem Content="Slightly see-through" Tag="75" />
+        <ComboBoxItem Content="Half see-through" Tag="50" />
+        <ComboBoxItem Content="Very see-through" Tag="25" />
+      </ComboBox>
+      <ToggleButton Grid.Column="2" x:Name="OnTopButton" Classes="compact" Content="Keep on top" IsCheckedChanged="OnTopChanged"
+                    ToolTip.Tip="Keeps chat windows above other programs"
+                    AutomationProperties.Name="Keep chat windows on top" />
+    </Grid>
+    <Border x:Name="TranscriptBackdrop" Grid.Row="1" Background="{DynamicResource ViewerChatBackground}" CornerRadius="6" />
+    <Border Grid.Row="1" CornerRadius="6" ClipToBounds="True">
+      <views:ChatTranscriptView x:Name="Transcript" />
+    </Border>
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+      <TextBox x:Name="Composer"
+               IsEnabled="{Binding CanType}"
+               PlaceholderText="{Binding InputHint}"
+               AcceptsReturn="True"
+               TextWrapping="Wrap"
+               ScrollViewer.VerticalScrollBarVisibility="Auto"
+               MinHeight="34"
+               MaxHeight="112"
+               VerticalContentAlignment="Center"
+               AutomationProperties.AutomationId="ChatWindowComposer"
+               AutomationProperties.Name="{Binding InputLabel}"
+               AutomationProperties.HelpText="Type a message and press Enter to send. Ctrl+Enter starts a new line." />
+      <Button Grid.Column="1" Content="😊" FontSize="16" MinWidth="38" VerticalAlignment="Stretch" Click="OnEmojiClick"
+              ToolTip.Tip="Emoji" AutomationProperties.Name="Emoji picker" />
+      <Button Grid.Column="2" x:Name="SendButton" Content="Send" MinWidth="64" Margin="0" VerticalAlignment="Stretch" Click="OnSendClick"
+              AutomationProperties.Name="Send message" />
+    </Grid>
+  </Grid>
+  </Panel>
+</Window>

@@ -41,6 +41,13 @@
         <RadioButton GroupName="AppearanceSex" Content="Female" IsChecked="{Binding IsFemale}" IsEnabled="{Binding CanChangeSex}" />
         <RadioButton GroupName="AppearanceSex" Content="Male" IsChecked="{Binding IsMale}" IsEnabled="{Binding CanChangeSex}" />
       </StackPanel>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBlock Text="Numbers" VerticalAlignment="Center" Classes="muted" />
+        <Button Content="Load from a file…" Click="OnLoadNumbersClick" IsEnabled="{Binding CanLoadNumbers}"
+                ToolTip.Tip="Sets the sliders to the numbers of an appearance file (.xml). Nothing is saved until you press Save." />
+        <Button Content="Save to a file…" Click="OnSaveNumbersClick" IsEnabled="{Binding CanSaveNumbers}"
+                ToolTip.Tip="Keeps the numbers of the sliders on this computer, without the textures." />
+      </StackPanel>
       <TextBlock Text="{Binding PermissionNote}" Classes="muted" TextWrapping="Wrap"
                  IsVisible="{Binding PermissionNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
     </StackPanel>
@@ -81,13 +88,18 @@
                 </Grid>
                 <WrapPanel>
                   <Button Content="Pick…" Click="OnPickTextureClick" Margin="0,0,6,4"
+                          AutomationProperties.HelpText="{Binding Label}"
                           ToolTip.Tip="Choose a texture from your inventory" />
                   <Button Content="Local…" Click="OnLocalTextureClick" Margin="0,0,6,4"
+                          AutomationProperties.HelpText="{Binding Label}"
                           ToolTip.Tip="Use an image file from this computer (preview only, can't be saved)" />
                   <Button Content="From world" Click="OnTexturePipetteClick" Margin="0,0,6,4"
+                          AutomationProperties.HelpText="{Binding Label}"
                           ToolTip.Tip="Click a surface in the world to use its texture" />
-                  <Button Content="Default" Command="{Binding DefaultCommand}" Margin="0,0,6,4" />
-                  <Button Content="None" Command="{Binding NoneCommand}" IsVisible="{Binding AllowNone}" Margin="0,0,6,4" />
+                  <Button Content="Default" Command="{Binding DefaultCommand}" Margin="0,0,6,4"
+                          AutomationProperties.HelpText="{Binding Label}" />
+                  <Button Content="None" Command="{Binding NoneCommand}" IsVisible="{Binding AllowNone}" Margin="0,0,6,4"
+                          AutomationProperties.HelpText="{Binding Label}" />
                   <CheckBox Content="Invisible" IsChecked="{Binding IsInvisible}" IsVisible="{Binding IsAlpha}"
                             VerticalAlignment="Center" Margin="0,0,6,4"
                             ToolTip.Tip="Hide this part of the body" />

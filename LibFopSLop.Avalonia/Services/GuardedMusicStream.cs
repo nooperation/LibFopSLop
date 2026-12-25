@@ -44,6 +44,12 @@ namespace LibFopSLop.Avalonia.Services
 
         public string ContentType => _contentType;
 
+        /// <summary>The song the station says it plays, or empty.</summary>
+        public string Title { get; private set; } = string.Empty;
+
+        /// <summary>A new song title came in. Raised on a pool thread.</summary>
+        public event Action? TitleChanged;
+
         public long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
 
         /// <summary>
@@ -155,6 +161,7 @@ namespace LibFopSLop.Avalonia.Services
         private static async Task<HttpResponseMessage> SendAsync(Uri address, CancellationToken cancellationToken)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
+            request.Headers.TryAddWithoutValidation("Icy-MetaData", "1");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             try
@@ -215,7 +222,8 @@ namespace LibFopSLop.Avalonia.Services
                         ?? await ConnectAsync(Source, askForHops: false, _lifetime.Token).ConfigureAwait(false);
                     var header = new StringBuilder("HTTP/1.1 200 OK\r\nContent-Type: ").Append(_contentType)
                         .Append("\r\nCache-Control: no-store\r\nConnection: close\r\n");
-                    if (upstream?.Content.Headers.ContentLength is { } length)
+                    var titles = upstream is null ? null : TitlesIn(upstream);
+                    if (titles is null && upstream?.Content.Headers.ContentLength is { } length)
                     {
                         header.Append("Content-Length: ").Append(length).Append("\r\n");
                     }
@@ -236,6 +244,16 @@ namespace LibFopSLop.Avalonia.Services
                             break;
                         }
 
+                        if (titles is not null)
+                        {
+                            read = titles.KeepAudio(buffer.AsSpan(0, read));
+                            if (titles.Title != Title)
+                            {
+                                Title = titles.Title;
+                                TitleChanged?.Invoke();
+                            }
+                        }
+
                         await output.WriteAsync(buffer.AsMemory(0, read), _lifetime.Token).ConfigureAwait(false);
                         Interlocked.Add(ref _bytesRelayed, read);
                     }
@@ -253,6 +271,14 @@ namespace LibFopSLop.Avalonia.Services
             {
                 upstream?.Dispose();
             }
+        }
+
+        private static IcyTitles? TitlesIn(HttpResponseMessage response)
+        {
+            return response.Headers.TryGetValues("icy-metaint", out var values) == true
+                && int.TryParse(values.FirstOrDefault(), out var interval) == true && interval > 0
+                ? new IcyTitles(interval)
+                : null;
         }
 
         private static async Task<string> ReadRequestLineAsync(NetworkStream input, CancellationToken cancellationToken)
@@ -368,6 +394,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
+                Proxy = NetworkProxy.Web,
                 AutomaticDecompression = DecompressionMethods.None,
                 PlaintextStreamFilter = (context, _) => ValueTask.FromResult<Stream>(new IcyStatusStream(context.PlaintextStream)),
             };

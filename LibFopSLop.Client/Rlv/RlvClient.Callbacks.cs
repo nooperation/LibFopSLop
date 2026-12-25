@@ -513,6 +513,41 @@ namespace LibFopSLop.Client
                 }, cancellationToken);
             }
 
+            public Task CameraOffsetsChangedAsync(CancellationToken cancellationToken)
+            {
+                Host?.CameraOffsetsChanged();
+                return Task.CompletedTask;
+            }
+
+            public async Task<bool> SetCamFocusAsync(
+                Guid? target,
+                Vector3? position,
+                float? distance,
+                Vector3? direction,
+                CancellationToken cancellationToken)
+            {
+                var focused = false;
+                await RunAsync("setcam_focus", async () =>
+                {
+                    if (Host is { } host)
+                    {
+                        focused = await host.SetCameraFocusAsync(target, position, distance, direction, cancellationToken).ConfigureAwait(false);
+                    }
+                }, cancellationToken).ConfigureAwait(false);
+                return focused;
+            }
+
+            public Task SetCamModeAsync(RlvCameraMode mode, CancellationToken cancellationToken)
+            {
+                return RunAsync("setcam_mode", async () =>
+                {
+                    if (Host is { } host)
+                    {
+                        await host.SetCameraModeAsync(mode, cancellationToken).ConfigureAwait(false);
+                    }
+                }, cancellationToken);
+            }
+
             public Task TpToAsync(float x, float y, float z, string? regionName, float? lookat, CancellationToken cancellationToken)
             {
                 return RunAsync("tpto", async () =>
@@ -796,26 +831,30 @@ namespace LibFopSLop.Client
                 return SetGroupAsync(membership.GroupId, roleName, cancellationToken);
             }
 
-            public Task SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken)
+            public async Task<bool> SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken)
             {
-                return RunAsync("setenv", async () =>
+                var applied = false;
+                await RunAsync("setenv", async () =>
                 {
                     if (Host is { } host)
                     {
-                        await host.SetEnvironmentSettingAsync(settingName, settingValue, cancellationToken).ConfigureAwait(false);
+                        applied = await host.SetEnvironmentSettingAsync(settingName, settingValue, cancellationToken).ConfigureAwait(false);
                     }
-                }, cancellationToken);
+                }, cancellationToken).ConfigureAwait(false);
+                return applied;
             }
 
-            public Task SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken)
+            public async Task<bool> SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken)
             {
-                return RunAsync("setdebug", async () =>
+                var applied = false;
+                await RunAsync("setdebug", async () =>
                 {
                     if (Host is { } host)
                     {
-                        await host.SetDebugSettingAsync(settingName, settingValue, cancellationToken).ConfigureAwait(false);
+                        applied = await host.SetDebugSettingAsync(settingName, settingValue, cancellationToken).ConfigureAwait(false);
                     }
-                }, cancellationToken);
+                }, cancellationToken).ConfigureAwait(false);
+                return applied;
             }
         }
     }

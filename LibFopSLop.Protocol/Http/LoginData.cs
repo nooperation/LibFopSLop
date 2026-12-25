@@ -25,6 +25,9 @@ namespace LibFopSLop.Protocol.Http
         public ulong RegionHandle { get; }
         public Uri Seed { get; }
 
+        /// <summary>Stands for the answered multi-factor challenge at later logins, for 30 days; empty when none was needed.</summary>
+        public string MultifactorHash { get; init; } = string.Empty;
+
         /// <summary>
         /// The login response's secure_session_id (gAgent's secure session). Legacy asset uploads derive their asset id from
         /// it (LLTransactionID::makeAssetID(gAgent.getSecureSessionID()), llviewerassetstorage.cpp:151); empty when absent.

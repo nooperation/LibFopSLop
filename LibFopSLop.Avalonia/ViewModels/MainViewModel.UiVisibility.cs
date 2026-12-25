@@ -16,6 +16,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _uiControlsVisible, value))
                 {
                     OnPropertyChanged(nameof(ShowMainToolbar));
+                    OnPropertyChanged(nameof(ChatsPanelVisible));
+                    OnPropertyChanged(nameof(PeoplePanelVisible));
                 }
             }
         }

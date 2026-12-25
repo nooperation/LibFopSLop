@@ -10,6 +10,8 @@ namespace LibFopSLop.Avalonia.Views
     public sealed record AttachPointRow(AttachmentPointInfo Info, string Title, string GroupLabel)
     {
         public int Number => Info.Number;
+
+        public override string ToString() => $"{Title}, {GroupLabel}";
     }
 
     public partial class AttachWindow : Window

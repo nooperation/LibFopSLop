@@ -20,9 +20,30 @@ namespace LibFopSLop.Avalonia.Controls
         public static readonly StyledProperty<Func<Guid, float, bool>?> NameTagPermitProperty =
             AvaloniaProperty.Register<WorldViewport, Func<Guid, float, bool>?>(nameof(NameTagPermit));
 
+        /// <summary>Which objects may be clicked, for the hover cursor; null allows all (RLV <c>@touch*</c>, <c>@sit</c>).</summary>
+        public static readonly StyledProperty<Func<Guid, bool>?> ClickPassThroughProperty =
+            AvaloniaProperty.Register<WorldViewport, Func<Guid, bool>?>(nameof(ClickPassThrough));
+
+        public static readonly StyledProperty<Func<Guid, bool, bool>?> ClickPermitProperty =
+            AvaloniaProperty.Register<WorldViewport, Func<Guid, bool, bool>?>(nameof(ClickPermit));
+
         /// <summary>Floating texts RLV hides (<c>@showhovertext*</c>); null shows them all.</summary>
         public static readonly StyledProperty<WorldHoverTextFilter?> HoverTextFilterProperty =
             AvaloniaProperty.Register<WorldViewport, WorldHoverTextFilter?>(nameof(HoverTextFilter));
+
+        /// <summary>LLHUDText's own fade distance and range (llhudtext.cpp:97).</summary>
+        public const double UsualFloatingTextDistance = 8;
+        private const float FloatingTextFadeRange = 4f;
+
+        public static readonly StyledProperty<double> FloatingTextDistanceProperty =
+            AvaloniaProperty.Register<WorldViewport, double>(nameof(FloatingTextDistance), UsualFloatingTextDistance);
+
+        /// <summary>Metres at which the floating text of objects starts to fade; 0 shows it on HUDs only.</summary>
+        public double FloatingTextDistance
+        {
+            get => GetValue(FloatingTextDistanceProperty);
+            set => SetValue(FloatingTextDistanceProperty, value);
+        }
 
         public WorldHoverTextFilter? HoverTextFilter
         {
@@ -165,6 +186,16 @@ namespace LibFopSLop.Avalonia.Controls
             set => SetValue(BriefNameTagsProperty, value);
         }
 
+        /// <summary>Adds the whole metres between the agent and each resident to the resident's tag. This client's addition.</summary>
+        public static readonly StyledProperty<bool> ShowNameTagDistanceProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(ShowNameTagDistance));
+
+        public bool ShowNameTagDistance
+        {
+            get => GetValue(ShowNameTagDistanceProperty);
+            set => SetValue(ShowNameTagDistanceProperty, value);
+        }
+
         // "Show briefly" timers: when each avatar's tag became visible, the frame it was last visible in, and the
         // tag it showed (a new tag instance means a renamed or retitled avatar, which restarts the timer).
         private readonly Dictionary<Guid, (long Start, long Frame, WorldAvatarNameTag Tag)> _nameTagVisibleSince = [];
@@ -222,6 +253,20 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             stale.Clear();
+        }
+
+        /// <summary>Objects interaction picks pass through, like the "Ignore" click action.</summary>
+        public Func<Guid, bool>? ClickPassThrough
+        {
+            get => GetValue(ClickPassThroughProperty);
+            set => SetValue(ClickPassThroughProperty, value);
+        }
+
+        /// <summary>Called with the object and whether a click sits on it rather than touching it.</summary>
+        public Func<Guid, bool, bool>? ClickPermit
+        {
+            get => GetValue(ClickPermitProperty);
+            set => SetValue(ClickPermitProperty, value);
         }
 
         public Func<Guid, float, bool>? NameTagPermit
@@ -335,6 +380,8 @@ namespace LibFopSLop.Avalonia.Controls
             public string StatusLine { get; init; } = string.Empty;
 
             public string TitleLine { get; init; } = string.Empty;
+
+            public uint? NameRgb { get; init; }
 
             public double PixelScale { get; init; }
 
@@ -585,11 +632,12 @@ namespace LibFopSLop.Avalonia.Controls
                 _nameTagVisibleFrame++;
             }
 
-            if (ShowNameTags && directory is { Count: > 0 } tags)
+            if (ShowNameTags && _snapshotHideAvatars == false && directory is { Count: > 0 } tags)
             {
                 var permit = NameTagPermit;
                 var selfPosition = (Vector3?)null;
-                if (permit is not null)
+                var showDistance = ShowNameTagDistance;
+                if (permit is not null || showDistance)
                 {
                     foreach (var candidate in avatars)
                     {
@@ -695,7 +743,11 @@ namespace LibFopSLop.Avalonia.Controls
                         continue;
                     }
 
-                    if (GetOrCreateNameTagTexture(api, avatar.Id, tag, pixelScale, now) is not { } texture)
+                    // The "Show briefly" timer above goes by the tag without the distance, or walking would restart it
+                    var shownTag = showDistance && avatar.Id != selfId && selfPosition is { } from
+                        ? tag.WithDistance(Vector3.Distance(from, avatar.Position))
+                        : tag;
+                    if (GetOrCreateNameTagTexture(api, avatar.Id, shownTag, pixelScale, now) is not { } texture)
                     {
                         continue;
                     }
@@ -1090,6 +1142,7 @@ namespace LibFopSLop.Avalonia.Controls
                 && cached.SecondaryLine == tag.SecondaryLine
                 && cached.StatusLine == tag.StatusLine
                 && cached.TitleLine == tag.TitleLine
+                && cached.NameRgb == tag.NameRgb
                 && Math.Abs(cached.PixelScale - pixelScale) < 0.01)
             {
                 cached.LastUsed = now;
@@ -1099,7 +1152,7 @@ namespace LibFopSLop.Avalonia.Controls
             WorldNameTagTextureData? data;
             try
             {
-                data = WorldNameTagTextureFactory.Create(tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, pixelScale);
+                data = WorldNameTagTextureFactory.Create(tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, pixelScale, tag.NameRgb);
             }
             catch (Exception exception)
             {
@@ -1124,7 +1177,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
             }
 
-            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, pixelScale, now);
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, tag.PrimaryLine, tag.SecondaryLine, tag.StatusLine, tag.TitleLine, tag.NameRgb, pixelScale, now);
             _nameTagTextures[avatarId] = texture;
             return texture;
         }
@@ -1138,6 +1191,7 @@ namespace LibFopSLop.Avalonia.Controls
             string secondaryLine,
             string statusLine,
             string titleLine,
+            uint? nameRgb,
             double pixelScale,
             long now)
         {
@@ -1176,6 +1230,7 @@ namespace LibFopSLop.Avalonia.Controls
                 SecondaryLine = secondaryLine,
                 StatusLine = statusLine,
                 TitleLine = titleLine,
+                NameRgb = nameRgb,
                 PixelScale = pixelScale,
                 LastUsed = now,
             };
@@ -1185,7 +1240,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// Collects the llSetText quads. The anchor and fade follow the official viewer: the object's
         /// render position (linked children and worn objects resolved through the scene's transform
         /// chain) + scale.z * 0.6 (LLViewerObject::updateText), pushed toward the camera by the object's
-        /// radius (LLHUDText::updateVisibility) before LLHUDText's 8 m fade distance with a 4 m range.
+        /// radius (LLHUDText::updateVisibility) before the chosen fade distance (LLHUDText: 8 m) with a 4 m range.
         /// Text on the agent's HUD attachments is drawn over the HUD at its HUD-space anchor, unoccluded and
         /// unfaded (<see cref="AddHudHoverTextItems"/>), and text worn by a muted resident is hidden.
         /// The id set is rescanned at most once per second (and immediately on a region generation
@@ -1207,7 +1262,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             var hiddenAvatars = HiddenAvatars;
             var hoverTextFilter = HoverTextFilter;
-            for (var index = 0; index < _hoverTextObjectIds.Count; index++)
+            var textDistance = (float)FloatingTextDistance;
+            var worldTextCount = textDistance > 0 ? _hoverTextObjectIds.Count : 0;
+            for (var index = 0; index < worldTextCount; index++)
             {
                 var objectId = _hoverTextObjectIds[index];
                 var wearerId = _hoverTextWearerIds[index];
@@ -1263,7 +1320,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 var distance = Vector3.Distance(textPosition, cameraRender);
-                var alpha = Math.Clamp(1f - ((distance - 8f) / 4f), 0f, 1f);
+                var alpha = Math.Clamp(1f - ((distance - textDistance) / FloatingTextFadeRange), 0f, 1f);
                 if (alpha <= 0.01f
                     || WorldAvatarNameTagLayout.TryProjectToScreen(
                         textPosition,
@@ -1389,16 +1446,18 @@ namespace LibFopSLop.Avalonia.Controls
                     || worldObject is null
                     || string.IsNullOrEmpty(worldObject.HoverText)
                     || (hoverTextFilter is not null && hoverTextFilter.Allows(objectId, true) == false)
-                    || TryResolveAvatarLocalPosition(scene, worldObject, out var local) == false)
+                    || TryResolveAvatarLocalPosition(scene, worldObject, out var local, out var root) == false)
                 {
                     continue;
                 }
 
-                var hudPoint = WorldHudLayout.GetPointPosition(point);
+                var place = WorldHudPlacement.PlaceOf(point, root, aspect);
+                var size = _hudPlacement?.Size ?? 1f;
+                place = _hudPlacement?.Place(point, place) ?? place;
                 // The HUD zoom scales HUD positions about the screen centre (get_hud_matrices).
                 var hudScale = pixelHeight * _hudCurrentZoom;
-                var screenX = pixelWidth * 0.5f - (aspect * hudPoint.Y + local.Y) * hudScale;
-                var screenY = pixelHeight * 0.5f - (hudPoint.Z + local.Z + worldObject.Scale.Z * 0.6f) * hudScale;
+                var screenX = pixelWidth * 0.5f + (place.X - (local.Y - root.Y) * size) * hudScale;
+                var screenY = pixelHeight * 0.5f - (place.Y + (local.Z - root.Z + worldObject.Scale.Z * 0.6f) * size) * hudScale;
                 var color = worldObject.HoverTextColor;
                 var colorKey = (PackColorByte(color.X) << 24)
                     | (PackColorByte(color.Y) << 16)
@@ -1439,9 +1498,10 @@ namespace LibFopSLop.Avalonia.Controls
         /// The object's position relative to its avatar: the rigid parent chain (rotation then translation per
         /// link) composed up to, not including, the avatar. HUD attachment chains are one or two links long.
         /// </summary>
-        private static bool TryResolveAvatarLocalPosition(WorldScene scene, WorldSceneObject worldObject, out Vector3 position)
+        private static bool TryResolveAvatarLocalPosition(WorldScene scene, WorldSceneObject worldObject, out Vector3 position, out Vector3 rootPosition)
         {
             position = worldObject.Position;
+            rootPosition = position;
             var current = worldObject;
             for (var depth = 0; depth < 64; depth++)
             {
@@ -1458,6 +1518,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 position = Vector3.Transform(position, parent.Rotation) + parent.Position;
+                rootPosition = parent.Position;
                 current = parent;
             }
 
@@ -1533,7 +1594,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteTextures(1, ref previousHandle);
             }
 
-            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, text, string.Empty, string.Empty, string.Empty, pixelScale, now);
+            var texture = CreateTextTexture(api, data.Width, data.Height, data.Rgba, text, string.Empty, string.Empty, string.Empty, null, pixelScale, now);
             _hoverTextTextures[key] = texture;
             return texture;
         }

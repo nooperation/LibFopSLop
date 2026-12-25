@@ -1,0 +1,69 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.RlvWindow"
+        x:DataType="vm:RlvWindowViewModel"
+        Title="RLV restrictions"
+        Width="620"
+        Height="440"
+        MinWidth="380"
+        MinHeight="260"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="RLV restrictions">
+  <Window.DataTemplates>
+    <DataTemplate x:DataType="vm:RlvWindowRow">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+        <TextBlock Grid.Column="1" Text="{Binding Source}" Opacity="0.7" MaxWidth="220" TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding SourceId}" />
+      </Grid>
+    </DataTemplate>
+  </Window.DataTemplates>
+  <Window.Styles>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+  </Window.Styles>
+  <DockPanel Margin="12">
+    <TextBlock x:Name="SummaryText" DockPanel.Dock="Top" Text="{Binding Summary}" TextWrapping="Wrap" Margin="0,0,0,6"
+               AutomationProperties.LiveSetting="Polite" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="CopyButton" Content="Copy list" Click="OnCopyClick" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+    </StackPanel>
+    <TabControl x:Name="Tabs">
+      <TabItem Header="{Binding Restrictions.Count, StringFormat='Restrictions ({0})'}">
+        <ListBox x:Name="RestrictionList" ItemsSource="{Binding Restrictions}" AutomationProperties.Name="Restrictions in force" />
+      </TabItem>
+      <TabItem Header="{Binding Exceptions.Count, StringFormat='Exceptions ({0})'}">
+        <ListBox x:Name="ExceptionList" ItemsSource="{Binding Exceptions}" AutomationProperties.Name="Exceptions in force" />
+      </TabItem>
+      <TabItem Header="{Binding Locks.Count, StringFormat='Locks ({0})'}">
+        <ListBox x:Name="LockList" ItemsSource="{Binding Locks}" AutomationProperties.Name="Locked folders and worn items" />
+      </TabItem>
+      <TabItem Header="{Binding Limits.Count, StringFormat='Limits ({0})'}">
+        <ListBox x:Name="LimitList" ItemsSource="{Binding Limits}" AutomationProperties.Name="Limits and screen effects" />
+      </TabItem>
+      <TabItem Header="Console">
+        <DockPanel>
+          <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="0,6,0,0">
+            <TextBox x:Name="CommandBox" Text="{Binding Input}" PlaceholderText="@fly=n" AutomationProperties.Name="RLV command" />
+            <Button x:Name="RunButton" Grid.Column="1" Content="Run" Click="OnRunClick" />
+            <Button x:Name="ClearButton" Grid.Column="2" Content="Clear" Click="OnClearClick" />
+          </Grid>
+          <ListBox x:Name="ConsoleList" ItemsSource="{Binding ConsoleLines}" AutomationProperties.Name="Console output">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <SelectableTextBlock Text="{Binding}" TextWrapping="Wrap" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

@@ -5,6 +5,7 @@ using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -30,6 +31,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void HandleClientEvent(ClientEvent clientEvent)
         {
             NoteCrashReportEvent(clientEvent);
+            if (HoldForSignIn(clientEvent))
+            {
+                return;
+            }
+
             switch (clientEvent)
             {
                 case ConnectionEvent connection:
@@ -37,11 +43,37 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case ConnectionFailureEvent failure:
                     StatusDetail = $"Connection failed during {failure.Stage} ({failure.Code}).";
+                    DiagnosticsHub.Record("connection", "Connection failed.", new { stage = failure.Stage.ToString(), failure.Code, failure.HttpStatus, socket = failure.SocketError?.ToString(), failure.Circuit });
+                    break;
+                case OfflineMessageReceivedEvent { Message: var stored }:
+                    // How the grid stores each kind of message, never what it says
+                    DiagnosticsHub.Record("offline-message", "Message from while signed out.", new
+                    {
+                        dialog = ((InstantDialog)stored.Dialog).ToString(),
+                        stored.FromAgentId,
+                        stored.FromGroup,
+                        stored.Offline,
+                        transactionId = stored.TransactionId,
+                        assetId = stored.AssetId,
+                        bucketLength = stored.BinaryBucket.Length,
+                        bucket = stored.Dialog == (int)InstantDialog.Direct ? string.Empty : Convert.ToHexString(stored.BinaryBucket.Span[..Math.Min(64, stored.BinaryBucket.Length)]),
+                        hasMetadata = stored.Metadata is not null,
+                    });
+                    break;
+                case CapabilitiesGrantedEvent granted:
+                    RecordCapabilities("Capabilities granted.", granted.Names);
+                    break;
+                case CapabilitiesRefreshedEvent refreshed:
+                    RecordCapabilities("Capabilities refreshed.", refreshed.Names);
+                    break;
+                case CapabilityRefreshFailedEvent refreshFailed:
+                    DiagnosticsHub.Record("connection", "Capability request failed.", new { refreshFailed.Code, refreshFailed.HttpStatus });
                     break;
                 case AssetCacheDiagnosticEvent cache:
                     DiagnosticsHub.Record("asset-cache", "Persistent asset cache operation failed; downloads remain available.", new { cache.Operation, cache.Message });
                     break;
                 case RegionEnteredEvent entered:
+                    HideTeleportStrip();
                     HandleRegionEntered(entered);
                     break;
                 case ParcelOverlayUpdatedEvent parcelOverlay:
@@ -113,11 +145,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case ExperiencePermissionChangedEvent experiencePermission:
                     HandleExperiencePermissionChanged(experiencePermission);
                     break;
+                case CurrentOutfitChangedEvent outfitChanged:
+                    CurrentOutfitChanged?.Invoke(this, outfitChanged.CurrentOutfit);
+                    break;
                 case LogoutEvent logout:
                     HandleLogout(logout);
                     break;
                 case SimulatorKickEvent kick:
-                    _ = HandleForcedDisconnectAsync($"You were disconnected by the region: {kick.Reason}");
+                    _ = HandleForcedDisconnectAsync($"You were disconnected by the region: {kick.Reason}", isLost: false);
                     break;
                 case FrozenStateChangedEvent frozen:
                     AddSystemMessage(frozen.Frozen ? "You have been frozen by the region." : "You are no longer frozen.", ChatMessageKind.Notice);
@@ -129,6 +164,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case AvatarAnimationStateEvent avatarAnimation:
                     ObserveTypingAnimation(avatarAnimation.State);
                     HandleAvatarAnimationState(avatarAnimation);
+                    ObserveOwnAnimations(avatarAnimation.State);
+                    break;
+                case OwnAnimationEndedEvent ended:
+                    _animationOverrider.Ended(ended.AnimationId);
+                    DiagnosticsHub.Record("animation", "An own animation ran out and was stopped.", new { ended.AnimationId, seconds = ended.Length.TotalSeconds });
                     break;
                 case ObjectChangedEvent objectChanged:
                     HandleRenderObjectChanged(objectChanged);
@@ -156,6 +196,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case MuteListEntryUpdatedEvent muteUpdated:
                     HandleMuteListEntryUpdated(muteUpdated.Entry);
+                    break;
+                case MuteListAutoRemovedEvent unblocked:
+                    _ = TellAutomaticUnblockAsync(unblocked);
+                    break;
+                case GestureLoadFailedEvent gestureFailed:
+                    DiagnosticsHub.Record("gestures", "A gesture could not be loaded.", gestureFailed);
+                    NoteGestureLoadFailed(gestureFailed.ItemId);
                     break;
                 case MuteListEntryRemovedEvent:
                 case MuteListDownloadedEvent:
@@ -220,6 +267,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleConferenceStarted(started);
                     break;
                 case ConferenceInvitationAcceptedEvent accepted:
+                    if (IsClosedQuietSession(accepted.SessionId))
+                    {
+                        break;
+                    }
+
                     var acceptedConversation = FindConversationForSession(accepted.SessionId)
                         ?? GetOrCreateConferenceConversation(accepted.SessionId, null, select: false);
                     AddSystemMessage("You joined a conference.", ChatMessageKind.System);
@@ -258,6 +310,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case GroupMembershipEvent membership:
                     HandleGroupMembership(membership);
+                    break;
+                case SimulatorEvent { Message: { } queued }:
+                    // Other bodies can hold capability addresses, which are secrets
+                    if (queued.Name.Contains("Group", StringComparison.Ordinal))
+                    {
+                        DiagnosticsHub.Record("event-queue", queued.Name, new { body = LibFopSLop.Protocol.LlsdXml.Write(queued.Body) });
+                    }
+
                     break;
                 case GroupMembershipEndedEvent membershipEnded:
                     HandleGroupMembershipEnded(membershipEnded);
@@ -305,6 +365,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case InventoryOfferResponseEvent inventoryOfferResponse:
                     HandleInventoryOfferResponse(inventoryOfferResponse);
+                    break;
+                case InventoryOfferHandledEvent answered when _answeredInventoryOffers.Remove(answered.TransactionId):
+                    // Said where it was answered, with the item's name and folder
                     break;
                 case InventoryOfferHandledEvent inventoryOfferHandled:
                     AddSystemMessage(
@@ -362,7 +425,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case TeleportProgressEvent progress:
                     HandleTeleportProgress(progress);
                     break;
-                case RemoteTeleportStartedEvent:
+                case RemoteTeleportStartedEvent when IsTeleportCalledOff:
+                    break;
+                case RemoteTeleportStartedEvent startedTeleport:
+                    ShowTeleportStage(DescribeTeleportStage("sending_dest"), startedTeleport.TeleportFlags);
                     // process_teleport_start / teleportCore: UISndTeleportOut as the teleport begins.
                     PlayUiSoundEvent(SoundIds.UiTeleportOut, "teleport");
                     StatusDetail = "Teleport started.";
@@ -371,17 +437,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case RemoteTeleportAcceptedEvent acceptedTeleport:
                     HandleRemoteTeleportAccepted(acceptedTeleport);
                     break;
+                case TeleportRatingRefusedEvent refusedRating:
+                    _ = HandleTeleportRatingRefusedAsync(refusedRating);
+                    break;
+                case TeleportRegionFullEvent full:
+                    OfferTeleportRetry(full);
+                    break;
                 case RemoteTeleportCancelledEvent cancelledTeleport:
-                    _nextRegionEntryIsTeleport = false;
-                    StatusDetail = $"Teleport cancelled ({cancelledTeleport.Code}).";
-                    Announcer.Announce("The teleport was cancelled.", AnnouncementPriority.Polite);
+                    HandleRemoteTeleportCancelled(cancelledTeleport);
                     break;
                 case LocalTeleportCompletedEvent local:
+                    HideTeleportStrip();
                     // teleportCore plays UISndTeleportOut for local teleports too; they complete almost at once.
                     PlayUiSoundEvent(SoundIds.UiTeleportOut, "localTeleport");
                     HandleLocalTeleportCompleted(local);
                     break;
                 case LocalTeleportUnconfirmedEvent unconfirmed:
+                    HideTeleportStrip();
                     StatusDetail = $"Local teleport not confirmed ({unconfirmed.Code}).";
                     break;
                 case RegionTransitionStartedEvent transition:
@@ -390,6 +462,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // region being left, so they go with it.
                     RenderBanLines = null;
                     _nextRegionEntryIsTeleport = transition.Kind.Contains("Teleport", StringComparison.OrdinalIgnoreCase);
+                    if (_nextRegionEntryIsTeleport && _lastSeenLocation is { } left)
+                    {
+                        RememberTeleportOrigin(left.RegionHandle, left.Position);
+                    }
+
                     StatusDetail = $"Entering a new region ({transition.Kind}).";
                     break;
 
@@ -400,7 +477,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     PlayBalanceChangeSound(previousBalance, money.Balance.Amount);
                     if (money.Balance.Transaction is { } transaction)
                     {
-                        _ = NotifyPaymentAsync(transaction, money.Balance.Success);
+                        NotePayment(money.Balance, transaction);
+                        _ = NotifyPaymentAsync(money.Balance, transaction);
                     }
 
                     break;
@@ -408,12 +486,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case SimHealthEvent health:
                     HandleSimHealth(health);
                     break;
-                case ObjectPayPriceEvent payPrice:
-                    HandleObjectPayPrice(payPrice);
+                case ObjectPayPriceEvent:
+                    // An answer that came after its pay window was closed
                     break;
 
                 case ParcelPropertiesReceivedEvent parcel:
                     HandleParcelProperties(parcel);
+                    break;
+                case ParcelObjectOwnersReceivedEvent owners:
+                    ParcelObjectOwnersReceived?.Invoke(this, owners);
+                    break;
+                case ObjectsOutlinedEvent outlined:
+                    OutlineObjects(outlined.Replace ? outlined.ObjectIds : [.. _outlinedObjects, .. outlined.ObjectIds]);
                     break;
                 case ParcelCollisionReceivedEvent collision:
                     HandleParcelCollision(collision);
@@ -424,13 +508,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case ExperienceLogReceivedEvent experienceLog:
                     HandleExperienceLog(experienceLog);
                     break;
-                case WorldTimeReceivedEvent worldTime:
-                    HandleWorldTime(worldTime);
-                    break;
-                case RegionEconomyEvent economy:
-                    HandleRegionEconomy(economy);
-                    break;
-
                 case AgentNamesResolvedEvent names:
                     HandleResolvedAgentNames(names);
                     break;
@@ -446,11 +523,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 case InventoryFolderNotifiedEvent:
                 case InventoryItemNotifiedEvent:
+                case InventoryItemRefreshedEvent:
                 case InventoryItemRemovedEvent:
                 case InventoryItemsMovedEvent:
                 case InventoryFoldersRemovedEvent:
+                case InventoryObjectsRemovedEvent:
                 case InventoryAisDeltaEvent:
-                    HandleInventoryNotification();
+                case InventoryFolderListChangedEvent:
+                    NoteInventoryChange(clientEvent);
+                    if (clientEvent is InventoryItemNotifiedEvent arrived)
+                    {
+                        NoteAcceptedArrival(arrived);
+                    }
+
                     break;
 
                 case AvatarAppearanceReceivedEvent avatarAppearance:
@@ -534,8 +619,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private static void RecordCapabilities(string message, IReadOnlyList<string> names)
+        {
+            DiagnosticsHub.Record("connection", message, new { count = names.Count, missing = RegionCapabilities.ViewerSeedNames.Except(names, StringComparer.Ordinal).ToArray() });
+        }
+
         private void HandleConnectionStage(ConnectionEvent connection)
         {
+            DiagnosticsHub.Record("connection", "Connection stage.", new { stage = connection.Stage.ToString() });
             var text = connection.Stage switch
             {
                 ConnectionStage.Authenticating => "Authenticating with the grid…",
@@ -598,21 +689,46 @@ namespace LibFopSLop.Avalonia.ViewModels
             return WorldTerrainCoordinates.TryGetSceneOffset(frame, regionHandle, out offset);
         }
 
+        /// <summary>Puts back what the session already knew of the new surroundings when the scene was cleared.</summary>
+        private void RestoreKnownRegions()
+        {
+            var objects = _session.RequeueObservedObjects();
+            foreach (var neighbor in _neighborWaterHeights.Keys.ToArray())
+            {
+                RefreshNeighborTerrainMaterial(neighbor);
+            }
+
+            DiagnosticsHub.Record("region", "Known objects queued for the new scene.", new { objects, neighbors = _neighborWaterHeights.Count });
+        }
+
         private void HandleRegionEntered(RegionEnteredEvent entered)
         {
             var previous = RegionName;
             RegionName = entered.Name;
             SetAgentRegionFlags(entered.Flags);
             RefreshDoNotDisturbAfterArrival();
+            NoteSimulatorVersion();
+            if (HasReadFavoritePlaces == false)
+            {
+                _ = RefreshFavoritePlacesAsync();
+            }
+
             var previousRegionHandle = _renderRegionHandle;
             EndRegionRestartOnRegionChange(entered.RegionHandle);
             if (previousRegionHandle == 0 || _nextRegionEntryIsTeleport)
             {
                 // LLTeleportHistory records the login location and teleport arrivals, not walking crossings.
                 BeginTeleportHistoryArrival(entered.RegionHandle, entered.Name);
+                if (previousRegionHandle != 0)
+                {
+                    // Signing in tells them when it has read them
+                    TellNotesAboutRegion(entered.Name);
+                }
             }
             if (previousRegionHandle != entered.RegionHandle)
             {
+                // Its places are counted from the region that is left
+                StopCameraPath();
                 lock (_avatarStateLock)
                 {
                     // The frame switches with the scene shift under the same lock the animation tick reads it in.
@@ -654,6 +770,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                         // The simulator does not resend terrain to a returning agent, and destination patches may
                         // have streamed before this entry: place what the cache holds for the new frame.
                         RestoreCachedTerrain();
+                        // So may objects and neighbours have: a region the agent left moments ago comes back complete.
+                        RestoreKnownRegions();
                     }
                 }
             }
@@ -730,7 +848,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task HandleForcedDisconnectAsync(string reason)
+        /// <param name="reason">What the user reads.</param>
+        /// <param name="isLost">False when the grid ended the session on purpose, such as a sign-in from elsewhere.</param>
+        private async Task HandleForcedDisconnectAsync(string reason, bool isLost = true)
         {
             if (State is SessionState.Disconnected or SessionState.Disconnecting)
             {
@@ -743,6 +863,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce(reason, AnnouncementPriority.Assertive);
             await _session.TeardownAsync().ConfigureAwait(true);
             EndSessionState(reason, preserveChat: true);
+            if (isLost && ReconnectAutomatically && CanReconnect)
+            {
+                _ = KeepReconnectingAsync();
+                return;
+            }
+
             DisconnectedNoticeRequested?.Invoke(this, reason);
         }
 
@@ -804,8 +930,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 message = message with { Text = shownText };
             }
 
+            if ((message.IsAlert == false && IsHiddenChat(message.Text, sender, fromObject: true))
+                || IsFlood(FloodKind.ObjectChat, ownerId == Guid.Empty ? objectId : ownerId, sender))
+            {
+                return;
+            }
+
             var kind = message.IsAlert ? ChatMessageKind.Error : ChatMessageKind.Notice;
-            AddMessageTo(
+            var line = AddMessageTo(
                 _nearbyConversation,
                 sender,
                 objectId,
@@ -815,7 +947,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 isOwn: false,
                 senderKind: ChatSenderKind.Object,
                 ownerId: ownerId);
-            if (_settings.AnnounceNotifications == true)
+            if (_settings.AnnounceNotifications == true && _nearbyConversation.HidesLine(line) == false)
             {
                 Announcer.Announce(
                     message.IsAlert
@@ -837,6 +969,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleConferenceStarted(ChatSessionStartedEvent started)
         {
+            if (IsClosedQuietSession(started.SessionId))
+            {
+                return;
+            }
+
             var conversation = FindConversationForSession(started.SessionId)
                 ?? GetOrCreateConferenceConversation(started.SessionId, null, select: false);
             if (conversation.Kind == ConversationKind.Conference)
@@ -868,6 +1005,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private IReadOnlyList<Guid> _outlinedObjects = [];
+
+        /// <summary>A page of who has objects on a parcel.</summary>
+        internal event EventHandler<ParcelObjectOwnersReceivedEvent>? ParcelObjectOwnersReceived;
+
+        /// <summary>The objects to outline because the land window asked for them; empty for none.</summary>
+        internal event EventHandler<IReadOnlyList<Guid>>? ObjectOutlinesChanged;
+
+        internal void OutlineObjects(IReadOnlyList<Guid> objectIds)
+        {
+            if (objectIds.Count == 0 && _outlinedObjects.Count == 0)
+            {
+                return;
+            }
+
+            _outlinedObjects = objectIds;
+            ObjectOutlinesChanged?.Invoke(this, objectIds);
+            DiagnosticsHub.Record("land", "Objects outlined.", new { count = objectIds.Count });
+        }
+
         private void HandleParcelProperties(ParcelPropertiesReceivedEvent parcel)
         {
             if (parcel.Parcel.RequestResult != 0)
@@ -885,9 +1042,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // Another parcel that was looked at, in About Land for example, is not the one the user is on
+            if (parcel.Parcel.SequenceId == ParcelSelection.SequenceId
+                && _session.Client?.Avatar.Location is { } here
+                && parcel.Parcel.ContainsPosition(here.Position) == false)
+            {
+                return;
+            }
+
             ParcelName = string.IsNullOrWhiteSpace(parcel.Parcel.Name) ? "Unnamed parcel" : parcel.Parcel.Name;
             ParcelSummary = $"{parcel.Parcel.Area:N0} m²";
             CurrentParcel = parcel.Parcel;
+            NoteParcelEntered(parcel.RegionHandle != 0 ? parcel.RegionHandle : _session.Client?.Avatar.Location?.RegionHandle ?? 0, parcel.Parcel);
             OnParcelChangedForTeleportHistory(parcel.RegionHandle != 0
                 ? parcel.RegionHandle
                 : _session.Client?.Avatar.Location?.RegionHandle ?? 0);

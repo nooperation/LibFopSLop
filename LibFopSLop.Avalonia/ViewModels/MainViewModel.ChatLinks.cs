@@ -283,7 +283,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (_parcels.TryGetValue(parcelId, out var label) == true)
                 {
-                    return label;
+                    return _owner.RlvFilterText(label, filterNames: false);
                 }
 
                 if (_requestedParcels.Add(parcelId) == true)

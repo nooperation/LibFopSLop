@@ -40,7 +40,8 @@ namespace LibFopSLop.Client
             return InventoryAis.Id(map, "item_id") == id ? map : throw InventoryAis.Invalid();
         }
 
-        public async Task<OutfitChangeResult> ApplyOutfitFolderAsync(Guid id, OutfitFolderMode mode, CancellationToken token)
+        public async Task<OutfitChangeResult> ApplyOutfitFolderAsync(Guid id, OutfitFolderMode mode, CancellationToken token,
+            Func<IReadOnlyList<OutfitEntry>, IReadOnlyList<OutfitEntry>, IReadOnlyList<OutfitEntry>>? filter = null)
         {
             var similarIds = new HashSet<Guid>();
             var loginDeactivations = new List<Guid>();
@@ -49,6 +50,7 @@ namespace LibFopSLop.Client
                 var root = await FetchInventoryFolderAsync(id, InventorySource.Personal, ct).ConfigureAwait(false);
                 var source = await ReadOutfitTreeAsync(root, snapshot.Folder.Id, ct).ConfigureAwait(false);
                 var desired = OutfitComposition.ApplyFolder(current, source, root.Folder, mode);
+                desired = filter?.Invoke(current, desired) ?? desired;
                 return await RemoveSimilarActiveGesturesAsync(current, desired, similarIds, loginDeactivations, ct).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
             await SendGestureDeactivationsAsync(similarIds, loginDeactivations, token).ConfigureAwait(false);
@@ -372,7 +374,7 @@ namespace LibFopSLop.Client
         /// (llinventorybridge.cpp:7340-7355; llattachmentsmgr.cpp:143-235). A link row wears its base object and an
         /// item already worn is ignored (llinventorybridge.cpp:7290-7298,7315).
         /// </summary>
-        public async Task AttachInventoryObjectAsync(Guid itemId, byte attachmentPoint, CancellationToken token)
+        public async Task AttachInventoryObjectAsync(Guid itemId, byte attachmentPoint, CancellationToken token, Func<Guid, bool>? addInstead = null)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             var details = await FetchAttachmentDetailsAsync(itemId, token).ConfigureAwait(false);
@@ -391,6 +393,11 @@ namespace LibFopSLop.Client
                 throw new ObjectException("AttachmentPermissionsUnavailable", itemId);
             }
 
+            if ((attachmentPoint & 0x80) == 0 && addInstead?.Invoke(targetId) == true)
+            {
+                attachmentPoint |= 0x80;
+            }
+
             var login = _login ?? throw new InvalidOperationException("Attaching requires a ready session.");
             var attachment = new InventoryAttachment(
                 targetId,
@@ -404,6 +411,7 @@ namespace LibFopSLop.Client
             {
                 AttachmentPoint = attachmentPoint,
             };
+            NoteAttachmentRequested(targetId);
             await QueueObjectPacketAsync(MessageId.RezMultipleAttachmentsFromInv, SimMessages.AttachInventoryObject(login.Agent, login.Session, Guid.NewGuid(), attachment), token)
                 .ConfigureAwait(false);
             LinkAttachmentWhenWorn(targetId);
@@ -527,7 +535,8 @@ namespace LibFopSLop.Client
         private async Task<OutfitChangeResult> EditOutfitAsync(
             Func<InventoryContents, IReadOnlyList<OutfitEntry>, CancellationToken, Task<IReadOnlyList<OutfitEntry>>> compose,
             CancellationToken token,
-            bool force = false)
+            bool force = false,
+            OutfitEditOrigin origin = OutfitEditOrigin.Resident)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
@@ -583,11 +592,18 @@ namespace LibFopSLop.Client
                     throw InventoryAis.Invalid();
                 }
 
+                if (force == false && origin != OutfitEditOrigin.Undo)
+                {
+                    RememberOutfit(current, followsRegion: origin == OutfitEditOrigin.Region);
+                }
+
                 foreach (var change in simulatorChanges)
                 {
                     await QueueOutfitPacketAsync(change, ct).ConfigureAwait(false);
                 }
 
+                // Whoever asked for the change, every view of the outfit has to follow
+                _events.TryWrite(new CurrentOutfitChangedEvent(refreshed));
                 var result = await BakeEditedOutfitAsync(context, refreshed.Folder.Version!.Value, ct).ConfigureAwait(false);
                 return new OutfitChangeResult(refreshed, true, result.Stage, simulatorChanges.Count);
             }

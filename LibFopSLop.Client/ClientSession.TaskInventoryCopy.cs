@@ -33,7 +33,7 @@ namespace LibFopSLop.Client
             await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var folder = await ReadInventoryManagementFolderAsync(folderId, ct).ConfigureAwait(false);
+                var folder = await ReadInventoryDestinationAsync(folderId, null, ct).ConfigureAwait(false);
                 if (allowMove == true)
                 {
                     await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);

@@ -28,6 +28,9 @@ namespace LibFopSLop.Avalonia.Audio
         /// <summary><c>LLVOAvatar::sStepSoundOnLand</c> (llvoavatar.cpp:609).</summary>
         public static readonly Guid StepOnLand = new("e8af4a28-aa83-4310-a7c4-c047e15ea0df");
 
+        /// <summary>UISndSnapshot: a picture was taken (settings.xml:13133).</summary>
+        public static readonly Guid UiSnapshot = new("3d09f582-3851-c0e0-f5ba-277ac5c73fb4");
+
         /// <summary>UISndAlert: a modal alert appears (lltoastalertpanel.cpp:406).</summary>
         public static readonly Guid UiAlert = new("ed124764-705d-d497-167a-182cd9fa2e6c");
 

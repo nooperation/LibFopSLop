@@ -160,7 +160,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private void SetTextureAnimationUniforms(OpenGlApi api, WorldSurfaceMaterial material)
         {
-            if (material.TryGetPbrTextureAnimationTransform(_shaderTimeSeconds, out var animation))
+            if (material.TryGetPbrTextureAnimationTransform(_sceneryTimeSeconds, out var animation))
             {
                 SetMaterialUniform4f(api, MaterialUniformSlot.TextureAnimation, _textureAnimationLocation, animation.Scale.X, animation.Scale.Y, animation.Offset.X, animation.Offset.Y);
                 SetMaterialUniform3f(api, MaterialUniformSlot.TextureAnimationRotation, _textureAnimationRotationLocation, MathF.Cos(animation.Rotation), MathF.Sin(animation.Rotation), 1);

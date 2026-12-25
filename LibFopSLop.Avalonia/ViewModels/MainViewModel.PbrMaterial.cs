@@ -125,11 +125,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// Assigns an inventory material asset to a face (the material editor's material picker). This
-        /// replaces the base material and clears any override on the face.
+        /// replaces the base material and clears any override on the face. No face means every face, an empty material takes it off,
+        /// and the outcome waits for the region to show the change (up to five seconds).
         /// </summary>
         public async Task<ObjectEditOutcome> AssignPbrBaseMaterialAsync(
             IReadOnlyList<Guid> objectIds,
-            int face,
+            int? face,
             Guid materialAssetId,
             CancellationToken cancellationToken)
         {
@@ -137,11 +138,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (client is null)
             {
                 return new ObjectEditOutcome(false, Error: "Not connected.");
-            }
-
-            if (materialAssetId == Guid.Empty || materialAssetId == MaterialCodec.BlankAssetId)
-            {
-                return new ObjectEditOutcome(false, Error: "Choose a material asset from inventory.");
             }
 
             var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
@@ -152,9 +148,25 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.ApplyMaterialAssetsAsync(
-                    ids.Select(id => new ObjectMaterialAssetUpdate(id, face, materialAssetId, null)).ToArray(),
-                    cancellationToken).ConfigureAwait(true);
+                var updates = new List<ObjectMaterialAssetUpdate>();
+                foreach (var id in ids)
+                {
+                    int[] faces = face is { } one
+                        ? [one]
+                        : [.. Enumerable.Range(0, (await client.Objects.GetSurfaceFacesAsync(id, cancellationToken).ConfigureAwait(true)).Count)];
+                    updates.AddRange(faces.Select(index => new ObjectMaterialAssetUpdate(id, index, materialAssetId)));
+                }
+
+                foreach (var chunk in updates.Chunk(255))
+                {
+                    await client.Objects.ApplyMaterialAssetsAsync(chunk, cancellationToken).ConfigureAwait(true);
+                }
+
+                for (var attempt = 0; attempt < 25 && updates.Exists(update => HasPbrMaterial(client, update) == false); attempt++)
+                {
+                    await Task.Delay(200, cancellationToken).ConfigureAwait(true);
+                }
+
                 DiagnosticsHub.Record("pbr-material", "PBR base material assigned.", new
                 {
                     objects = ids,
@@ -174,6 +186,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 });
                 return new ObjectEditOutcome(false, Error: exception.Message);
             }
+        }
+
+        private static bool HasPbrMaterial(SecondLifeClient client, ObjectMaterialAssetUpdate update)
+        {
+            var current = client.Objects.GetPbrMaterialFaces(update.ObjectId).FirstOrDefault(face => face.Face == update.Face)?.MaterialId ?? Guid.Empty;
+            return current == update.AssetId;
         }
 
         /// <summary>Clears the face override, returning it to the base material.</summary>
@@ -203,6 +221,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     error ??= exception.Message;
                 }
+            }
+
+            for (var attempt = 0; attempt < 25 && error is null
+                && ids.Any(id => client.Objects.GetMaterialOverride(id)?.Faces.Any(row => row.Face == face) == true); attempt++)
+            {
+                await Task.Delay(200, cancellationToken).ConfigureAwait(true);
             }
 
             DiagnosticsHub.Record("pbr-material", "PBR override cleared.", new

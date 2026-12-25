@@ -230,6 +230,7 @@ public sealed class WorldSceneTests
         var narrow = WorldCamera.FieldOfViewForAspect(3f * (MathF.PI / 180f), 0.5f);
         Assert.Equal((5f * (MathF.PI / 180f)) / 0.5f, narrow, 4);
         Assert.Equal(MathF.PI / 3f, WorldCamera.FieldOfViewForAspect(MathF.PI / 3f, 0.5f), 4);
+        Assert.Equal(WorldCamera.MaximumFieldOfView, WorldCamera.FieldOfViewForAspect(MathF.PI / 3f, 0.01f), 4);
     }
 
     [Fact]

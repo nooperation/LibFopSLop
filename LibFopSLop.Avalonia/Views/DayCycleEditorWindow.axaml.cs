@@ -5,7 +5,7 @@ using LibFopSLop.Avalonia.ViewModels;
 namespace LibFopSLop.Avalonia.Views
 {
     /// <summary>Day cycle editor (EV3, <c>LLFloaterEditExtDayCycle</c>).</summary>
-    public partial class DayCycleEditorWindow : Window
+    public partial class DayCycleEditorWindow : Window, IEnvironmentEditorHost
     {
         public DayCycleEditorWindow()
         {
@@ -34,10 +34,13 @@ namespace LibFopSLop.Avalonia.Views
             };
             Timeline.MoveRequested += (_, move) => editor.MoveKeyframe(move.From, move.To, move.Copy);
             Opened += async (_, _) => await editor.BeginAsync();
+            UnsavedChanges.Guard(this, () => editor.IsDirty ? $"The changes to {editor.Name} are" : null);
             Closed += (_, _) => editor.Close();
         }
 
         public DayCycleEditorViewModel? Editor { get; }
+
+        MainViewModel? IEnvironmentEditorHost.Session => Editor?.Session;
 
         /// <summary>Selects a panel tab by header on the visible panel set (diagnostics).</summary>
         public bool SelectTab(string header) => Editor?.IsWaterTrack == true ? WaterTabs.SelectTab(header) : SkyTabs.SelectTab(header);

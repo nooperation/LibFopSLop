@@ -113,16 +113,10 @@ public sealed class EncoderTests
         Assert.Equal(32, reduced.Height);
     }
 
-    [Fact]
+    [ReferenceDecoderFact]
     public void OfficialDecoderAgrees()
     {
-        // Optional cross-check against the reference build when it exists on this machine.
-        const string tool = @"D:\libs\openjpeg\build\bin\Release\opj_decompress.exe";
-        if (!File.Exists(tool))
-        {
-            return;
-        }
-
+        const string tool = ReferenceDecoderFactAttribute.Tool;
         const int width = 97;
         const int height = 61;
         var pixels = new byte[width * height * 3];

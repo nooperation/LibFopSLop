@@ -125,6 +125,7 @@ namespace LibFopSLop.Client
                     if (FindAttachedLocalId(attachment.ItemId) is null)
                     {
                         pending.Add(attachment);
+                        NoteAttachmentRequested(attachment.ItemId);
                     }
                 }
 
@@ -145,9 +146,16 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (packet.DetachItem is { } item && FindAttachedLocalId(item) is { } localId && _login is { } login)
+            if (packet.DetachItem is { } item && _login is { } login)
             {
-                packet = new OutfitPacket(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, localId));
+                if (FindAttachedLocalId(item) is { } localId)
+                {
+                    packet = new OutfitPacket(MessageId.ObjectDetach, SimMessages.DetachObject(login.Agent, login.Session, localId));
+                }
+                else
+                {
+                    NoteAttachmentUnwanted(item);
+                }
             }
 
             if (ClientTraceSwitches.Packets)

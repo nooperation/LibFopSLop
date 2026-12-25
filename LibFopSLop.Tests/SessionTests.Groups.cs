@@ -751,6 +751,93 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task EjectionMessageCountsOnlyWhenTheRosterAgrees(bool isStillMember)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.NewGuid();
+            var officer = Guid.NewGuid();
+            var reads = 0;
+            var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            grid.GroupMemberHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                read.TrySetResult();
+                var self = isStillMember ? $"<key>{GridFixture.Agent:D}</key><map/>" : string.Empty;
+                return Task.FromResult(GridFixture.Ok($"""
+                    <llsd><map><key>group_id</key><uuid>{group:D}</uuid>
+                    <key>titles</key><array><string>Member</string></array>
+                    <key>defaults</key><map><key>default_powers</key><string>0</string></map>
+                    <key>members</key><map><key>{officer:D}</key><map/>{self}</map></map></llsd>
+                    """));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var memberships = client.Subscribe<GroupMembershipEvent>();
+            using var ended = client.Subscribe<GroupMembershipEndedEvent>();
+            await using var membershipReader = memberships.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var endedReader = ended.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                (await grid.Polls.Reader.ReadAsync(token)).Batch.SetResult(Batch(3, $"""
+                    <map><key>message</key><string>AgentGroupDataUpdate</string><key>body</key><map>
+                    <key>AgentData</key><array><map><key>AgentID</key><uuid>{GridFixture.Agent:D}</uuid></map></array>
+                    <key>GroupData</key><array><map><key>GroupID</key><uuid>{group:D}</uuid>
+                    <key>GroupName</key><string>Fixture Group</string></map></array></map></map>
+                    """));
+                await ExpectEventAsync<GroupMembershipEvent>(membershipReader, item => item.GroupId == group);
+
+                var message = new SimInstantMessage(officer, GridFixture.Agent, Guid.Empty, InstantDialog.Direct, "Officer Resident",
+                    "You have been ejected from 'Fixture Group' by Officer Resident.", false);
+                grid.Simulator.Send(MessageId.ImprovedInstantMessage, 120, SimMessages.InstantMessage(officer, Guid.Empty, message));
+                await AdvanceDelayAsync(grid, token, TimeSpan.FromSeconds(1));
+                if (isStillMember)
+                {
+                    await read.Task.WaitAsync(token);
+                    await Task.Delay(300, token);
+                    Assert.Contains(client.Groups.Memberships, membership => membership.GroupId == group);
+                }
+                else
+                {
+                    await ExpectEventAsync<GroupMembershipEndedEvent>(endedReader, item => item.GroupId == group);
+                    Assert.Equal(1, reads);
+                }
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task GroupBanAnsweredWithoutListIsTaken()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var posts = 0;
+            grid.GroupApiHandler = (_, _) =>
+            {
+                Interlocked.Increment(ref posts);
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Created) { Content = new StringContent(string.Empty) });
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Empty(await client.Groups.SetBanAndReadAsync(Guid.NewGuid(), Guid.NewGuid(), true, refresh: false, token));
+                Assert.Equal(1, posts);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task GroupMemberDataSendsSortSelectorAndAppliesViewerDefaults()
         {
@@ -803,6 +890,37 @@ namespace LibFopSLop.Tests
                 Assert.Equal(20, officer.Contribution);
                 Assert.Equal(8UL, officer.Powers);
                 Assert.Equal("2026-11-28", officer.OnlineStatus);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task AMemberOnTwoPagesOfTheRosterIsListedOnce()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var group = Guid.NewGuid();
+            var people = Enumerable.Range(0, 120).Select(_ => Guid.NewGuid()).ToArray();
+            var requests = 0;
+            grid.GroupMemberHandler = (_, _) =>
+            {
+                // Somebody joined after the first page, so its last member moved to the second
+                var page = requests++ == 0 ? people[..100] : people[99..];
+                var members = string.Concat(page.Select(id => $"<key>{id:D}</key><map><key>last_login</key><string>Online</string></map>"));
+                return Task.FromResult(GridFixture.Ok(
+                    $"<llsd><map><key>group_id</key><uuid>{group:D}</uuid><key>titles</key><array><string>Member</string></array><key>members</key><map>{members}</map></map></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var roster = await client.Groups.GetMembersAsync(group, token);
+                Assert.Equal(people.Order(), roster.Select(member => member.AgentId).Order());
+                Assert.Equal(2, requests);
             }
             finally
             {

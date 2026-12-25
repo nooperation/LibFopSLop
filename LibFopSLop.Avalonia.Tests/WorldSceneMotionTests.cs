@@ -66,6 +66,22 @@ public sealed class WorldSceneMotionTests
     }
 
     [Fact]
+    public void AHeldSpinLeavesTheObjectAsItIsButLetsItTravel()
+    {
+        var scene = new WorldScene();
+        var now = Stopwatch.GetTimestamp();
+        var id = Guid.NewGuid();
+        AddMovingObject(scene, id, velocity: Vector3.UnitX, angularVelocity: Vector3.UnitZ, motionTimestamp: now);
+        Assert.True(scene.TryGetObject(id, out var before));
+
+        scene.AdvanceMovingObjectMotion(0.05f, nowTimestamp: now + Ticks(0.05), holdSpin: true);
+
+        Assert.True(scene.TryGetObject(id, out var moved));
+        Assert.Equal(before!.Rotation, moved!.Rotation);
+        Assert.Equal(10.05f, moved.Position.X, 3);
+    }
+
+    [Fact]
     public void ParentedPrimsAndAttachmentsStillApplyAngularVelocityLocally()
     {
         var scene = new WorldScene();

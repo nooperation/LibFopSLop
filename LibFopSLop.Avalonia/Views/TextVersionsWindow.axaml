@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.TextVersionsWindow"
+        Title="Earlier versions"
+        Width="860"
+        Height="560"
+        MinWidth="560"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Earlier versions">
+  <DockPanel Margin="14">
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+        <Button x:Name="CopyButton" Content="Copy" Click="OnCopyClick" IsEnabled="False" ToolTip.Tip="Copies the whole text of this version." />
+        <Button x:Name="RestoreButton" Content="Put into the editor" Click="OnRestoreClick" IsEnabled="False"
+                ToolTip.Tip="Replaces the text in the editor. Ctrl+Z there undoes it, and nothing is stored until you save." />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+      </StackPanel>
+      <CheckBox x:Name="AllBox" Content="Show the lines that are the same" IsCheckedChanged="OnAllChanged" />
+    </DockPanel>
+    <Grid ColumnDefinitions="230,*" ColumnSpacing="10">
+      <ListBox x:Name="VersionList" SelectionChanged="OnVersionSelected" AutomationProperties.Name="Versions, newest first">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:TextVersionRow">
+            <StackPanel>
+              <TextBlock Text="{Binding Time}" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="11" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <ListBox x:Name="LineList" Grid.Column="1" AutomationProperties.Name="Differences"
+               ScrollViewer.HorizontalScrollBarVisibility="Auto">
+        <ListBox.Styles>
+          <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+          </Style>
+          <Style Selector="Border.removed">
+            <Setter Property="Background" Value="#38D04040" />
+          </Style>
+          <Style Selector="Border.added">
+            <Setter Property="Background" Value="#3840A040" />
+          </Style>
+          <Style Selector="TextBlock">
+            <Setter Property="FontFamily" Value="Consolas, Cascadia Mono, monospace" />
+            <Setter Property="FontSize" Value="12" />
+          </Style>
+        </ListBox.Styles>
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:ComparedLineRow">
+            <Border Classes.removed="{Binding IsRemoved}" Classes.added="{Binding IsAdded}" Padding="4,1">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="{Binding Numbers}" Classes="muted" />
+                <TextBlock Text="{Binding Mark}" />
+                <TextBlock Text="{Binding Text}" Classes.muted="{Binding IsSkipped}" />
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+    </Grid>
+  </DockPanel>
+</Window>

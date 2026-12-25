@@ -20,7 +20,14 @@ namespace LibFopSLop.Tests
                     await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.OfferItemAsync(GridFixture.Session, s_managementItem, token));
                     return;
                 }
+                using var unmuted = client.Subscribe<MuteListAutoRemovedEvent>();
+                await using var unmutedReader = unmuted.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await client.Chat.AddServerMuteAsync(GridFixture.Session, "Muted Peer", ObjectMuteType.Agent, cancellationToken: token);
                 var transaction = await client.Inventory.OfferItemAsync(GridFixture.Session, s_managementItem, token);
+                var automatic = await ExpectEventAsync<MuteListAutoRemovedEvent>(unmutedReader, item => item.AgentId == GridFixture.Session);
+                Assert.Equal(MuteAutoRemoval.Inventory, automatic.Reason);
+                Assert.Equal("Muted Peer", automatic.Name);
+                Assert.False(client.Chat.IsMuted(GridFixture.Session));
                 var packet = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var message, out var bucket));
                 Assert.Equal(InstantDialog.InventoryOffered, message.Dialog);
@@ -28,6 +35,24 @@ namespace LibFopSLop.Tests
                 Assert.Equal(GridFixture.Session, message.Recipient);
                 Assert.Equal(17, bucket.Length);
                 Assert.Equal(7, bucket[0]);
+                Assert.Equal(s_managementItem, new Guid(bucket[1..], bigEndian: true));
+            }, peer);
+        }
+
+        [Fact]
+        public async Task AnItemThatCannotBeCopiedIsOfferedOnlyWhenItMayLeaveTheInventory()
+        {
+            var peer = new SimulatorFixture();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                NotecardItem(s_managementItem, s_managementFolder, GridFixture.Agent, 0x7FFFFFFF & ~0x8000, Guid.NewGuid())), async (client, token) =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.OfferItemAsync(GridFixture.Session, s_managementItem, token));
+                using var removals = client.Subscribe<InventoryItemRemovedEvent>();
+                await using var removed = removals.ReadAllAsync(token).GetAsyncEnumerator(token);
+                await client.Inventory.OfferItemAsync(GridFixture.Session, s_managementItem, giveAway: true, token);
+                await ExpectEventAsync<InventoryItemRemovedEvent>(removed, item => item.ItemId == s_managementItem);
+                var packet = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
+                Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out _, out var bucket));
                 Assert.Equal(s_managementItem, new Guid(bucket[1..], bigEndian: true));
             }, peer);
         }
@@ -72,10 +97,16 @@ namespace LibFopSLop.Tests
                 if (noCopyInside)
                 {
                     await Assert.ThrowsAsync<InvalidOperationException>(() => client.Inventory.OfferFolderAsync(GridFixture.Session, s_managementFolder, [worn], token));
-                    return;
                 }
 
-                var transaction = await client.Inventory.OfferFolderAsync(GridFixture.Session, s_managementFolder, [worn], token);
+                using var removals = client.Subscribe<InventoryItemRemovedEvent>();
+                await using var removed = removals.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var transaction = await client.Inventory.OfferFolderAsync(GridFixture.Session, s_managementFolder, [worn], giveAway: noCopyInside, token);
+                if (noCopyInside)
+                {
+                    await ExpectEventAsync<InventoryItemRemovedEvent>(removed, item => item.ItemId == note);
+                }
+
                 var packet = await peer.ExpectAsync(MessageId.ImprovedInstantMessage, token);
                 Assert.True(SimMessages.TryReadInstantMessage(packet.Body, out var message, out var bucket));
                 Assert.Equal(InstantDialog.InventoryOffered, message.Dialog);

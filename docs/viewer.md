@@ -88,6 +88,8 @@ Keep these unless the user changes them.
     indentation-preserving Enter, smart Home and zoom.
   - Parcel property icons are text chips ("No fly", "Damage 100%"), and a click writes the explanation into nearby
     chat as a notice instead of a notification toast.
+  - An object is entered in, or taken out of, the Current Outfit Folder some seconds after it arrives or leaves;
+    `CurrentOutfitChangedEvent` then refreshes what the inventory shows as worn.
   - Detach all removes every object link in the Current Outfit Folder (the official removes the item ids of the
     attached objects, leaving links to objects that failed to attach); attached objects with no link are detached
     directly, as the official does. Ban line modes, Pause clouds and Show HUD attachments live in the World view
@@ -120,11 +122,9 @@ Keep these unless the user changes them.
     for the rest of its life (`VolatileAttachment`) instead of the owner's baked overlay.
 - **Known limits:** voice has no echo cancellation yet (`voice-todo.md` V13); lip sync moves only the classic head
   (as in the official, mesh heads animate through their own scripts);
-  no MFA/terms-acceptance flow (reported with an explanation); single uploads take
-  caller-encoded assets only (JPEG2000, Ogg Vorbis, `.anim`). Profile pictures are resized to ≤256 px
+  the MFA and terms questions at sign-in are not proven live (LG1). Profile pictures are resized to ≤256 px
   power-of-two and encoded losslessly in-tree. File > Upload multiple files / folder also encodes PNG, JPEG, BMP
-  and TGA images, losslessly, at the official bulk sizes. It sends sounds as Ogg (there is no WAV encoder) and
-  skips glTF materials; no chat history from before connect;
+  and TGA images, losslessly, at the official bulk sizes; no chat history from before connect;
   group administration covers everyday membership, notices and chat; passive URLs/objects never open
   without confirmation.
 
@@ -458,6 +458,615 @@ With Preferences > Sound "Play a sound when chat mentions me" (PlaySoundChatMent
 UISndChatMention unless the sender is an object or Do Not Disturb is on, and the new-conversation chime is skipped for
 that message (llimview.cpp:202-286, 3385-3392). Remaining link gaps are in `docs/viewer-todos.md` (UL1).
 
+## Quality-of-life additions
+
+Few of these are in the official viewer. They change nothing for other people except the automatic answers.
+
+- **Quick switcher** (Ctrl+K, `QuickSwitchViewModel`, `QuickMatch`): menu commands come from the main menu itself, so a new
+  menu item is found without further work. A name `@shownames` hides cannot be found.
+- **Automatic answers** (Preferences > Privacy, `MainViewModel.AutoAnswers.cs`): only for residents known not to be
+  friends, so nothing is answered before the friends list arrives. Items from objects and group notices are always asked
+  about. The answer goes out as IM_DO_NOT_DISTURB_AUTO_RESPONSE, once per resident and login, not during Do Not Disturb.
+- **Arrival alerts** (Preferences > Chat, `ArrivalTracker`): 20 m to enter and 24 m to leave, silent for 15 s after a
+  region change, and silent under `@shownearby`.
+- **Private labels** (profile window, `PersonLabel`): always shown with the account name. A conversation's `Title` stays
+  unlabelled because it names the saved transcript; `ShownTitle` carries the label.
+- **Favourite places** (World menu and quick switcher, `MainViewModel.FavoritePlaces.cs`): the landmarks of the Favorites
+  folder, which the official viewer shows as a bar. Read on arrival and whenever the menu opens. By name; the order of the
+  official bar is in a file of that viewer.
+- **Animation overrider** (Avatar menu, `LibFopSLop.Client/Animations/AnimationOverrider.cs`,
+  `MainViewModel.AnimationOverrides.cs`): the user's own stands, walks and sits without a scripted attachment, seen by
+  everyone. The engine compares what should play with what does on every signalled state and once a second; it holds no
+  state of the simulator's. Sets are in `animation_overrides.json` in the account's folder. They can be read from an
+  overrider notecard (`[ Walking ]name|name`, animations next to it) or from the `#AO` folder in which other open viewer
+  forks keep theirs; that folder is only read. A worn overrider that uses `llSetAnimationOverride` hides the built-in
+  animation, so ours does not play, and the window says so.
+- **Event reminders** (Search > Events, `EventReminders`, `MainViewModel.EventReminders.cs`): kept by the grid. A notice five
+  minutes ahead with Teleport, then the reminder is gone. An event that began over an hour before signing in is dropped
+  without a notice, where the official viewer still shows it.
+- **Content ratings** (Preferences > Privacy): saved to the account; Search asks for the ratings chosen there.
+- **Saved accounts** (sign-in form, `SavedAccount`): every account that signed in with "Remember account name" on, each with
+  its own encrypted password when that is kept. "Forget" removes one. Never in an exported settings file.
+- **Song title** beside the music buttons (`IcyTitles`): the relay asks the station for titles and takes them out of the
+  sound. The official viewer shows none. The text comes from the station, so it is shown plain.
+- **Inventory search** (Inventory > Search, `InventorySearch`): name, description or folder, by type and age ("Since I
+  signed in", "Last week"…), newest or by name; "Show in folder" finds the row in the tree. Trash is left out unless
+  "Also in Trash" is ticked. The ages need `created_at`, so cache files older than schema 3 are read from the grid again once.
+- **Back** (World > Teleport back, `/back`): to where the last teleport started, across regions too. Other commands of the
+  chat box: `/height metres`, `/dd metres` or `auto`, `/calc`. None of them reaches the chat.
+- **My land** (World menu, `LandHoldingsWindow`): parcels, allowance and what is given to groups.
+- **Saved camera views** (View options > camera): "Save this view…" keeps the camera's place relative to the avatar.
+- **Quiet group chat** (groups list, group window or the chat's menu; `ViewerSettings.QuietGroups`): the group opens no
+  conversation and makes no sound or count. It is still joined, because the grid invites only once: left alone, the group
+  would stay silent after being switched back on.
+- **Floods** (Preferences > Privacy, on by default, `FloodGuard`, `MainViewModel.FloodGuard.cs`): over 30 lines in 5 s from
+  one person's objects, 12 instant messages in 5 s, or 5 requests in 10 s (dialogs, permission questions, pages, items,
+  teleports) are hidden until less than half of that comes. Nearby chat says when it starts and how much was hidden. Hidden
+  items can still be answered in Notifications. The user's own objects are never held back. The official viewer only has the
+  limit for items (`OFFER_THROTTLE_MAX_COUNT`).
+- **Grid status** (Help menu, and beside a sign-in error, `GridStatus`): the status page's feed in a window, read only while
+  that is opened or refreshed.
+- **Filter boxes** over the friends and groups lists (`RosterFilter`).
+- **Sent lines** come back with Ctrl+Up and Ctrl+Down in both chat boxes (`SentLines`, one list per conversation,
+  `llchatentry.cpp:132-240`). What was being typed returns at the end. Not saved.
+- **Windows open where they were** (`WindowPlacementKeeper`, `ViewerSettings.WindowPlacements` by class name): size and place
+  for every window that can be resized, without code in the window. Modal ones keep only the size, and so does a second window
+  of the same kind. A place whose title bar no screen shows is dropped. The main window also remembers being maximised
+  (`MainWindow.Placement.cs`). Not part of a settings backup.
+- **Second Life time** in the status bar (`GridClock`), with the date and the local time as its hint.
+- **Order of Nearby people:** nearest, name, newest or who spoke last (`NearbySort`).
+- **Recent people** (World menu, `RecentPeople`, `RecentPeopleWindow`): who spoke, or was written to, since signing in. Not
+  saved, as in the official viewer. Also in the resident picker and the quick switcher.
+- **Who may enter a parcel** (About Land > Access, `AboutLandViewModel.Access.cs`, `ParcelAccess`): the rules are saved with
+  the other settings, the lists change at once. The grid takes a whole list each time, so it is read again just before; if
+  someone shown is missing from it, nothing is sent.
+- **Payments** (World menu, `MoneyLog`, `MoneyLogWindow`): L$ paid and received, in `money_log.jsonl` in the account's folder.
+  The grid reports no transaction for some charges, uploads among them, only the new balance; `BalanceReconciler` lists such a
+  change after 5 s without a payment that explains it.
+- **Protected folders** (inventory folder menu, `InventoryViewModel.Protection.cs`): the folder, its contents and the folders
+  around it cannot be moved or deleted. Only this viewer knows of it. Replacing inventory links and saving an outfit are not
+  stopped.
+- **Hidden chat** (Preferences, Chat, `MainViewModel.ChatFilter.cs`): lines holding a listed text are neither shown nor logged;
+  objects only, unless that is switched off. Instant messages from people and object alerts always show.
+- **Objects in a file** (object menu, "Save to a file…"; File menu, "Build objects from a file…"; `BlueprintsClient` and
+  `ObjectBlueprint` in the library, `MainWindow.Blueprints.cs`, `BlueprintWindow`): writes whole linksets as JSON and builds
+  them again in front of the avatar.
+  - Only what this account made and owns, every part of it, with full permissions. Anything else is refused as a whole.
+  - Kept: shape, sculpt, flexible path, light, probe, material, faces, Blinn-Phong and PBR materials, physics shape, phantom,
+    click action, names, next-owner rights. Not kept: scripts and other contents, media, hover text, changes on top of a PBR
+    material, sale and group settings. Mesh is refused: only an upload can make it.
+  - The id of a texture or material stays only when it comes with every viewer, is in the Library or is in the inventory with
+    full permissions. Otherwise the face becomes blank and the notice counts it. The file names no person and no place.
+  - Building takes 2 to 3.5 s a part, because each step is read back. Cancelling or a failure moves what was built to the Trash.
+- **Region watch** (World menu, `RegionWatch`, `RegionWatchWindow`): up to 20 regions, asked about once a minute while signed
+  in. A notice, a sound (not in Do Not Disturb) and the taskbar say when one goes offline or comes back. The map calls a
+  region that is down access 254. No answer changes nothing, and neither does the first answer after signing in.
+- **Snap to grid, Line up** in the object window (`SelectionLineUp`, `MainViewModel.LineUp.cs`): snap moves each object's X and
+  Y to the build grid, as the official Snap Object XY to Grid does. Line up works on two or more whole objects, by the upright
+  box around each (its parts included): low sides, centres, high sides, even gaps, or side by side.
+- **Playing animations** (Avatar menu, `PlayingAnimationsWindow`): what plays on your avatar, which object started it, and Stop.
+  A script can start it again. Built-in animations have names; an uploaded one shows the start of its UUID.
+- **Searches that read the items** (inventory window, Search tab; `InventoryViewModel.DeepSearch.cs`): the words inside
+  scripts and notecards, with the first line that has them (texts are kept in memory for the session, `ItemTextCache`; scripts
+  without copy and modify count as unreadable), and landmarks whose region is gone. Only an explicit empty answer from the map
+  counts as gone and may go to Trash together; no answer, or a region that is down, is only noted.
+- **A chat in its own window** (right-click a chat, or View menu; `ChatWindow`, `MainWindow.ChatWindows.cs`), Nearby too. It has
+  no owner, so it stays when the main window is minimised, and can stay above other programs (`ChatWindowsOnTop`, for all
+  of them). The chat stays in the main list; an unsent line moves with it. Questions about a link open over it. The rows are
+  drawn by `ChatTranscriptView`, which the main window uses as well; `MainViewModel.SendLineAsync` sends for any chat.
+- **Sit where I last sat** (Avatar menu, `LastSeat`): also after signing in again, only in the region of the seat.
+- **Copy a link to this place** (World menu); refused under `@showloc`.
+- **Frames on battery power** (Preferences > World, `PowerSource`): a second, lower cap for the 3D view. Looked at every 10 s.
+- **Inventory list in a file** (File menu, `InventoryListFile`): one CSV line for each item. A field that begins like a formula
+  gets an apostrophe, because names come from strangers; the group member list does the same (`CsvText`).
+- **Mentions** (`Mentions`, `MentionCompletionController`, `MainViewModel.Mentions.cs`): "@" in any chat box lists the people of
+  that chat, in Nearby the closest first; Tab, Enter or a click fills in the name. The box holds "@Name" and the official
+  `secondlife:///app/agent/ID/mention` goes out. The official viewer puts the address into the box. A name typed by hand
+  stays text. It shares `CompletionListController` with the gesture list.
+- **Long lines** (`ChatParts`): what is over 1,023 bytes goes out in up to five messages, cut between words. The official viewer
+  cuts the rest off; ours refused the line.
+- **Picks:** "Add to my picks…" on a place or landmark, "Add this place to my picks…" in the World menu, "Move pick here…" in the
+  profile (`MainViewModel.Picks.cs`). A pick's position is in metres of the whole grid; `PickPlace.InRegion` gives the region's.
+- **Classified ads:** a Classifieds tab in the profile (`ProfileClassifiedsViewModel`), and `ClassifiedWindow` for search results and
+  `app/classified/ID/about` links. Publishing asks for a price and confirms it; when the grid does not confirm a new ad, the text
+  warns against paying twice. The grid sends 0 as the day an ad ends, so no such day is shown.
+- **Pictures of picks and ads** (`PictureChooser`): chosen from the inventory or taken away. A new pick starts with the parcel's.
+- **Moving and writing** (Preferences > Viewing): camera distance, letter keys that start a chat line, arrow keys that move the avatar
+  while the world view's chat box has the focus, and the typing animation. Space never starts a line; in the official viewer it does.
+  The camera distance does not change a view the user saved.
+- **Object window, Features and Texture** (`ObjectEditWindow.Features.cs`, `MainViewModel.ObjectFeatures.cs`, `PartClipboard`): projector,
+  softness and force of a flexible part, physics, reflection probe, animated mesh, and copy and paste of light, features and faces.
+  Different from the official viewer: pasting a texture also clears the normal and shine maps when the source had none; the
+  media page is not pasted; pasted features never change Physical, and Phantom only through a flexible path; a texture the user
+  may not copy stays behind unless it goes to the same part; a paste goes to every selected object. The copies end with the viewer.
+- **Mute list** (`MutesViewModel`): save to a file and add from one (`MuteListFile`, the format of the official `cached_mute`; five entries a second), filter, sort, profile, and text, voice, particles and object sounds one by one. Clearing the
+  last box unmutes. "Particles" really stops them here; the official viewer stores that choice and then ignores it. The avatar of a
+  resident on the list is not drawn whatever is chosen, as in the official viewer.
+- **Find objects** (`ObjectsWindow`, `Services/ObjectSearch.cs`, `ViewModels/ObjectsViewModel.cs`): searches everything the region
+  has sent by name, description, owner, group, creator or last owner, with filters (distance, owner, price, scripted, seats and so
+  on), sorting by column, beacons and a CSV list. Names come from selecting and deselecting in blocks (`ObjectsClient.RequestPropertiesAsync`),
+  so a crowded region takes a while. Collecting, filtering and sorting run off the UI thread; at most 1000 rows are shown.
+- **Second Life links from other programs** (`Services/OutsideLinks.cs`, `MainWindow.OpenOutsideLinkAsync`): `--url <link>` or a
+  bare link on the command line. A viewer that already runs gets the link over a named pipe of the same user and the new process
+  ends; the official viewer uses WM_COPYDATA. Only places and app commands are taken, and they are handled like links in
+  chat, never as trusted. Before the sign-in a place becomes the start location for that one sign-in. Preferences, Privacy makes
+  this the Windows link program for the user's account (`HKCU\Software\Classes`) and restores the former one when switched off.
+- **360° pictures** (`Services/PanoramaComposer.cs`, `WorldViewport.CapturePanoramaAsync`, `llfloater360capture.cpp`): two sizes of the
+  Snapshot window. Six square views are rendered in one callback, put together off the UI thread, and a JPEG gets the GPano
+  metadata that photo sites look for. Interface and HUD are never in it.
+- **Leave out avatars** in the Snapshot window (`360CaptureHideAvatars`, here for flat pictures too): avatars, what they wear, their name
+  tags and their sun shadows. Four frames are drawn first because shadow maps are kept between frames. Animated objects stay.
+- **Camera controls** (View menu, `CameraControlsWindow`, `llfloatercamera.cpp`): turn, move and zoom with buttons that work while held, for
+  touchpads and for people who cannot hold Alt and drag; a click or Enter is a small step.
+- **Size of worn HUDs** (Preferences, Viewing; `WorldHudPlacement.cs`), 50 to 200 %. Deliberate difference: `HUDScaleFactor` scales around the
+  middle of the screen, which pushes large HUDs over the edge and pulls small ones off it. Here the HUDs of one attachment point
+  scale together, around the edge that one of them is close to. While a HUD is selected all have their real size.
+- **Chat translation** (Preferences, Chat; `ChatTranslator`, `MainViewModel.Translation.cs`; `lltranslate.cpp`): Google, Azure or DeepL with the
+  user's own key, which is stored protected. A line is translated from its menu, or by itself for people nearby and in groups, and if
+  wanted for instant messages and objects. Off by default. Deliberate differences: the line is shown at once and its translation
+  added later; links are sent by their label, so no ids or queries leave; translated text never becomes a link; certificates
+  are checked and redirects refused because requests hold the key; after a failure translating by itself rests for a minute instead of
+  marking every line. The chat log keeps the original only.
+- **Pay window** (`PayWindow`, `Services/PayChoices.cs`; `llfloaterpay.cpp`): asks an object for the prices that its script set with
+  `llSetPayPrice` (up to four buttons, an amount to type unless hidden) and who owns it; L$1, 5, 10 and 20 for a resident. Payments over
+  L$200 are confirmed, the limit is in Preferences, Privacy (`PayConfirmAbove`). `openPay` opens the window and pays nothing.
+- **Text floating over objects** (Preferences, Viewing): `FloatingTextDistance`, 8 m as in `llhudtext.cpp:97`, fading over 4 m more.
+- **Seats** (`MainViewModel.Seats.cs`, both off by default): `SitWhenAway` sits on the ground while away unless already sitting or flying;
+  `RevokeAnimationsOnStand` sends RevokePermissions to other people's furniture on standing up. The grid keeps that permission otherwise.
+- **Holding back strangers** (Preferences, Privacy; `MainViewModel.Strangers.cs`; `VoiceCallsFriendsOnly`, `llimprocessing.cpp:597`,
+  `llimview.cpp:3307`): instant messages, calls, conferences and teleport requests of people who are not friends. Deliberate differences:
+  messages are kept until sign-out and shown when a chat with the sender is opened, an open chat lets its person through, and
+  one line for each person is written to nearby chat instead of a chat of its own. Group chat, Lindens and objects are not held.
+- **No land plants** (Preferences, World; Rendering Types Tree and Grass): `WorldHidePlants`, part of graphics presets.
+- **Managing a group** (group window; `GroupWindowViewModel.Info/Roles/Bans/Payments.cs`, `GroupRoleEditor.cs`, `GroupPowerCatalog.cs`):
+  - General: charter, picture, search, rating, enrollment and fee (`llpanelgroupgeneral.cpp`, `apply`), and the user's own title. Saving reads the
+    group back and reports when it did not take the change.
+  - Roles: new, copy, change, delete (`llpanelgrouproles.cpp:2190-2790`; at most 10 with Everyone, `roles_constants.h:31`). The ban ability also gives and
+    locks eject and remove-from-role. Assign to any role and change abilities ask first. Deliberate difference: a role is saved with its
+    own button, and closing the window with unsaved changes asks.
+  - Ban list: at most 500, 100 at once; banning a member also ejects them, here and from group chat.
+  - Land & L$: income and payments by week, up to eight weeks back.
+- **Ejected from a group:** the group leaves the list at once. The official viewer keeps it until the next sign-in.
+- **Group of an object** (object window and properties window, `ObjectGroupPanel`; `llpanelpermissions.cpp:518,810-830`): the owner sets any of
+  their groups or none, on every selected object, and can deed a single one. Why Deed is off is in its tooltip.
+- **Traffic** (About Land, General): the parcel's dwell.
+- **Language for scripts** (Preferences, Privacy; `MainViewModel.ScriptLanguage.cs`, `llagentlanguage.cpp:56`): shared by default, as in the official
+  viewer.
+- **View angle and size** (`MainWindow.CameraReport.cs`): scripts with camera permission get the real values. Deliberate difference: looked at four times a
+  second instead of sending each step of a zoom.
+- **Touch again** (Avatar menu, Alt+Shift+T; `MainViewModel.LastTouch.cs`): the last touched object, at the same spot. Not in the official viewer.
+- **Quiet a group for a while** (menus of a group and its chat; `PausedGroups`): an hour or 8 hours, then the chat comes back by itself.
+- **Sums in number fields** (object window; `World/NumberExpression.cs`, `ObjectEditWindow.Numbers.cs`; official `llcalcparser.h:80-168`): `2*3`,
+  `PX+0.5`, `=SX/4`, worked out on Enter, on leaving the field and before anything is applied. Same names and rules as the official fields: a minus
+  sign binds tighter than `^`, `^` goes left to right, angles in degrees except `ATAN2`. Unlike there, 1/0 is refused.
+- **Texture tab units** (`World/SurfaceFields.cs`): offset -1 to 1, rotation in degrees, glow 0 to 1, transparency in percent, and planar repeats shown
+  doubled (`llpanelface.cpp:1508`). Repeats per metre work on one face or every face, each from its own sides (`llselectmgr.cpp:3076`).
+- **Scripts in another program** (script editor, File; `ExternalEditor.cs`, `WatchedScriptFile.cs`, `EditorWindow.External.cs`; official
+  `llexternaleditor.cpp`, `llpreviewscript.cpp:1155-1260`): the command is in Preferences, Appearance (`%s` is the file; empty lets Windows choose). The
+  file is in `%TEMP%\LibFopSLop-scripts` and goes when the editor closes. Saving there saves and compiles the script; the compiler's messages are in
+  `<file>.log`. Script names come from other people, so only plain characters of them reach the file name.
+- **Lists of friends** (Friends panel; `PeopleLists.cs`, `MainViewModel.PeopleLists.cs`): own lists beside "All friends" and "Online now", kept on this
+  computer. Right-click friends to put them on one. Not in the official viewer.
+- **Notecards**: Ctrl+S saves (`llpreviewnotecard.cpp:168`); Ctrl+F, F3 and Replace work as in scripts and leave the names of embedded items alone.
+- **Normal and shine maps** (Object window, Texture tab; `ObjectEditWindow.Maps.cs`, `MainViewModel.FaceMaps.cs`, rules in `Models/FaceMaps.cs`): map,
+  scale, offset, rotation, shine colour, glossiness, environment, transparency mode and mask cutoff, for one face or every face. The material is
+  taken away when the face needs none (`LLSelectedTEMaterial::edit`, `llpanelface.h:430`), and a map clears the older bump or shine. Each face keeps
+  the alpha mode its own picture allows. Apply waits until the region shows the result. Unsent map edits survive "Apply face". The texture and colour
+  buttons only fill the fields.
+- **Inventory Search** follows the inventory: folders that arrived or changed while they were not open are read for the search
+  (`InventoryViewModel.Search.cs`, `ReadForSearchAsync`), and the rows change with it, without a jump to the top when they are the same. Folders whose
+  name fits are listed first. Records `inventory-search` ("Folders read for a search.").
+- **Directory search** takes pages of 100 ("More results"); the row after a page only says that there are more. A person is never called offline: the grid
+  leaves that flag empty. The map's region list counts people from the agent items, own avatar added, and says nothing when it was told nothing.
+- **Give to…** (inventory menu, also for folders and up to ten rows; `InventoryViewModel.Give.cs`): people are picked from friends, nearby, recent or
+  the grid's search, then one question names what goes to whom. An item that cannot be copied leaves the inventory: the question says so and only one
+  person can get it (`InventoryGifts`, library parameter `giveAway`). An open chat with that person notes the gift. "Mute resident…" and "Add friend"
+  use the same picker. Records `inventory-gift`.
+- **Typed names** (`/im`, `/pay`, `/profile`, `/addfriend`; `Services/ResidentNameMatch.cs`) must fit an account name, or a display name only one of the
+  found people has. Never fall back to the first search hit: it is a stranger. `/im name text` works for accounts without a last name, but only for a friend or an open chat: the second word can be a mistyped last name.
+- **One window for each item** (`Views/OpenItemWindows.cs`): opening an item again brings its window forward. Use it for every new item window.
+- **Dropping inventory items** (`MainWindow.InventoryDrop.cs`): on a direct chat, a person in a list or a profile gives them (asks first; at most ten);
+  on the Content tab or the contents window puts them into the object (scripts start running); on a texture field fills it. Other places refuse. RLV
+  and permission rules are those of a drop on the world.
+- **Lines in a chat** (`Models/ChatDividers.cs`, setting `ShowChatDividers`): the date where another day begins, and "New messages" above the first one
+  that came while the chat was not open or the window not in front (`ConversationViewModel.FirstUnseen`). It goes when you write or open another chat.
+- **Undo change of outfit** (Avatar menu; `AppearanceClient.UndoOutfitChangeAsync`): up to ten changes of this session. Links changed by attachments that
+  come and go within 30 s of a change belong to it. Things gone or in the Trash are named; RLV locks hold.
+- **Data used** (Statistics window; `Services/DataUse.cs`): since the start, today, this month, from the runtime's `System.Net.Sockets` counters. Kept by
+  day in `data-use.json` for 62 days; several viewers add to the same file. Requests to the diagnostics server count too.
+- **Friends told about**: the List button of the Friends panel can limit "come online or go offline" to one list (`FriendNoticeList`).
+- A successful payment of L$0 without a reason is not shown (the grid books giving an item as one); the official viewer has no such check.
+- **Line up faces** (Object window, Texture tab; `World/PlanarAlign.cs`, `MainViewModel.PlanarAlign.cs`; `LLFace::calcAlignedPlanarTE`, `llface.cpp:968`):
+  continues the texture of the shown face, and its normal and shine map, over every other flat planar face of the whole object that looks the same
+  way. The official button takes the selected faces instead. PBR materials are left alone.
+- **Reload textures** (object menu; `ReloadObjectTexturesAsync`): drops the textures of the whole object from memory and from both disk caches (decoded
+  pictures, downloaded assets: `SecondLifeClient.ForgetAssetsAsync`) and downloads them again. Reload Avatar still uses the disk caches.
+- **Inventory search** also looks at the maker's name or the id, and at the own permissions (`InventoryViewModel.SearchFilters.cs`). Names of makers are asked
+  for in batches of 90 on the first such search. "Saved searches" keeps words and choices by name (`InventorySearches`).
+- **Quick switcher and the inventory** (`MainWindow.QuickSwitchInventory.cs`): from two letters on, up to eight matches after the rest. An outfit is
+  worn, a landmark teleports, anything else is shown in its folder. Nothing in Trash; hidden while RLV `@showinv` holds.
+- **Mark all as read** (View menu, menu of a chat).
+- **Outfit changes** reach an open inventory window whoever made them: every edit publishes `CurrentOutfitChangedEvent`.
+- **Emotes** (`Models/Emote.cs`, `ChatMessage.IsEmote`): "/me waves" reads "Alex waves" in the transcript, saved logs, spoken text, bubbles and translations
+  (`llchathistory.cpp:1390`, `llviewermessage.cpp:2469`). `ChatMessage.Text` keeps the line as sent, `MessageText` is what is shown. Emotes and whispers
+  lean, shouts are bold (`llchathistory.cpp:1405-1418`). Objects keep the "(object)" mark, unlike the official viewer.
+- **New objects** (World menu; `NewObjectDefaults`, `NewObjectsWindow`): size, material, blank texture and flags of objects made with Build. Size and
+  material go out with `ObjectAdd`; texture and flags follow. As they come they are the official values.
+- **Distance in name tags** (Preferences, World; `ShowNameTagDistance`, off): whole metres from the avatar, in the status line of the tag.
+- **Recent songs** (World menu, or a click on the song title; `SongHistory`): the last 200 titles since the viewer started, in memory only.
+- **Open the chats of the last session again** (Preferences, off; `MainViewModel.OpenChats.cs`): instant messages and group chats, 40 for each account,
+  noted as they open and close. Turning it off deletes the notes. They are left out of the settings backup.
+- **Pathfinding** (World > Pathfinding > Objects or Characters; `PathfindingWindow`, `PathfindingViewModel`, `PathfindingRules`): a list to filter and
+  sort, with owner, use and walkability to change, look at, teleport, return, delete and beacons. "Rebuild the map" shows only while the region allows it
+  and its map is out of date; it concerns everybody in the region.
+- **Refused for the content rating** (`MainViewModel.ContentRating.cs`): says which rating the region has and offers to allow it, after a teleport also to
+  go there at once. No offer when the account may not see that rating.
+- **Region alerts** (`RegionAlertText`): the `ALERT:`/`NOTIFY:` names become words, a leading "/" goes, and what the official viewer hides is not shown.
+- **Unblocked by itself** (`MainViewModel.QuietFailures.cs`): writing to, paying or giving something to somebody blocked ends the block, as officially, and
+  the chat says so. Gestures that could not be loaded are named together in one line.
+- **Animation files** (File > Upload an animation; `AnimationFileWindow`, `AnimationFileViewModel`, `Character/BvhReader.cs`, `Character/AnimationFile.cs`): a `.bvh`
+  or `.anim` file, its priority, loop, eases, hands and face, a try on the own avatar that nobody else sees (changes show at once), a copy as `.anim`, and the
+  upload with its price. "Leave out my other animations while trying" (on) hides what worn things and seats play meanwhile, here only; a held weapon would cover
+  the try otherwise. Ours, not official: `.anim` files, the try on the own avatar instead of a dummy, joints an avatar lacks are left out and named.
+- **Faces** (`SecondLifeExpression`, `MainViewModel.Expressions.cs`): the 19 `ANIM_AGENT_EXPRESS_*` ids and an animation's `emote_name` move the system head for
+  2.8 s (llemote.h:38-40). They are built in, so no asset is asked for. Heads worn as mesh have their own animations and show nothing.
+- **Upload asset** takes PNG, JPEG, BMP and TGA too, fitted to powers of two as in the bulk upload; the file's ending chooses the type.
+- **Paste in Upload asset** (`ClipboardPicture`): the picture or the copied file on the clipboard, with the button or Ctrl+V. A picture whose pixels all have
+  alpha 0 is taken as opaque. It lies in a temporary folder until the window closes. Not official.
+- **Materials in bulk upload** (`SurfaceUploader`, shared with the materials window): the materials of `.gltf` and `.glb` files, in `Materials` and `Textures`
+  folders beside the others when a folder is uploaded (`upload_gltf_files_to_subfolders`). Shared textures are paid for once, over all files. The files are checked
+  off the UI thread. Files that fail are named with the reason and can be tried again; what was paid for is kept. Not official: the retry, the shared textures.
+- **Accepted items** (`MainViewModel.InventoryOffers.cs`) go to the folder of their type (`llimprocessing.cpp:776,941`), and a line in nearby chat links to them.
+  "Accept and open" shows notecards, landmarks, textures, sounds, animations and scripts. Items from objects and notices arrive after the answer; they are matched
+  by folder, type and name for 30 s. Preferences, Privacy: accept notecards, landmarks and pictures without asking (`AutoAcceptNewInventory`; off).
+- **Detail of selected meshes** (World view options; `MainViewModel.SelectionDetail.cs`): the official "Selection level of detail" (`DebugSelectionLODs`), for this
+  session. Meshes only; the official applies it to prims and sculpts too.
+- **Names between sessions** (`NameCache` in the client, `names.json` in the viewer's folder, one file for all accounts): names of residents and groups count for a
+  week, as in `LLCacheName::importFile`. The last known display name is shown for friends at sign-in until the grid has answered. Written at sign-out and on closing.
+- **Sounds from `.wav`** (`SoundFiles`; `LibFopSLop.Client/Sounds/`): upload asset, bulk upload and dropped files turn them into Ogg Vorbis with an encoder in the
+  tree. Upload asset shows the length and size or the fault at once, and "Listen" plays what will be uploaded. Ours, not official: other sample rates than 44.1 kHz,
+  24 and 32 bits, float samples, more than two channels. Sounds over 30 s are refused, as in the official viewer; the result is always mono, as there.
+- **Materials from a file** (File > Upload materials; `MaterialFileWindow`, `MaterialFileViewModel`, `SurfaceTexturePreparation`, `ImportedSurfaces` in the
+  client): the materials of a `.gltf` or `.glb` file with their pictures, values and price; the ticked ones become inventory items. Occlusion goes into the red
+  of the metal and roughness texture, as in `LLTinyGLTFHelper::initFetchedTextures`; "both sides" starts off as in `loadMaterial`. Unlike the official
+  importer, a texture that several materials share is uploaded and paid for once, and another try after an error does not pay again. Only pictures in the
+  file's own folder are read. Repeats set in the file are left out, as an item cannot hold them.
+- **More inventory windows** ("Another window" in the inventory; `MainWindow.OpenAnotherInventoryWindow`): each has its own open folders, filter and
+  selection. The window that the dragged rows belong to does the move, among its own rows; the others follow through `InventoryFoldersChanged`.
+- **Fixed port** (Preferences > Network; `ConnectionPort`): for strict firewalls. If it is taken, the next free one of 13000-13050 is used and the chat says so.
+- **Age of accounts** (`MainViewModel.AccountAge.cs`, `AccountAge`): the nearby list shows it behind the distance, from the profile it loads for the picture
+  anyway. Preferences > Chat can name accounts younger than 3 to 90 days in nearby chat, once each and not friends; that and the order "Account age" read one
+  profile after the other, a quarter of a second apart. Nothing is shown for people whose name RLV hides.
+- **Camera while editing** (Preferences > Viewing): `EditCameraMovement` (off, as in the official viewer) takes the camera to an object when its edit window opens
+  and back when it closes, only from the usual view behind the avatar; `AppearanceCameraMovement` (on) is the switch for the camera of the appearance editor.
+- **Simulator version** (Preferences > Chat, off): a line in nearby chat when the region entered runs another version than the last one.
+- **Files dropped on the main window** (`MainWindow.FileDrop.cs`, `DroppedFiles`) open in the window the File menu has for them; glTF asks "model or materials".
+  The drop itself uploads nothing.
+- **Item with a group notice** (group window, "Write a notice"; `GroupWindowViewModel.NoticeItem.cs`): chosen from the inventory or dragged onto the
+  form. Only one's own items that may be copied and given away, and that are not worn (`llgiveinventory.cpp:149-180`). Sending asks first and names the item.
+- **Search in the item picker** (`InventoryItemPickerWindow`): two letters or more search the whole inventory except the Trash and show each item's folder.
+  Every window that lets one choose an item has it.
+- **Do Not Disturb** also declines voice calls, says so in the chat with the caller and sends them the usual answer (`llimview.cpp:3734-3765`), and drops
+  what other people's objects write (`llimprocessing.cpp:1012-1018`). One's own objects still get through.
+- **What arrives during the sign-in** (`MainViewModel.SignInEvents.cs`): messages, offers and invitations wait until the account's logs and notification list are
+  set up, and are handled then. Event `sign-in` "Handling what arrived during the sign-in." with their kinds.
+- **Save on this computer** (menu of an own inventory folder; `InventorySaveViewModel`, `Services/InventoryFileRules.cs`): scripts, notecards, textures (PNG),
+  landmarks (links to the map) and self-made sounds and animations, with the folders below, into a new folder. Nothing is overwritten. The rights are those for
+  opening the item; textures need full permissions as for Save As. What was refused or failed is in `not saved.csv` with the reason. RLV view locks count.
+- **Before a region restarts** (Preferences, Viewing, both off by default; `MainViewModel.RestartEscape.cs`): goes home a minute before, and back to the same place
+  once the map shows the region again (first look 90 s after the restart, then every minute, for 45 minutes). Leaving home calls the way back off. The
+  restart window has "Go home now" and "Stay here".
+- **Buy window** (`BuyWindow`, `Services/BuyRules.cs`; `llfloaterbuy.cpp`, `llfloaterbuycontents.cpp`): what is sold, by whom, the permissions one gets, the contents,
+  the price and one's balance. Cancel is the default button. Contents of other people's objects come through `ObjectsClient.GetVisibleInventoryAsync`.
+- **Translate what I wrote** (文A beside the message box, shown when a translation service is set up; `Services/DraftTranslation.cs`,
+  `MainViewModel.DraftTranslation.cs`): puts the translation in the box, and only the user sends it. The language last found in that chat comes
+  first in the list, then the one used last. "/me", links and mentions stay as they are; lines for scripts and gestures are not translated;
+  "Put back what I wrote" undoes it. Nothing is replaced when the text or the chat changed meanwhile. The chat bar of the world view has the same button.
+- **Distance between two objects** (Edit object, when exactly two are selected; `Services/ObjectDistance.cs`): centre to centre and on each axis, also
+  across a region border. Not for worn objects.
+- **Unsent messages** (Preferences, Chat, off; `ChatDraftList`, `MainViewModel.Drafts.cs`): what was typed in nearby chat, instant messages and groups is
+  written to the settings two seconds after the typing pauses, 40 for each account, and is in the box again when that chat opens. Stored unprotected.
+  Turning it off deletes them, and they stay out of the settings backup.
+- **Hold still** (Avatar menu; `MainViewModel.HoldStill.cs`): the pose of the appearance editor (`ANIM_AGENT_CUSTOMIZE`, priority 5) to fit attachments.
+  The avatar turns towards the camera, and others see it. "Stop animating me" and signing out end it.
+- **Friends in a file** (File menu; `FriendListFile`): CSV with the rights both ways and the user's own lists.
+- **Before deleting or taking objects** (`ObjectRemovalWarning`): the question names what is locked, cannot be copied (deleting only) or is not
+  yours. Unlike the official viewer, it is asked every time. Locking needs ownership alone, since a locked object cannot be modified.
+- **Links to what goes to Trash** (`LinkedItemWarning`): the question counts the links to it and names their folders, as far as those folders were read.
+- **Contents of an object** (Content tab, "Open contents window"; `ObjectContentsWindow`, `ObjectContentsViewModel`, rules in
+  `Services/ObjectContentsRules.cs`): new script, new Lua script (only where the region allows Lua), new notecard, add from inventory, open, play,
+  rename, properties (description, next owner, group, everyone; only what changed is sent), copy to inventory, delete. "Copy all" makes a folder with
+  the object's name. An item that cannot be copied is moved, after a question; a delete asks too, as there is no Trash for it. An item that is open
+  already comes forward. Notecards inside objects can be read and saved (`EditorViewModel`). Records `object-contents` events.
+- **PBR tab**: a material can be given to a face that has none, "Blank" gives the empty material, "Remove" takes it away, "Every face" does it for all.
+  Each waits up to 5 s until the region shows it.
+- **Objects on land** (About Land, Objects; `AboutLandViewModel.Objects.cs`, `llfloaterland.cpp:1126-1870`): how much the region and the land hold, objects of
+  the owner, the group and others, who has how many, and the minutes after which objects of others go back. With the rights for it: Show outlines
+  objects (`ObjectsOutlinedEvent`), Return asks first, and the return time can be set. Without them the region names no owners, and the tab says so.
+- **Order of clothing layers** (inventory, Current Outfit; `InventoryViewModel.Layers.cs`, `LLAppearanceMgr::moveWearable`): several pieces of one kind say
+  which layer they are; "Move outwards" and "Move towards the skin" change it. The list runs as the official outfit editor's, clothing from the
+  outside in.
+- **About** (Help; `AboutWindow`, `SupportInfo`): version, region, simulator, connection, computer and settings, with "Copy for support", and the page about
+  the region's simulator version. The text names neither account nor avatar; under `@showloc` it leaves the place out.
+- **Land of a group** (group window, Land & L$; `GroupWindowViewModel.Land.cs`): every parcel with Teleport and Show on map, and whether the members give
+  enough land. Records `group`.
+- **Chat log files** (`ChatLogNames`): a person's chat is saved under the account name, whichever name is shown (`llimview.cpp:1533-1549`). View transcript
+  reads all days, with a heading for each, and finds older files that carry the shown name.
+- **Experience of a script** (script editor, scripts in objects; `EditorViewModel.Experience.cs`, `llpreviewscript.cpp:491-532,1469-1607`): the editor reads
+  which experience the script has, offers those the user contributes to, and sends the chosen one with the save. While the region has not said which one
+  it is, a save asks again and fails rather than taking the experience away.
+- **Kept messages** (right-click a chat message, "Keep this message"; View, Kept messages; `KeptMessages.cs`): up to 1,000 per account in
+  `kept_messages.json`, with search, copy and remove. Records `kept-messages`.
+- **Colours and textures of the sky and water** (personal lighting, fixed environment, day cycle; `EnvironmentFieldPanel`): each colour is one swatch with the
+  colour picker, each texture has "Pick…". Personal lighting also has the cloud and the water image (`llfloaterenvironmentadjust.cpp:116-124`); the
+  water stays the shared one until its image is changed. Beside each slider is a box for an exact number.
+- **Keyboard shortcuts** (F1; `ViewerShortcuts`): the keys for walking, camera, view and building as well, under headings, with a search box. A new key goes
+  into this list.
+- **Copies on a surface** (`MainViewModel.PlaceCopies.cs`; the create tool's "Copy Selection", `lltoolplacer.cpp:445-500`): right-click an own object,
+  "Remember for copies"; then right-click the ground or an object, Build, "Copy of …". On an object it can also be turned like that object. A right-click
+  selects what it hits, so the object to copy has to be remembered first. Records `object-copies`.
+- **Dragging out of an object** (`ObjectContentsWindow.Drag.cs`): items of the contents window can be dropped on a folder of the inventory, with the rules of
+  `InventoryViewModel.TakesFromObject`.
+- **Rows of lists** need a text a screen reader can read: `AccessibleName` with the `roster` or `condensed` class, a name in the list's own style, or a
+  `ToString` of the row. `SpokenRowTests` checks every list.
+- **Color of a list of friends** (Friends panel, "List…"; `PeopleLists.ColorsOfPeople`, `MainViewModel.ColorFor`): on name tags, both maps, Nearby, chat and the
+  friends list. The color of a private label goes before it; on several lists the first by name decides. The maps show private label colors too.
+- **Tidy up** (Inventory, Search; `InventoryViewModel.Tidy.cs`, `InventoryCopies`): items that are there more than once, links whose original is gone or in Trash, and
+  landmarks of regions that are gone. The grid names no content for objects and scripts, so those "look alike" only. Several rows can be chosen and
+  moved to Trash with Delete; worn ones stay.
+- **Size of notecards and scripts** (`ItemTextSize`): shown from three quarters of the limit on (65,536 and 262,144 bytes); a longer text is not sent.
+- **Script preprocessor** (script editor, Preprocessor; `Scripting/ScriptPreprocessor.cs`, `ScriptExtensions.cs`, `MainViewModel.ScriptPreprocessor.cs`): `#include`
+  of a script or notecard in the inventory or a file in the chosen folder (never outside it), `#define` with arguments, `#if` and its family, `#error`,
+  `#pragma once`, `__LINE__` and the like, `switch`, lists written with brackets, and unused functions and globals left out. A script that uses none of this is
+  stored as it is. Otherwise the source is kept in a comment above the result, in the form other viewers' preprocessors read. Errors point at the line of the source
+  or name the included script. A script without a default state is taken as one for `#include`. Recompiling an object's scripts fetches the includes again; when
+  that fails the script in the object is left alone.
+- **Pose an avatar** (Avatar menu; `AvatarPoses.cs`, `MainViewModel.AvatarPoses.cs`, `PoseWindow`): holds you or somebody near in a pose, on your screen only: ready
+  poses, every joint about three lines, one side or both, a height (sitting, lying), own poses in `poses.json`. Closing the window lets go. Hold still is the one that others see.
+- **Animations from poses** (Pose an avatar > Make an animation…; `PoseAnimation.cs`, `AnimationMakerWindow`): one pose, or several with a time to get there and a time to stay, with or without
+  the way back to the first. The result opens in the animation window to try, save as .anim or upload. "Only the joints I turned" leaves the others to whatever else plays. Trying lets go of a held pose, which
+  would hide it. Priority 4. Event `animation-file` ("Made of poses.").
+- **Who was here** (`VisitorLog.cs`, `VisitorsWindow`; next to Recent people): everybody who was in the user's regions since signing in: since when, how long, how many visits (away for more than two minutes is
+  another one), the shortest distance. Counts only while the user is there. In memory only, up to 5000; a table (CSV) on request. Nothing is collected while RLV hides who is nearby. Diagnostics: `visitors`
+  (`open`, `save`); event `visitors`.
+- **Windows left out of screenshots and shared screens** (`ScreenPrivacy.cs`; Preferences, below "Keep the computer awake"): none, all but the main window, or all, by SetWindowDisplayAffinity, Windows only. Menus go
+  with their window. The viewer's own snapshots and films read the picture before and are not affected. Diagnostics: `screenPrivacy` (`mode`); event `screen-privacy` with what the system says of each window.
+- **Landmarks: Move to favourite places / Move to Landmarks** (llpanellandmarks.cpp:867) in the inventory menu.
+- **Lag history** (`LagHistory.cs`, `LagHistoryChart.cs`; View > How the viewer runs): a sample every five seconds while signed in, for two hours, in memory only: own frames, answer time, packets lost since the
+  sample before, the region's frames. Four charts on one time line with the lag meter's limits, the worst moments in words, and a table (CSV). Frames are left out while another window is in front, when fewer are
+  drawn on purpose. Diagnostics: `lagHistory` (`open`, `choose`, `save`, `close`); event `lag-history`.
+- **Nearby chat without objects** (`ConversationViewModel.Senders.cs`; the find panel, Ctrl+F, or the menu of Nearby): everyone, people or objects; remembered. Hidden lines are kept and logged, but do not count as
+  unread, show over the world, sound or get read aloud; an alert text is still found in them. A line read back from a log is told by the "(object)" the viewer wrote there.
+- **Parcel on entering** (Preferences > Accessibility, off at first): one line in nearby chat, read aloud, for each parcel the user gets to; silent while RLV hides the place. Event `land`. A reply about a parcel
+  the user only looked at no longer replaces the current one. Diagnostics: `lookAtParcel` (`x`, `y`).
+- **Colours for colour-blindness** (`ColorVision.cs`, `WorldViewport.ColorVision.cs`; Preferences > World, "Colours of the world"): the last pass over the finished World view, HUDs and name tags included. Three
+  settings move what an eye without red, green or blue loses into what it still tells apart, three show what such an eye sees (for builders); a slider sets how much. Without a mode there is no pass and no
+  texture. Snapshots and films keep the true colours; the windows and the maps are not changed. Diagnostics: `colorVision` (`mode`, `strength`); event `color-vision` with the cost on the render thread.
+- **Grid coordinates on the world map** (llworldmapview.cpp:541): a layer that writes them under the names of the regions, off at first.
+- **Closing read messages**: the menu of the chat list closes every instant message that is read, has nothing typed, is not pinned and has no window of its own. Diagnostics: `closeReadMessages`.
+- **Speed and mirror for animations** (`AnimationFile.Change`): the animation window plays a file at 10 to 1000 percent and swaps left and right (joint names, constraint volumes, hand poses 4-9; the X and Z
+  parts of turns and the Y part of places change their sign). Both start from the original file each time, so going back loses nothing.
+- **Slider numbers as a file** (`WearableNumbersFile.cs`, appearance editor): saves the numbers of the chosen wearable in the form of the official "Appearance to XML" and loads them from such a file, of which
+  only the numbers of that wearable's type count. They are unsaved changes until Save. Saving to a file needs copy and modify permission. Textures stay out. Diagnostics: `appearanceEditor` with `saveNumbers` or
+  `loadNumbers` (a path); event `appearance-numbers`.
+- **Participants of a group chat** (`ConversationViewModel.Participants.cs`): a search by name, and "Last speakers first" for every chat (`ShowsSpeakersFirst`). Only lines since signing in count.
+- **Notes on inventory items** (`ItemNotes.cs`, `MainViewModel.ItemNotes.cs`): "My note" in an item's properties, kept in the account's `item-notes.json` on this computer. The inventory search looks at it
+  along with name and description, and shows it under the item. Event `item-notes`.
+- **Facing a direction** (Avatar menu, `/face north` or `/face 135`; `CompassHeading.cs`) and **dice** (`/roll 2d6+1`; `Dice.cs`): the dice are said as an emote in the
+  open conversation.
+- **Lines for pictures** (View menu; `PictureGuides.cs`): thirds, golden ratio, diagonals, centre, or the part a square or 4:5 picture takes. Not in the snapshot.
+- **Try a model** (File, or "Try a model file…" on an own object or worn item; `LocalModels.cs`, `MainViewModel.LocalModels.cs`): a model file in the place of an
+  object, on this screen only, before it is uploaded. The scene gets a mesh id of its own (`LocalMeshRegistry`), the grid hears nothing. All parts together or one
+  part, the size of the file or of the object, always in full detail. Rigged files bend with whoever wears the object. A saved file is read again within two seconds.
+- **People in the world view** (View menu; `HiddenAvatarSet.cs`): everybody, only friends, or nobody but you, until you sign out. Everybody stays in the nearby list.
+- **Typing in the name tag**, when chat bubbles are off (they show it themselves).
+- **More chat commands:** `/map Region/X/Y/Z` or a friend, `/offer name` (a teleport to you), `/key name` or UUID.
+- **Camera path** (View menu; `CameraPath.cs`, `CameraPathWindow`): the camera travels smoothly through views you add, once or round and round, each with its own time.
+  Paths can be kept (settings `CameraPaths`, places in grid metres). Escape in the world view, mouselook, another region or an RLV camera limit ends it; not started
+  from more than 512 m away. `/status` has `camera.path`, event `camera-path`.
+- **Accept teleport offers at once** from the people on one of your friend lists (the "List…" menu in Friends). Not in Do Not Disturb, nor where a higher maturity
+  preference is needed.
+- **Close (( for me** (Preferences, Chat; off): `((back soon` is sent as `((back soon))`, also `[[`.
+- **Parcel music fades** in, and to a new volume, instead of jumping.
+- **Film** (File menu; `FilmRecorder.cs`, `FilmWriter.cs`, `WorldViewport.Film.cs`, `MainWindow.Film.cs`): records the world view to an MP4 file in the user's videos
+  (or a chosen folder), 30 or 60 pictures a second, with or without name tags and HUDs, and with the sounds of the world. Voices and parcel music are not in it. The red
+  button in the world view ends it; closing the viewer completes the file. Camera path has "Film it". The encoders are Windows' own (Media Foundation, through NAudio),
+  on a thread of their own; when they cannot keep up, pictures are left out. Reading a picture back costs the render thread about 0.7 ms (930 x 852, slowest 5 ms).
+  The sink writer blocks a stream that runs ahead of the other: while the view is hidden the last picture is repeated. Action `film` (`start`, `stop`), event `film`.
+- **Parts of an object** ("Object details…", `ObjectInspectWindow`): every part with its link number; "Edit part" opens the editor for the selected ones with "Edit linked parts"
+  on, "Rename…" names several at once (`PartNames`: `#` counts, `##` with zeros), "Copy list" gives numbers and names for a script. Link numbers come from
+  `ObjectsClient.SortByLink`, which also orders "Select next part" and objects saved to a file. They can be wrong for what others linked since the object was rezzed.
+- **Copies in a ring** (Edit object, "Make … copies"; `CopySteps`): each copy can be turned by an angle more than the one before it and stands further along where that one
+  faces; "Ring" fills in the angle that closes the circle, a distance upwards makes a spiral stair. Several objects turn around their middle.
+- **Replace in whole object** (Edit object, Texture): the texture in the box takes the place of the one the loaded face has, on every part of the selected objects.
+- **Order of the selection:** `SelectedRootIds` has the last selected object first, as the official viewer does (`llselectmgr.cpp:7977-7982`); linking makes it the root.
+- **Reopen a closed chat** (View menu, Ctrl+Shift+T; `MainViewModel.ClosedChats.cs`): the last ten chats with a resident or a group that the user closed, with their lines, in
+  memory only and for the same account. Not conferences, and not what RLV closed. A chat that a new message opened again is taken off.
+- **Moderators in group chat:** "(moderator)" behind the name of a line, for whom the grid names one when the line comes (`ConversationViewModel.IsModerator`). Not in the
+  log or in copied lines, and not in emotes.
+- **Marks on the Nearby map** (its menu; `LocalMapLayer`): what moves by physics in red, however small, and large or own objects with scripts in orange. Off at first.
+- **Time-lapse film** (File, Film…, "Speed"; `FilmOptions.Lapse`): a picture every 1 to 60 seconds, played at the film's rate, without sound.
+- **Notes** (View, Notes…, or `/note text`; `NoteList`, `MainViewModel.Notes.cs`, `NotesWindow`): free ones and ones about a place, with teleport and map, in `notes.json` of
+  the account. Typing is kept after a second. Signing in or teleporting to a region with notes says so in nearby chat; walking over a border does not, nor does anything under `@showloc`.
+- **By itself** (Preferences, all off at first; `MainViewModel.Automatic.cs`, `MainWindow.Away.cs`): Do Not Disturb between two times of this computer's day (`QuietHours` acts
+  only where the time begins and ends, so a change by hand stays); signing out after being away for 15 minutes to 4 hours, with the chats kept and a notice that can sign in
+  again, not while filming; a line in nearby chat when the running scripts of the region change by a set number (`ScriptCountWatch`, simulator statistic 15).
+- **Picture viewer** (`ImageViewerWindow.Zoom.cs`, sums in `PictureZoom`): wheel, buttons, `+ - 0 1` and a double click zoom, dragging moves; 100% is one pixel of the screen.
+  The proportions are `LLPreviewTexture::populateRatioList` (llpreviewtexture.cpp:105-134). "Behind it" shows transparency on checks, white or black, or ignores it.
+  Save as and Copy picture only for textures the owner has every permission of (`canSaveAs`, llpreviewtexture.cpp:298); they give the picture as it was uploaded.
+- **New scripts begin with** (script editor, File; `NewScriptText`, `MainViewModel.NewScripts.cs`): the text in the editor, for LSL and Lua each, in new scripts of the
+  inventory and of an object's contents. `%name%`, `%me%` and `%date%` are filled in; the preprocessor runs as at a save.
+- **Recent searches** (directory search, Recent): the last 15 with their category (`RecentSearches`), in `settings.json`; the menu can empty the list.
+- **Awake** (Preferences, Chat, off at first; `ComputerAwake`): Windows does not go to sleep by itself during a session, and never while filming. The screen may go dark.
+- **Directory search choices** (`SearchViewModel.Choices.cs`, `SearchChoices`): the category of places (panel_dir_places.xml:44-56), events and ads (the lists the grid sends at
+  sign-in), the ratings to include (llpaneldirplaces.cpp:121-143; never more than the content rating in Preferences), and the order of the rows, which is sorted here. Enter or a
+  double click opens a row and never teleports; the menu of a row has teleport, map, name and link. "Details" of a place is the place window with its picture.
+- **Quote** (menu of a chat line; `ChatQuote`): puts `> Name: text` above what is typed, only the selected part if something in the line is selected, at most 200 characters.
+- **World, Environment** (menu_viewer.xml:940-1007; `ChooseEnvironment`): the shared environment, sunrise, midday, sunset and midnight with the official shortcuts (they work in the
+  world view), own environments, personal lighting and still clouds. `@setenv=n` locks these and the box in the world view. Experiences are in the Avatar menu, performance, lag
+  meter and statistics under View, How the viewer runs.
+- **Heavy objects** (View, How the viewer runs; `HeavyObjects`, `HeavyObjectsWindow`): objects by the graphics memory of their textures, by what nothing else shows (what hiding
+  can free) or by triangles within the draw distance, with Look at and Hide. Event `heavy-objects` has the totals. A hidden object asks for no textures or meshes any more
+  (`AdvanceRenderObjectLodScan`), and the idle sweep frees its textures after 90 s.
+- **See-through chat windows** (`ChatWindow.ShowSolidity`, `ChatWindowSolidity`): the backgrounds fade while the window is not in use, the text never. The action `chatWindow`
+  reports it in `look` (`active:false` gives the main window the focus first).
+- **Favourites to wear** (Avatar menu; `MainViewModel.FavoriteWear.cs`): clothes, body parts and attachments with a star, worn or taken off with one click. Clothes and
+  attachments are added to what is on; a body part takes the place of the one worn.
+- **New chat lines over the world view** (Preferences, Viewing; `WorldChatLineList`, `MainViewModel.WorldChatLines.cs`; `llfloaterimnearbychathandler.cpp:240-261`, lifetime 23 s,
+  fading 3 s): the last eight lines at the lower left, clicks go through. Nothing, nearby chat, with instant messages (usual) or with groups. Not during Do Not Disturb, for a chat
+  in its own window, for comings and goings, or for residents while chat bubbles are on. `/chat` lists them in `overWorld`.
+- **Answer from the world view** (Alt+R; `MainViewModel.WorldReply.cs`): the chat bar writes to whoever sent the latest instant message. The recipient is fixed when the bar opens
+  and named in it. An unsent answer stays in that chat's box and an unsent nearby line stays in the bar; neither goes to the other. `/reply` answers the same person.
+- **Recent script menus** (Avatar menu; `RecentScriptMenus`, `ScriptsClient.ReopenDialogAsync`): the last twelve different menus and text boxes of this sign-in, to open again.
+  The answer goes to the region the object is in now. Prompts of scripts stay open for half an hour (the official viewer has no limit); the 65th pushes out the oldest.
+- **Font** (Preferences, Appearance; `InterfaceFonts`): any font of the computer that has letters, for the interface and the chat; not for scripts, name tags and the map.
+- **Own keys** (Help, Change keys…; also in the F1 list; `KeysWindow`, `Input/KeyMap.cs`, `KeyActions.cs`, `MainWindow.OwnKeys.cs`; the official Preferences, Controls): another key for
+  walking, the camera, windows and building, and a key for any entry of the main menu. One button gives Z Q S D for French keyboards. The setting `Keys` holds only what was changed.
+  A changed key is raised again as the usual one, so nothing else knows of it; a taken key leaves its former action without one, and a usual key given up does nothing. The window's
+  own `KeyBindings` run before every other handler, so a changed one gets no gesture and is run from the translation. In a text box, and outside the World tab, only keys with Ctrl or
+  Alt and the function keys are translated (AltGr arrives as Ctrl+Alt and counts as writing). Arrows, Page Up, Page Down, Home, Escape and Ctrl+C/V/X/A stay. Event `own-key`.
+  A new shortcut belongs in `KeyActions.All` too.
+- **What they wear** (menu of a person in the world or in the nearby list; `WornListWindow`, `MainViewModel.WornList.cs`): the objects a resident in view wears, where, and who made
+  each. Clothing layers and HUDs of others are not sent. Event `worn-list`.
+- **The transcript** (`Controls/ChatLines.cs`, used by `ChatTranscriptView`): one text layout per message, and only what is in view, with a screen more each way, is drawn. A message
+  costs its own layout however long the chat is (one text block for all cost 190 ms of the UI thread per message at 590 messages, now about 10 ms with the request). Positions are a line and an
+  offset in it (`ChatPlace`). Backgrounds are drawn before the selection and the text after it. For screen readers its name is the text of the last 200 messages.
+- **Stretching** (`WorldViewport.Manipulator.cs`, `MainViewModel.TextureFit.cs`, `TextureFit`): "Stretch both sides" (ScaleUniform) holds the middle of the selection; "Stretch textures" (ScaleStretchTextures, on
+  by default) changes the repeats of planar faces when on and of all others when off, for drags, the editor's Apply and every part of a linkset. Divergence: normal and specular maps keep their own repeats and are
+  multiplied, where the official viewer sets them to those of the picture. `buildGrid` takes `stretchTextures` and `bothSides`. Event `texture-fit`.
+- **World map** (`MapViewModel.Places.cs`, `MapWindow.Places.cs`): Find lists every region whose name begins so, and takes addresses; friends who are online and share their place; a landmark from the
+  inventory; Show selection; Copy the address; Home; "Places I have been" (`MapShowVisited`, from the teleport history); how far and which way a point is (`MapDirection`); a menu and words under the
+  pointer. What the status says about a chosen place outlasts the regions loaded around it. `mapMenu` {`regionX`, `regionY`, `pick`} gives the menu and the words of a point. Events `map-search`,
+  `map-address`.
+- **Snapshot to disk** (File menu, Ctrl+`; `SnapshotFiles`, `MainWindow.SnapshotToDisk.cs`): saves at once with the last choices of the snapshot window, which are kept (`Snapshot*` settings), in
+  `Pictures/LibFopSLop` or a folder chosen in that window. The official one plays its animation and sound for everybody around (llviewerwindow.cpp:5251); here only the resident hears it. Event `snapshot`.
+- **Find a setting** in Preferences (`PreferenceSearch`, `PreferencesWindow.Search.cs`): the entries are read from the pages themselves, so a new setting needs no list. An explanation in a `muted` text
+  belongs to the control above it. Event `preference-search`.
+- **Another theme at night** (`ViewerSettings.ThemeAt`, `App.FollowThemeClock`): ask `ViewerThemeManager.ThemeNow`, not `Settings.Theme`, for the theme in use. `automatic` with `themeClock` acts out a time.
+  Event `theme`.
+- **Keys in menus** are written by `MenuKeyText` through a style, in the names of `KeyChord`.
+- **Earlier versions** of scripts and notecards (`TextVersionStore`, `TextComparison`, `TextVersionsWindow`; File menu of the script editor, a button for notecards): each save here keeps the text, and the one it
+  replaced, in `text-versions` under the account folder (30 for each item, 500 items). Notecards with items inside are left out, since their text points to the items. Event `text-versions`.
+- **Block for a while** (`TimedBlock`, `MainViewModel.TimedBlocks.cs`): an hour, a day or a week. The grid knows only lasting blocks; the viewer removes them when they are over, at the next sign-in at the latest,
+  so another viewer shows them as lasting. `automatic` with `blockAgent`, `name`, `blockHours`, and `blocksAfterHours` to end those over by then. Event `timed-block`.
+- **Shortcut to an account** (`StartArguments`, `AccountShortcut`): `--account "First Last"` signs in to a saved account, `--place` says where. Both are ignored on a line with a link, which a web page
+  could have written. The sign-in page makes a desktop shortcut; `LIBFOPSLOP_VIEWER_TEST_DESKTOP` sends it elsewhere in tests. Events `start-arguments`, `shortcut`.
+- **Side panels** (View menu; `MainWindow.SidePanels.cs`, `MainViewModel.SidePanels.cs`): each side of the main window can be hidden, and its width is remembered (at most 40 percent of the window). The
+  "⋯" button chooses the buttons under the list of chats; settings keep only what differs from usual (`SideButtons`). A new button needs a row there and one in `MainWindow.axaml` with the same `Tag`.
+  Events `side-panels`, `side-buttons`.
+- **What came in while away** (`AwaySummary`, `MainViewModel.AwaySummary.cs`; Preferences, Privacy): one line in nearby chat on coming back. Lines of objects, quiet groups and own lines do not count.
+  Event `away-summary`; try it with `away`, `hearChat` and `chatModeration` `say`.
+- **Lists and views as text**: "Copy" at Nearby people (tabs between the columns; what RLV hides stays hidden), and "Copy all"/"Paste" in the camera path window (`CameraPathText`, places on the grid, one view a line).
+- **Compare folders** (menu of a folder, or of two chosen ones; `FolderComparison`, `InventoryViewModel.Compare.cs`, `FolderCompareWindow`): what only one has, same name with other content, and what both have,
+  with everything below; links count as what they lead to. Objects and scripts only look the same, as in `InventoryCopies`. Event `folder-compare`.
+- **Empty folders** (Search tab, Tidy up; `inventorySearch` `deep:folders`): the topmost ones, each asked about at the grid before it is listed. Folders like `#RLV` at the top of the inventory are left out.
+- **Outfit by chance** ("Surprise me" in Outfits, one of the shown; Avatar menu, a favourite if there are any): never an empty folder, which would undress. `quickActions` `randomOutfit`.
+- **Data limit** (Preferences, Network; `DataLimit`, `MainViewModel.DataLimit.cs`): a line at 80 and at 100 percent, once each in a month. `quickActions` `dataUsedGigabytes` pretends an amount. Event `data-limit`.
+- **Frame cap** (`WorldViewport.FrameCap.cs`, `FramePacer`): capped frames follow fixed times, so one that waits for the display does not push back the rest. While a capped frame waits, every other
+  request for a frame (finished meshes, settings, the 250 ms watch) is left out; `frameLoop.framesLeftOut` counts them. `RequestNextFrameRendering` of the viewport hides the framework's; inside the
+  frame loop call `base.`. The rate is the lowest of the user's cap, the battery's, `BackgroundFrameRate` (Preferences, 5 by default, official about 20: `llappviewer.cpp:1655`) while no window of the viewer
+  is in front, and 5 while the main window is minimised. A film keeps its own rate. Viewers with diagnostics do not follow the focus, so measurements need no window in front; `quickActions` takes
+  `watchForeground` (follow it) and `inBackground` (pretend). Event `foreground`.
+- **My stations** (World menu, "♪" in the toolbar; `MainViewModel.Stations.cs`, `StationsWindow`): the user's own music addresses, played through the same guard as parcel music. A server of the same registered domain is followed without the
+  question (`MusicStation.IsSameSite`), unless it goes from https to http; block rules still count.
+- **Last seen online** (`LastSeenLog`, `friends_seen.json` in the account's folder): when this viewer last saw a friend online; in the friends list and on the person card. The grid does not tell.
+- **Several groups at once** (`MainViewModel.SeveralGroups.cs`): notices, quiet chat, place in the profile and leaving for the selected groups. Event `groups`.
+- **What is this ID?** (View menu, or an ID typed into the quick switcher; `MainViewModel.IdLookup.cs`, `IdLookupWindow`): looks in the inventory (item, folder, asset), at the objects around (the
+  object, or those that use the texture, sound or shape), then asks the grid for a resident, a group and the first 64 bytes as each of ten asset types. The simulator does not
+  answer at all for the name of nobody, so names get 5 seconds. RLV rules for names, inventory and textures apply. Event `id-lookup`.
+- **Less motion** (View menu; `WorldViewport.LessMotion.cs`): `_sceneryTimeSeconds` is the clock of moving textures, water, sky and stars and stands still; no particles, no `llTargetOmega` spin,
+  no cloud scroll, no wind in flexible objects. What travels, avatars, beams and markers go on with `_shaderTimeSeconds`. `lessMotion` (`enabled`); `frameLoop` has both clocks.
+- **Text of scripts and notecards** (`SyntaxTextPresenter`, `SyntaxTextSource`): the presenter makes its layout anew for every move of the caret and about five times for a typed character. Its
+  own text source finds a colour span by halving, and the shaped lines are kept in a `TextRunCache`, thrown away from the first line on that has another character or colour. With the
+  framework's source and without the cache a character typed into a script of 64,000 took 800 ms, now under 25. `scriptLayout` compares the layout with one made anew.
+- **Repeated lines of objects** (Preferences, Chat; `ChatMessage.TryJoin`): what an object says twice or more in a row on one day is one line with "(×3)" and the last time. The saved log has every
+  line. Not for residents, not across the "New messages" mark, not while objects are translated.
+- **Reading further up in a chat** (`ChatTranscriptView.Follow.cs`, `LinesBelow`; `llchathistory.cpp:1340-1375`): the transcript follows new lines only while its end is in view. Else it stays,
+  also when the oldest lines go, and a button names how many came and from whom. Another button leads up to the "New messages" line when that is above the view. What you write goes to the end.
+- **Card of a person** (Preferences, Chat; `PersonCardTip`, `MainViewModel.PersonCards.cs`; the official `llinspectavatar.cpp`): the pointer resting on a name in the chat, a row of the chats, nearby people,
+  friends or participants shows picture, age with the rez day, friend, distance, your lists, the beginning of the profile and your note. `views:PersonCardTip.AgentId` puts it on any row.
+  Profiles are kept ten minutes. Not for names RLV hides.
+- **Outfits** (Avatar menu, and "My Outfits" on yourself; `OutfitsWindow`, `OutfitsViewModel`): the saved outfits with picture, favourites first, and which
+  one is worn. Wear, add, take off, save over the worn one or as new, rename, favourite, picture, show in inventory, delete (to Trash; the clothes stay).
+  Closed by RLV `@showinv` like the inventory.
+- **The inventory window follows outside changes** (`InventoryChanges`, `MainViewModel.Inventory.cs`, `InventoryViewModel.Follow.cs`): things given, taken,
+  returned or deleted, outfits saved and folders renamed elsewhere show up within about a second. Changes are gathered for 0.7 s, then only the folders
+  concerned are read again; rows that did not change stay the same objects (`CollectionSync`), so selection and scroll position hold. With the window
+  closed, the cached folders are marked outdated and read when they are next opened.
+- **Search age "Since I last signed out"** (inventory search): counts from the last time this account was signed in on this computer (`LastSignedOut`);
+  without one, from this sign-in.
+- **Undo and redo while building** act on the chosen parts alone while "Edit linked parts" is on.
+- **Several copies** (Object window, Object tab; `MakeCopiesAsync`): up to 100, each a step further than the last. The next is asked for when the
+  last has arrived, so a full parcel ends the row and the status says how many were made.
+- **On this parcel** in Find objects: by the parcel bitmap, and follows the user to the next parcel.
+- **Particles** (Preferences, World; `RenderMaxPartCount`): none, or up to 256 to 8192; part of graphics presets. With none, sources are kept but
+  nothing is simulated or drawn.
+- **Particles** (object menu, own objects; `ParticleScript.cs` in the library, `ParticleEditorViewModel.cs`, `MainViewModel.ParticlePreview.cs`):
+  sets every `llParticleSystem` value with a preview that only this viewer shows, starts from templates, and writes a script named
+  "Particle effect" into the object. It replaces only a script that starts with its own header. End particles runs an empty
+  system once, since particles outlive the script, and then removes the script.
+- **SOCKS 5 proxy** (Preferences, Network; `SocksRelay.cs`, `NetworkProxy.cs`, `llproxy.cpp`): the simulator traffic goes through the proxy from the
+  next sign-in, and web requests too unless switched off. That is a deliberate difference: `HttpProxyType` is None by default.
+  A proxy that fails stops the sign-in; the viewer never connects directly instead. Voice always goes directly, and links open
+  in the web browser with its own settings. The proxy settings stay out of the settings file.
+- **Snapshot window, timer**: "In 10 seconds" counts down on its button and then takes the picture.
+- **Snapshot window**: a changed size or checkbox takes a new picture; Save and Copy use the one that is shown.
+- **Start places** (`Services/StartPlaces.cs`, `llpanellogin.cpp:343`): Choose… on the sign-in form offers last, home, the favourite
+  landmarks of the typed account and the last eight regions of its teleport history. The favourites are resolved 15 s after
+  the sign-in into `start_places.json` in the account's folder, only for a remembered account; Forget deletes the file.
+- **Unsaved changes** (`Views/UnsavedChanges.cs`): the gesture, fixed environment, day cycle and appearance editors and the group window
+  (also for a notice that is not sent) ask before they close. Closing the viewer does not ask. The other environment editor does not open while the first one keeps its changes.
+- **Nearby map layers** (`Services/LocalMapLayer.cs`, `MainViewModel.LocalMapLayers.cs`, `MainWindow.LocalMap.cs`, `MapTileView`): objects
+  over 7.5 m and all of yours, parcel borders, the view cone, and a menu (north or camera at top, layers, tracking, the avatar
+  under the pointer), after `LLNetMap`. Painted off the UI thread every 2 s, one 256 px image per connected region, and only while the map is on
+  screen. Deliberate difference: north is at the top by default; the official `MiniMapRotate` is on.
+- **Gestures window** (Ctrl+G, Avatar menu; `MainViewModel.GestureList.cs`, `GesturesWindow`): play, stop, activate, make, rename,
+  delete. The editor sets the shortcut key, has the built-in animations by name and plays steps that are not saved yet. A gesture
+  counts as playing until its animations end.
+- **Only favourites** in the inventory search lists what has a star. Folders count once the folder around them was read.
+- **Voices in a group call** (participants' menu, for a moderator who is in the call, `MainViewModel.VoiceModeration.cs`): stop or
+  allow one person or everyone. "Everyone" includes the moderator. Whoever is stopped is told, and Speak lets go.
+- **Away from keyboard** follows the official idle check: after the chosen time (2, 5, 10, 30 minutes or never) without a key,
+  click, wheel, mouse movement, controller input or speech in any window (`IdleClock`), also with the viewer in front. Input
+  ends it, but not in the first six seconds. Avatar > Away from keyboard sets it at once.
+- **Preferences > Viewing** (`PreferencesViewModel.Viewing.cs`, `MainViewModel.Viewing.cs`): friends' names coloured, usernames,
+  own tag and group titles in name tags; view angle (kept, also when Ctrl+8/9/0 changed it, but not under an RLV limit);
+  mouselook speed, inverted mouse, own body in mouselook (the eye is then 0.18 m before the neck); holding Jump takes off.
+- **Space on disk** (same page, `DiskSpace`): one limit for downloads and decoded textures, 9 GB as usual, shared 5:4. Textures
+  are trimmed at once, downloads from the next sign-in. Measure lists every file, which took minutes with a full cache in
+  `du`; it never runs by itself. Test deletion only with `LIBFOPSLOP_ASSET_CACHE_DIR`, `LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR`
+  and `LIBFOPSLOP_MESH_BLOCK_CACHE_DIR` set, or it empties the user's cache.
+- **Sounds for messages** (Preferences > Sound, `MessageSounds`): the official PlaySound* settings for nine kinds of message, offer
+  and call; one a second at most.
+- **Pinned chats** (right-click a chat): below Nearby, per account, opened again at every sign-in, also after closing them.
+- **A full region** (`MainViewModel.TeleportRetry.cs`): after "region is full" a strip offers "Keep trying": the same teleport every
+  30 s for half an hour, until it works, fails for another reason, is stopped, or the user teleports elsewhere. The library
+  repeats it (`TeleportClient.TryAgainAsync`, with the RLV check each time); one a script forced is not repeated.
+- **Turn to someone** (Nearby and avatar menus "Turn towards"; Avatar menu, "Turn to the nearest person").
+- **Restart everyone's animations** (Avatar menu): looping ones start at the same moment, on this screen only.
+- **Delete Scripts…** (object menu, Scripts; all selected objects): asks first, as nothing goes to the Trash.
+- **Select only copyable / locked objects**, next to the official selection filters.
+- **Copy all / Paste all** in the object window: position, rotation and size as text.
+- **Moderating a group chat:** "Stop text chat" / "Allow text chat" in the participants' menu, for whom the grid calls a
+  moderator. The one who is muted sees a line and a disabled chat box (`ConversationViewModel.IsSilenced`).
+- **An incoming group chat stays in the background.** It used to select itself, so the next line typed went to the group.
+- **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.
+- **Nearby sounds** (View menu, `SoundJournal`, `MainViewModel.NearbySounds.cs`): what was heard, whose it is and how far
+  away. "Silence this sound" goes by the sound, on this computer only, and stops a playing loop. Sound ids are not shown.
+- **Volume levels** (status bar, "Levels"): `panel_volume_pulldown.xml` without media, which this viewer does not play.
+- **Reconnecting** (`MainViewModel.Reconnect.cs`): after a lost connection "Reconnect" signs in again and keeps the
+  transcript. With Preferences > Chat "Sign in again by itself" (off by default) it tries ten times, after 5 s to 5 min.
+  Never by itself after signing out, after the grid ended the session, or when the grid's answer needs the user (wrong
+  password, new terms). The credential is kept in memory only.
+- **Questions at sign-in** (`SignInDialogue`, `SignInQuestionWindow`): authenticator code, new terms, critical message.
+  The terms open in the web browser. "Remember this computer" keeps the grid's proof with Windows Data Protection, per
+  account and only while the account is remembered. An automatic reconnect never asks; it stops and says why.
+- **Notification area** (Preferences > Chat, off by default, Windows, `MainWindow.NotificationArea.cs`): a minimised viewer
+  is an icon there, with a dot while something is unread. The window is hidden with `ShowWindow`: `Window.Hide` would
+  close the windows it owns.
+- **Saved chat search** (`ChatLogSearch`), **hidden objects** (`HiddenObject`, View > Hidden objects) and the **settings
+  file** (`SettingsBackup`; account, password, window size, devices and folders are never written or read, nor what could do harm in a file from somebody else: the external editor, the translation service and its key, web address rules).
+
 ## RLV (RestrainedLove)
 
 The official viewer has none; this is a deliberate addition, off by default (Preferences > Chat). The client
@@ -566,8 +1175,9 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | Endpoint | What it answers |
 | --- | --- |
 | `/status` (`/`, `/health`) | Everything: `renderer.*` (frameTiming, stages, stagesAverage, gpuStages(Average), frameLoop, meshBuilds, drawStats, textureCache, loadTimeline, dynamicResolution, qualityResources), `runtime.window`, `timers`, `scene`, `camera`, movement, animations, objectCache. |
-| `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
+| `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `region` (entries, known objects queued again after a return), `connection` (login and circuit stages, capabilities granted, refreshed or refused with the missing names, why a connection failed), `inventory` (failed operations with their code and origin), `teleport`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
 | `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`; observed rows also filter `click=Sit` and `near=x,y,z,r` (region-local, neighbours included) and report `clickAction`/`regionHandle`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
+| `/nearby` | The Nearby list before its filter: id, name, distance, region handle, position; `coarse` rows have no full avatar update (beyond the draw distance or in a neighbouring region). |
 | `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `card` is the avatar's impostor card window (`centerOffset`, `halfExtent`, `bodyOffset`, lite `depth` planes, `forced`, body-joint height range); `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
@@ -575,7 +1185,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/rlv` | RLV state: `enabled`, `preference`, `restrictions` (behaviour, sender, args), `allows` (what the restrictions leave open, `heldInSeat`), `shown` (region text, `nameTags` all shown, `nameTagsPerAvatar` when RLV filters tags one by one), the last 50 `commands`, the last 20 `replies` sent on script channels (`channel`, `text`: query answers and notifications) `renderResolutionDivisor` (`@setdebug_renderresolutiondivisor`) `camera` (RLV `limits`, `fieldOfView`, `avatarDistance`, `focusPoint`, `mouselook`), `hideSelf`/`hideSelfHead` (`@showself`, `@showselfhead`), `hideNearby`/`nearbyListed`/`localMapVisible` (`@shownearby`, `@showminimap`) and `hoverText` (the `@showhovertext*` filter, null when none). |
 | `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture (loaded again through the texture service when the scene has released its pixels after the GPU upload); sculpt position map; one-avatar 256² impostor bake (`&card=1` returns the avatar's current card texture instead; a lite depth card's colour is premultiplied and its alpha is the transmittance). |
-| `/snapshot?width=&height=&ui=&hud=&format=&quality=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `snapshot` events carry `renderMs`/`encodeMs`. |
+| `/snapshot?width=&height=&ui=&hud=&avatars=0&format=&quality=&panorama=` | File > Snapshot path: one offscreen frame at the given size (default window, max 7680 a side or the GL texture limit; GPU out-of-memory is an error), interface/HUD left out unless `ui=1`/`hud=1`, returned as png, jpeg or bmp; `panorama=<width>` (64-8192) returns a 360° picture instead; `snapshot` events carry `renderMs`/`encodeMs`. |
 | `/environment`, `/parcel`, `/pathfinding`, `/inventory`, `/objectinventory?id=`, `/offers`, `/scriptprompts`, `/avatarxml`, `/effects` | Active EEP document and resolved sky (`?position=`); current parcel and `canBuild`; pathfinding rows; inventory folders; task inventory with `canOpen` and each item's base/owner/group/everyone/next-owner masks; pending offers; pending script dialogs/permissions; appearance XML dump; ViewerEffect rows. |
 | `/memory`, `/allocations?seconds=&top=`, `/config` | Heap/working set; sampled allocation types/threads over a window; server config. |
 | `/crash` | The newest crash report's text, its path and the names of the reports kept ("Crash reports" above). |
@@ -585,9 +1195,12 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 Toggles take `{"enabled":bool}` and report their state under `/status.renderer.*`; omitted fields keep
 their value. Main groups:
 
-- **Navigation/UI:** `selectWorld`, `selectChat`, `activateWindow`, `key` (raises a real Avalonia key event;
-  `sourceId`/`sourceName` retarget), `uiFocus`, `composer`, `worldChat`, `sendChat`, `say`, `hitTest`,
-  `gamepad` (`lx`/`ly`/`rx`/`ry` in [-1, 1] with +y pushed up, `lt`/`rt` in [0, 1], `buttons` comma list, `durationMs`, `release`; injects through the real translation in the current mode (avatar, mouselook, cursor or flycam); the `gamepad` event carries mode, held controls, turn rates, mouse buttons, zoom/scroll amplitudes and the compiled `bindings` per mode; needs a connected session; simulated clicks only fire while the viewer is foreground), `gameControl` (read-only GameControlData snapshot: `regionEnabled` from the GameControlEnabled feature, `sent`, `nextPacket`, mode, canonical and semantic axes/buttons, `resendMs`; `send:true|false` sets the GameControlToServer preference; `game-control` events; the `gamepad` event also carries it), `gameControlBindings` (`settings` object in the GameControlSettings JSON shape with official action labels and `AXIS_*`/`BUTTON_*` names replaces the Game control preferences, `reset:true` restores defaults, `save:true` writes settings.json; `gamepad-bindings` events with the compiled tables), `preferences` (opens Preferences non-modally on `tab` (header text); `mode` picks the Game control page's mode index; `dataOutput:true` expands Data sent to scripts; `hideOnline`/`showInSearch` edit the Privacy page; `save:true` applies and closes, `close:true` closes; `preferences` events carry the Privacy page values, and `privacy` events the account reads and saves), `appearanceEditor` (`open:true` opens Edit Appearance, `type` selects the first worn wearable of that wearable type, `item` a worn item id; `param` + `value` sets one slider weight on the selected wearable with live preview; `name` sets the name box; `color` `#RRGGBB` sets the colour section's swatch; `male` true|false sets a shape's sex; `slot` + `texture` (UUID, `default`, `none`) sets a texture picker, `slot` + `invisible` true|false the alpha checkbox; `dump` (directory) writes each region the last preview composed as `<region>.png`; `create` (wearable type) creates, wears and selects a new default wearable; `section` (edit group, e.g. `shape_nose`) expands that section and moves the customize camera (the record carries `customizeCamera`, `cameraEye`, `cameraFocus` and each section's `EditGroup`/`IsExpanded`); `takeOff:true` removes the selected clothing from the outfit; `pickColor` (edit group of a colour section) opens the colour picker, then `pickerHex`, `pickerHsl` `[h,s,l]` in 0..1, `pickerPalette` (index 0-63), `pickerApplyNow` true|false, `pickerPipette` true|false (arms the world pick; follow with `press`/`release` on a prim), `pickerOk:true`/`pickerCancel:true` drive it; `texturePipette` (slot) makes the next world click set that slot's texture; `pipetteArmed` and "Pipette pick." events report the pick (the record carries `colorPicker` hex/HSL/applyNow/changed); `type` without `open` reselects; `save:true`, `saveAs:true` and `revert:true` press the buttons (saves finish asynchronously, so read `Status` on a later call); `close:true` closes and ends editing, which rebakes after a save; `hint` (param id) + `weight` (+ `file` PNG path; `hintTextures` true also writes a texture hint's recomposed regions as `<file>.region<N>.png`; `hintJoint` aims the camera at another joint) renders that slider thumbnail now and reports `hint` (rendered, milliseconds); `hintStep` (param id) + `max` true|false clicks a less/more hint; `appearance-editor` events carry the worn list with permissions and asset ids, the sections, dirty/pending state, `paramWeight` for `param`, the last `preview` pass timings, `composeCache` hits/seeds/full counters, and the hint state: `hintRows` (open-section rows with hints and whether each end has rendered), `hintPasses`, `hintsPosed`, `hintTickVisits`, `hintQueue` (waiting, posed), `hintsRendered`, `lastHintMs`, `lastHintMapMs`, `lastHintReadbackFrames`, `hintMaps` (maps, over 2 ms, slowest), `hintMorphsApplied`, `hintBufferCopies`, `hintBody` (last morph hint's overlay body vertices and material slots), `hintTexturesUploaded`, `hintTextureBinds` and `hintOverrideBatches`), `localTexture` (`add` file path, `remove` world/tracking id, `check` runs one heartbeat, `probe:true` self-cleaning live check; `local-texture`/`local-texture-probe` events), `emojiComplete` (`target` chat|world, `text` sets the box with the caret at the end, `key` down/up/left/right/home/end/pageup/pagedown/enter/escape; `emoji-complete` events), `inventoryMulti` (inventory multi-selection: `createProbes` n makes throwaway notecards in Notecards; `select:true` makes them the tree's selection set; `findClothing` n lists unworn Clothing-folder items as `candidates`; `selectItems` [ids] reveals and selects those items; `createProbeFolder:true` makes a plain drop-probe folder in Notecards; `filter` sets the tree filter; `selectProbeFolder:true` selects that folder; `rowBounds:true` reports screen points (physical pixels) of the probe and probe-folder rows for real-mouse drags (`agent-temp`-style SetCursorPos/mouse_event helpers); `pasteFolder` id or `probe` selects a paste destination before the command; `dropInto` (folder id or `cof`) drops the selection set on that folder through the drag rules (COF drops wear; the record adds `dropTried`/`dropEffect`); `command` wear|add|takeOff|copy|cut|paste|trash|purgeSelected runs that set command and waits for it (`autoConfirm:true` answers its confirmation with yes); `parentReadBack:true` reports each probe's parent and the probe folder's parent and item count; `purgeNamedProbes:true` purges every Notecards item named like a probe (pasted copies) and trashes then purges leftover drop-probe folders; `favorite` true|false runs the set favourite command; `thumbnailFile` uploads one thumbnail for the set's targets; `readBack:true` reports each probe's thumbnail and favourite; `purge:true` purges the probes; `inventory-multi` events carry the set size, summary, command availability and target counts), `inventoryMenu` (inventory context menu: `id` selects a personal item, `folder:true` for a folder, or `items` [ids] selects a set; `invoke` (header, "Parent/Child" for a submenu entry) runs that entry as a click would and waits up to 90 s for its command, `autoConfirm:true` answering any confirmation, `promptText` any name prompt and `savePath` the texture save picker (a file for Save as…, a folder for Save selected as…), `fromFolderWindow:true` builds the menu a separate single-folder window shows (adds Show in Main Panel); `inventory-menu` events carry every header (" (disabled)" when greyed), the invoked entry, the inventory status, the selected row with its id and parent, the worn names, the last Copy outfit list text and `wornAttachment` (the worn root found for the row, with its object flags); item actions record `inventory-item-action` and Play Locally records `local-animation` started/stopped/finished), `notifications` (`open`/`close` the notification well; `tab` 0-3 selects System, Transactions, Invitations or Group; `inject` `system` (`message`, `caution`), `payment` (`received`, `amount`, `type`, `description`, `failed`; official wording), `invitation` (`fee`) or `notice` (`attachment`) adds a sample row, `offer` (`block`, `message`) opens a sample offer toast whose answer lands in `lastOfferChoice`; `expand`/`remove` take a row index on the current tab; `deleteAll`/`collapseAll`; `toastClose` (index) closes an open offer toast unanswered (it moves to the System list), `toastAnswer` (index) and `offerAnswer` (row index on the current tab) answer with `choice` accept|decline|block; `startupToast:true` shows the startup toast; `notifications` events carry the tab titles, menu title, every row (`IsOffer` marks waiting offers), the open `toasts` and `startupToast`; real payments record `notification-payment`; `notification-store` events report the restore count, the file path and the startup toast check), `inventoryFolderView` (single-folder inventory: `open:true` opens the inventory; `multi` 0-2, `single` and `findOriginalWindow` booleans set the three folder settings; `item` (id, `folder:true`) selects a tree row; `mode` single|multi or `toggle:true` press the view-mode button; `window` (index) targets an open single-folder window, otherwise the main window's single-folder view; `navigate` (folder id), `back`, `forward`, `up` move it; `selectRow` (row id) selects a row in it; `doubleClick` (row id) double-clicks a row with the current settings (a folder id in the tree when the main window is multi-folder); `openWindow` (folder id) opens or focuses a window; `findOriginal:true` runs Find original on the selected link; `closeWindows:true`; `viewMode` list|gallery|combination sets the target view's mode; `selectName` selects the first row of the shown folder with that name (a gallery tile when it is one, scrolled into view), `activate:true` then opens it; waits 400 ms unless `noWait`; `inventory-folder-view` events carry the mode, `uiSettleMs` (the request through layout and the next render), each view's folder/path/rows/first 40 names/selection/back-forward stacks, its `viewMode`, `ShowsList`/`ShowsGallery`, `listRows`, `tiles`, `tileNames`, `tilesOnScreen` (tiles in realized rows), `thumbnailsShown`, `thumbnailLoads`, `galleryColumns`, `galleryRows` and `selectedTiles`, the shared selection and the settings), `inventoryFavorite` (`open:true` opens the inventory; `createProbe:true` makes a throwaway notecard in Notecards and selects it; `item` (id, `folder:true`) selects a row; `favorite` true|false runs Add to / Remove from Favorites on the selection; `collapse:true` collapses its folder; `useStar`/`hollowStar`/`colorText` booleans and `attachBehavior` 0|1 set Inventory settings; `openSettings:true` opens that window; `purge:true` trashes and purges the probe; `inventory-favorite-state` events carry the row's favourite/mark/highlight, add/remove availability and the parent's `hasFavorites`/mark; `inventory-favorite` events record each change), `buildGrid` (`resolution`, `drawSize`, `opacity` numbers, `subUnit` bool and `mode` world|local|reference set the saved grid options; `useSelection:true` runs Use selection for grid; `openOptions`/`closeOptions` show or close Grid Options; drive a drag with `manipulator` (`snap:true`, `forceDrag:true`) and `press`/`move`/`release` on the projected axes, then read the `build-grid` event: frame origin/rotation/scale, reference box, drag axis/plane/delta, pivot, `snapInRegime`, `snapSubdivisions`, ruler offset axis/metres, manipulator vertex count and ruler labels; rotate drags add `rotateSnapRegime`, `rotateDegrees`, `ringRadiusMeters`, `rotateEdgeOn` and `rotateSnapPlane` (edge-on rings: 1 the +axis snap plane, 2 the -axis plane) (press a ring sample from `manipulator` `Rings`, which can coincide where rings cross, and move past twice the ring radius to snap; labels carry the compass ticks); stretch drags add `stretchSnapRegime` (0 free, 1/2 corner rows, 3 face), `stretchSnappedMeters` (distance from the scale centre), `stretchUnits` and `stretchOffsetMeters` (the off-line distance that starts snapping); a worn-attachment anchor adds `anchorAttachmentFrame` (its attachment point's posed position/rotation, which is also the World-mode grid frame) and every record carries `gridOrigin`; a HUD selection edits in the HUD camera: `manipulator` reports `Hud`, `HudZoom`/`HudTargetZoom` and `GridScale` (the World grid is capped at 0.5), its projected axes, rings, corners and faces are HUD screen points, and `wheel` zooms the HUD (0.1-1, reset when the selection stops being HUD) instead of the camera), `scriptEditor` (script editor: `createProbe:true` creates a root-folder script and opens it, `caret` n moves the caret (focusing the text), `insert` text inserts at the caret as the Insert list does; the record adds `keywords` (luau, origin Region|Bundled, count), `keywordHelp`, `highlightSpanCount` and the first 40 `highlightSpans`; `item` (+`name`) opens a personal script, `object` (+`objectName`, `objectItem`) opens a script inside an object through the contents window (`createObjectScript:true` adds a script first); `target` (mono/lsl2/...) picks the compile target, `running` (bool) toggles Running and `reset:true` resets a script inside an object; `text` sets the text; `search`/`replace` fill the Search / Replace bar (opening it), `caseInsensitive` sets the box, `find` n runs Search n times, `replaceNext:true` runs Replace, `replaceAll:true` Replace All; `gotoLine` n runs Go to line with Enter; `selectError` (index, -1 clears) selects an error row; `save:true` saves and waits for the compile; `close:true` closes; `purge:true` closes and purges the probe; `purgeStaleProbes:true` purges probe scripts an earlier run left in the inventory root (`script-editor-probes` event); `keys` (array) plays input steps on the text box like a keyboard (`"type:abc"` raises one TextInput per character, otherwise a chord such as `"Enter"`, `"Ctrl+D"`, `"Shift+Tab"`, `"Alt+Up"`, `"Ctrl+/"`); `command` runs a code command by name (complete, signature, definition, bracket, comment, indent, outdent, duplicate, deleteLine, moveUp, moveDown, selectLine, lineBelow, lineAbove, zoomIn, zoomOut, zoomReset); `hoverAt` n shows the hover help for the name at offset n (`hoverShown`); `paste` text pastes with the re-indent rules; `renameTo` (+`renameAt` offset, default the caret) renames a name (`renamed`); `findPrevious` n runs Shift+F3 n times; `template` title applies a starter script (`templateApplied`); `writeDraft` writes the draft now, `closeKeepDraft` closes keeping it (as a crash would), `restoreDraft` / `discardDraft` answer the kept-changes bar; `problemHoverAt` n shows the error / bracket hover; `tryClose` closes like the title bar and answers the Save changes? prompt with Cancel (`closeAttempt`: prompted, title, stillOpen); the record adds `dirty`, `pendingDraft`, `helpUrl` (what F1 opens) and each error's `Help`, and `assist` adds `quickFix`, `templates`, `snippets`; `close` / `purge` never prompt; the record's `assist` carries the code-assist state (language, completion open/items/selected/detail, signature text with the current argument in [brackets], hover text, bracket pair, word occurrences, error squiggle ranges, warning (bracket problem) offsets, search match offsets, gutter error/warning lines, rename box open, gutter visibility/width/lines/caret line, font size, outline); `script-editor` events carry status, `objectId`, `title`, `live`, `running`, `compileTarget`/`compileTargets`, `errors` (text, 0-based line/column), `selectedError`, `compileStatus`, `cursorText`, caret line/column, selection, the search results and the text up to 2000 characters), `notecardEmbedded` (embedded notecard items: `createProbe:true` makes a probe folder with a landmark, a notecard and a carrier notecard embedding both, and opens the carrier; `item` (+`name`) opens a personal notecard; `appendText` appends to the editor text; `copy` (row index) copies that item into its type's default folder and waits for it in AIS; `open` (row index) opens it as the editor would, answering the copy dialog with Copy; `save:true` saves and waits; `trackCopy` (item id) adds an item to the cleanup list; `cleanup:true` closes the editor, purges tracked copies and trashes the probe folder; `notecard-embedded` events record each open/copy and a `state` row with status, rows (name, type, char index, item/asset ids, open action), the display text and `storedEmbeddedChars`), `remoteParcel` (`region` name + `x`,`y`,`z`, optional `regionId`: RemoteParcelRequest then ParcelInfoRequest; `remote-parcel` events carry the handle, parcel id and name, or the error), `itemThumbnail` (`createProbe:true` makes a root-folder notecard to work on; `item` (id, `folder:true` for folders) selects a target; `file` (local image path), `texture` (asset id), `paste` (clipboard text), `snapshot:true` (256 x 256 view capture through the snapshot window) and `remove:true` run the change-thumbnail actions and wait; `readBack:true` fetches the item's thumbnail from the grid; `purge:true` trashes and purges the probe; `item-thumbnail` events), `defaultPermissions` (`open:true` opens World > Set default permissions; `set` `{Category:{nextOwnerCopy,nextOwnerModify,nextOwnerTransfer,shareWithGroup,everyoneCopy}}` edits the open window's rows; `reset:true` restores the official defaults; `ok:true` saves and sends the Objects row to AgentPreferences; `probe:true` creates a root-folder notecard with the Notecards row, reads its masks back and purges it (`default-permissions-probe` event with `passed`); `default-permissions` events list saved and edited masks per category), `gestureComplete` (`target` chat|world, `text` sets the whole line (a '/prefix' lists matching active gesture triggers), `key` up/down/tab/enter/escape (enter fills in the trigger but does not send; inject a real Enter with `key` + `sourceId:"Composer"` to send); `gesture-complete` events with open/count/total/first/text), `emojiPicker` (`target` chat|world opens the picker for that composer, `search`, `pick:"first"`, `keepOpen`,
+- **Navigation/UI:** `selectWorld`, `selectChat`, `activateWindow`, `key` (offers the key to the `KeyBindings` first, then raises a real Avalonia key event, like the keyboard;
+  `sourceId`/`sourceName` retarget), `window` (any open window: `type` (class name) and/or `title` pick the newest match,
+  `menuShot` draws the open menu to a file; `set` `{control: value}` fills text boxes, checks, sliders and lists (`[0, 2]` chooses rows of a list by number), `click` a control or a list of them (a menu with entries opens or closes; `Button > Entry` picks from the menu a button opens), `hold` a button for `holdMs` with the space bar, `keyIn` a control with `key` (a chord such as `Enter`) presses it there and with `leave:true` takes the focus away, `scrollTo` a control, `clipboard` sets
+  the system clipboard first, `waitMs`, `shot` (path) draws the window to a PNG even when covered, `close:true`; the reply lists
+  the open windows and the target's named controls with label, value, enabled and shown, and for list rows `spoken`, what a screen reader hears, narrowed by `filter`), `uiFocus`, `composer`, `worldChat`, `openPay` (`id`, `name`, `resident`), `sendChat`, `say` (both speak in public nearby chat and are refused while other people are in the region, unless `public:true`; `conversationSend` with `target` sends an instant message), `hitTest`,
+  `gamepad` (`lx`/`ly`/`rx`/`ry` in [-1, 1] with +y pushed up, `lt`/`rt` in [0, 1], `buttons` comma list, `durationMs`, `release`; injects through the real translation in the current mode (avatar, mouselook, cursor or flycam); the `gamepad` event carries mode, held controls, turn rates, mouse buttons, zoom/scroll amplitudes and the compiled `bindings` per mode; needs a connected session; simulated clicks only fire while the viewer is foreground), `gameControl` (read-only GameControlData snapshot: `regionEnabled` from the GameControlEnabled feature, `sent`, `nextPacket`, mode, canonical and semantic axes/buttons, `resendMs`; `send:true|false` sets the GameControlToServer preference; `game-control` events; the `gamepad` event also carries it), `gameControlBindings` (`settings` object in the GameControlSettings JSON shape with official action labels and `AXIS_*`/`BUTTON_*` names replaces the Game control preferences, `reset:true` restores defaults, `save:true` writes settings.json; `gamepad-bindings` events with the compiled tables), `preferences` (opens Preferences non-modally on `tab` (header text); `mode` picks the Game control page's mode index; `dataOutput:true` expands Data sent to scripts; `hideOnline`/`showInSearch` edit the Privacy page; `save:true` applies and closes, `close:true` closes; `preferences` events carry the Privacy page values, and `privacy` events the account reads and saves), `appearanceEditor` (`open:true` opens Edit Appearance, `type` selects the first worn wearable of that wearable type, `item` a worn item id; `param` + `value` sets one slider weight on the selected wearable with live preview; `name` sets the name box; `color` `#RRGGBB` sets the colour section's swatch; `male` true|false sets a shape's sex; `slot` + `texture` (UUID, `default`, `none`) sets a texture picker, `slot` + `invisible` true|false the alpha checkbox; `dump` (directory) writes each region the last preview composed as `<region>.png`; `create` (wearable type) creates, wears and selects a new default wearable; `section` (edit group, e.g. `shape_nose`) expands that section and moves the customize camera (the record carries `customizeCamera`, `cameraEye`, `cameraFocus` and each section's `EditGroup`/`IsExpanded`); `takeOff:true` removes the selected clothing from the outfit; `pickColor` (edit group of a colour section) opens the colour picker, then `pickerHex`, `pickerHsl` `[h,s,l]` in 0..1, `pickerPalette` (index 0-63), `pickerApplyNow` true|false, `pickerPipette` true|false (arms the world pick; follow with `press`/`release` on a prim), `pickerOk:true`/`pickerCancel:true` drive it; `texturePipette` (slot) makes the next world click set that slot's texture; `pipetteArmed` and "Pipette pick." events report the pick (the record carries `colorPicker` hex/HSL/applyNow/changed); `type` without `open` reselects; `save:true`, `saveAs:true` and `revert:true` press the buttons (saves finish asynchronously, so read `Status` on a later call); `close:true` closes and ends editing, which rebakes after a save; `hint` (param id) + `weight` (+ `file` PNG path; `hintTextures` true also writes a texture hint's recomposed regions as `<file>.region<N>.png`; `hintJoint` aims the camera at another joint) renders that slider thumbnail now and reports `hint` (rendered, milliseconds); `hintStep` (param id) + `max` true|false clicks a less/more hint; `appearance-editor` events carry the worn list with permissions and asset ids, the sections, dirty/pending state, `paramWeight` for `param`, the last `preview` pass timings, `composeCache` hits/seeds/full counters, and the hint state: `hintRows` (open-section rows with hints and whether each end has rendered), `hintPasses`, `hintsPosed`, `hintTickVisits`, `hintQueue` (waiting, posed), `hintsRendered`, `lastHintMs`, `lastHintMapMs`, `lastHintReadbackFrames`, `hintMaps` (maps, over 2 ms, slowest), `hintMorphsApplied`, `hintBufferCopies`, `hintBody` (last morph hint's overlay body vertices and material slots), `hintTexturesUploaded`, `hintTextureBinds` and `hintOverrideBatches`), `localTexture` (`add` file path, `remove` world/tracking id, `check` runs one heartbeat, `probe:true` self-cleaning live check; `local-texture`/`local-texture-probe` events), `emojiComplete` (`target` chat|world, `text` sets the box with the caret at the end, `key` down/up/left/right/home/end/pageup/pagedown/enter/escape; `emoji-complete` events), `inventoryMulti` (inventory multi-selection: `createProbes` n makes throwaway notecards in Notecards; `select:true` makes them the tree's selection set; `findClothing` n lists unworn Clothing-folder items as `candidates`; `selectItems` [ids] reveals and selects those items; `createProbeFolder:true` makes a plain drop-probe folder in Notecards; `filter` sets the tree filter; `selectProbeFolder:true` selects that folder; `rowBounds:true` reports screen points (physical pixels) of the probe and probe-folder rows for real-mouse drags (`agent-temp`-style SetCursorPos/mouse_event helpers); `pasteFolder` id or `probe` selects a paste destination before the command; `dropInto` (folder id or `cof`) drops the selection set on that folder through the drag rules (COF drops wear; the record adds `dropTried`/`dropEffect`); `command` wear|add|takeOff|copy|cut|paste|trash|purgeSelected runs that set command and waits for it (`autoConfirm:true` answers its confirmation with yes); `parentReadBack:true` reports each probe's parent and the probe folder's parent and item count; `purgeNamedProbes:true` purges every Notecards item named like a probe (pasted copies) and trashes then purges leftover drop-probe folders; `favorite` true|false runs the set favourite command; `thumbnailFile` uploads one thumbnail for the set's targets; `readBack:true` reports each probe's thumbnail and favourite; `purge:true` purges the probes; `inventory-multi` events carry the set size, summary, command availability and target counts), `inventoryMenu` (inventory context menu: `id` selects a personal item, `folder:true` for a folder, or `items` [ids] selects a set; `invoke` (header, "Parent/Child" for a submenu entry) runs that entry as a click would and waits up to 90 s for its command, `autoConfirm:true` answering any confirmation, `promptText` any name prompt and `savePath` the texture save picker (a file for Save as…, a folder for Save selected as…), `fromFolderWindow:true` builds the menu a separate single-folder window shows (adds Show in Main Panel); `inventory-menu` events carry every header (" (disabled)" when greyed), the invoked entry, the inventory status, the selected row with its id and parent, the worn names, the last Copy outfit list text and `wornAttachment` (the worn root found for the row, with its object flags); item actions record `inventory-item-action` and Play Locally records `local-animation` started/stopped/finished), `notifications` (`open`/`close` the notification well; `tab` 0-3 selects System, Transactions, Invitations or Group; `inject` `system` (`message`, `caution`), `payment` (`received`, `amount`, `type`, `description`, `failed`; official wording), `invitation` (`fee`) or `notice` (`attachment`) adds a sample row, `offer` (`block`, `message`) opens a sample offer toast whose answer lands in `lastOfferChoice`; `expand`/`remove` take a row index on the current tab; `deleteAll`/`collapseAll`; `toastClose` (index) closes an open offer toast unanswered (it moves to the System list), `toastAnswer` (index) and `offerAnswer` (row index on the current tab) answer with `choice` accept|decline|block; `startupToast:true` shows the startup toast; `notifications` events carry the tab titles, menu title, every row (`IsOffer` marks waiting offers), the open `toasts` and `startupToast`; real payments record `notification-payment`; `notification-store` events report the restore count, the file path and the startup toast check), `inventoryFolderView` (single-folder inventory: `open:true` opens the inventory; `multi` 0-2, `single` and `findOriginalWindow` booleans set the three folder settings; `item` (id, `folder:true`) selects a tree row; `mode` single|multi or `toggle:true` press the view-mode button; `window` (index) targets an open single-folder window, otherwise the main window's single-folder view; `navigate` (folder id), `back`, `forward`, `up` move it; `selectRow` (row id) selects a row in it; `doubleClick` (row id) double-clicks a row with the current settings (a folder id in the tree when the main window is multi-folder); `openWindow` (folder id) opens or focuses a window; `findOriginal:true` runs Find original on the selected link; `closeWindows:true`; `viewMode` list|gallery|combination sets the target view's mode; `selectName` selects the first row of the shown folder with that name (a gallery tile when it is one, scrolled into view), `activate:true` then opens it; waits 400 ms unless `noWait`; `inventory-folder-view` events carry the mode, `uiSettleMs` (the request through layout and the next render), each view's folder/path/rows/first 40 names/selection/back-forward stacks, its `viewMode`, `ShowsList`/`ShowsGallery`, `listRows`, `tiles`, `tileNames`, `tilesOnScreen` (tiles in realized rows), `thumbnailsShown`, `thumbnailLoads`, `galleryColumns`, `galleryRows` and `selectedTiles`, the shared selection and the settings), `inventoryFavorite` (`open:true` opens the inventory; `createProbe:true` makes a throwaway notecard in Notecards and selects it; `item` (id, `folder:true`) selects a row; `favorite` true|false runs Add to / Remove from Favorites on the selection; `collapse:true` collapses its folder; `useStar`/`hollowStar`/`colorText` booleans and `attachBehavior` 0|1 set Inventory settings; `openSettings:true` opens that window; `purge:true` trashes and purges the probe; `inventory-favorite-state` events carry the row's favourite/mark/highlight, add/remove availability and the parent's `hasFavorites`/mark; `inventory-favorite` events record each change), `buildGrid` (`resolution`, `drawSize`, `opacity` numbers, `subUnit` bool and `mode` world|local|reference set the saved grid options; `useSelection:true` runs Use selection for grid; `openOptions`/`closeOptions` show or close Grid Options; drive a drag with `manipulator` (`snap:true`, `forceDrag:true`) and `press`/`move`/`release` on the projected axes, then read the `build-grid` event: frame origin/rotation/scale, reference box, drag axis/plane/delta, pivot, `snapInRegime`, `snapSubdivisions`, ruler offset axis/metres, manipulator vertex count and ruler labels; rotate drags add `rotateSnapRegime`, `rotateDegrees`, `ringRadiusMeters`, `rotateEdgeOn` and `rotateSnapPlane` (edge-on rings: 1 the +axis snap plane, 2 the -axis plane) (press a ring sample from `manipulator` `Rings`, which can coincide where rings cross, and move past twice the ring radius to snap; labels carry the compass ticks); stretch drags add `stretchSnapRegime` (0 free, 1/2 corner rows, 3 face), `stretchSnappedMeters` (distance from the scale centre), `stretchUnits` and `stretchOffsetMeters` (the off-line distance that starts snapping); a worn-attachment anchor adds `anchorAttachmentFrame` (its attachment point's posed position/rotation, which is also the World-mode grid frame) and every record carries `gridOrigin`; a HUD selection edits in the HUD camera: `manipulator` reports `Hud`, `HudZoom`/`HudTargetZoom` and `GridScale` (the World grid is capped at 0.5), its projected axes, rings, corners and faces are HUD screen points, and `wheel` zooms the HUD (0.1-1, reset when the selection stops being HUD) instead of the camera), `scriptEditor` (script editor: `createProbe:true` creates a root-folder script and opens it, `caret` n moves the caret (focusing the text), `insert` text inserts at the caret as the Insert list does; the record adds `keywords` (luau, origin Region|Bundled, count), `keywordHelp`, `highlightSpanCount` and the first 40 `highlightSpans`; `item` (+`name`) opens a personal script, `object` (+`objectName`, `objectItem`) opens a script inside an object through the contents window (`createObjectScript:true` adds a script first); `target` (mono/lsl2/...) picks the compile target, `running` (bool) toggles Running and `reset:true` resets a script inside an object; `text` sets the text; `search`/`replace` fill the Search / Replace bar (opening it), `caseInsensitive` sets the box, `find` n runs Search n times, `replaceNext:true` runs Replace, `replaceAll:true` Replace All; `gotoLine` n runs Go to line with Enter; `selectError` (index, -1 clears) selects an error row; `save:true` saves and waits for the compile; `close:true` closes; `purge:true` closes and purges the probe; `purgeStaleProbes:true` purges probe scripts an earlier run left in the inventory root (`script-editor-probes` event); `keys` (array) plays input steps on the text box like a keyboard (`"type:abc"` raises one TextInput per character, otherwise a chord such as `"Enter"`, `"Ctrl+D"`, `"Shift+Tab"`, `"Alt+Up"`, `"Ctrl+/"`); `command` runs a code command by name (complete, signature, definition, bracket, comment, indent, outdent, duplicate, deleteLine, moveUp, moveDown, selectLine, lineBelow, lineAbove, zoomIn, zoomOut, zoomReset); `hoverAt` n shows the hover help for the name at offset n (`hoverShown`); `paste` text pastes with the re-indent rules; `renameTo` (+`renameAt` offset, default the caret) renames a name (`renamed`); `findPrevious` n runs Shift+F3 n times; `template` title applies a starter script (`templateApplied`); `external:true` opens the script in the program from the settings (`openedExternally`, `externalFile`; event `external-editor`), `writeDraft` writes the draft now, `closeKeepDraft` closes keeping it (as a crash would), `restoreDraft` / `discardDraft` answer the kept-changes bar; `problemHoverAt` n shows the error / bracket hover; `tryClose` closes like the title bar and answers the Save changes? prompt with Cancel (`closeAttempt`: prompted, title, stillOpen); the record adds `dirty`, `pendingDraft`, `helpUrl` (what F1 opens) and each error's `Help`, and `assist` adds `quickFix`, `templates`, `snippets`; `close` / `purge` never prompt; the record's `assist` carries the code-assist state (language, completion open/items/selected/detail, signature text with the current argument in [brackets], hover text, bracket pair, word occurrences, error squiggle ranges, warning (bracket problem) offsets, search match offsets, gutter error/warning lines, rename box open, gutter visibility/width/lines/caret line, font size, outline); `script-editor` events carry status, `objectId`, `title`, `live`, `running`, `compileTarget`/`compileTargets`, `errors` (text, 0-based line/column), `selectedError`, `compileStatus`, `cursorText`, caret line/column, selection, the search results and the text up to 2000 characters), `notecardEmbedded` (embedded notecard items: `createProbe:true` makes a probe folder with a landmark, a notecard and a carrier notecard embedding both, and opens the carrier; `item` (+`name`) opens a personal notecard; `appendText` appends to the editor text; `keys` plays keys such as `Ctrl+S`; `copy` (row index) copies that item into its type's default folder and waits for it in AIS; `open` (row index) opens it as the editor would, answering the copy dialog with Copy; `save:true` saves and waits; `trackCopy` (item id) adds an item to the cleanup list; `cleanup:true` closes the editor, purges tracked copies and trashes the probe folder; `notecard-embedded` events record each open/copy and a `state` row with status, rows (name, type, char index, item/asset ids, open action), the display text and `storedEmbeddedChars`), `remoteParcel` (`region` name + `x`,`y`,`z`, optional `regionId`: RemoteParcelRequest then ParcelInfoRequest; `remote-parcel` events carry the handle, parcel id and name, or the error), `itemThumbnail` (`createProbe:true` makes a root-folder notecard to work on; `item` (id, `folder:true` for folders) selects a target; `file` (local image path), `texture` (asset id), `paste` (clipboard text), `snapshot:true` (256 x 256 view capture through the snapshot window) and `remove:true` run the change-thumbnail actions and wait; `readBack:true` fetches the item's thumbnail from the grid; `purge:true` trashes and purges the probe; `item-thumbnail` events), `defaultPermissions` (`open:true` opens World > Set default permissions; `set` `{Category:{nextOwnerCopy,nextOwnerModify,nextOwnerTransfer,shareWithGroup,everyoneCopy}}` edits the open window's rows; `reset:true` restores the official defaults; `ok:true` saves and sends the Objects row to AgentPreferences; `probe:true` creates a root-folder notecard with the Notecards row, reads its masks back and purges it (`default-permissions-probe` event with `passed`); `default-permissions` events list saved and edited masks per category), `gestureComplete` (`target` chat|world, `text` sets the whole line (a '/prefix' lists matching active gesture triggers), `key` up/down/tab/enter/escape (enter fills in the trigger but does not send; inject a real Enter with `key` + `sourceId:"Composer"` to send); `gesture-complete` events with open/count/total/first/text), `emojiPicker` (`target` chat|world opens the picker for that composer, `search`, `pick:"first"`, `keepOpen`,
   `close`; `emoji-picker` events carry the filter, match/row/tab counts, usage counts and both composer texts).
 - **Chat links:** `chatLinks` (`text` describes the links found in that text with their current labels, query,
   tooltip, underline and id; `rows` (default 20) reports the selected conversation's links and `renderedLinks`;
@@ -600,16 +1213,94 @@ their value. Main groups:
   `hover`; `mentionSound` true|false sets PlaySoundChatMention for the session. The
   result also carries `keyboardMode`, `uiSoundsPlayed` and each conversation's `unread` and `unreadMention`). Events:
   category `chat-link`; mention sounds record `audio` "UI sound." with reason `chatMention`.
+- **Events, sounds, chat size:** `eventReminders` (`test` name with `inSeconds` adds one here only), `nearbySounds` (`open`,
+  `silence` or `hear` sound id, `forget`), `volumeLevels` (`open`, `shot` path once open, `level` label with `percent` or
+  `muted`), `transcriptWheel` (`delta`, `ctrl`), `transcript` (`to` an offset, -1 the end; `point` a text with `clicks` or `dragTo`; `sender` rests on the name of a line;
+  returns offset, what is below, layouts made, selection), `personCard` (`id`, `open`; the card on a row, ask twice),
+  `uiStalls` (`watch`, `atLeastMs`, `clear`, `note`; times in which the UI thread answered nothing, with GC and JIT in them), `scriptLayout`,
+  `messageMenu` (`text`, `choose`: the right-click menu of the last message with that text). Events: `event-reminder`, `nearby-sound`.
+- **Accounts, inventory search, land, quiet groups:** `loginForm` (`account` index, `forget:true`; names only, never a
+  password), `inventorySearch` (`text`, `kind`, `age`, `order` by index, `trash`, `reveal` row,
+  `deep` `text`, `landmarks`, `links`, `copies` or `report`; `inventory-search` event with
+  the rows and milliseconds), `landHoldings` (`land-holdings` event), `groupQuiet` (`group`, `quiet`, `seconds` for a while; returns the setting, the
+  selected chat and every chat with its unread count).
+- **Chat without sending:** `hearChat` (`text`, `kind` normal/whisper/shout, `id`, `name`, `object`) acts out nearby chat on this computer only. `nameTags`
+  takes `distance`. Event: `open-chats`.
+- **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
+  Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.
+- **Region alerts and ratings:** `regionAlert` (`message`, `name`, `parameters`, `modal`) makes up an alert on this computer. `contentRating` reads the
+  preference, and with `set` (Pg, Mature, Adult) saves it on the grid: put it back. A refused `teleportRegion(ByName)` answers with `alertId` and
+  `alertParameters`. Events: `content-rating`, `alert` (those not shown), `blocks` (unblocked by itself), `gestures` (not loaded).
+- **Animation files, faces, uploads:** `animationFile` (`path`; opens the window, `refused` has the reason if not), `expression` (`name` such as `express_smile`,
+  optional `id` of an avatar; here only; `builds` counts heads built with a face), `selectionDetail` (optional `index` 0 by distance, 1 high to 4 lowest; reply `meshes` with level and triangles of the selected ones), `nameCache` (optional `id`; how many names are known, and when that one was heard), `uploadFile` (`path`; chooses it in the open "Upload asset" window, uploads
+  nothing). Events: `animation-file`, `avatar-expression`.
+- **Materials, mute file, inventory windows:** `materialFile` (`path`; opens the window, `refused` has the reason if not), `muteFile` (`save` or `add`: path, in the
+  open Mute list window; adding asks in a `ConfirmWindow`), `inventoryWindows` (`another`; `drop` item, `to` folder, `from`, `on`: window numbers; `watch`: a
+  folder to list in each). Events: `material-file`, `mutes`, `inventory-follow`.
+- **Ages, dropped files:** `accountAge` (lists the ages known; `id` with `since`, a date, makes one up on this computer), `dropFiles` (`paths`, `x`, `y` in the main
+  window; takes the toolkit's own route). Events: `account-age`, `simulator-version`, `edit-camera`, `file-drop`.
+- **Messages from while signed out:** event category `offline-message` (dialog, `FromGroup`, transaction and asset ids, bucket as hex; never the text).
+  For a test the other account has to sign out properly (`window` `type=MainWindow` `close=true`) and be gone for a minute: after a killed process the grid
+  counts it as online and the message is lost.
+- **Saving inventory, buying, restarts:** `inventoryMenu` with `invoke` "Save on this computer…" and `savePath` opens the window, whose button then saves there (event
+  `inventory-save`); `openBuy` (`id`, `name`) opens the buy window and buys nothing (event `buy`); `regionRestart` also starts the way home (event `region-restart`).
+- **Small commands, more:** `quickActions` takes `holdStill` (true or false), `friendList` (a path) and `chat` (a path, for "Save this chat…"); events `hold-still`, `friend-list` and `drafts`.
+- **Another region:** `teleport` stays within the region; `teleportHistory` with `region`, `x`, `y`, `z` goes to any region.
+- **Tooltips and menus of buttons:** `window` lists a control's `tip`, lines that announce themselves (errors) and the selected row by its accessible name; `click` with "Button > Entry" needs a button that owns its menu (the access key mark `_` may be left out).
+- **Expanders:** `window` `click` on one opens or closes it.
+- **Textures, search, chats:** `reloadTextures` (`id`; event `texture-reload`), `markAllRead`, `inventorySearch` takes `field` (0 name, 1 maker, 2 id),
+  `rights` (0-5) and `save`/`use`/`forget` (a name). Event: `quick-switch`. Menu entries with a command are reported and
+  clicked by what the command allows now, whether or not their menu was ever opened.
+- **Dragging over windows:** `panelDrop` (`items`, `folder`, or `contents`: names of items in the open contents window; `window` type, `person`/`control`/`x`,`y`; `drop`) sends a drag through Avalonia's own drag
+  device (`DragProbe`), so routing is the real one. Events: `panel-drop`, `outfit-undo`, `data-use`. `statistics` also reports `dataUsed`; `rosterFilter`
+  takes `tell` (list name, empty for all).
+- **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count`, optional `owner` and `object`; made-up chat
+  or dialogs on this computer only, returns the lines shown; never test this with real messages), `rosterFilter` (`friends`, `groups` texts, `show` a list,
+  `putOn`/`takeOff` a list with `id`, `rename` with `to`, `delete`; returns the names shown and the lists), `gridStatus` (opens the window). Events: `flood`, `friend-presence`, `grid-status`.
+- **Objects in a file:** `blueprint` (`save` path with `ids`; `open` path shows the window; `build` path with `x`, `y`, `z`
+  builds there and returns the roots). Event: `blueprint`. Delete the objects afterwards.
+- **Full region, turning, animations in step:** `teleportRetry` (`actOut` a region name makes up the refusal; `start:true` with
+  `seconds` really repeats the last teleport asked for; `stop:true`), `turnToward` (`id` or `heading` in degrees, else the nearest person), `tryModel` (`id`, `name`, `path`; then `window` with `LocalModelWindow`; event `local-model`),
+  `syncAnimations`. Events: `teleport-retry`, `turn-toward`, `avatar-animation`.
+- **Chat windows, small commands:** `chatWindow` (`id`, none for Nearby; then `window` with type `ChatWindow`), `quickActions`
+  (`sitAgain`, `touchAgain`, `inventoryList` path, `onBattery` pretends until the next look, `idleSeconds` pretends nobody touched the viewer,
+  `touch`; returns location, seated, away, idle time, view angle, frame cap).
+  Events: `chat-window`, `power-source`, `inventory-list`, `disk-cache`, `camera-report`, `script-language`.
+- **Pinned chats, deep inventory search:** `pinChat` (`id` of an open chat, `pinned:false` unpins; returns the list in order).
+  Events: `pinned-chat`, `inventory-deep-search`, `inventory-copies`, `landmark-check`.
+- **Region watch, playing animations:** `regionWatch` (`open:true`, `add`, `remove`, `check:true`; `actOut` `offline` or `online`
+  with `name` pretends an answer from the map), `playingAnimations` (`open:true`; returns the list). Events: `region-watch`,
+  `playing-animations`, `object-line-up`.
+- **Payments, hidden chat, protected folders:** `moneyLog` (`open:true`; returns the newest 50), `chatFilter` (`texts`, `objectsOnly`; returns how many lines were hidden), `protectFolder` (`protect`; the folder selected in the inventory window, and what may be done with it); events `money-log`, `chat-filter`, `inventory-protection`.
+- **Recent people, land access:** `recentPeople` (`open:true`; returns the list), `land-access` event after a list was changed.
+- **Pictures and context menus:** `picture` reports the open picture viewer (`zoom`, `size`, `offset`, `maySave`; `savePath` saves). `window` lists the entries of the context
+  menu a click opened as `menu`; `pick: "Parent/Child"` chooses one. `/object` has `hoverText`. Event: `new-script`.
+- **What the viewer does by itself:** `automatic` (`clock` "22:05", `scripts` a number, `awayMinutes`; acts them out, the preferences decide). Events: `quiet-hours`, `script-count`,
+  `away`, `notes`.
+- **Group moderation, window places:** `chatModeration` (`group`, `open:true` to open the chat, or `agent`, `mute`, or `agent`, `name`, `say`: a made-up line on this computer only, which also goes to its chat log;
+  `chat-moderation` event), `composer` takes `conversation` (a target id, 404 when not open), `window` takes `place`
+  `[x,y,width,height]` and `state` and reports both; `/chat` lists `participants` and `isSilenced`.
+  `chatModeration` with `voice:true` stops and `voice:false` allows `agent`'s voice in the group's call, or everyone's without
+  `agent`; `gestureComplete` with `mentions:true` drives the "@" list; `inventorySearch` takes `favorites`. Events: `mention`, `pick`, `classified`.
+  `gestureList` (`open:true`; `play`, `toggle` or `trash` an item id; `rename` an id with `name`; `create` a name) returns `result` and
+  `gestures` with key, trigger, active and playing. Events: `mutes`, `object-clipboard`, `object-edit-action`.
+  `objectSearch` (`text`, `in`, `sort`, `descending`, `limit`; `look` an object id; `save` a CSV path) returns the status, refresh times
+  and rows of the Find objects window. `localMap` (`cameraAtTop`, `objects`, `parcels`, `physical`, `scripted`, `ranges` for the chat range rings; `person` takes that avatar's menu) returns the
+  layers, view cone, rotation, refresh time and menu. Events: `object-search`, `local-map`, `outside-link`.
+- **Animation overrider:** `animationOverrider` (`open:true`; `enabled`; `newSet`, `deleteSet` names; `state` with `add`
+  asset id and `name`, `seconds`; `sits`; `move` steps; `importFolder` set name; `notecard` item id with `folder`, or
+  `probeNotecard` text with `folder`, which makes a notecard, imports it and trashes it). Returns the sets, the state, the
+  started ids, the signalled animations with their states and what an import could not use.
 - **Address rules, music, text alerts:** `urlRules` (`add` pattern with `allow` and `use` Music|WebLink|RequestedPage;
   `remove` pattern; `evaluate` url with `use`; `answer` Allow|AllowDomain|AllowAddress|Block|BlockDomain|BlockAddress with
   `stopAsking` presses a button of the open question; `auto` answers later questions with that choice until "off";
   `browser:false` records pages instead of opening them; `confirmLinks` true|false; `request` url with `object` and
   `message` acts out an llLoadURL; `window:true` opens the rules window; returns the rules and the open `question`),
-  `parcelMusic` (`play` true or an address, `stop`; returns `state`, `playing`, `source`, `contentType`, `bytes`),
-  `chatAlerts` (`texts`, `sound`, `highlight` for the session, `sample` adds an incoming nearby line on this computer
+  `parcelMusic` (`play` true or an address, `stop`; returns `state`, `playing`, `source`, `contentType`, `title`, `bytes`),
+  `translation` (`text` adds a made-up nearby line on this computer, `ask:true` translates the last line of the selected chat; point the Azure address at a loopback server to test without a real service), `chatAlerts` (`texts`, `sound`, `highlight` for the session, `sample` adds an incoming nearby line on this computer
   only; returns the settings, `uiSoundsPlayed` and the `highlighted` text). `preferences` also takes `alertTexts` (one
   per line) and `confirmLinks`. Events: `url-rule`, `web-page`, `parcel-music`, `chat-alert`.
-- **RLV:** `rlvEnable` (`enabled`; also saves the preference), `rlvCommand` (`command`, optional `sender`
+- **RLV:** `rlvWindow` (opens the restrictions window; then `window` with `type:RlvWindow`), `rlvEnable` (`enabled`; also saves the preference), `rlvCommand` (`command`, optional `sender`
   object id and `senderName`; runs the line as if an owned object had sent it and returns the `/rlv` state;
   restrictions from a sender that is not in the scene expire after about five minutes; the state's `shown` block
   carries `standButton`, `sitStandButton`, `homeButton`, `flyButton`, `runButton`, `sitGroundButton` and
@@ -617,11 +1308,16 @@ their value. Main groups:
   a restriction), `rlv-setrot`, `rlv-adjustheight`, `rlv-setenv` (name, option), `rlv-camera` (camera limits changed), `rlv-setcam-fov` (requested, applied).
 - **Uploads:** `bulkUpload` (`files` (paths) or `folder` opens the bulk confirmation without the pickers;
   `scale1024` true|false toggles "Scale textures to a maximum of 1024px" (BulkUpload2KTextures); `prepare:true`
-  encodes every texture without uploading and decodes it back (`prepared`: bytes, `encodeMs`, decoded size);
+  encodes every texture and sound without uploading and decodes it back (`prepared`: bytes, `encodeMs`, decoded size; `preparedSounds`: bytes, `encodeMs`, `seconds`);
   `close:true`; `upload:true` presses Upload and spends the L$ shown. `bulk-upload` events carry the count and cost
   texts, `largeOptions`, the notice, the folder text, each entry's kind, name, source and target size, cost and
-  `Large`, and after an upload `status`/`uploaded`/`failed`/`charged`; `upload` events record "Bulk upload
+  `Large`, and after an upload `status`/`uploaded`/`failed`/`failures`/`charged`; `upload` events record "Bulk upload
   planned."/"finished." and failed items).
+  `modelUpload` (`path`?, and `medium`, `low`, `lowest`, `physics` for own files) opens File, Upload mesh model, loads the
+  files and answers with triangles per level, size, rights, price, `files` in use, `bones`, `notes` and textures; the `window` action (type `ModelUploadWindow`) sets the options and presses the buttons.
+  `QuoteButton` is free; `UploadButton` asks and then spends the L$ shown. `upload` events "Model priced."/"Model
+  uploaded."/"Model upload failed.". The preview is drawn on the processor (`ModelPreviewRenderer`) and only when
+  something changes; pictures are shown at 512 or less, with parts under half opacity left out.
 - **Outfit:** `takeOff` (`clothing` a wearable type name such as `shirt` takes off the top layer of that type; `all`
   removes every clothing link in one rewrite; `take-off` events list the item ids and outfit version), `detachAll`
   (Avatar > Take off > Detach all), `doNotDisturb` (`enabled` sets Do Not Disturb, omitted toggles; `offer:true` raises a
@@ -635,42 +1331,45 @@ their value. Main groups:
   `mouselook`, `pickAvatar`, `doubleClickAction`, `navigateMarker`.
 - **Objects/editing:** `select`, `edit`, `transform`, `manipulator`, `linkedParts`, `faceMode`, `faceSelect`,
   `contextMenu` (`id` an object, or `avatar` with optional `attachment` for the avatar/attachment menus; `invoke`
-  "Label" runs that leaf through the click handler (object menus without a clicked surface), `autoConfirm` and `choice` 0|1|-1 answer the next
+  "Label" runs that leaf through the click handler (`point` and `camera` `"<x, y, z>"` are the clicked surface and the eye, `onLand:true` acts as the ground there), `autoConfirm` and `choice` 0|1|-1 answer the next
   prompt once; items carry `targetId`/`Tag`; `world-menu` events), `selectNextPart` (`mode` next | previous | includeNext | includePrevious: World > Select elements;
   needs a selection with `linkedParts` or `faceMode` on; the reply's `selection` carries `stepped`, the selected
-  ids and faces; `select-next-part` events), `selectionFilters` (`ownedOnly`, `movableOnly`, `invisible`,
+  ids and faces; `select-next-part` events), `selectionFilters` (`ownedOnly`, `movableOnly`, `copyableOnly`, `lockedOnly`, `invisible`,
   `reflectionProbes`, `surround` booleans, omitted ones unchanged: the Build > Options filters; `selection-filters`
   events and the `/status.renderer.selectionFilters` block; a refused build click records "Selection filter refused
   the clicked object." in `pointer`; `/pick` is raw and ignores the filters, so check with `press`/`release` and
-  `rectSelect` in build mode), `scripts` (`id`, `op` reset | start | stop | mono | lsl | lsl-luau | luau: one Tools > Scripts
+  `rectSelect` in build mode), `scripts` (`id`, `op` reset | start | stop | delete | mono | lsl | lsl-luau | luau: one Tools > Scripts
   queue over the clicked linkset; the reply adds `queue` {title, done, messages} with the progress floater's lines;
-  `script-queue` events), `derender`, `touchObject`, `touchHud`, `createObject`, `buildPrimitive`,
+  `script-queue` events), `derender` (`id` or `localId`, `always` to keep it hidden, or `clear`), `quickSwitch` (`go` "text"
+  opens the first match), `chatLogSearch`, `personLabel` (`id`, `name`, `color`), `settingsFile` (`path`, `load`; events
+  `arrival`, `auto-answer`, `attention`, `person-label`), `touchObject`, `touchHud`, `createObject`, `buildPrimitive`,
   `setObjectPermission`, `setObjectSale`, `shapeParams`, `pbrOverride`, `objectMotion`, `objectState`,
   `objectFlags`, `textureEntry`, `showObjectProperties`, `openObjects`, `objectTransform` (`id`, `position`
   [x,y,z] and/or `rotation` [x,y,z,w]: exact stored root values through `SetTransformsAsync`, needing only move
   rights; a worn attachment root takes its attachment-relative offset (within 3.5 m) and rotation; unlike
   `transform` it sends no scale, so it can restore a worn object after a manipulator check), `objectLifecycle` (`id`,
-  `op` attach (`point` AttachmentPoint name, default Chest) | drop | delete (to Trash, no confirmation) | take (into
+  `op` attach (`point` AttachmentPoint name, default Chest) | drop | delete (to Trash, no confirmation) | link (`child` becomes a part of `id`) | take (into
   Objects; reports the new `itemId`) | wear (`id` is an inventory item, attached from inventory; use it after `take`
   when the test needs running scripts, because an object worn straight from Sandbox Cordova's no-script ground keeps
   its scripts suspended): wears a `createObject` test object and cleans it up in a sandbox;
+  `particleEditor` (`object` id, `name`, `close`: opens the particle editor for an object, then use `window`);
   `object-lifecycle` events), `worldDrop` (IN5: `items` ids or `folder` id become the drag rows; the target is a
   viewport point `x`/`y` picked like a real drag, or `objectId` (+`face`) or `land` [x,y,z]; `ctrl`/`shift`/`alt`
   modifiers; `planOnly` reports without dropping; `world-drop` events carry the pick, resolved target, acceptance,
-  per-row actions, status and error).
+  `heldByRlv`, per-row actions, status and error).
 - **Movement/teleport:** `walk`, `turn`, `playAnimation` (`id`, `playing`; signals a self animation such as a
-  built-in gun aim through AgentAnimation), `stopWalking`, `stand`, `sitGround`, `sitOn` (`id`, optional `x`/`y`/`z` prim-frame offset, `settleMs`; returns the seat-local pose, parent, parent world position, rendered root and last sit response; `seating` events), `walkTo` (`x`,`y`,`z` client autopilot), `sculpt` (`id` plus `make:true`, or `texture`+`type`, or `kind`: Sculpted base type, sculpt entry or preset; records a `sculpt` event with readback and built map size), `teleport`, `teleportLocal`,
+  built-in gun aim through AgentAnimation), `stopWalking`, `stand`, `sitGround`, `sitOn` (`id`, optional `x`/`y`/`z` prim-frame offset, `settleMs`, `read` to report without sitting; returns the client position, seat-local pose, parent, parent world position, rendered root and last sit response; `seating` events), `walkTo` (`x`,`y`,`z` client autopilot), `sculpt` (`id` plus `make:true`, or `texture`+`type`, or `kind`: Sculpted base type, sculpt entry or preset; records a `sculpt` event with readback and built map size), `teleport`, `teleportLocal`,
   `teleportRegion`, `teleportRegionByName`, `hoverHeight` (`height`; `ui: true` drives the View panel slider:
   local preview, then one AgentPreferences send 400 ms after the last change; records `hover-height` events),
   `away`.
 - **Social/prompts:** `scriptDialog`, `scriptPermission`, `friendOffer`/`friendRespond`/`friendRemove`,
-  `inventoryOffer`/`inventoryRespond`/`inventoryTrash`, `openIm` (`agent`, optional `name`: opens or shows a direct conversation as the IM buttons do; reply `opened`), `callingCardOffer` (`agent`: sends OfferCallingCard; `calling-card` event), `conversationSend` (`target` conversation UUID + `text`: selects that open conversation and sends through the composer; `conversation-send` event), `bulkPermissions` (`object` UUID with optional `typeMask`,
+  `inventoryOffer`/`inventoryRespond`/`inventoryTrash` (`item` or `folder` UUID, `purge`; answers when it is done, 2-4 s for a purge, or with the error; an item records `inventory-trash`), `openIm` (`agent`, optional `name`: opens or shows a direct conversation as the IM buttons do; reply `opened`), `callingCardOffer` (`agent`: sends OfferCallingCard; `calling-card` event), `conferenceStart` (`agents` UUID list), `conversationSend` (`target` conversation UUID + `text`: selects that open conversation and sends through the composer; `conversation-send` event), `bulkPermissions` (`object` UUID with optional `typeMask`,
   `nextModify`/`nextCopy`/`nextTransfer`, `everyoneCopy`, `groupShare`; or `probe:true`, a self-cleaning two-pass check on
   a Library object worn on a HUD point; `bulk-permissions`/`bulk-permissions-probe` events), `linkReplace` (`source`/`target` item UUIDs, `scan`; or
   `probe:true` for a self-cleaning server-readback check; `link-replace`/`link-replace-probe` events),
   `teleportOffer`/`teleportRespond`, `blockAvatar`,
-  `groups` (lists the agent's groups; `leave` a group UUID leaves it through Groups > Leave with the prompt answered yes;
-  `groups` event), `gesture`, `gestureKey`, `gestureRefresh`, `playAnimation`/`stopAnimation`/`stopAllAnimations`.
+  `groups` (lists the agent's groups; `leave` a group UUID leaves it through Groups > Leave with the prompt answered yes; `info` a group UUID opens its window;
+  `groups` event; event-queue messages about groups are recorded as `event-queue`, others are not since they can hold capability addresses), `gesture`, `gestureKey`, `gestureRefresh`, `playAnimation`/`stopAnimation`/`stopAllAnimations`.
 - **Avatars:** `impostors`, `avatarComplexity`, `avatarSurfaceArea`, `avatarComplexityMode`,
   `avatarRenderMode`, `jellyColorize`, `avatarCloud`, `avatarDebug` (filters incl. `uvChecker`; `keepHiddenFaces`
   true keeps never-drawn faces in remote avatar builds for A/B, count in `meshBuilds.remoteAvatarHiddenFaces`; every
@@ -889,8 +1588,17 @@ their value. Main groups:
   `teleportHistory` (`open` shows the window; `region` with `x`, `y`, `z` teleports there; `teleport` takes a row
   index and uses the history teleport; records the rows as a `teleport-history` event with title, region, date,
   global position and SLurl),
+  `favoritePlaces` (`add` makes a landmark here in the Favorites folder; `teleport` takes a place's name; records a
+  `favorite-places` event with the places),
+  `reconnect` (`lose` acts as if the connection was lost, `automatic` sets the preference, `now` and `stop` press the
+  buttons of the bar; records `reconnect` events),
+  `signInQuestion` (`kind` MfaRequired, TermsRequired or CriticalMessageRequired, `message`: shows the window without
+  signing in; the answer is a `sign-in` event with the length of the code, never the code),
+  `notificationArea` (`enabled` sets the preference, `minimize`, `restore`; records `notification-area` events),
+  `cancelTeleport` (presses Cancel on the teleport strip; records a `teleport` event. The strip's own "Teleport stage."
+  events carry the stage, the simulator's flags, the text shown and `canCancel`),
   `objectInspect` (`ids`: root object ids; opens Object details and records the loaded rows as an
-  `object-inspect` event), `cameraPreset` (`preset` 0 Rear, 1 Front, 2 Side; records the pose as a `camera` event, which lags one frame
+  `object-inspect` event), `cameraPreset` (`preset` 0 Rear, 1 Front, 2 Side, 3 and up the saved views; `save` name, `delete:true`; records the pose as a `camera` event, which lags one frame
   of camera smoothing), `regionRestart` (`seconds`, optional `name`: show the countdown, shake and UISndRestart as a
   RegionRestartSeconds alert would; `cancel`: close it; records `region-restart` events), `conversationLog`
   (`logging` sets LogChat, `open` shows the window, `save` writes now; records the rows as a
@@ -998,7 +1706,9 @@ their value. Main groups:
   GroupModeration, GroupNotice, AboutLand, Map, LibraryActions, LandmarkTeleport, StaleLandmark, ProfileLeave,
   ProfileImage, Disconnect, GroupChat, Presence, PictureInfo). Fixtures live in `LibFopSLop.LiveTests`
   (`gui-script-fixture`, `gui-group-notice-fixture`, `gui-debug-chat-fixture`, `gui-peer-walk`, `gui-peer-away`,
-  `gui-peer-pointat`, `gui-peer-reset`, `gui-peer-effects`). `gui-peer-effects` prints every BEAM/POINT/SPHERE/SPIRAL
+  `gui-peer-pointat`, `gui-peer-reset`, `gui-peer-effects`). `gui-peer-console --target <viewer agent>` takes commands on standard input
+  (`im`, `typing`, `lure`, `request`, `friend`, `offer`, `conference`, `confsay`, `confaccept`, `confleave`, `quit`) and prints
+  what NopBot receives. `gui-peer-effects` prints every BEAM/POINT/SPHERE/SPIRAL
   row it receives for 150 s and passes once a SPHERE arrives; the GUI records each sent effect as a `viewer-effect`
   event. `gui-debug-chat-fixture` rezzes a self-deleting DEBUG_CHANNEL talker and so
   needs build-enabled land (Ahern and Dore are protected). `gui-peer-bump-maps` (second account) rezzes seventeen
@@ -1013,7 +1723,7 @@ their value. Main groups:
   events. `benchmark` does it in one call; `sl.ps1 perf` too.
 - The development laptop (Intel Iris Xe) throttles: live numbers swing 3–4x with `% Processor Performance`.
   Compare builds back to back or on the fixture.
-- Foreground the window first: inactive windows present at ~4 FPS.
+- A window that is not in front draws at the full rate under diagnostics; a minimised one at 5 FPS.
 - Never measure pacing with `gpuTiming` on: ANGLE blocks on query reads (render 2.2 → 7.7 ms, 30 FPS lock).
   Use `gpuStagesAverage` over a reset window for GPU A/Bs. It also changes buffer behaviour: the flexible-upload
   stall (AR10b) did not happen with it on.
@@ -1401,6 +2111,8 @@ their value. Main groups:
   after start; `agent-temp/lowend/restart.ps1 -Cores n`, `cores.ps1` for the fixture) and the memory budget
   override. `tracewalk -- threads` joined with per-thread CPU from `(Get-Process).Threads` shows which threads
   spin; `tools/thread-cpu.ps1` does the join for native threads.
+- A window that hangs: `uiStalls` says when and how long, then `dotnet-trace collect -p <pid>`, `dotnet-trace convert --format Speedscope`
+  and `tools/ui-thread-profile.py <file>` say what the UI thread did. Frame timings do not show this: the world is drawn on.
 - Load smoothness: `tools/frame-hitches.ps1 [-Seconds 60] [-FromNow] [-ThreadCpu] [-Json file]` records every frame of a
   window from `/frames` and prints frames, FPS over the time they span, hitches (interval over 33 ms) with
   their summed time, what each hitch is charged to, and frames/hitches/hitch time per 15 s. A timeline row's

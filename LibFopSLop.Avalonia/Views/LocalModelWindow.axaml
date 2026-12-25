@@ -1,0 +1,34 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
+        x:Class="LibFopSLop.Avalonia.Views.LocalModelWindow"
+        Title="Try a model"
+        Width="500"
+        Height="460"
+        MinWidth="400"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Try a model">
+  <Grid Margin="14" RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" RowSpacing="8">
+    <TextBlock Classes="muted" TextWrapping="Wrap"
+               Text="Shows a model file in the place of an object, or of something you wear, without uploading it. Only you see it. When you save the file again, the object follows." />
+    <TextBlock x:Name="ObjectText" Grid.Row="1" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.Name="Object" />
+    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+      <Button x:Name="ChooseButton" Content="Choose a file…" Click="OnChooseClick" AutomationProperties.Name="Choose a model file for this object" />
+      <Button x:Name="RemoveButton" Content="Show the object itself" Click="OnRemoveClick" />
+    </StackPanel>
+    <Grid Grid.Row="3" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+      <TextBlock Text="Part" VerticalAlignment="Center" />
+      <ComboBox x:Name="PartBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnChoiceChanged"
+                DisplayMemberBinding="{Binding Name, DataType=services:LocalModelPart}" AutomationProperties.Name="Part of the file" />
+    </Grid>
+    <CheckBox x:Name="SizeBox" Grid.Row="4" Content="Size from the file, not of the object" IsCheckedChanged="OnSizeChanged" />
+    <DockPanel Grid.Row="5">
+      <TextBlock DockPanel.Dock="Top" Text="Objects that show a model" Margin="0,0,0,4" />
+      <ListBox x:Name="UseList" SelectionChanged="OnUseSelected" AutomationProperties.Name="Objects that show a model" />
+    </DockPanel>
+    <TextBlock x:Name="StatusText" Grid.Row="6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Model status" />
+    <Button Grid.Row="7" Content="Close" IsCancel="True" HorizontalAlignment="Right" MinWidth="80" Click="OnCloseClick" />
+  </Grid>
+</Window>

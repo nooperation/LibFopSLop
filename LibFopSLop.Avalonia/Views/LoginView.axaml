@@ -26,6 +26,25 @@
 
         <Separator Margin="0,6" />
 
+        <StackPanel Spacing="6" IsVisible="{Binding HasSavedAccounts}">
+          <TextBlock Text="Saved accounts" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <ComboBox ItemsSource="{Binding SavedAccounts}"
+                      SelectedIndex="{Binding SavedAccountIndex}"
+                      PlaceholderText="Choose an account"
+                      HorizontalAlignment="Stretch"
+                      AutomationProperties.Name="Saved accounts"
+                      AutomationProperties.HelpText="Fills in the account name, and the password if it is remembered." />
+            <Button Grid.Column="1" Content="Forget" Click="OnForgetAccountClick"
+                    AutomationProperties.Name="Forget this account"
+                    AutomationProperties.HelpText="Removes the chosen account and its password from this computer. Chat logs stay." />
+          </Grid>
+          <Button x:Name="ShortcutButton" Classes="compact" Content="Put a shortcut on the desktop" Click="OnShortcutClick" IsVisible="{Binding CanMakeShortcut}"
+                  ToolTip.Tip="A double click on it starts the viewer and signs in to this account. It holds the name, not the password."
+                  AutomationProperties.HelpText="A double click on it starts the viewer and signs in to this account. It holds the name, not the password." />
+          <TextBlock x:Name="ShortcutText" Classes="muted" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+
         <TextBlock Text="Account name" FontWeight="SemiBold" />
         <TextBox x:Name="AccountNameBox"
                  Text="{Binding AccountName}"
@@ -46,10 +65,19 @@
                  KeyDown="OnPasswordKeyDown" />
 
         <TextBlock Text="Start location" FontWeight="SemiBold" />
-        <TextBox Text="{Binding StartLocation}"
-                 PlaceholderText="last"
-                 AutomationProperties.Name="Start location"
-                 AutomationProperties.HelpText="Accepts last, home, or a location such as Sandbox Island slash 128 slash 128 slash 25." />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <TextBox Text="{Binding StartLocation}"
+                   PlaceholderText="last"
+                   AutomationProperties.Name="Start location"
+                   AutomationProperties.HelpText="Accepts last, home, or a location such as Sandbox Island slash 128 slash 128 slash 25." />
+          <Button x:Name="ChooseStart" Grid.Column="1" Content="Choose…"
+                  AutomationProperties.Name="Choose a start location"
+                  AutomationProperties.HelpText="Lists your last location, home, your favourite places and where you were lately.">
+            <Button.Flyout>
+              <MenuFlyout Opening="OnStartMenuOpening" />
+            </Button.Flyout>
+          </Button>
+        </Grid>
 
         <CheckBox Content="Remember _account name"
                   IsChecked="{Binding RememberAccount}"
@@ -91,6 +119,8 @@
                    Foreground="{DynamicResource ViewerErrorForeground}"
                    AutomationProperties.LiveSetting="Assertive"
                    AutomationProperties.Name="Sign-in error" />
+        <Button Classes="compact" Content="Grid status…" IsVisible="{Binding HasError}" Click="OnGridStatusClick"
+                AutomationProperties.HelpText="Shows whether the grid has reported trouble." />
 
         <Separator Margin="0,6" />
         <TextBlock TextWrapping="Wrap"

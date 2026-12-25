@@ -216,9 +216,11 @@ namespace LibFopSLop.Protocol
                     'u' => TryUuid(out value),
                     'd' => TryDate(out value),
                     '!' => TryUndefined(out value),
-                    't' => TryTrue(out value),
-                    'f' => TryFalse(out value),
+                    '1' or 't' or 'T' => TryBoolean("true", true, out value),
+                    '0' or 'f' or 'F' => TryBoolean("false", false, out value),
                     'b' => TryBinary(out value),
+                    's' => TrySizedString(out var sized) && SetScalar(sized, out value),
+                    'l' => TryUri(out value),
                     _ => false,
                 };
             }
@@ -382,8 +384,23 @@ namespace LibFopSLop.Protocol
                     }
 
                     var escaped = _text[_position++];
+                    if (escaped == 'x')
+                    {
+                        if (_position + 2 > _text.Length
+                            || byte.TryParse(_text.AsSpan(_position, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code) == false)
+                        {
+                            return false;
+                        }
+
+                        _position += 2;
+                        builder.Append((char)code);
+                        continue;
+                    }
+
                     builder.Append(escaped switch
                     {
+                        'a' => '\a',
+                        'v' => '\v',
                         'n' => '\n',
                         't' => '\t',
                         'r' => '\r',
@@ -594,28 +611,69 @@ namespace LibFopSLop.Protocol
                 return true;
             }
 
-            private bool TryTrue(out LlsdXml.Value value)
+            /// <summary>
+            /// Booleans are 1, 0, a single letter or the whole word, in either case (llsdserialize.cpp:640,711-764). Regions
+            /// write 1 and 0, so a material override with a double-sided setting depends on them.
+            /// </summary>
+            private bool TryBoolean(string word, bool parsed, out LlsdXml.Value value)
             {
-                value = new LlsdXml.Undefined();
-                return TryLiteral("true", out value, new LlsdXml.Scalar<bool>(true));
+                value = new LlsdXml.Scalar<bool>(parsed);
+                if (char.IsAsciiDigit(_text[_position]))
+                {
+                    _position++;
+                    return true;
+                }
+
+                var start = _position;
+                while (_position < _text.Length && char.IsAsciiLetter(_text[_position]))
+                {
+                    _position++;
+                }
+
+                return _position == start + 1 || _text.AsSpan(start, _position - start).Equals(word, StringComparison.OrdinalIgnoreCase);
             }
 
-            private bool TryFalse(out LlsdXml.Value value)
+            /// <summary>s(size)"raw data": the size counts UTF-8 bytes, and the text may hold quotes (llsdserialize.cpp:644).</summary>
+            private bool TrySizedString(out string value)
             {
-                value = new LlsdXml.Undefined();
-                return TryLiteral("false", out value, new LlsdXml.Scalar<bool>(false));
-            }
-
-            private bool TryLiteral(string literal, out LlsdXml.Value value, LlsdXml.Value parsed)
-            {
-                value = new LlsdXml.Undefined();
-                if (_text.AsSpan(_position).StartsWith(literal, StringComparison.Ordinal) == false)
+                value = string.Empty;
+                var open = _position + 1;
+                var close = _text.IndexOf(')', _position);
+                if (open >= _text.Length || _text[open] != '(' || close < 0 || close + 1 >= _text.Length || _text[close + 1] is not ('"' or '\'')
+                    || int.TryParse(_text.AsSpan(open + 1, close - open - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var size) == false)
                 {
                     return false;
                 }
 
-                _position += literal.Length;
-                value = parsed;
+                var quote = _text[close + 1];
+                var start = close + 2;
+                var end = start;
+                while (size > 0 && end < _text.Length && Rune.TryGetRuneAt(_text, end, out var rune))
+                {
+                    size -= rune.Utf8SequenceLength;
+                    end += rune.Utf16SequenceLength;
+                }
+
+                if (size != 0 || end >= _text.Length || _text[end] != quote)
+                {
+                    return false;
+                }
+
+                value = _text[start..end];
+                _position = end + 1;
+                return true;
+            }
+
+            private bool TryUri(out LlsdXml.Value value)
+            {
+                value = new LlsdXml.Undefined();
+                _position++;
+                if (TryQuoted(out var text) == false || Uri.TryCreate(text, UriKind.RelativeOrAbsolute, out var address) == false)
+                {
+                    return false;
+                }
+
+                value = new LlsdXml.Scalar<Uri>(address);
                 return true;
             }
         }

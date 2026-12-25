@@ -1,0 +1,40 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.FilmWindow"
+        Title="Film"
+        Width="440"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Film">
+  <StackPanel Margin="14" Spacing="10">
+    <TextBlock Classes="muted" TextWrapping="Wrap"
+               Text="Records the world view to an MP4 file. You can close this window meanwhile; the red button in the world view ends the film." />
+    <StackPanel x:Name="SetUpPanel" Spacing="10">
+      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+        <TextBlock Text="Size" VerticalAlignment="Center" />
+        <ComboBox x:Name="SizeBox" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Size of the film" />
+        <TextBlock Grid.Row="1" Text="Pictures a second" VerticalAlignment="Center" />
+        <ComboBox x:Name="RateBox" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Pictures a second" />
+        <TextBlock Grid.Row="2" Text="Speed" VerticalAlignment="Center" />
+        <ComboBox x:Name="LapseBox" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnLapseChanged"
+                  AutomationProperties.Name="Speed of the film" AutomationProperties.HelpText="A time-lapse film takes a picture now and then, and plays them quickly." />
+      </Grid>
+      <CheckBox x:Name="SoundBox" Content="With the sounds of the world"
+                ToolTip.Tip="What you hear, without voices and parcel music." />
+      <CheckBox x:Name="InterfaceBox" Content="With name tags and what I wear as a HUD" />
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Change…" Click="OnFolderClick" AutomationProperties.Name="Change the folder for films" />
+        <TextBlock x:Name="FolderText" TextTrimming="PathSegmentEllipsis" VerticalAlignment="Center" Margin="0,0,10,0" AutomationProperties.Name="Folder for films" />
+      </DockPanel>
+    </StackPanel>
+    <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Film status" />
+    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+      <Button x:Name="ShowButton" Content="Open the folder" Click="OnShowClick" />
+      <Button x:Name="FilmButton" Content="Start" MinWidth="80" Click="OnFilmClick" />
+      <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" />
+    </StackPanel>
+  </StackPanel>
+</Window>

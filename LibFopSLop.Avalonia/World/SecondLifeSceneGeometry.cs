@@ -1929,6 +1929,7 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             Guid excludeWornAvatarId = default,
             IReadOnlySet<Guid>? hiddenObjects = null,
+            bool hidePlants = false,
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
             CancellationToken cancellationToken = default,
@@ -1968,6 +1969,7 @@ namespace LibFopSLop.Avalonia.World
                     animeshPalettes,
                     excludeWornAvatarId,
                     hiddenObjects,
+                    hidePlants,
                     reuseVertices,
                     reuseIndices,
                     cancellationToken,
@@ -2002,6 +2004,7 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             Guid excludeWornAvatarId = default,
             IReadOnlySet<Guid>? hiddenObjects = null,
+            bool hidePlants = false,
             WorldVertex[]? reuseVertices = null,
             uint[]? reuseIndices = null,
             CancellationToken cancellationToken = default,
@@ -2076,7 +2079,8 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                if ((hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                    || (hidePlants && worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass))
                 {
                     // Client-side derender: excluded from the geometry estimate, meshes, picks and
                     // light/particle collection.
@@ -2395,6 +2399,7 @@ namespace LibFopSLop.Avalonia.World
                     hiddenAvatars,
                     animeshPalettes,
                     hiddenObjects,
+                    hidePlants,
                     cancellationToken);
 
                 if (cachedBaseEntry is null)
@@ -2447,7 +2452,8 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                if ((hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                    || (hidePlants && worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass))
                 {
                     // Client-side derender: absent from particles, lights and the mesh.
                     continue;
@@ -3089,6 +3095,7 @@ namespace LibFopSLop.Avalonia.World
             IReadOnlySet<Guid>? hiddenAvatars = null,
             IReadOnlyDictionary<Guid, Matrix4x4[]>? animeshPalettes = null,
             IReadOnlySet<Guid>? hiddenObjects = null,
+            bool hidePlants = false,
             CancellationToken cancellationToken = default)
         {
             var cellBuildStarted = Stopwatch.GetTimestamp();
@@ -3155,7 +3162,8 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                if ((hiddenObjects is { Count: > 0 } && hiddenObjects.Contains(worldObject.Id))
+                    || (hidePlants && worldObject.Shape is WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass))
                 {
                     // Client-side derender: the cell partition and cached cells must not contain it.
                     continue;

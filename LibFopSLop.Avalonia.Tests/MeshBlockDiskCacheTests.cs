@@ -108,4 +108,57 @@ public sealed class MeshBlockDiskCacheTests
             }
         }
     }
+
+    [Fact]
+    public async Task ConcurrentLevelsOfDetailOfOneMeshAreAllKept()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cache = new MeshBlockDiskCache(directory);
+            string[] names = ["lowest_lod", "low_lod", "medium_lod", "high_lod"];
+            for (var round = 0; round < 20; round++)
+            {
+                var assetId = Guid.NewGuid();
+                await Task.WhenAll(names.Select((name, index) => Task.Run(() => cache.WriteAsync(
+                    assetId,
+                    new SecondLifeMeshBlockSet([1, 2, 3], new Dictionary<string, byte[]> { [name] = [(byte)index] }),
+                    CancellationToken.None))));
+
+                var read = await cache.TryReadAsync(assetId, CancellationToken.None);
+                Assert.NotNull(read);
+                Assert.Equal(names.Order(), read.Blocks.Keys.Order());
+            }
+
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ADamagedEntryIsAMissAndIsDeleted()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var assetId = Guid.NewGuid();
+            var blockSet = new SecondLifeMeshBlockSet([1, 2, 3, 4], new Dictionary<string, byte[]> { ["high_lod"] = [5, 6] });
+            await new MeshBlockDiskCache(directory).WriteAsync(assetId, blockSet, CancellationToken.None);
+            var path = Path.Combine(directory, assetId.ToString("N") + ".meshblocks");
+            var bytes = await File.ReadAllBytesAsync(path);
+            // The name's length prefix follows the magic, the header and the count: an endless 7-bit number.
+            bytes.AsSpan(8 + 4 + 4 + 4, 6).Fill(0xFF);
+            await File.WriteAllBytesAsync(path, bytes);
+
+            Assert.Null(await new MeshBlockDiskCache(directory).TryReadAsync(assetId, CancellationToken.None));
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }

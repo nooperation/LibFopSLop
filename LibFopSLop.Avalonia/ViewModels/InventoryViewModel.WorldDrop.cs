@@ -82,9 +82,37 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Plans a drop of these rows on the target with the current modifier keys.</summary>
-        public static WorldDropPlan PlanWorldDrop(IReadOnlyList<InventoryTreeNodeViewModel> rows, WorldDropTarget target, WorldDropModifiers modifiers)
+        public WorldDropPlan PlanWorldDrop(IReadOnlyList<InventoryTreeNodeViewModel> rows, WorldDropTarget target, WorldDropModifiers modifiers)
         {
-            return InventoryWorldDrop.Plan(rows, target.Kind, target.Object, modifiers);
+            return InventoryWorldDrop.Plan(rows, target.Kind, target.Object, modifiers, step => RlvAllowsWorldDrop(step, target, modifiers));
+        }
+
+        /// <summary>
+        /// The RLV checks the reference makes while the row is still being dragged, so the cursor says no: rezzing,
+        /// giving, wearing, and putting things into the held seat or a locked attachment. Under <c>@interact</c> objects
+        /// go into the contents of HUDs only (dad3dRezObjectOnObject). The client refuses the same things when asked.
+        /// </summary>
+        private bool RlvAllowsWorldDrop(WorldDropStep step, WorldDropTarget target, WorldDropModifiers modifiers)
+        {
+            if (_owner.ActiveRlv is not { } rlv)
+            {
+                return true;
+            }
+
+            var worldObject = target.Object.GetValueOrDefault();
+            return step.Action switch
+            {
+                WorldDropAction.RezOnLand or WorldDropAction.RezOnObject => rlv.Permissions.CanRez(),
+                WorldDropAction.Give or WorldDropAction.GiveFolder => rlv.CanShare(target.AvatarId),
+                WorldDropAction.Wear => RlvAllowsWearing(step.Row, replace: modifiers.Control == false),
+                WorldDropAction.Attach => RlvAllowsWearing(step.Row, replace: false),
+                WorldDropAction.ApplyTexture or WorldDropAction.ApplyMaterial => rlv.CanEdit(worldObject.HitId),
+                WorldDropAction.AddToContents or WorldDropAction.AddScript or WorldDropAction.AddFolderToContents =>
+                    rlv.IsHeldSeat(worldObject.RootId) == false
+                    && (worldObject.IsAttachment == false || _owner.RlvAllowsDetaching(worldObject.RootId))
+                    && (step.Row.IsObject == false || worldObject.IsAttachment || rlv.Permissions.CanInteract()),
+                _ => true,
+            };
         }
 
         /// <summary>Performs a planned drop. Scene positions are converted to the hit region for rez placement.</summary>
@@ -96,12 +124,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             WorldDropModifiers modifiers)
         {
             var plan = PlanWorldDrop(rows, target, modifiers);
-            // RLV @share: dropping onto a resident is refused unless they are an exception (dad3dGiveInventory*
-            // returns ACCEPT_NO_LOCKED when RlvActions::canGiveInventory fails).
-            if (target.Kind == WorldDropTargetKind.Avatar && plan.CanDrop == true && _owner.RlvPermitsGiving(target.AvatarId) == false)
+            if (plan.HeldByRlv)
             {
-                Status = "Unable to give inventory due to RLV restrictions.";
-                return plan with { Acceptance = WorldDropAcceptance.NoLocked };
+                Status = "An RLV restriction does not allow that drop.";
+                _owner.Announcer.Announce(Status, Services.AnnouncementPriority.Assertive);
+                return plan;
             }
 
             if (_owner.Client is not { } client || plan.CanDrop == false)
@@ -167,12 +194,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await RezDroppedObjectAsync(client, row, step.Action == WorldDropAction.RezOnLand ? Guid.Empty : dropObject.HitId, sceneHit, sceneCamera).ConfigureAwait(true);
                     return;
                 case WorldDropAction.Give:
-                    await client.Inventory.OfferItemAsync(target.AvatarId, row.TargetId, token).ConfigureAwait(true);
-                    AnnounceGift(target.AvatarId, row.Name);
-                    return;
                 case WorldDropAction.GiveFolder:
-                    await client.Inventory.OfferFolderAsync(target.AvatarId, row.Id, WornItemIds(), token).ConfigureAwait(true);
-                    AnnounceGift(target.AvatarId, row.Name);
+                    await GiveDroppedAsync(client, row, target.AvatarId).ConfigureAwait(true);
                     return;
                 case WorldDropAction.AddToContents:
                     await client.Objects.InsertInventoryItemAsync(dropObject.RootId, row.TargetId, token).ConfigureAwait(true);
@@ -302,17 +325,5 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private HashSet<Guid> WornItemIds() => CurrentOutfit.Select(entry => entry.ItemId).ToHashSet();
-
-        private void AnnounceGift(Guid avatarId, string name)
-        {
-            // VEFFECT giveInventory (llgiveinventory.cpp:411-416): a 1 s beam to the recipient when in view.
-            if (_owner.RenderScene.TryGetObject(avatarId, out var recipient) && recipient is not null)
-            {
-                _owner.BroadcastSpiralEffect(SimMessages.ViewerEffectBeam, _owner.SelfId, avatarId, null, 1f, "give-inventory");
-            }
-
-            Status = $"Offered {name}.";
-            _owner.Announcer.Announce(Status, Services.AnnouncementPriority.Polite);
-        }
     }
 }

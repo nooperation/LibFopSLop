@@ -8,15 +8,24 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
-    public sealed class MapRegionRow
+    public sealed class MapRegionRow : ObservableObject
     {
-        public MapRegionRow(MapRegion region)
+        private readonly MainViewModel? _owner;
+        private int _people;
+
+        public MapRegionRow(MapRegion region, MainViewModel? owner = null)
         {
             Region = region;
+            _owner = owner;
         }
 
         public MapRegion Region { get; }
-        public string Name => string.IsNullOrWhiteSpace(Region.Name) ? "(unnamed region)" : Region.Name;
+
+        /// <summary>The region's name; <c>@showloc</c> hides it for the region the avatar is in and its neighbours.</summary>
+        public string Name => string.IsNullOrWhiteSpace(Region.Name) ? "(unnamed region)"
+            : _owner?.RlvFilterText(Region.Name, filterNames: false) ?? Region.Name;
+
+
         public string Coordinates => $"{Region.X}, {Region.Y}";
         public string Maturity => Region.Access switch
         {
@@ -26,12 +35,35 @@ namespace LibFopSLop.Avalonia.ViewModels
             _ => "Unknown maturity",
         };
 
-        public string Agents => Region.Agents == 0 ? "No agents" : $"{Region.Agents} agents";
-        public string AccessibleName => $"{Name}, grid {Coordinates}, {Maturity}, {Agents}";
+        /// <summary>
+        /// How many people the grid's map shows there, or 0 when it told nothing. The count in the region block is always 0
+        /// by now, and an empty region answers as little as a busy one, so nothing is said then (llworldmapview.cpp:1136-1152).
+        /// </summary>
+        public int People
+        {
+            get => _people;
+            set
+            {
+                if (SetProperty(ref _people, value))
+                {
+                    OnPropertyChanged(nameof(Agents));
+                    OnPropertyChanged(nameof(AccessibleName));
+                }
+            }
+        }
+
+        public string Agents => People switch
+        {
+            0 => string.Empty,
+            1 => "1 person",
+            _ => $"{People:N0} people",
+        };
+
+        public string AccessibleName => $"{Name}, grid {Coordinates}, {Maturity}{(People == 0 ? string.Empty : $", {Agents}")}";
     }
 
     /// <summary>Region map browsing and teleporting.</summary>
-    public sealed class MapViewModel : ObservableObject
+    public sealed partial class MapViewModel : ObservableObject
     {
         private const int MaximumVisibleRegions = 1024;
         private const int MaximumDotRequestRegions = 256;
@@ -63,6 +95,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _targetRegionX;
         private int _targetRegionY;
         private LandmarkTarget? _landmarkTarget;
+        // What was said about the chosen place outlasts the regions loaded around it
+        private bool _isStatusAboutPlace;
         private CancellationTokenSource? _regionReloadCancellation;
         private bool _loadingRegions;
         private bool _regionReloadPending;
@@ -81,7 +115,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _mapDots = owner.MapDots;
             RefreshCommand = new AsyncRelayCommand(LoadAroundCurrentRegionAsync, () => !IsBusy, ReportError);
             FindCommand = new AsyncRelayCommand(FindRegionAsync, () => !IsBusy && SearchText.Trim().Length > 0, ReportError);
-            TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false, ReportError);
+            TeleportCommand = new AsyncRelayCommand(TeleportAsync, () => IsBusy == false && _owner.RlvAllowsTeleportToLocation, ReportError);
             StopTrackingCommand = new RelayCommand(StopTracking, () => _owner.IsTracking);
             // A lower tile level shows fewer regions at a larger scale, so zooming in decreases it.
             // At the most detailed tile level, further zoom steps magnify the drawing itself.
@@ -118,7 +152,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public IReadOnlyList<MapLabel> MapLabels
         {
-            get => _mapLabels;
+            get => _owner.RlvHidesLocation ? [] : _mapLabels;
             private set
             {
                 if (SetProperty(ref _mapLabels, value))
@@ -280,8 +314,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Layer overlays are shared with the Nearby mini map through <see cref="MapOverlayState"/>.</summary>
         public MapOverlayState Overlays => _owner.MapOverlays;
 
-        public IReadOnlyList<MapMarker> MapMarkers => _owner.MapOverlays.Markers;
-
         public string MapMarkerSummary
         {
             get
@@ -428,7 +460,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string SelectedSummary => SelectedRegion is null
             ? "No region selected."
-            : $"{SelectedRegion.Name}, grid {SelectedRegion.Coordinates}, {SelectedRegion.Maturity}, {SelectedRegion.Agents}.";
+            : $"{SelectedRegion.AccessibleName}.";
 
         public string SearchText
         {
@@ -445,7 +477,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Status
         {
             get => _status;
-            private set
+            internal set
             {
                 if (SetProperty(ref _status, value))
                 {
@@ -509,9 +541,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (e.PropertyName == nameof(MainViewModel.MapDots))
             {
                 RefreshMapDots();
+                NoticeOwnRegion();
                 OnPropertyChanged(nameof(MapSummary));
-                    OnPropertyChanged(nameof(MapDetailsText));
+                OnPropertyChanged(nameof(MapDetailsText));
                 CenterOnMeCommand.RaiseCanExecuteChanged();
+            }
+            else if (e.PropertyName == nameof(MainViewModel.RlvAllowsTeleportToLocation))
+            {
+                TeleportCommand.RaiseCanExecuteChanged();
+            }
+            else if (e.PropertyName == nameof(MainViewModel.RlvHidesLocation))
+            {
+                // The rows read their names again when the list hands them out anew
+                var rows = Regions.ToArray();
+                var selected = SelectedRegion;
+                Regions.Clear();
+                foreach (var row in rows)
+                {
+                    Regions.Add(row);
+                }
+
+                SelectedRegion = selected;
+                RefreshMapLabelsForZoom();
+                OnPropertyChanged(nameof(MapLabels));
+                OnPropertyChanged(nameof(MapLabelSummary));
+                OnPropertyChanged(nameof(SelectedSummary));
+                OnPropertyChanged(nameof(MapSummary));
+                OnPropertyChanged(nameof(MapDetailsText));
             }
             else if (e.PropertyName == nameof(MainViewModel.TrackedTarget))
             {
@@ -530,36 +586,35 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RefreshMapDots()
         {
-            if (_landmarkTarget is { } target)
+            var showResidentDots = ZoomLevel <= DetailZoomLevel;
+            var connectedGrids = _owner.ConnectedRegionGrids;
+            // The world map shows named live residents (self, friends, and everyone tracked in
+            // connected regions) plus landmarks. Anonymous mini-map estimates are not reused here.
+            var dots = _owner.MapDots
+                .Where(dot => dot.IsSelf == true || dot.IsLandmark == true || string.IsNullOrEmpty(dot.Name) == false)
+                .Where(dot => showResidentDots || dot.IsSelf == true || dot.IsFriend == true || dot.IsLandmark == true)
+                .ToList();
+            if (showResidentDots == true && ShowEstimatedResidentDots == true)
             {
-                MapDots =
-                [
-                    new MapDot(
-                        target.MapRegionX,
-                        target.MapRegionY,
-                        target.MapMarkerLabel,
-                        IsFriend: target.IsFriend,
-                        IsLandmark: target.IsFriend == false),
-                ];
+                dots.AddRange(_agentLocationDots.Where(dot =>
+                    connectedGrids.Contains(((int)Math.Floor(dot.RegionX), (int)Math.Floor(dot.RegionY))) == false));
             }
-            else
-            {
-                var showResidentDots = ZoomLevel <= DetailZoomLevel;
-                var connectedGrids = _owner.ConnectedRegionGrids;
-                // The world map shows named live residents (self, friends, and everyone tracked in
-                // connected regions) plus landmarks. Anonymous mini-map estimates are not reused here.
-                var dots = _owner.MapDots
-                    .Where(dot => dot.IsSelf == true || dot.IsLandmark == true || string.IsNullOrEmpty(dot.Name) == false)
-                    .Where(dot => showResidentDots || dot.IsSelf == true || dot.IsFriend == true || dot.IsLandmark == true)
-                    .ToList();
-                if (showResidentDots == true && ShowEstimatedResidentDots == true)
-                {
-                    dots.AddRange(_agentLocationDots.Where(dot =>
-                        connectedGrids.Contains(((int)Math.Floor(dot.RegionX), (int)Math.Floor(dot.RegionY))) == false));
-                }
 
-                MapDots = dots;
+            // The place or person the map was opened for; the user has a dot already
+            if (_landmarkTarget is { } target && (target.IsFriend == false || target.AvatarId != Guid.Empty))
+            {
+                dots.RemoveAll(dot => dot.Id != Guid.Empty && dot.Id == target.AvatarId);
+                dots.Add(new MapDot(
+                    target.MapRegionX,
+                    target.MapRegionY,
+                    target.MapMarkerLabel,
+                    IsFriend: target.IsFriend,
+                    IsLandmark: target.IsFriend == false,
+                    Id: target.AvatarId));
             }
+
+            MapDots = dots;
+            NoticeVisits();
 
             OnPropertyChanged(nameof(MapSummary));
             OnPropertyChanged(nameof(MapDotSummary));
@@ -612,24 +667,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             TargetX = target.LocalX.ToString("0", CultureInfo.InvariantCulture);
             TargetY = target.LocalY.ToString("0", CultureInfo.InvariantCulture);
             TargetZ = target.LocalZ.ToString("0", CultureInfo.InvariantCulture);
-            MapDots =
-            [
-                new MapDot(
-                    target.MapRegionX,
-                    target.MapRegionY,
-                    target.MapMarkerLabel,
-                    IsFriend: target.IsFriend,
-                    IsLandmark: target.IsFriend == false),
-            ];
+            RefreshMapDots();
+            ShowSelectionCommand.RaiseCanExecuteChanged();
             TargetMarkerX = double.NaN;
             TargetMarkerY = double.NaN;
             if (ZoomLevel <= DetailZoomLevel
                 && MapLabels.Any(label => label.RegionX == target.GridX && label.RegionY == target.GridY) == false)
             {
-                MapLabels = MapLabels.Append(new MapLabel(target.GridX, target.GridY, target.RegionName)).ToArray();
+                MapLabels = _mapLabels.Append(new MapLabel(target.GridX, target.GridY, target.RegionName)).ToArray();
             }
 
-            Status = $"Landmark: {target.CoordinatesText}.";
+            _isStatusAboutPlace = true;
+            Status = $"{(target.IsFriend ? "Resident" : "Landmark")}: {target.CoordinatesText}.{(DistanceText(target.MapRegionX, target.MapRegionY) is { Length: > 0 } away ? $" {away}." : string.Empty)}";
             // LLFloaterWorldMap::trackLandmark / trackAvatarID: focusing a landmark or a friend tracks it (TB1).
             if (target.IsFriend == false)
             {
@@ -689,15 +738,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                 SelectedRegion = row;
             }
 
+            if (_landmarkTarget is not null)
+            {
+                _landmarkTarget = null;
+                RefreshMapDots();
+            }
+
             _targetRegionX = gridX;
             _targetRegionY = gridY;
+            ShowSelectionCommand.RaiseCanExecuteChanged();
             TargetMarkerX = regionX;
             TargetMarkerY = regionY;
             TargetX = ((regionX - gridX) * 256).ToString("0", CultureInfo.InvariantCulture);
             TargetY = ((regionY - gridY) * 256).ToString("0", CultureInfo.InvariantCulture);
-            Status = row is null
-                ? $"Selected map point {gridX}, {gridY}."
-                : $"Selected {row.Name} at {TargetX}, {TargetY}.";
+            _isStatusAboutPlace = true;
+            Status = DescribeSelection();
 
             // LLWorldMapView::handleMouseUp tracks the clicked point (TB1); the height is the Z field, else the agent's.
             var z = float.TryParse(TargetZ, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedZ) && float.IsFinite(parsedZ)
@@ -724,6 +779,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner.MapOverlays.Invalidate();
             IsBusy = true;
             ErrorMessage = string.Empty;
+            _isStatusAboutPlace = false;
             Status = "Loading nearby map regions…";
             try
             {
@@ -885,9 +941,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RebuildAgentLocationDots(merged);
                 _ = RefreshAgentLocationsAsync(merged, _owner.SessionToken);
                 _ = EnsureMapLayersAsync(_owner.SessionToken);
-                Status = bounds.Limited
+                var loaded = bounds.Limited
                     ? $"Showing the central {bounds.MaxX - bounds.MinX + 1} by {bounds.MaxY - bounds.MinY + 1} regions. Zoom in to see the full area."
                     : $"{Regions.Count} regions loaded around grid {gridX}, {gridY}.";
+                if (_isStatusAboutPlace == false)
+                {
+                    Status = loaded;
+                }
+
                 if (announce == true)
                 {
                     _owner.Announcer.Announce($"{Regions.Count} map regions loaded.", AnnouncementPriority.Polite);
@@ -956,12 +1017,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             Regions.Clear();
             foreach (var region in ordered)
             {
-                Regions.Add(new MapRegionRow(region));
+                Regions.Add(new MapRegionRow(region, _owner));
             }
 
             RefreshMapLabelsForZoom();
             var selected = selectName is { Length: > 0 }
-                ? Regions.FirstOrDefault(row => string.Equals(row.Name, selectName, StringComparison.CurrentCultureIgnoreCase))
+                ? Regions.FirstOrDefault(row => string.Equals(row.Region.Name, selectName, StringComparison.CurrentCultureIgnoreCase))
                     ?? Regions.FirstOrDefault(row => row.Region.X == gridX && row.Region.Y == gridY)
                 : Regions.FirstOrDefault(row => row.Region.X == previousSelectionX && row.Region.Y == previousSelectionY);
             if (selected is null && selectName is { Length: > 0 })
@@ -975,11 +1036,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     0,
                     0,
                     Guid.Empty);
-                selected = new MapRegionRow(fallback);
+                selected = new MapRegionRow(fallback, _owner);
                 Regions.Insert(0, selected);
                 if (ZoomLevel <= DetailZoomLevel)
                 {
-                    MapLabels = MapLabels.Append(new MapLabel(fallback.X, fallback.Y, fallback.Name)).ToArray();
+                    MapLabels = _mapLabels.Append(new MapLabel(fallback.X, fallback.Y, fallback.Name)).ToArray();
                 }
             }
 
@@ -1001,6 +1062,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var now = DateTimeOffset.UtcNow;
             var dots = new List<MapDot>();
+            var here = _owner.Client?.Avatar.Location is { } at ? ((int)(at.GlobalX / 256), (int)(at.GlobalY / 256)) : (-1, -1);
+            foreach (var row in Regions)
+            {
+                var handle = row.Region.RegionHandle;
+                var people = _agentDotCache.TryGetValue(handle, out var counted) && counted.ExpiresAt > now ? counted.People : 0;
+                row.People = people + ((row.Region.X, row.Region.Y) == here ? 1 : 0); // The grid leaves out the one who asks
+            }
+
+            OnPropertyChanged(nameof(SelectedSummary));
             foreach (var region in regions.Where(region => region.Exists))
             {
                 if (_agentDotCache.TryGetValue(region.RegionHandle, out var cached) && cached.ExpiresAt > now)
@@ -1109,10 +1179,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var nearby = _owner.MapDots;
             var dotsByRegion = new Dictionary<(uint X, uint Y), List<MapDot>>();
+            var peopleByRegion = new Dictionary<(uint X, uint Y), int>();
             foreach (var item in items)
             {
                 var x = item.X / 256.0;
                 var y = item.Y / 256.0;
+                var key = ((uint)Math.Floor(x), (uint)Math.Floor(y));
+                peopleByRegion[key] = peopleByRegion.GetValueOrDefault(key) + Math.Max(item.Extra, 0);
                 if (nearby.Any(dot =>
                     Math.Abs(dot.RegionX - x) < 0.02
                     && Math.Abs(dot.RegionY - y) < 0.02))
@@ -1120,7 +1193,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                var key = ((uint)Math.Floor(x), (uint)Math.Floor(y));
                 if (dotsByRegion.TryGetValue(key, out var list) == false)
                 {
                     list = [];
@@ -1142,48 +1214,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var key = ((uint)region.X, (uint)region.Y);
                 _agentDotCache[region.RegionHandle] = new CachedAgentDots(
                     expires,
-                    dotsByRegion.GetValueOrDefault(key) ?? []);
-            }
-        }
-
-        private async Task FindRegionAsync()
-        {
-            var client = _owner.Client;
-            if (client is null)
-            {
-                return;
-            }
-
-            IsBusy = true;
-            ErrorMessage = string.Empty;
-            Status = $"Looking up {SearchText}…";
-            try
-            {
-                var region = await client.Map.GetRegionAsync(SearchText.Trim(), _owner.SessionToken).ConfigureAwait(true);
-                _regionCache.Store([region]);
-                var existing = Regions.FirstOrDefault(row => row.Region.X == region.X && row.Region.Y == region.Y);
-                if (existing is null)
-                {
-                    existing = new MapRegionRow(region);
-                    Regions.Insert(0, existing);
-                }
-
-                RefreshMapLabelsForZoom();
-                CenterRegionX = region.X + 0.5;
-                CenterRegionY = region.Y + 0.5;
-                SelectedRegion = existing;
-                Status = $"{region.Name} is at grid {region.X}, {region.Y}.";
-                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                ErrorMessage = ErrorText.Describe(exception);
-                Status = "The region was not found.";
-                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
-            }
-            finally
-            {
-                IsBusy = false;
+                    dotsByRegion.GetValueOrDefault(key) ?? [],
+                    peopleByRegion.GetValueOrDefault(key));
             }
         }
 
@@ -1216,6 +1248,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var targetName = targetRow?.Name ?? $"{targetX}, {targetY}";
             IsBusy = true;
             ErrorMessage = string.Empty;
+            _isStatusAboutPlace = false;
             Status = $"Teleporting to {targetName}…";
             try
             {
@@ -1223,7 +1256,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var entered = await client.Teleport
                     .ToRegionAsync(handle, new Vector3(x, y, z), Vector3.UnitX, _owner.SessionToken)
                     .ConfigureAwait(true);
-                Status = $"Arrived in {entered.Name}.";
+                Status = $"Arrived in {_owner.RlvLocationText(entered.Name)}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -1240,7 +1273,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private readonly record struct VisibleRegionBounds(int MinX, int MinY, int MaxX, int MaxY, bool Limited);
 
-        private sealed record CachedAgentDots(DateTimeOffset ExpiresAt, IReadOnlyList<MapDot> Dots);
+        private sealed record CachedAgentDots(DateTimeOffset ExpiresAt, IReadOnlyList<MapDot> Dots, int People);
 
         private void ReportError(Exception exception)
         {

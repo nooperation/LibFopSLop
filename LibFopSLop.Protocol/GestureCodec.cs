@@ -137,7 +137,8 @@ namespace LibFopSLop.Protocol
                 switch (kind)
                 {
                     case GestureStepKind.Animation:
-                        steps.Add(new GestureAnimationStep(ReadString(lines, ref index), ReadUuid(lines, ref index), (uint)ReadUInt(lines, ref index)));
+                        // Old viewers left a carriage return at the end of the name (llmultigesture.cpp:270-276)
+                        steps.Add(new GestureAnimationStep(ReadString(lines, ref index).TrimEnd('\r'), ReadUuid(lines, ref index), (uint)ReadUInt(lines, ref index)));
                         break;
                     case GestureStepKind.Sound:
                         steps.Add(new GestureSoundStep(ReadString(lines, ref index), ReadUuid(lines, ref index), (uint)ReadUInt(lines, ref index)));

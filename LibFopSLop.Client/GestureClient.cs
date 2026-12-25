@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Client
 {
@@ -47,13 +48,21 @@ namespace LibFopSLop.Client
 
         // llmultigesture.h: ANIM_FLAG_STOP 0x01; WAIT_FLAG_TIME 0x01, WAIT_FLAG_ALL_ANIM 0x02,
         // WAIT_FLAG_KEY_RELEASE 0x04.
-        private const uint AnimFlagStop = 0x01;
-        private const uint WaitFlagTime = 0x01;
-        private const uint WaitFlagAllAnimations = 0x02;
-        private const uint WaitFlagKeyRelease = 0x04;
+        /// <summary>An animation step that stops the animation instead of starting it.</summary>
+        public const uint AnimFlagStop = 0x01;
+
+        /// <summary>A wait step that waits for its number of seconds.</summary>
+        public const uint WaitFlagTime = 0x01;
+
+        /// <summary>A wait step that waits until the animations started so far have ended.</summary>
+        public const uint WaitFlagAllAnimations = 0x02;
+
+        /// <summary>A wait step that waits until the key that started the gesture is let go.</summary>
+        public const uint WaitFlagKeyRelease = 0x04;
 
         // llgesturemgr.cpp:60-63.
         private static readonly TimeSpan AnimationPollInterval = TimeSpan.FromMilliseconds(100);
+        private static readonly TimeSpan EndPollInterval = TimeSpan.FromMilliseconds(500);
         private static readonly TimeSpan MaximumAnimationWait = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan MaximumKeyReleaseWait = TimeSpan.FromSeconds(600);
 
@@ -66,6 +75,8 @@ namespace LibFopSLop.Client
         // Parsed gestures by item id, so a refresh after one activation re-downloads only the new gesture (each load
         // is an item read plus an asset download, serialized with notecards: ~1 s apiece). Saves drop their entry.
         private readonly Dictionary<Guid, ActiveGesture> _parsed = [];
+        // Ids of the outfit's links to gestures seen in this session; only used while _loadGate is held.
+        private readonly HashSet<Guid> _outfitLinks = [];
         private bool _loaded;
         private volatile bool _loading;
 
@@ -122,14 +133,6 @@ namespace LibFopSLop.Client
             {
                 _loading = true;
                 var itemIds = new HashSet<Guid>();
-                foreach (var loginGesture in _client.Appearance.GetLoginActiveGestures())
-                {
-                    if (loginGesture.AssetId != Guid.Empty)
-                    {
-                        itemIds.Add(loginGesture.ItemId);
-                    }
-                }
-
                 try
                 {
                     var contents = await _client.Appearance.FetchCurrentOutfitAsync(cancellationToken).ConfigureAwait(false);
@@ -138,6 +141,7 @@ namespace LibFopSLop.Client
                         if (link.IsFolderLink == false && link.Item?.AssetType == GestureAssetType)
                         {
                             itemIds.Add(link.TargetId);
+                            _outfitLinks.Add(link.Id);
                         }
                     }
                 }
@@ -147,8 +151,19 @@ namespace LibFopSLop.Client
                     _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(Guid.Empty, error.GetType().Name));
                 }
 
+                // The login reply names a gesture by its item or by a link to it (activateGestureWithAsset takes the
+                // linked item, llgesturemgr.cpp:255). What a link of the outfit means was read above, also when it is gone by now.
+                foreach (var loginGesture in _client.Appearance.GetLoginActiveGestures())
+                {
+                    if (loginGesture.AssetId != Guid.Empty && _outfitLinks.Contains(loginGesture.ItemId) == false)
+                    {
+                        itemIds.Add(loginGesture.ItemId);
+                    }
+                }
+
                 var loaded = new List<ActiveGesture>();
-                foreach (var itemId in itemIds)
+                var waiting = new Queue<Guid>(itemIds);
+                while (waiting.TryDequeue(out var itemId))
                 {
                     if (loaded.Count >= MaximumActiveGestures)
                     {
@@ -160,9 +175,21 @@ namespace LibFopSLop.Client
                     {
                         loaded.Add(await LoadOneAsync(itemId, cancellationToken).ConfigureAwait(false));
                     }
+                    catch (InventoryLinkException link) when (link.TargetId != Guid.Empty)
+                    {
+                        if (itemIds.Add(link.TargetId))
+                        {
+                            waiting.Enqueue(link.TargetId);
+                        }
+                    }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
-                        _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(itemId, error.GetType().Name));
+                        _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(itemId, error switch
+                        {
+                            GridException grid => grid.Code.ToString(),
+                            InvalidOperationException => error.Message,
+                            _ => error.GetType().Name,
+                        }));
                     }
                 }
 
@@ -489,16 +516,37 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// <c>LLGestureMgr::stopGesture</c> (llgesturemgr.cpp:1378-1415): ends every playback of this gesture and stops the
+        /// animations it started. False when it was not playing.
+        /// </summary>
+        public bool Stop(Guid itemId)
+        {
+            Playback[] stopping;
+            lock (_gate)
+            {
+                stopping = _playbacks.Where(playback => playback.Gesture.ItemId == itemId).ToArray();
+            }
+
+            foreach (var playback in stopping)
+            {
+                playback.Stop();
+            }
+
+            return stopping.Length > 0;
+        }
+
+        /// <summary>
         /// Plays one gesture's steps in order (LLGestureMgr::playGesture/stepGesture/runStep,
         /// llgesturemgr.cpp:534-620,841-1120). Animation and sound steps queue their packets and continue;
         /// wait steps delay, wait for the key release when the gesture was key-triggered, or wait until the
-        /// requested animations have started and stopped (capped at 30 s like the official).
+        /// requested animations have started and stopped (capped at 30 s like the official). After the last step the gesture
+        /// counts as playing until its animations end (mWaitingAtEnd), so <see cref="Stop"/> also ends a looping dance.
         /// </summary>
         public async Task PlayAsync(ActiveGesture gesture, bool fromKeyPress = false, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(gesture);
             _client.Rlv.DemandPlayGesture();
-            var playback = new Playback(gesture, fromKeyPress);
+            using var playback = new Playback(gesture, fromKeyPress, cancellationToken);
             lock (_gate)
             {
                 _playbacks.Add(playback);
@@ -509,7 +557,15 @@ namespace LibFopSLop.Client
             string? errorCode = null;
             try
             {
-                await RunStepsAsync(playback, cancellationToken).ConfigureAwait(false);
+                await RunStepsAsync(playback, playback.Token).ConfigureAwait(false);
+                await WaitForAnimationsAsync(playback, atEnd: true, playback.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (playback.IsStopped && cancellationToken.IsCancellationRequested == false)
+            {
+                foreach (var animationId in playback.Requested.Concat(playback.Playing).Distinct())
+                {
+                    await session.SendAnimationRequestAsync(animationId, false, cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -534,8 +590,8 @@ namespace LibFopSLop.Client
 
         private async Task RunStepsAsync(Playback playback, CancellationToken cancellationToken)
         {
-            var requestedAnimations = new HashSet<Guid>();
-            var playingAnimations = new HashSet<Guid>();
+            var requestedAnimations = playback.Requested;
+            var playingAnimations = playback.Playing;
             var keyReleaseWaitUsed = false;
             foreach (var step in playback.Gesture.Steps)
             {
@@ -549,6 +605,12 @@ namespace LibFopSLop.Client
                         }
 
                         var stop = (animation.Flags & AnimFlagStop) != 0;
+                        if (stop == false)
+                        {
+                            // Before the send, so that Stop ends it even when it comes in between.
+                            requestedAnimations.Add(animation.AnimationAssetId);
+                        }
+
                         await _client.GetConnectedSession()
                             .SendAnimationRequestAsync(animation.AnimationAssetId, stop == false, cancellationToken)
                             .ConfigureAwait(false);
@@ -556,10 +618,6 @@ namespace LibFopSLop.Client
                         {
                             requestedAnimations.Remove(animation.AnimationAssetId);
                             playingAnimations.Remove(animation.AnimationAssetId);
-                        }
-                        else
-                        {
-                            requestedAnimations.Add(animation.AnimationAssetId);
                         }
 
                         break;
@@ -592,7 +650,7 @@ namespace LibFopSLop.Client
                         }
                         else if ((wait.Flags & WaitFlagAllAnimations) != 0)
                         {
-                            await WaitForAnimationsAsync(requestedAnimations, playingAnimations, cancellationToken).ConfigureAwait(false);
+                            await WaitForAnimationsAsync(playback, atEnd: false, cancellationToken).ConfigureAwait(false);
                         }
 
                         break;
@@ -620,16 +678,25 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// WAIT_FLAG_ALL_ANIM: wait until each requested animation has appeared in the simulator's signaled
-        /// self set and then left it, mirroring LLGestureMgr::stepGesture's requested/playing sets.
+        /// self set and then left it, mirroring LLGestureMgr::stepGesture's requested/playing sets. At the end of the gesture
+        /// the wait has no limit, except for animations the simulator never started: the official viewer waits for those
+        /// forever.
         /// </summary>
-        private async Task WaitForAnimationsAsync(HashSet<Guid> requested, HashSet<Guid> playing, CancellationToken cancellationToken)
+        private async Task WaitForAnimationsAsync(Playback playback, bool atEnd, CancellationToken cancellationToken)
         {
+            var requested = playback.Requested;
+            var playing = playback.Playing;
             var timer = Stopwatch.StartNew();
             while (requested.Count > 0 || playing.Count > 0)
             {
                 if (timer.Elapsed > MaximumAnimationWait)
                 {
-                    return;
+                    if (atEnd == false)
+                    {
+                        return;
+                    }
+
+                    requested.Clear();
                 }
 
                 var observed = _client.Animations.GetObserved();
@@ -648,16 +715,48 @@ namespace LibFopSLop.Client
                     playing.RemoveWhere(id => current.Contains(id) == false);
                 }
 
-                await Task.Delay(AnimationPollInterval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(atEnd ? EndPollInterval : AnimationPollInterval, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        private sealed class Playback(ActiveGesture gesture, bool fromKeyPress)
+        private sealed class Playback(ActiveGesture gesture, bool fromKeyPress, CancellationToken cancellationToken) : IDisposable
         {
+            private readonly CancellationTokenSource _stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            private readonly object _stopGate = new();
+            private bool _disposed;
+
+            public CancellationToken Token => _stopping.Token;
+            public bool IsStopped { get; private set; }
+
+            // Animations asked for but not seen yet, and those the simulator plays. Only the playback itself uses them.
+            public HashSet<Guid> Requested { get; } = [];
+            public HashSet<Guid> Playing { get; } = [];
+
             public ActiveGesture Gesture { get; } = gesture;
             public bool FromKeyPress { get; } = fromKeyPress;
             public volatile bool WaitingKeyRelease;
             public volatile bool KeyReleased;
+
+            public void Stop()
+            {
+                lock (_stopGate)
+                {
+                    if (_disposed == false)
+                    {
+                        IsStopped = true;
+                        _stopping.Cancel();
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_stopGate)
+                {
+                    _disposed = true;
+                    _stopping.Dispose();
+                }
+            }
         }
     }
 

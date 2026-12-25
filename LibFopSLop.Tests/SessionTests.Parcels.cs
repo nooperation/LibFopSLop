@@ -727,7 +727,7 @@ namespace LibFopSLop.Tests
                 Assert.False(reading.IsCompleted);
 
                 grid.Simulator.Send(MessageId.ParcelAccessListReply, 107, ParcelAccessListBody(1234, 2, (allowed, 100, 3u), (Guid.Empty, 0, 0u), (banned, 200, 4u), (allowed, 300, 5u)));
-                var entries = await reading;
+                var entries = await AfterTheQuietAsync(grid, reading, token);
                 Assert.Equal(2, entries.Count);
                 Assert.Equal(new ParcelAccessEntry(allowed, 300, 5u), entries[0]);
                 Assert.Equal(new ParcelAccessEntry(banned, 200, 4u), entries[1]);
@@ -739,6 +739,50 @@ namespace LibFopSLop.Tests
             {
                 grid.Simulator.ClosePeer();
             }
+        }
+
+        [Fact]
+        public async Task ParcelAccessListAddsUpThePacketsOfALongList()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var rows = Enumerable.Range(0, 60).Select(static index => (Guid.NewGuid(), index, 0u)).ToArray();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var reading = client.Parcels.GetAccessListAsync(1234, ParcelAccessListKind.Ban, cancellationToken: token);
+                await grid.Simulator.ExpectAsync(MessageId.ParcelAccessListRequest, token);
+                // The short last packet may well come first
+                grid.Simulator.Send(MessageId.ParcelAccessListReply, 105, ParcelAccessListBody(1234, 2, rows[48..]));
+                grid.Simulator.Send(MessageId.ParcelAccessListReply, 106, ParcelAccessListBody(1234, 2, rows[..48]));
+                grid.Simulator.Send(MessageId.StartPingCheck, 108, [42, 0, 0, 0, 0], PacketFlags.None);
+                await grid.Simulator.ExpectAsync(MessageId.CompletePingCheck, token);
+                Assert.Equal(60, (await AfterTheQuietAsync(grid, reading, token)).Count);
+
+                // An empty list needs no wait
+                var empty = client.Parcels.GetAccessListAsync(1234, ParcelAccessListKind.Ban, cancellationToken: token);
+                await grid.Simulator.ExpectAsync(MessageId.ParcelAccessListRequest, token);
+                grid.Simulator.Send(MessageId.ParcelAccessListReply, 107, ParcelAccessListBody(1234, 2, (Guid.Empty, 0, 0u)));
+                Assert.Empty(await empty);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        /// <summary>Lets the test clock run until the reader sees that no more packets come.</summary>
+        private static async Task<T> AfterTheQuietAsync<T>(NameGrid grid, Task<T> reading, CancellationToken token)
+        {
+            while (reading.IsCompleted == false)
+            {
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                await Task.Delay(10, token);
+            }
+
+            return await reading;
         }
 
         private static byte[] ParcelAccessListBody(int localId, uint flags, params (Guid Id, int Time, uint Flags)[] rows)

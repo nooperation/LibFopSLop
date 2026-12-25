@@ -26,6 +26,25 @@ namespace LibFopSLop.Avalonia.Tests
             new Dictionary<Guid, WorldTextureAsset>(),
             new WorldTerrainMaterial(Array.Empty<Guid>(), [0f, 0f, 0f, 0f], [0f, 0f, 0f, 0f]));
 
+        [Theory]
+        [InlineData(100, 5000, 15000u, "; this land has room for 4", true)]
+        [InlineData(14990, 20000, 15000u, "; this land has room for 10 more", false)]
+        [InlineData(15000, 15000, 0u, "; this land is full", false)]
+        [InlineData(15010, 15000, 0u, "; this land is full", false)]
+        [InlineData(0, 0, 15000u, "", false)]
+        public void SaysHowMuchMoreTheLandTakes(int used, int most, uint regionMost, string expected, bool isStart)
+        {
+            var text = ObjectWeightsViewModel.DescribeRoom(used, most, regionMost);
+            if (isStart)
+            {
+                Assert.StartsWith(expected, text, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(expected, text);
+            }
+        }
+
         [Fact]
         public void LinksetCountsRootsAndChildrenButNotSeatedAvatars()
         {

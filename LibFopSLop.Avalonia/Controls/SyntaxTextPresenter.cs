@@ -28,8 +28,13 @@ namespace LibFopSLop.Avalonia.Controls
         private ScriptKeywords? _keywords;
         private string? _tokenizedText;
         private ScriptKeywords? _tokenizedKeywords;
-        private ValueSpan<TextRunProperties>[] _overrides = [];
-        private object? _overrideKey;
+
+        // The shaped lines of the last layout. A layout is made anew for every move of the caret and several times for a typed character;
+        // with these it takes from them each line that is as it was.
+        private readonly TextRunCache _shapedLines = new();
+        private readonly TextRunProperties?[] _properties = new TextRunProperties?[s_lightBrushes.Length];
+        private GenericTextRunProperties? _plainProperties;
+        private object? _shapedKey;
 
         /// <summary>The keyword set to colour with; null shows plain text (notecards).</summary>
         public ScriptKeywords? Keywords
@@ -250,7 +255,7 @@ namespace LibFopSLop.Avalonia.Controls
             // The base presenter already rebuilds its layout for font changes; a theme change swaps the colour set.
             if (change.Property.Name == nameof(ActualThemeVariant))
             {
-                _overrideKey = null;
+                _shapedKey = null;
                 InvalidateTextLayout();
             }
         }
@@ -259,8 +264,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var text = Text;
             var keywords = _keywords;
-            if (keywords is null
-                || string.IsNullOrEmpty(text)
+            if (string.IsNullOrEmpty(text)
                 || string.IsNullOrEmpty(PreeditText) == false
                 || TextWrapping != TextWrapping.NoWrap
                 || PasswordChar != default)
@@ -272,52 +276,84 @@ namespace LibFopSLop.Avalonia.Controls
             var dark = ActualThemeVariant == ThemeVariant.Dark;
             if (ReferenceEquals(text, _tokenizedText) == false || ReferenceEquals(keywords, _tokenizedKeywords) == false)
             {
-                ScriptSyntaxHighlighter.Tokenize(text, keywords, _spans);
+                SyntaxSpan[] spansBefore = [.. _spans];
+                _spans.Clear();
+                if (keywords is not null)
+                {
+                    ScriptSyntaxHighlighter.Tokenize(text, keywords, _spans);
+                }
+
+                _shapedLines.InvalidateFrom(SyntaxTextSource.FirstChangedLine(_tokenizedText ?? string.Empty, spansBefore, text, _spans));
                 _tokenizedText = text;
                 _tokenizedKeywords = keywords;
-                _overrideKey = null;
             }
 
-            var key = (typeface, FontSize, dark, FontFeatures);
-            if (Equals(_overrideKey, key) == false)
+            var key = (typeface, FontSize, dark, FontFeatures, Foreground, LetterSpacing, FlowDirection);
+            if (Equals(_shapedKey, key) == false || _plainProperties is null)
             {
-                _overrides = BuildOverrides(typeface, dark);
-                _overrideKey = key;
+                _shapedLines.Invalidate();
+                Array.Clear(_properties);
+                _plainProperties = new GenericTextRunProperties(typeface, FontSize, null, Foreground, fontFeatures: FontFeatures);
+                _shapedKey = key;
             }
 
+            var paragraph = new GenericTextParagraphProperties(
+                FlowDirection, TextAlignment, true, false, _plainProperties, TextWrapping, LineHeight, 0, LetterSpacing);
             return new TextLayout(
-                text,
-                typeface,
-                FontSize,
-                Foreground,
-                TextAlignment,
-                TextWrapping,
+                new SyntaxTextSource(text, _spans, _plainProperties, colour => PropertiesOf(colour, typeface, dark)),
+                paragraph,
                 TextTrimming.None,
-                null,
-                FlowDirection,
                 double.PositiveInfinity,
                 double.PositiveInfinity,
-                LineHeight,
-                LetterSpacing,
                 0,
-                FontFeatures,
-                _overrides);
+                _shapedLines);
         }
 
-        private ValueSpan<TextRunProperties>[] BuildOverrides(Typeface typeface, bool dark)
+        /// <summary>For diagnostics: where the layout differs from one the framework makes of the whole text, empty when it does not.</summary>
+        internal IReadOnlyList<string> CompareWithFreshLayout()
         {
-            var palette = dark ? s_darkBrushes : s_lightBrushes;
-            var properties = new TextRunProperties?[palette.Length];
-            var overrides = new ValueSpan<TextRunProperties>[_spans.Count];
-            for (var index = 0; index < _spans.Count; index++)
+            var text = Text ?? string.Empty;
+            var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+            var dark = ActualThemeVariant == ThemeVariant.Dark;
+            var overrides = _spans.Select(span => new ValueSpan<TextRunProperties>(span.Start, span.Length, PropertiesOf(span.Color, typeface, dark))).ToArray();
+            using var fresh = new TextLayout(
+                text, typeface, FontSize, Foreground, TextAlignment, TextWrapping, TextTrimming.None, null, FlowDirection,
+                double.PositiveInfinity, double.PositiveInfinity, LineHeight, LetterSpacing, 0, FontFeatures, overrides);
+            var differences = new List<string>();
+            var lines = TextLayout.TextLines;
+            if (lines.Count != fresh.TextLines.Count)
             {
-                var span = _spans[index];
-                var colour = (int)span.Color;
-                properties[colour] ??= new GenericTextRunProperties(typeface, FontSize, null, palette[colour], null, BaselineAlignment.Baseline, null, FontFeatures);
-                overrides[index] = new ValueSpan<TextRunProperties>(span.Start, span.Length, properties[colour]!);
+                differences.Add($"{lines.Count} lines instead of {fresh.TextLines.Count}");
             }
 
-            return overrides;
+            for (var index = 0; index < Math.Min(lines.Count, fresh.TextLines.Count); index++)
+            {
+                var line = Describe(lines[index]);
+                var expected = Describe(fresh.TextLines[index]);
+                if (line != expected)
+                {
+                    differences.Add($"line {index + 1}: {line} instead of {expected}");
+                }
+            }
+
+            return differences;
+
+            static string Describe(TextLine line)
+            {
+                var runs = line.TextRuns.Select(run => $"{run.Text}|{run.Properties?.ForegroundBrush}");
+                return $"{line.FirstTextSourceIndex}+{line.Length} {line.WidthIncludingTrailingWhitespace:0.###}x{line.Height:0.###} {string.Join('¦', runs)}";
+            }
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            _shapedLines.Invalidate();
+        }
+
+        private TextRunProperties PropertiesOf(SyntaxColor colour, Typeface typeface, bool dark)
+        {
+            return _properties[(int)colour] ??= new GenericTextRunProperties(typeface, FontSize, null, BrushFor(colour, dark), fontFeatures: FontFeatures);
         }
 
         private static IBrush[] Brushes(params string[] colours)

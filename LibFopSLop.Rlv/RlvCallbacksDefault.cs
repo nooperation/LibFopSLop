@@ -42,14 +42,14 @@ namespace LibFopSLop.Rlv
             return Task.CompletedTask;
         }
 
-        public Task SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken)
+        public Task<bool> SetDebugAsync(string settingName, string settingValue, CancellationToken cancellationToken)
         {
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
 
-        public Task SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken)
+        public Task<bool> SetEnvAsync(string settingName, string settingValue, CancellationToken cancellationToken)
         {
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
 
         public Task SetGroupAsync(string groupName, string? roleName, CancellationToken cancellationToken)

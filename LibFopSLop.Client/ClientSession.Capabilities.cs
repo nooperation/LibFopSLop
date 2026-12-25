@@ -152,12 +152,12 @@ namespace LibFopSLop.Client
 
         public async Task<CapabilityResponse> SendCapabilityAsync(string name, HttpMethod method, CancellationToken token,
             ReadOnlyMemory<byte>? body, string? contentType, string? resource, bool allowRedirect = false, bool throwOnHttpFailure = true,
-            bool refreshOnExpired = true)
+            bool refreshOnExpired = true, TimeSpan? timeout = null)
         {
             var context = GetRegionContext();
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             // llaisapi.cpp:50 sets the AIS HTTP timeout to 180 s; other capabilities keep the 40 s default.
-            var timeout = name is AgentInventoryCapability or "LibraryAPIv3" ? TimeSpan.FromSeconds(180) : (TimeSpan?)null;
+            timeout ??= name is AgentInventoryCapability or "LibraryAPIv3" ? TimeSpan.FromSeconds(180) : (TimeSpan?)null;
             // A 404/410 from a child resource means that item or category is gone (llaisapi.cpp:886-918), not that
             // the capability URL expired; only a base-capability failure triggers the seed refresh and retry.
             var shouldRefresh = refreshOnExpired && string.IsNullOrEmpty(resource);
@@ -227,6 +227,87 @@ namespace LibFopSLop.Client
             {
                 _capabilityRefreshGate.Release();
             }
+        }
+
+        /// <summary>
+        /// The services of the agent's own data. A simulator that has just taken the agent over from a neighbour can
+        /// answer the seed request without them (live, Dore to Ahern, 2026-12-24: 110 of 114 grants), and then has them on
+        /// the next request.
+        /// </summary>
+        private static readonly string[] s_agentServiceCapabilities = [AgentInventoryCapability, "LibraryAPIv3", "InventoryThumbnailUpload", "GroupAPIv1"];
+        private const int MaximumCapabilityCompletions = 6;
+        private static readonly TimeSpan s_firstCapabilityCompletion = TimeSpan.FromSeconds(1);
+
+        /// <summary>The ones this grid has granted in this session, so one without them is not asked over and over.</summary>
+        private readonly HashSet<string> _agentServicesSeen = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Asks the seed again for agent services a promoted region left out, and adds what it grants then. The viewer
+        /// repeats the request when a child region becomes the agent's and keeps the larger set
+        /// (LLViewerRegion::setSeedCapability and requestBaseCapabilitiesCompleteCoro, llviewerregion.cpp:3371-3391,405-535).
+        /// Grants already in use keep their URLs.
+        /// </summary>
+        private async Task CompleteCapabilitiesAsync(GridHttp http, RegionContext context, string[] wanted)
+        {
+            var delay = s_firstCapabilityCompletion;
+            try
+            {
+                for (var attempt = 0; attempt < MaximumCapabilityCompletions && wanted.Any(name => context.Grants.Contains(name) == false); attempt++)
+                {
+                    await Task.Delay(delay, _services.Time, context.Token).ConfigureAwait(false);
+                    delay += delay;
+                    await _capabilityRefreshGate.WaitAsync(context.Token).ConfigureAwait(false);
+                    try
+                    {
+                        var login = _login;
+                        if (login is null || login.RegionHandle != context.Movement.RegionHandle)
+                        {
+                            return;
+                        }
+
+                        var later = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, context.Token).ConfigureAwait(false);
+                        if (ReferenceEquals(context, _regionContext) == false)
+                        {
+                            return;
+                        }
+
+                        var complete = context.Grants.With(later);
+                        if (complete.Names.Count == context.Grants.Names.Count)
+                        {
+                            continue;
+                        }
+
+                        context.Grants = complete;
+                        _capabilities = complete;
+                        _events.TryWrite(new CapabilitiesRefreshedEvent(complete.Names));
+                        WriteInbox(new CapabilitiesCompleted(context));
+                    }
+                    catch (GridException error)
+                    {
+                        _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus));
+                    }
+                    finally
+                    {
+                        _capabilityRefreshGate.Release();
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+            {
+            }
+        }
+
+        internal bool HasRegionCapabilities(ulong regionHandle)
+        {
+            var context = _regionContext;
+            if (regionHandle == 0 || regionHandle == context?.Movement.RegionHandle)
+            {
+                return context is not null && context.Token.IsCancellationRequested == false;
+            }
+
+            return _neighbors.TryGetValue(regionHandle, out var link) == true
+                && link.CapabilitySeed is not null
+                && link.Capabilities is not null;
         }
 
         private RegionContext GetRegionContext()
@@ -443,7 +524,17 @@ namespace LibFopSLop.Client
                 });
             }
 
-            _featuresReady = new TaskCompletionSource<SimulatorFeatures>(TaskCreationOptions.RunContinuationsAsynchronously);
+            foreach (var name in s_agentServiceCapabilities.Where(grants.Contains))
+            {
+                _agentServicesSeen.Add(name);
+            }
+
+            var missingServices = _agentServicesSeen.Where(name => grants.Contains(name) == false).ToArray();
+            if (missingServices.Length > 0)
+            {
+                _ = Task.Run(() => CompleteCapabilitiesAsync(http, context, missingServices));
+            }
+
             _featuresReady = new TaskCompletionSource<SimulatorFeatures>(TaskCreationOptions.RunContinuationsAsynchronously);
             _ = Task.Run(() => FetchSimulatorFeaturesAsync(http, context));
             if (grants.Contains("AgentPreferences"))
@@ -561,6 +652,13 @@ namespace LibFopSLop.Client
         {
             switch (input)
             {
+                case CapabilitiesCompleted completed when !_closing:
+                    if (ReferenceEquals(completed.Context, _regionContext) == true)
+                    {
+                        InitializeOutfit();
+                    }
+
+                    break;
                 case OutfitBaked baked:
                     HandleOutfitBake(baked);
                     break;
@@ -649,8 +747,9 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Acknowledges the batch that carried a region transition with a standalone, terminating EventQueueGet
-        /// request. The normal poll only acknowledges on its next request, which the transition cancels.
+        /// Acknowledges the batch that carried a region transition with a standalone EventQueueGet request, dropped
+        /// after two seconds because nothing more is wanted from that queue. The normal poll only acknowledges on its next
+        /// request, which the transition cancels.
         /// </summary>
         private void AcknowledgeRegionEventQueue()
         {
@@ -718,6 +817,7 @@ namespace LibFopSLop.Client
             /// <summary>The most recently dispatched polled batch, used to acknowledge a transition explicitly.</summary>
             public LlsdXml.Value? LastBatchId { get; set; }
         }
+        private sealed record CapabilitiesCompleted(RegionContext Context) : Input;
         private sealed record QueueBatch(RegionContext Context, EventQueueBatch Batch, bool Duplicate, TaskCompletionSource Consumed) : Input;
         private sealed record QueueFailure(RegionContext Context, bool Terminal, GridException Error) : Input;
     }

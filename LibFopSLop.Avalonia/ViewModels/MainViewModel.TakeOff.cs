@@ -11,13 +11,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private const int ObjectAssetType = 6;
 
-        /// <summary>The number of worn wearables of each type (the Edit.EnableTakeOff check), from the last composition.</summary>
+        /// <summary>
+        /// The number of worn wearables of each type that can come off (the Edit.EnableTakeOff check), from the last
+        /// composition.
+        /// </summary>
         public int CountWornWearables(int type)
         {
             var count = 0;
+            var locks = RlvOutfitLocks;
             foreach (var worn in WornWearables)
             {
-                if (worn.Type == type)
+                if (worn.Type == type && locks?.CanRemoveItem(worn.ItemId) != false)
                 {
                     count++;
                 }
@@ -28,9 +32,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasWornClothing()
         {
+            var locks = RlvOutfitLocks;
             foreach (var worn in WornWearables)
             {
-                if (SecondLifeWearableTypes.IsBodyPart(worn.Type) == false)
+                if (SecondLifeWearableTypes.IsBodyPart(worn.Type) == false && locks?.CanRemoveItem(worn.ItemId) != false)
                 {
                     return true;
                 }
@@ -39,7 +44,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             return false;
         }
 
-        public bool HasWornAttachments => Client?.Appearance.Self?.Attachments.Count > 0;
+        /// <summary>Whether something is attached that may be detached.</summary>
+        public bool HasWornAttachments
+        {
+            get
+            {
+                var locks = RlvOutfitLocks;
+                return Client?.Appearance.Self?.Attachments.Any(attachment => locks?.CanDetachObject(attachment.ObjectId) != false) == true;
+            }
+        }
 
         /// <summary>
         /// LLEditTakeOff (llviewermenu.cpp:9574-9597): one clothing type takes off its top layer; <c>all</c> removes every
@@ -64,14 +77,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                         itemIds.Add(wearable.ItemId);
                     }
                 }
+
+                await KeepLockedAsync(itemIds).ConfigureAwait(true);
             }
             else
             {
                 var type = SecondLifeWearableTypes.TypeFromName(clothing);
+                var locks = RlvOutfitLocks;
                 for (var index = worn.Count - 1; index >= 0; index--)
                 {
                     // Body parts are replaced, never taken off (the official menu lists clothing only).
-                    if (worn[index].Type == type && SecondLifeWearableTypes.IsBodyPart(type) == false)
+                    if (worn[index].Type == type && SecondLifeWearableTypes.IsBodyPart(type) == false
+                        && locks?.CanRemoveItem(worn[index].ItemId) != false)
                     {
                         itemIds.Add(worn[index].ItemId);
                         break;
@@ -124,6 +141,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
+                await KeepLockedAsync(itemIds, unlinked).ConfigureAwait(true);
                 await RemoveOutfitItemsAsync(client, itemIds, "attachments").ConfigureAwait(true);
                 if (unlinked.Count > 0)
                 {
@@ -138,15 +156,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        /// <summary>Attachment.PointFilled for every point at once: the points holding at least one worn object.</summary>
+        /// <summary>
+        /// Attachment.PointFilled for every point at once: the points holding at least one worn object that may be detached.
+        /// </summary>
         public HashSet<AttachmentPoint> ResolveFilledAttachPoints()
         {
             var filled = new HashSet<AttachmentPoint>();
             if (Client?.Appearance.Self?.Attachments is { } attachments)
             {
+                var locks = RlvOutfitLocks;
                 foreach (var attachment in attachments)
                 {
-                    filled.Add((AttachmentPoint)attachment.AttachmentPoint);
+                    if (locks?.CanDetachObject(attachment.ObjectId) != false)
+                    {
+                        filled.Add((AttachmentPoint)attachment.AttachmentPoint);
+                    }
                 }
             }
 
@@ -184,6 +208,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            await KeepLockedAsync(itemIds, unlinked).ConfigureAwait(true);
             await RemoveOutfitItemsAsync(client, itemIds, $"point {point}").ConfigureAwait(true);
             if (unlinked.Count > 0)
             {

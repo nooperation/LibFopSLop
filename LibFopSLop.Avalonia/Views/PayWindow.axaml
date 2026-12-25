@@ -11,20 +11,27 @@
   <StackPanel Margin="24" Spacing="12">
     <TextBlock Text="Pay Linden dollars" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="TargetText" TextWrapping="Wrap" FontWeight="SemiBold" />
+    <TextBlock x:Name="OwnerText" TextWrapping="Wrap" IsVisible="False" />
     <TextBlock x:Name="BalanceText" Classes="muted" />
-    <TextBlock Text="Amount in Linden dollars" FontWeight="SemiBold" />
-    <TextBox x:Name="AmountBox" AutomationProperties.Name="Payment amount"
-             AutomationProperties.HelpText="A whole number of Linden dollars greater than zero." />
-    <TextBlock Text="Description" FontWeight="SemiBold" />
-    <TextBox x:Name="DescriptionBox" AutomationProperties.Name="Payment description" />
-    <TextBlock Text="Payments are immediate and cannot be undone. Confirm that the recipient name is correct before paying."
+    <TextBlock x:Name="StatusText" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
+    <WrapPanel x:Name="QuickButtons" ItemSpacing="8" LineSpacing="8" IsVisible="False" />
+    <StackPanel x:Name="AmountPanel" Spacing="12">
+      <TextBlock Text="Amount in Linden dollars" FontWeight="SemiBold" />
+      <TextBox x:Name="AmountBox" AutomationProperties.Name="Payment amount"
+               AutomationProperties.HelpText="A whole number of Linden dollars greater than zero." />
+    </StackPanel>
+    <StackPanel x:Name="DescriptionPanel" Spacing="12">
+      <TextBlock Text="Description" FontWeight="SemiBold" />
+      <TextBox x:Name="DescriptionBox" AutomationProperties.Name="Payment description" />
+    </StackPanel>
+    <TextBlock Text="The buttons pay at once. Payments cannot be undone. Confirm that the recipient name is correct before paying."
                Classes="warning"
                TextWrapping="Wrap" />
     <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
                AutomationProperties.LiveSetting="Assertive" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
       <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
-      <Button Content="Pay" IsDefault="True" Click="OnPayClick" MinWidth="90"
+      <Button x:Name="PayButton" Content="Pay" IsDefault="True" Click="OnPayClick" MinWidth="90"
               AutomationProperties.Name="Send payment"
               AutomationProperties.HelpText="Spends Linden dollars immediately." />
     </StackPanel>

@@ -50,6 +50,9 @@ namespace LibFopSLop.Avalonia.Controls
                 WorldBuildGrid.DefaultDrawSize,
                 coerce: (_, value) => float.IsFinite(value) ? Math.Clamp(value, 1f, 50f) : WorldBuildGrid.DefaultDrawSize);
 
+        public static readonly StyledProperty<bool> StretchBothSidesProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(StretchBothSides));
+
         public static readonly StyledProperty<WorldGridMode> GridModeProperty =
             AvaloniaProperty.Register<WorldViewport, WorldGridMode>(nameof(GridMode));
 
@@ -82,6 +85,13 @@ namespace LibFopSLop.Avalonia.Controls
         {
             get => GetValue(GridSubdivisionProperty);
             set => SetValue(GridSubdivisionProperty, value);
+        }
+
+        /// <summary>ScaleUniform: a stretch holds the middle of the selection instead of the other side.</summary>
+        public bool StretchBothSides
+        {
+            get => GetValue(StretchBothSidesProperty);
+            set => SetValue(StretchBothSidesProperty, value);
         }
 
         /// <summary>GridOpacity: alpha of the ruler, ticks and planar grid (default 0.7).</summary>

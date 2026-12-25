@@ -128,6 +128,8 @@ namespace LibFopSLop.Avalonia.Views
                 RequestRefresh();
             };
             viewModel.FirstErrorReady += (_, _) => Dispatcher.UIThread.Post(SelectFirstError);
+            viewModel.FirstErrorReady += (_, _) => UpdateExternalFile();
+            InitializeExternalEditor();
             viewModel.ConfirmDiscardAsync = async (title, message) =>
                 await new ConfirmWindow(title, message, "Revert", "Cancel").ShowDialog<bool?>(this) == true;
             Closing += OnEditorClosing;
@@ -288,11 +290,12 @@ namespace LibFopSLop.Avalonia.Views
 
         /// <summary>
         /// LLScriptEdCore::handleKeyHere (llpreviewscript.cpp:1340-1366): Ctrl+S saves, Ctrl+F opens Search / Replace.
-        /// Beyond upstream: Ctrl+H opens Search / Replace too, Ctrl+G opens Go to line, F3 finds the next match.
+        /// Beyond upstream: Ctrl+H opens Search / Replace too, Ctrl+G opens Go to line, F3 finds the next match, and notecards,
+        /// which upstream only has Ctrl+S for (LLPreviewNotecard::handleKeyHere), can be searched as well.
         /// </summary>
         private void OnWindowKeyDown(object? sender, KeyEventArgs e)
         {
-            if (ViewModel is not { IsScript: true } view)
+            if (ViewModel is not { } view)
             {
                 return;
             }
@@ -321,7 +324,7 @@ namespace LibFopSLop.Avalonia.Views
                 OpenSearch();
                 e.Handled = true;
             }
-            else if (e.Key == Key.G)
+            else if (e.Key == Key.G && view.IsScript)
             {
                 OnOpenGotoClick(this, e);
                 e.Handled = true;
@@ -426,6 +429,8 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnExperienceProfileClick(object? sender, RoutedEventArgs e) => (DataContext as EditorViewModel)?.OpenExperience();
+
         private void OnSearchClick(object? sender, RoutedEventArgs e) => SearchNext();
 
         private void OnReplaceClick(object? sender, RoutedEventArgs e) => ReplaceNext();
@@ -464,14 +469,14 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>handleBtnReplace: replace the selected match, then select the next one.</summary>
         public bool ReplaceNext()
         {
-            if (ViewModel is not { } view)
+            if (ViewModel is not { CanSave: true } view)
             {
                 return false;
             }
 
             var (start, length) = Selection();
             var (text, replaced, next) = ScriptEditorText.ReplaceNext(
-                EditorText.Text ?? string.Empty, view.SearchText, view.ReplaceText, start, length, view.CaseInsensitive);
+                EditorText.Text ?? string.Empty, view.SearchText, view.ReplaceText, start, length, view.CaseInsensitive, kept: view.KeptRanges);
             if (replaced)
             {
                 view.Text = text;
@@ -484,12 +489,12 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>handleBtnReplaceAll: every match from the top, no wrap.</summary>
         public int ReplaceAll()
         {
-            if (ViewModel is not { } view)
+            if (ViewModel is not { CanSave: true } view)
             {
                 return 0;
             }
 
-            var (text, count) = ScriptEditorText.ReplaceAll(EditorText.Text ?? string.Empty, view.SearchText, view.ReplaceText, view.CaseInsensitive);
+            var (text, count) = ScriptEditorText.ReplaceAll(EditorText.Text ?? string.Empty, view.SearchText, view.ReplaceText, view.CaseInsensitive, view.KeptRanges);
             if (count > 0)
             {
                 view.Text = text;

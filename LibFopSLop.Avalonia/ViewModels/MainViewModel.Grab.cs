@@ -47,6 +47,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await client.Objects.StartSpinAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
                     _objectGrabSpinning = true;
                 }
+                else
+                {
+                    RememberTouch(objectId, surface);
+                }
             }
             catch (Exception exception) when (exception is ObjectException or InvalidOperationException or OperationCanceledException)
             {

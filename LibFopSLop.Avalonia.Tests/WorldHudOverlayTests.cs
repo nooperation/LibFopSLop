@@ -231,6 +231,97 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Null(scene.CaptureHud(Guid.NewGuid()));
         }
 
+        [Theory]
+        [InlineData(0.5f)]
+        [InlineData(2f)]
+        public void HudSizeKeepsAHudAtItsCorner(float size)
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var offset = new Vector3(0, -0.1f, -0.1f);
+            scene.AddOrUpdate(CreateAttachment(Guid.NewGuid(), WorldHudLayout.TopLeft) with { Position = offset });
+
+            var (usualMin, usualMax) = Measure(WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, 1.5f)!);
+            var (min, max) = Measure(WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, 1.5f, new WorldHudPlacement(1.5f, size))!);
+
+            var corner = new Vector2(-0.75f, 0.5f);
+            Assert.Equal((usualMax - usualMin).X * size, (max - min).X, 4);
+            Assert.Equal((usualMax - usualMin).Y * size, (max - min).Y, 4);
+            Assert.Equal(corner.X + ((usualMin.X - corner.X) * size), min.X, 4);
+            Assert.Equal(corner.Y + ((usualMax.Y - corner.Y) * size), max.Y, 4);
+        }
+
+        [Theory]
+        [InlineData(0.5f)]
+        [InlineData(2f)]
+        public void HudSizeLeavesTheMiddleAloneAndKeepsTheOrder(float size)
+        {
+            static Vector2 Place(Vector2 place, float size)
+            {
+                var placement = new WorldHudPlacement(1.5f, size);
+                placement.Add(WorldHudLayout.BottomRight, place);
+                return placement.Place(WorldHudLayout.BottomRight, place);
+            }
+
+            Assert.Equal(Vector2.Zero, Place(Vector2.Zero, size));
+
+            // A HUD halfway up the right edge that hangs from the corner below stays halfway up
+            var side = Place(new Vector2(0.73f, 0.02f), size);
+            Assert.Equal(0.75f - (0.02f * size), side.X, 4);
+            Assert.InRange(side.Y, 0f, 0.05f);
+
+            var previous = float.NegativeInfinity;
+            for (var x = -1f; x <= 1f; x += 0.01f)
+            {
+                var placed = Place(new Vector2(x, 0), size).X;
+                Assert.True(placed > previous, $"{x} goes to {placed}, not right of {previous}");
+                previous = placed;
+            }
+        }
+
+        [Theory]
+        [InlineData(0.5f)]
+        [InlineData(2f)]
+        public void HudsOfOnePointStaySideBySide(float size)
+        {
+            Vector2[] stack = [new(0.73f, 0.07f), new(0.73f, 0.03f), new(0.73f, -0.01f)];
+            var placement = new WorldHudPlacement(1.5f, size);
+            foreach (var place in stack)
+            {
+                placement.Add(WorldHudLayout.BottomRight, place);
+            }
+
+            var placed = Array.ConvertAll(stack, place => placement.Place(WorldHudLayout.BottomRight, place));
+
+            Assert.All(placed, place => Assert.Equal(0.75f - (0.02f * size), place.X, 4));
+            Assert.Equal(0.04f * size, placed[0].Y - placed[1].Y, 4);
+            Assert.Equal(0.04f * size, placed[1].Y - placed[2].Y, 4);
+            Assert.All(placed, place => Assert.InRange(place.Y, -0.2f, 0.2f));
+        }
+
+        [Fact]
+        public void HudPartsScaleTogetherWithTheirRoot()
+        {
+            var scene = new WorldScene();
+            var avatarId = Guid.NewGuid();
+            scene.AddOrUpdate(CreateAvatar(avatarId));
+            var root = CreateAttachment(Guid.NewGuid(), WorldHudLayout.BottomRight) with { Position = new Vector3(0, 0.05f, 0.05f) };
+            scene.AddOrUpdate(root);
+            var part = root with { Id = Guid.NewGuid(), LocalId = 77, ParentLocalId = root.LocalId, AttachmentPoint = 0, Position = new Vector3(0, 0.1f, 0) };
+            scene.AddOrUpdate(part);
+
+            var mesh = WorldHudOverlayBuilder.Build(scene.Capture(), avatarId, 1.5f, new WorldHudPlacement(1.5f, 0.5f))!;
+            float CenterX(Guid id) => mesh.Vertices.Where(vertex => vertex.ObjectId == id).Average(static vertex => vertex.Position.X);
+
+            Assert.Equal(0.75f - 0.025f, CenterX(root.Id), 3);
+            Assert.Equal(0.75f - 0.075f, CenterX(part.Id), 3);
+        }
+
+        private static (Vector3 Min, Vector3 Max) Measure(WorldMesh mesh) => (
+            mesh.Vertices.Aggregate(new Vector3(float.MaxValue), static (sum, vertex) => Vector3.Min(sum, vertex.Position)),
+            mesh.Vertices.Aggregate(new Vector3(float.MinValue), static (sum, vertex) => Vector3.Max(sum, vertex.Position)));
+
         private static WorldSceneObject CreateAttachment(Guid attachmentId, byte attachmentPoint)
         {
             return new WorldSceneObject(

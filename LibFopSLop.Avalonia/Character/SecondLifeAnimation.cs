@@ -124,6 +124,9 @@ namespace LibFopSLop.Avalonia.Character
         /// <summary>The animation's hand_pose header field (LLHandMotion::eHandPose); 0 is spread.</summary>
         public uint HandPose { get; }
 
+        /// <summary>The face the animation brings along (emote_name), as an Express_* morph id.</summary>
+        public int? ExpressionParameter { get; private init; }
+
         public IReadOnlyList<SecondLifeJointAnimation> Joints { get; }
 
         /// <summary>The animation's joint constraints, solved each tick by <see cref="SecondLifeConstraintSolver"/>.</summary>
@@ -170,7 +173,7 @@ namespace LibFopSLop.Avalonia.Character
                 throw new InvalidDataException("The animation duration is invalid.");
             }
 
-            _ = ReadString(reader);
+            var expression = SecondLifeExpression.ParameterOf(ReadString(reader));
             var loopInPoint = ReadSingle(reader);
             var loopOutPoint = ReadSingle(reader);
             if (float.IsFinite(loopInPoint) == false || float.IsFinite(loopOutPoint) == false)
@@ -219,7 +222,10 @@ namespace LibFopSLop.Avalonia.Character
                 easeOutDuration,
                 handPose,
                 joints.AsReadOnly(),
-                constraints);
+                constraints)
+            {
+                ExpressionParameter = expression,
+            };
         }
 
         /// <summary>Maps elapsed playback seconds into the animation's loop window (LLKeyframeMotion::update).</summary>

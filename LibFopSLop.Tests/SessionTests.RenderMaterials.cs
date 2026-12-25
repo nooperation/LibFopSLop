@@ -31,6 +31,8 @@ namespace LibFopSLop.Tests
 
                 grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
                 await ExpectEventAsync<RegionTransitionStartedEvent>(transitionReader, item => item.Kind == "CrossedRegion");
+                // The event comes just before the old region ends; the first packet to the new one comes after
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
 
                 // The old region's capabilities are gone and the new region's start at its AgentMovementComplete. The
                 // objects the new simulator sends in between ask for their materials now: the request waits, as
@@ -39,7 +41,6 @@ namespace LibFopSLop.Tests
                 await Task.Delay(150, token);
                 Assert.False(pending.IsCompleted, pending.Exception?.ToString());
 
-                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
                 grid.Neighbor.Ack(100, useCircuit.Sequence);
                 grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
                 var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);

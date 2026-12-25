@@ -15,9 +15,9 @@ namespace LibFopSLop.Avalonia.Views
             menu.Items.Add(CreateMenuItem(
                 "View profile",
                 () => viewModel.RequestResidentProfile(agentId, name)));
-            menu.Items.Add(CreateMenuItem(
-                "Send IM…",
-                () => viewModel.OpenDirectMessage(agentId, name)));
+            var message = CreateMenuItem("Send IM…", () => viewModel.OpenDirectMessage(agentId, name));
+            message.IsEnabled = viewModel.RlvAllowsConversation(agentId);
+            menu.Items.Add(message);
             menu.Items.Add(CreateMenuItem(
                 "Add friend…",
                 () => Run(viewModel, () => RequestPrompts.OfferFriendshipAsync(viewModel, owner, agentId, name))));
@@ -37,10 +37,11 @@ namespace LibFopSLop.Avalonia.Views
             menu.Items.Add(CreateMenuItem(
                 "Block",
                 () => Run(viewModel, () => viewModel.BlockResidentAsync(agentId, name))));
+            menu.Items.Add(CreateBlockForItem(viewModel, agentId, name));
             menu.Items.Add(new Separator());
             menu.Items.Add(CreateMenuItem(
                 "Copy name",
-                () => _ = CopyAsync(viewModel, owner, name, "Name copied to the clipboard.")));
+                () => _ = CopyAsync(viewModel, owner, viewModel.RlvContactName(agentId, name), "Name copied to the clipboard.")));
             menu.Items.Add(CreateMenuItem(
                 "Copy URL",
                 () => _ = CopyAsync(
@@ -56,6 +57,18 @@ namespace LibFopSLop.Avalonia.Views
                     $"secondlife:///app/agent/{agentId}/mention",
                     "Mention URI copied to the clipboard.")));
             return menu;
+        }
+
+        /// <summary>The entry with the blocks that end by themselves.</summary>
+        internal static MenuItem CreateBlockForItem(MainViewModel viewModel, Guid agentId, string name)
+        {
+            var item = new MenuItem { Header = "Block for a while" };
+            foreach (var (text, time) in new[] { ("An hour", TimeSpan.FromHours(1)), ("A day", TimeSpan.FromDays(1)), ("A week", TimeSpan.FromDays(7)) })
+            {
+                item.Items.Add(CreateMenuItem(text, () => Run(viewModel, () => viewModel.BlockResidentForAsync(agentId, name, time))));
+            }
+
+            return item;
         }
 
         private static MenuItem CreateMenuItem(string header, Action action)

@@ -1,0 +1,38 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="using:LibFopSLop.Avalonia.Controls"
+        x:Class="LibFopSLop.Avalonia.Views.LagHistoryWindow"
+        Title="Lag history"
+        Width="660"
+        Height="620"
+        MinWidth="420"
+        MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Lag history">
+  <DockPanel Margin="12">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock Text="Show the last" VerticalAlignment="Center" Margin="0,0,8,0" />
+      <ComboBox x:Name="RangeBox" SelectedIndex="0" SelectionChanged="OnRangeChanged" AutomationProperties.Name="How far back">
+        <ComboBoxItem Content="10 minutes" />
+        <ComboBoxItem Content="30 minutes" />
+        <ComboBoxItem Content="2 hours" />
+      </ComboBox>
+    </DockPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" VerticalAlignment="Bottom" />
+      <Button DockPanel.Dock="Right" x:Name="SaveButton" Content="Save as a table…" Click="OnSaveClick" Margin="8,0" VerticalAlignment="Bottom" />
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap" MinHeight="54" AutomationProperties.LiveSetting="Off" />
+    </DockPanel>
+    <Border Classes="panel" Padding="10">
+      <controls:LagHistoryChart x:Name="Chart"
+                                Line="{DynamicResource ViewerAccent}"
+                                Text="{DynamicResource ViewerForeground}"
+                                Muted="{DynamicResource ViewerMutedForeground}"
+                                GridLine="{DynamicResource ViewerPanelBorder}"
+                                Surface="{DynamicResource ViewerPanelBackground}"
+                                AutomationProperties.Name="Charts of the lag history"
+                                AutomationProperties.HelpText="Left and Right choose a moment; the text below says its numbers." />
+    </Border>
+  </DockPanel>
+</Window>

@@ -46,6 +46,9 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             RegionText.Text = $"The region you are in now ({warning.RegionName}) is about to restart. If you stay in this region you will be logged out.";
+            LeavingText.IsVisible = _viewModel.WillLeaveBeforeRestart;
+            StayButton.IsVisible = _viewModel.WillLeaveBeforeRestart;
+            LeaveButton.IsEnabled = _viewModel.CanGoHomeNow;
             var seconds = warning.RemainingSeconds(DateTimeOffset.UtcNow);
             if (seconds != _shownSeconds)
             {
@@ -56,10 +59,20 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(MainViewModel.RegionRestart))
+            if (e.PropertyName is nameof(MainViewModel.RegionRestart) or nameof(MainViewModel.WillLeaveBeforeRestart))
             {
                 Refresh();
             }
+        }
+
+        private void OnLeaveClick(object? sender, RoutedEventArgs e)
+        {
+            _ = _viewModel?.LeaveRestartingRegionAsync();
+        }
+
+        private void OnStayClick(object? sender, RoutedEventArgs e)
+        {
+            _viewModel?.StayThroughRestart();
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)

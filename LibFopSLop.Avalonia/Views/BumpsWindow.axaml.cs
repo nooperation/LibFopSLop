@@ -7,7 +7,10 @@ using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
 {
-    public sealed record BumpRow(Guid Perpetrator, string Name, string Text);
+    public sealed record BumpRow(Guid Perpetrator, string Name, string Text)
+    {
+        public override string ToString() => Text;
+    }
 
     /// <summary>
     /// Bumps, pushes and hits (<c>LLFloaterBump</c>): one row per resident and collision type, newest first, with

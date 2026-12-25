@@ -30,6 +30,14 @@
                    FontSize="12"
                    AutomationProperties.Name="Resident UUID"
                    AutomationProperties.HelpText="Read-only resident UUID. Select and copy it." />
+          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsOtherResident}">
+            <TextBox x:Name="LabelBox" Text="{Binding LabelText, UpdateSourceTrigger=LostFocus}" Width="220" MaxLength="63" FontSize="12"
+                     PlaceholderText="My name for this person"
+                     AutomationProperties.Name="My name for this person"
+                     AutomationProperties.HelpText="Shown on their name tag, in lists and in chat. Only you see it." />
+            <ComboBox x:Name="LabelColorBox" ItemsSource="{Binding LabelColorOptions}" SelectedIndex="{Binding LabelColorIndex}" Width="112" FontSize="12"
+                      AutomationProperties.Name="Color for this person" />
+          </StackPanel>
         </StackPanel>
         <StackPanel Grid.Column="1" HorizontalAlignment="Right" Spacing="4">
           <TextBlock Text="{Binding OnlineText}"
@@ -334,11 +342,69 @@
                           IsVisible="{Binding IsSelf}" />
                   <Button Classes="compact" Content="Edit pick" Command="{Binding EditPickCommand}" Margin="0,0,6,6"
                           IsVisible="{Binding IsSelf}" />
+                  <Button Classes="compact" Content="Move pick here…" Command="{Binding MovePickHereCommand}" Margin="0,0,6,6"
+                          IsVisible="{Binding IsSelf}" ToolTip.Tip="The pick then leads to where you are standing" />
                   <Button Classes="compact" Content="Delete pick" Command="{Binding DeletePickCommand}" Margin="0,0,6,6"
                           IsVisible="{Binding IsSelf}" />
                 </WrapPanel>
               </StackPanel>
             </ScrollViewer>
+          </Grid>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem x:Name="ClassifiedsTab" Header="Classifieds" AutomationProperties.Name="Classifieds tab" DataContext="{Binding Classifieds}"
+               x:DataType="vm:ProfileClassifiedsViewModel">
+        <DockPanel Margin="8">
+          <TextBlock DockPanel.Dock="Top" Text="{Binding Summary}" Classes="muted" Margin="0,0,0,8" TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite" />
+          <Grid ColumnDefinitions="270,*">
+            <Border Classes="panel" Padding="4" Margin="0,0,10,0">
+              <ListBox ItemsSource="{Binding Rows}"
+                       SelectedItem="{Binding Selected, Mode=TwoWay}"
+                       Classes="roster"
+                       AutomationProperties.Name="Classified ads">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ProfileClassifiedRow">
+                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.Name="{Binding AccessibleName}" />
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Border>
+            <DockPanel Grid.Column="1">
+              <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                <Button Classes="compact" Content="Teleport" Command="{Binding TeleportCommand}" Margin="0,0,6,6"
+                        AutomationProperties.Name="Teleport to the ad's place" />
+                <Button Classes="compact" Content="Show on map" Command="{Binding MapCommand}" Margin="0,0,6,6" />
+                <Button Classes="compact" Content="New ad…" Command="{Binding NewCommand}" Margin="0,0,6,6"
+                        IsVisible="{Binding IsOwn}" ToolTip.Tip="Costs at least L$50 for a week" />
+                <Button Classes="compact" Content="Edit ad…" Command="{Binding EditCommand}" Margin="0,0,6,6" IsVisible="{Binding IsOwn}" />
+                <Button Classes="compact" Content="Delete ad…" Command="{Binding DeleteCommand}" Margin="0,0,6,6" IsVisible="{Binding IsOwn}" />
+              </WrapPanel>
+              <ScrollViewer>
+                <StackPanel Spacing="8">
+                  <TextBlock Text="{Binding SelectedName}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"
+                             AutomationProperties.HeadingLevel="2" />
+                  <Border Classes="panel" Padding="4" IsVisible="{Binding HasPicture}" HorizontalAlignment="Left">
+                    <Button Classes="imageButton"
+                            Click="OnClassifiedImageClick"
+                            ToolTip.Tip="Click to enlarge"
+                            AutomationProperties.Name="{Binding PictureAlt}">
+                      <Image Source="{Binding Picture}" MaxWidth="256" MaxHeight="176" Stretch="Uniform"
+                             AutomationProperties.AccessibilityView="Raw" />
+                    </Button>
+                  </Border>
+                  <TextBlock Text="{Binding Location}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Facts}" TextWrapping="Wrap" Classes="muted" />
+                  <TextBlock Text="{Binding Clicks}" TextWrapping="Wrap" Classes="muted" IsVisible="{Binding HasClicks}" />
+                  <SelectableTextBlock views:LinkText.Text="{Binding Description}" TextWrapping="Wrap"
+                                       AutomationProperties.Name="Selected ad description" />
+                  <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap"
+                             AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+              </ScrollViewer>
+            </DockPanel>
           </Grid>
         </DockPanel>
       </TabItem>

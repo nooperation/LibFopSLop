@@ -531,3 +531,126 @@ for Second Life logic.
   gesture, so the gesture refusal is covered by the unit test). In the viewer in Ahern,
   `@fly=n,alwaysrun=n,sit=n,allowidle=n` disabled Fly, Run and Sit on ground and set the away timeout to
   1800 s; `@clear` restored them and 300 s. Test: `MovementRestrictionsFollowTheReference`.
+- **RE11, RE12, RE15, RV17, RH1 Scripted camera, overlay and spheres (2026-12-24).**
+  - Engine: `@setcam` (one holder; only its camera restrictions count, `CameraRestrictions.ExclusiveHolder`),
+    `@setcam_avdist`, `@setcam_origindistmin/max`, `@setcam_eyeoffset`, `@setcam_eyeoffsetscale`,
+    `@setcam_focusoffset` as restrictions and `=force`, `@setcam_focus`, `@setcam_mode`, `@setcam_fov=force`
+    without an angle, zoom limits without a multiplier (1). `@setoverlay`, `@setoverlay_touch`, `@setsphere`
+    (six at most) with their `_<modifier>=force` commands and `@setoverlay_tween` live in `RlvVisualEffects`
+    (`Service.Effects`): immutable snapshots, linear tweens, a `Changed` event.
+  - `@setcam_fov=force` stays refused under `@setcam_unlock` as well (the engine's tests); the reference refuses
+    it only while another object holds `@setcam`.
+  - Viewer: `WorldCameraRlvLimits` carries the origin limits and offsets (a scripted view resets to the avatar
+    when it starts and ends, the view preset is locked meanwhile). `WorldViewport.RlvEffects.cs` draws the
+    spheres as passes over the finished image from the scene depth, and the overlay after them, both under the
+    HUD. An active sphere forces the scene target, so it also works on Low quality. With none active the cost is
+    one property read a frame.
+  - `@setcam_textures` replaces the base texture at bind time (not on avatars, their skinned attachments, water
+    or foliage) and stops the static layer merge while it is on. The plain image is made locally: it is the
+    viewer's default image and not a grid asset.
+  - Avatars beyond `@setcam_avdist` are black dolls through the jelly path, rescanned twice a second; their
+    attachments are hidden, which the reference draws.
+  Live in Dore: captures of blend, blur, aberration and pixelate; the overlay's tint, tween and touch block (no
+  context menu while held); offsets, scale, focus on NopBot's head, mouselook and reset read back from `/rlv`;
+  NopBot as a silhouette and back. Not seen live: variable blur, and two objects contending for `@setcam` (unit
+  tests only). Tests: `VisualEffectTests`, `WorldCameraRlvLimitsTests`.
+- **RV7, RV9, RV16 Restrictions window, tags, notices (2026-12-24).**
+  - Me > RLV restrictions (`RlvWindow`, `RlvWindowViewModel`): restrictions, exceptions, locks and limits with the
+    object behind each, "Copy list", and a console that runs a line as if the user's own avatar had sent it and
+    shows every command with its result and answers. "Show RLV command lines" also echoes each result into chat.
+  - `RlvClient.ActionBlocked` fires for every refusal; the viewer writes it to the transcript at most once per five
+    seconds per text (`OnRlvActionBlocked`), and `ReportError` no longer repeats it. Greyed buttons stay silent;
+    their keys and menu entries go through `ExecuteOrExplain`. Asking (`CanSitOn`) never announces.
+  Live: window captures with five restrictions and an exception naming NopBot; `getstatus`, a restriction and an
+  unknown command in the console; refused sit and fly recorded; NopBot's tag hidden under `@shownametags` and
+  `@shownametags:3`, shown with an exception, your own always shown.
+- **RH2 `@setenv_preset`, `@setenv_daycycle`, `@setenv_asset` (2026-12-24).** By asset id or by the name of a
+  settings item of that kind, Library first. Live: Midnight, Sunset and the Default day cycle, an unknown name
+  refused, back to shared with `@setenv_daytime:-1`.
+- **RC2, RC10 Folder wears, folder locks and residents' folders (2026-12-24).**
+  - Wearing a folder is filtered inside the outfit edit (`FilterOutfit`): held items stay, forbidden ones are left
+    out, and it is refused only when nothing could change. A Library item is refused before it is copied.
+  - `RlvClient.FolderLocks.cs`: moving, copying, linking, trashing and renaming follow canMoveFolder,
+    canMoveItem and canRenameFolder. A lock "starts" at a folder that has a lock its parent has not.
+  - A resident's folder offer could not be answered at all: the folder id was looked up as an item. It is now moved
+    to the chosen folder or Trash and read back; one named `#RLV/~name` goes under `#RLV` (no script is told).
+  Live: `--feature inventory-folder-offers`. Tests: `RlvFolderLockTests`.
+- **RV3, RH3 (2026-12-24).** The hand cursor is not shown over an object whose click RLV refuses
+  (`WorldViewport.ClickPermit`; live on a HUD button: arrow under `@touchhud`, hand after `@clear`, and hand under
+  `@touchall`, which leaves HUDs alone). `@setenv_*`/`@setdebug_*` report failure when the viewer cannot apply them.
+- **RV1, RV10 Names and places across the viewer (2026-12-24).** `MainViewModel.RlvNames.cs`.
+  - In the world a resident `@shownames` hides shows only the stand-in: name tags (without title, label or friend
+    colour), Nearby list (no picture, no friend mark, not findable by name), maps, tooltips, menus, "Copy name",
+    chat links, owners in the objects list, Properties, Edit, Script info, About Land and the bump list. A creator
+    is hidden when also the owner or nearby.
+  - People who get in touch (`RlvContactName`) are hidden only when nearby with no conversation open. The friends
+    list and conversations always show names. A profile or new IM opened from the world is refused with a notice;
+    one opened from friends, groups, search or the log is not (`isKnown`).
+  - The block list on the grid gets the real name (`UnhiddenName`), never the stand-in.
+  - `@showloc`: position, header, `/pos` and `/region`, map labels, the current and neighbouring regions in the
+    map's list, regions in the Nearby list, teleport offers, script teleports, restart warnings and parcel links.
+    About Land, Region details, a landmark here and a new pick are refused.
+  Live in Ahern with 16 residents: tags, list, both maps, objects list, header, chat links, refused profile,
+  region details and landmark, an exception by id, and names and places back after `@clear`. That run found map
+  labels staying "(Hidden region)" after the lift; fixed afterwards.
+- **RV14 Menu entries follow the outfit locks (2026-12-24).** `RlvOutfitLocks` (client) answers per item, layer and
+  attachment point; the menus and the client's own refusals read the same answer.
+  - Greyed: wear, add, attach (per point), take off and detach, in the inventory window, the avatar menu and object
+    menus. "All clothes", "Detach All" and a detach point leave locked items on and say so.
+  Live: clothing entries gone under `@remoutfit=n`, detach entries under `@remattach=n`, a locked sword shown as
+  "Detach From Yourself (disabled)", Detach All kept it. Tests: `RlvFolderLockTests`, `WorldObjectContextMenuTests`.
+- **RV2 rest and RV12 rest: greyed entries and locked drops (2026-12-24).**
+  - "IM" is greyed under `@startim`/`@startimto` in the avatar, resident, group member, friend, calling card and chat link
+    menus and on the profile button (`MainViewModel.RlvAllowsConversation`); a conversation that is open can still be shown.
+  - "Offer…" is greyed under `@share` unless there is an exception (`CanShareWithAnyone`). It also reported "sent" for an
+    offer that was refused or named nobody; now it says so.
+  - A drag over the world is refused before the drop, not after it (`InventoryViewModel.RlvAllowsWorldDrop`): `@rez`,
+    `@share`, wear locks, `@edit` for textures and materials, the held seat, a locked attachment, and objects into the
+    contents of anything but a HUD under `@interact`.
+  - `@shownearby` and voice: the viewer's only list of nearby speakers is the nearby people list, which is emptied.
+  - Live (Ahern, plans only, nothing sent): all of `@startim`, `@share`, `@rez`, `@addattach` greyed, exceptions for one
+    resident lifted, all back after `@clear`. Not seen live: the held seat, locked attachment and `@interact` cases.
+- **RV14 and RS1, the rest (2026-12-24).** Four settings, all off by default as in the reference, under Preferences > Chat:
+  - `RlvHideLockedLayers` / `RlvHideLockedAttachments`: these answer *scripts*, not the user: `@getoutfit` and `@getattach`
+    report a layer or point as empty when nothing on it can be taken off. Body parts always count, and so do locks only the
+    asking object holds (rlvhandler.cpp:3616, 3924). Folder locks of other objects count too; the reference leaves them out.
+    Its third setting, hide locked inventory, is read by nothing there, so there is nothing to port.
+  - `RlvShowRedirectedChatTyping`; `RlvTouchThisIgnoresClicks` (clicks pass through an object `@touchthis:<uuid>` names,
+    rlvactions.cpp:677; `RlvClient.PassesClicksThrough`, `WorldViewport.ClickPassThrough`).
+  - Live (Dore): with everything locked by another object the replies went from `...11111000` to `...11110000` and to all
+    zeros, the holder still got the full answer; a pick on a blocked object landed on the ground behind it. Typing: test only.
+- **"Wear" took locked items off (2026-12-24).** Only the new item was checked, not what it replaced: another shirt, or skin,
+  replaced a locked one, and a locked attachment was knocked off until the watchdog put it back 15 s later. Now
+  (`RlvOutfitLocks.CanReplace`, `DemandWearAsync(replace)`):
+  - clothing over a locked layer: "Wear" is greyed and refused, "Add" works; a locked body part refuses both, also from the
+    Library; new clothing a script or the editor makes is not put on over a lock;
+  - an object on a point with something locked: it is added, and once it has arrived the unlocked ones there come off
+    (`ReplaceUnlockedAsync`; `RLVaWearReplaceUnlocked`, on by default there, rlvlocks.cpp:618-648). The region picks the
+    point, so it is not known before. The same for "Wear" on an object in the world (not seen live).
+  - Live: A (locked) and B on the left shoulder, C worn: A and C stayed, B came off.
+- **Wearing objects under `@addattach` (2026-12-24).** An object whose name gives no attach point could be worn although every
+  point was locked, and one named "Hat (skull)" although the skull was. Both are refused now, for the user and for force
+  commands (`CanAttachObject`, rlvlocks.h:426-436). Test: `RlvFolderLockTests.MenusLearnWhatTheLocksForbid`; live as above.
+- **RV15 Teleports (2026-12-24).**
+  - A teleport a script forced has no Cancel and `Teleport.CancelAsync` refuses it (`TeleportClient.IsForced`).
+  - The Teleport buttons of the map and the teleport history follow `@tploc`, "Teleport to landmark" follows `@tplm`.
+  - The landmark action sent a location teleport, so `@tplm` did not stop it and `@tploc` did. It now sends
+    `TeleportLandmarkRequest`. Live: greyed under `@tplm`; under `@tploc` it moved the avatar from Dore 60,60 to
+    200,128.
+  - A place in the region the agent is in is a local teleport: `@sittp` and `@tplocal` decide, not `@tploc`. Live.
+- **RC5, RC15, RV6, RV8 and the buttons of RV15 seen live (2026-12-24)**, badcoder in the viewer against NopBot
+  (`gui-peer-console`):
+  - `@accepttp=add`: NopBot's offer moved the avatar from Ahern to Dore without a prompt.
+  - Conference: under `@sendim=n` a line was refused and never reached the peer; with `@sendim:<peer>=add` it went out.
+    Under `@recvim=n` the invitation's first line read "(This message is hidden by an RLV restriction.)".
+  - `@redirchat:77=add`: the peer saw no typing; it did before.
+  - `@shownames=n`: a friendship offer came from "A guest" in the window, the transcript and the notification.
+  - `@showinv`, `@showworldmap`: the open window closed, the button said why it stayed shut, `@clear` let it open again.
+  - `@tploc`: the Teleport buttons of the map and the history are grey. **Fixed**: the history's followed the restriction only
+    when another row was picked; a place in the current region stays available (a local teleport).
+  - **Fixed**: "Edit" and "Edit item" in the menus stayed enabled under `@edit` and only refused on click; grey now, as in
+    the reference.
+  - Preferences say why the Do Not Disturb text can't be changed under `@sendim`.
+  - Starting a conference, and inviting into one, needs `@startim` for everyone asked (`DemandStartConference`). The
+    reference checks only the start; an invitation would get around it.
+  - `@tpto=force` from Ahern to Dore: the strip showed no Cancel; a teleport of the user's own did.

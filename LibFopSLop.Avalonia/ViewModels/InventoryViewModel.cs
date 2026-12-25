@@ -4,6 +4,7 @@ using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -155,6 +156,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly HashSet<Guid> _pendingFolderUpdates = [];
         private bool _folderUpdateDrainPosted;
         private readonly HashSet<Guid> _wornItemIds = [];
+        private InventoryFolder? _shownOutfit;
         private readonly Dictionary<Guid, string> _wornDetails = [];
         private InventoryTreeNodeViewModel? _selectedNode;
         private OutfitEntryViewModel? _selectedOutfitEntry;
@@ -233,7 +235,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             TakeOffSelectedCommand = new AsyncRelayCommand(TakeOffSelectedAsync, () => TakeOffTargets().Count > 0, ReportError);
             MoveSelectedCommand = new AsyncRelayCommand(MoveSelectedAsync, CanMoveSelected, ReportError);
             CopySelectedCommand = new AsyncRelayCommand(CopySelectedAsync, CanMoveSelected, ReportError);
-            OfferSelectedCommand = new AsyncRelayCommand(OfferSelectedAsync, () => SelectedNode is { IsItem: true, Source: InventorySource.Personal }, ReportError);
+            OfferSelectedCommand = new AsyncRelayCommand(OfferSelectedAsync, () => _owner.RlvAllowsGiving && RowsToGive().Count > 0, ReportError);
             LoadMoreSelectedCommand = new AsyncRelayCommand(LoadMoreSelectedAsync, () => SelectedNode is { IsLoadMore: true }, ReportError);
             PropertiesSelectedCommand = new AsyncRelayCommand(PropertiesSelectedAsync, () => SelectedNode is { IsItem: true }, ReportError);
             ExpandLoadedCommand = new RelayCommand(ExpandLoaded);
@@ -245,12 +247,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             SaveOutfitAsCommand = new AsyncRelayCommand(SaveOutfitAsAsync, () => _owner.IsConnected, ReportError);
 
             RefreshOutfitCommand = new AsyncRelayCommand(RefreshOutfitAsync, () => _owner.IsConnected && !IsOutfitBusy, ReportError);
-            TakeOffOutfitCommand = new AsyncRelayCommand(TakeOffOutfitAsync, () => SelectedOutfitEntry is not null && !IsOutfitBusy, ReportError);
-            ReplaceOutfitCommand = new AsyncRelayCommand(ReplaceOutfitAsync, () => SelectedOutfitEntry is not null && CanReplaceWithSelectedItem && !IsOutfitBusy, ReportError);
+            TakeOffOutfitCommand = new AsyncRelayCommand(TakeOffOutfitAsync, () => SelectedOutfitEntry is { } worn && !IsOutfitBusy
+                && _owner.RlvOutfitLocks?.CanRemoveItem(worn.ItemId) != false, ReportError);
+            ReplaceOutfitCommand = new AsyncRelayCommand(ReplaceOutfitAsync, () => SelectedOutfitEntry is { } worn && CanReplaceWithSelectedItem && !IsOutfitBusy
+                && _owner.RlvOutfitLocks?.CanRemoveItem(worn.ItemId) != false, ReportError);
+            MoveLayerOutCommand = new AsyncRelayCommand(() => MoveLayerAsync(1), () => CanMoveLayer(1), ReportError);
+            MoveLayerInCommand = new AsyncRelayCommand(() => MoveLayerAsync(-1), () => CanMoveLayer(-1), ReportError);
             DeactivateOutfitGestureCommand = new AsyncRelayCommand(DeactivateOutfitGestureAsync, () => SelectedOutfitEntry?.IsGesture == true && !IsOutfitBusy, ReportError);
             _owner.InventoryCache.FolderUpdated += OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted += OnCacheSyncCompleted;
+            _owner.InventoryFoldersChanged += OnInventoryFoldersChanged;
+            _owner.ItemNotesChanged += OnItemNotesChanged;
+            _searchTimer.Tick += (_, _) => RunSearch();
             _owner.RlvOutfitChanged += OnRlvOutfitChanged;
+            _owner.CurrentOutfitChanged += OnCurrentOutfitChanged;
+            _owner.RlvOutfitLocksChanged += OnRlvOutfitLocksChanged;
             // Any change to the root set invalidates the folder lookup; it is rebuilt on the next miss.
             Roots.CollectionChanged += (_, _) => _folderIndex.Clear();
         }
@@ -485,9 +496,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isOutfitBusy, value))
                 {
                     RefreshOutfitCommand.RaiseCanExecuteChanged();
-                    TakeOffOutfitCommand.RaiseCanExecuteChanged();
-                    ReplaceOutfitCommand.RaiseCanExecuteChanged();
-                    DeactivateOutfitGestureCommand.RaiseCanExecuteChanged();
+                    RaiseOutfitCommands();
                 }
             }
         }
@@ -604,7 +613,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Worn personal rows except body parts, which can only be replaced (LLWearableBridge::canRemoveFromAvatar).</summary>
         public IReadOnlyList<InventoryTreeNodeViewModel> TakeOffTargets() =>
-            SelectionTargets().Where(IsTakeOffTarget).ToList();
+            SelectionTargets().Where(IsTakeOffTarget).Where(node => _owner.RlvOutfitLocks?.CanRemoveItem(node.TargetId) != false).ToList();
 
         public static bool IsTakeOffTarget(InventoryTreeNodeViewModel node) =>
             node is { IsItem: true, IsWorn: true, IsFolderLink: false, Source: InventorySource.Personal } && node.Item?.AssetType != 13;
@@ -741,7 +750,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// folders and the root never go to Trash).
         /// </summary>
         public static bool IsTrashTarget(InventoryTreeNodeViewModel node) =>
-            node.Source == InventorySource.Personal && node.IsInTrash == false
+            node.Source == InventorySource.Personal && node.IsInTrash == false && IsKeptInPlace(node) == false
             && (node.IsItem || (node.IsFolder && node.IsRoot == false && IsProtectedFolderType(node.PreferredType) == false));
 
         /// <summary>Rows already inside Trash (not the Trash itself): Purge deletes them permanently.</summary>
@@ -1099,6 +1108,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 CollectItemRows(root, itemIds, found);
             }
 
+            found.AddRange(itemIds.Select(FindFolder).OfType<InventoryTreeNodeViewModel>());
             SelectedNodes.Clear();
             if (found.Count > 0)
             {
@@ -1114,7 +1124,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private static void CollectItemRows(InventoryTreeNodeViewModel node, IReadOnlyCollection<Guid> itemIds, List<InventoryTreeNodeViewModel> found)
         {
-            if (node.IsItem && node.IsLink == false && itemIds.Contains(node.TargetId))
+            // A link by its own id: the target has the row that goes by the target's id
+            if (node.IsItem && itemIds.Contains(node.IsLink ? node.Id : node.TargetId))
             {
                 found.Add(node);
             }
@@ -1140,17 +1151,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// show_item (menu_attachment_self.xml "Show in inventory", llviewermenu.cpp Attachment.ShowInInv): leaves
         /// single-folder view and selects the personal item in the tree, loading its folder when needed.
         /// </summary>
-        public async Task<bool> ShowItemAsync(Guid itemId)
+        public Task<bool> ShowItemAsync(Guid itemId) => ShowAsync(itemId, isFolder: false);
+
+        public Task<bool> ShowFolderAsync(Guid folderId) => ShowAsync(folderId, isFolder: true);
+
+        private async Task<bool> ShowAsync(Guid id, bool isFolder)
         {
             if (_isSingleFolderMode)
             {
                 IsSingleFolderMode = false;
             }
 
-            var shown = await RevealTargetAsync(InventorySource.Personal, itemId, isFolder: false).ConfigureAwait(true);
+            var shown = await RevealTargetAsync(InventorySource.Personal, id, isFolder).ConfigureAwait(true);
             if (shown == false)
             {
-                Status = "That item is not in your inventory.";
+                Status = isFolder ? "That folder is not in your inventory." : "That item is not in your inventory.";
             }
 
             return shown;
@@ -1395,6 +1410,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (Exception exception)
             {
                 ReportError(exception);
+            }
+        }
+
+        private void AddOutfitRow(InventoryContents outfit, InventoryTreeNodeViewModel parent)
+        {
+            if (FindFolder(outfit.Folder.Id) is null)
+            {
+                AddSubfolderIndexed(parent, InventoryTreeNodeViewModel.Folder(
+                    this, outfit.Folder.Id, parent.Id, outfit.Folder.Name, InventorySource.Personal, outfit.Folder.PreferredType, parent, outfit.Folder.Version));
             }
         }
 
@@ -1812,6 +1836,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (applied == true)
             {
                 ApplyFilter();
+                RefreshSearch(); // It looks at the rows of a loaded folder, which are only right from here on
                 if (reselect is not null)
                 {
                     SelectedNode = reselect;
@@ -1842,6 +1867,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ApplyAllCachedFolders();
                 ApplyFilter();
+                RefreshSearch(); // It went without the folders that were still to be read
+
                 OnPropertyChanged(nameof(SelectedSummary));
                 // The full inventory sync resolves link targets that the outfit endpoint omitted.
                 if (_owner.Client is not null)
@@ -2104,7 +2131,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (node.IsCallingCard && node.Item?.CreatorId is { } resident && resident != Guid.Empty)
             {
                 // LLCallingCardBridgeAction::doIt (llinventorybridge.cpp:8284-8292): the creator's profile.
-                _owner.RequestResidentProfile(resident, node.Name);
+                _owner.RequestResidentProfile(resident, node.Name, isKnown: true);
                 DiagnosticsHub.Record("inventory-item-action", "Calling card opened.", new { action = "open", itemId = node.TargetId, resident });
                 return;
             }
@@ -2133,9 +2160,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private bool CanWearSelected() => SelectionTargets().Any(CanWearOrAdd);
+        private bool CanWearSelected() => SelectionTargets().Any(node => CanWearOrAdd(node) && RlvAllowsWearing(node, replace: true));
 
-        private bool CanAddSelected() => CanWearSelected();
+        private bool CanAddSelected() => SelectionTargets().Any(node => CanWearOrAdd(node) && RlvAllowsWearing(node, replace: false));
 
         private bool CanAttachSelected()
         {
@@ -2159,7 +2186,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private Task WearOrAddSelectedAsync(bool replace)
         {
-            var targets = SelectionTargets().Where(CanWearOrAdd).ToList();
+            var targets = SelectionTargets().Where(node => CanWearOrAdd(node) && RlvAllowsWearing(node, replace)).ToList();
             return targets.Count switch
             {
                 0 => Task.CompletedTask,
@@ -2454,10 +2481,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 // InventoryAddAttachmentBehavior: 0 adds (official default), 1 replaces what is on that point
                 // (LLObjectBridgeAction::attachOrDetach, llinventorybridge.cpp:8368-8380).
-                var result = await client.Appearance
-                    .AddItemAsync(node.TargetId, replace: _owner.Settings.InventoryAddAttachmentBehavior == 1, _owner.SessionToken)
-                    .ConfigureAwait(true);
-                await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                if (_owner.Settings.InventoryAddAttachmentBehavior == 1)
+                {
+                    // An outfit link cannot replace what is on the point; only the attach request can
+                    await client.Appearance.AttachItemAsync(node.TargetId, AttachmentPoint.Default, add: false, _owner.SessionToken).ConfigureAwait(true);
+                    await RefreshOutfitAsync().ConfigureAwait(true);
+                }
+                else
+                {
+                    var result = await client.Appearance.AddItemAsync(node.TargetId, replace: false, _owner.SessionToken).ConfigureAwait(true);
+                    await ApplyOutfitWithResolutionAsync(result.CurrentOutfit).ConfigureAwait(true);
+                }
+
                 Status = $"Wearing {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
@@ -2611,7 +2646,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             return SelectedNode switch
             {
-                { IsFolder: true, Source: InventorySource.Personal } => true,
+                { IsFolder: true, IsRoot: false, Source: InventorySource.Personal } folder => IsProtectedFolderType(folder.PreferredType) == false,
                 { IsItem: true, IsLink: false, Source: InventorySource.Personal } => true,
                 _ => false,
             };
@@ -2651,25 +2686,37 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task TrashSelectedAsync()
+        private Task TrashSelectedAsync() => TrashAsync(TrashTargets());
+
+        /// <returns>What went to Trash.</returns>
+        private async Task<IReadOnlyList<InventoryTreeNodeViewModel>> TrashAsync(IReadOnlyList<InventoryTreeNodeViewModel> targets)
         {
-            var targets = TrashTargets();
             if (_owner.Client is not { } client || _owner.ConfirmAsync is null || targets.Count == 0)
             {
-                return;
+                return [];
             }
 
             var folderIds = targets.Where(node => node.IsFolder).Select(node => node.Id).ToHashSet();
             targets = targets.Where(node => HasAncestorIn(node, folderIds) == false).ToList();
             var trashId = FindTrashFolder()?.Id;
-            var confirmed = await _owner.ConfirmAsync(
-                targets.Count == 1 ? $"Move {targets[0].Name} to Trash?" : $"Move {targets.Count} items to Trash?",
-                targets.Count == 1
-                    ? "The item stays in Trash until you empty it, but it disappears from its folder."
-                    : "The items stay in Trash until you empty it, but they disappear from their folders.").ConfigureAwait(true);
+            var warning = LinkedItemWarning.Describe(LinkFoldersOf(client, targets), targets.Count == 1);
+            var onlyLinks = targets.All(static node => node.IsLink);
+            var confirmed = onlyLinks
+                ? await _owner.ConfirmAsync(
+                    targets.Count == 1 ? $"Remove the link {targets[0].Name}?" : $"Remove {targets.Count} links?",
+                    // The grid has no Trash for links: AISAPI::RemoveItem deletes the row (llaisapi.cpp)
+                    targets.Count == 1 ? "What it leads to stays. The link itself does not go to Trash." : "What they lead to stays. The links themselves do not go to Trash.").ConfigureAwait(true)
+                : await _owner.ConfirmAsync(
+                    targets.Count == 1 ? $"Move {targets[0].Name} to Trash?" : $"Move {targets.Count} items to Trash?",
+                    ObjectRemovalWarning.Above(
+                        warning,
+                        targets.Count == 1
+                            ? "The item stays in Trash until you empty it, but it disappears from its folder."
+                            : "The items stay in Trash until you empty it, but they disappear from their folders."
+                                + (targets.Any(static node => node.IsLink) ? " Links are removed at once." : string.Empty))).ConfigureAwait(true);
             if (confirmed == false)
             {
-                return;
+                return [];
             }
 
             var parents = new List<InventoryTreeNodeViewModel>();
@@ -2691,7 +2738,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                     else if (node.IsLink == true)
                     {
-                        await client.Inventory.RemoveItemLinkAsync(node.ParentId, node.LinkId, _owner.SessionToken).ConfigureAwait(true);
+                        await (node.IsFolderLink
+                            ? client.Inventory.RemoveFolderLinkAsync(node.ParentId, node.LinkId, _owner.SessionToken)
+                            : client.Inventory.RemoveItemLinkAsync(node.ParentId, node.LinkId, _owner.SessionToken)).ConfigureAwait(true);
                     }
                     else
                     {
@@ -2712,7 +2761,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (moved > 0)
             {
-                var status = targets.Count == 1 ? $"Moved {targets[0].Name} to Trash." : $"Moved {moved} of {targets.Count} items to Trash.";
+                var status = (onlyLinks, targets.Count) switch
+                {
+                    (true, 1) => $"Removed the link {targets[0].Name}.",
+                    (true, _) => $"Removed {moved} of {targets.Count} links.",
+                    (_, 1) => $"Moved {targets[0].Name} to Trash.",
+                    _ => $"Moved {moved} of {targets.Count} items to Trash.",
+                };
                 SelectedNodes.Clear();
                 if (parents.Count > 0)
                 {
@@ -2727,6 +2782,58 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Status = status;
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
+
+            // The loop ends at the first failure
+            return targets.Take(moved).ToList();
+        }
+
+        /// <summary>
+        /// The names of the folders with links to these items and folders, as far as they were read, except for links that go or
+        /// went to Trash themselves.
+        /// </summary>
+        private List<string> LinkFoldersOf(SecondLifeClient client, IReadOnlyList<InventoryTreeNodeViewModel> targets)
+        {
+            var folders = (client.Inventory.GetSkeleton()?.Folders ?? []).ToDictionary(static folder => folder.Id);
+            var gone = targets.Select(static node => node.IsLink ? node.LinkId : node.Id).ToHashSet();
+            if (FindTrashFolder() is { } trash)
+            {
+                gone.Add(trash.Id);
+            }
+
+            var names = new List<string>();
+            foreach (var node in targets.Where(static node => node.IsLink == false))
+            {
+                foreach (var link in _owner.InventoryCache.FindLinksTo(node.IsFolder ? node.Id : node.TargetId, node.IsFolder, InventorySource.Personal))
+                {
+                    if (gone.Contains(link.Id) == false && IsInside(link.ParentId, gone, folders) == false)
+                    {
+                        names.Add(folders.TryGetValue(link.ParentId, out var folder) ? folder.Name : string.Empty);
+                    }
+                }
+            }
+
+            return names;
+        }
+
+        private static bool IsInside(Guid folderId, HashSet<Guid> ancestors, Dictionary<Guid, InventoryFolder> folders)
+        {
+            // A damaged inventory may hold a circle
+            for (var depth = 0; depth < 64; depth++)
+            {
+                if (ancestors.Contains(folderId))
+                {
+                    return true;
+                }
+
+                if (folders.TryGetValue(folderId, out var folder) == false || folder.ParentId == folderId)
+                {
+                    return false;
+                }
+
+                folderId = folder.ParentId;
+            }
+
+            return false;
         }
 
         private Task PropertiesSelectedAsync()
@@ -2801,7 +2908,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private bool CanMoveSelected()
         {
-            return SelectedNode is { IsItem: true, IsLink: false, Source: InventorySource.Personal };
+            return SelectedNode is { IsItem: true, IsLink: false, Source: InventorySource.Personal } node && IsKeptInPlace(node) == false;
         }
 
         /// <summary>
@@ -2815,10 +2922,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             row is null || row.IsPlaceholder || row.IsLoadMore ? null : row.IsFolder && row.IsFolderLink == false ? row : row.ParentFolder;
 
         /// <summary>
+        /// Whether a folder takes items dragged out of an object (LLFolderBridge::dragItemIntoFolder, SOURCE_WORLD,
+        /// llinventorybridge.cpp:5952-6000): outfits hold links only, and Favorites and Landmarks landmarks only. Not into the
+        /// trash either, where a copy would be of no use.
+        /// </summary>
+        internal static bool TakesFromObject(IReadOnlyCollection<int?> assetTypes, InventoryTreeNodeViewModel? destination)
+        {
+            if (assetTypes.Count == 0 || destination is not { IsFolder: true, IsFolderLink: false, Source: InventorySource.Personal, IsInTrash: false }
+                || destination.PreferredType is CurrentOutfitFolderType or SavedOutfitFolderType or InboxFolderType or LostAndFoundFolderType
+                || IsBelowMyOutfits(destination))
+            {
+                return false;
+            }
+
+            return destination.PreferredType is not (FavoritesFolderType or LandmarksFolderType)
+                || assetTypes.All(static type => type == LandmarksFolderType);
+        }
+
+        /// <summary>
         /// The drag-and-drop accept rule, a subset of LLFolderBridge::dragItemIntoFolder / dragCategoryIntoFolder
         /// (llinventorybridge.cpp): personal destinations only; personal rows move; Library rows copy; a folder never moves
         /// into itself or below itself; protected and root folders never move. The Current Outfit folder wears instead
-        /// (<see cref="CurrentOutfitDropAccepted"/>). Returns null when the drop is refused, otherwise whether it copies.
+        /// (<see cref="CurrentOutfitDropAccepted"/>). Favorites copies landmarks, an outfit links what can be worn
+        /// (:5848-5857,5897-5912), and nothing goes into Received Items or out of the current outfit. Returns null when the
+        /// drop is refused, otherwise whether the dragged rows stay where they are.
         /// </summary>
         public static bool? DropEffect(IReadOnlyList<InventoryTreeNodeViewModel> dragged, InventoryTreeNodeViewModel? destination)
         {
@@ -2831,6 +2958,32 @@ namespace LibFopSLop.Avalonia.ViewModels
                 || dragged.Count == 0)
             {
                 return null;
+            }
+
+            if (destination.PreferredType is InboxFolderType or LostAndFoundFolderType
+                || dragged.Any(static node => node.ParentFolder?.PreferredType == CurrentOutfitFolderType))
+            {
+                return null;
+            }
+
+            if (destination.PreferredType is FavoritesFolderType or SavedOutfitFolderType)
+            {
+                return dragged.All(node => node.ParentId != destination.Id && StaysWhenDroppedOn(node, destination.PreferredType)) ? true : null;
+            }
+
+            if (IsBelowMyOutfits(destination))
+            {
+                if (dragged.Any(static node => node.IsFolder == false || node.IsFolderLink))
+                {
+                    return null;
+                }
+
+                // Folders from elsewhere become outfits of links; a mix with rows that move cannot be shown as one effect.
+                var outfits = dragged.Count(static node => BecomesOutfit(node));
+                if (outfits > 0)
+                {
+                    return outfits == dragged.Count ? true : null;
+                }
             }
 
             var copy = false;
@@ -2854,7 +3007,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                if (node.Source != InventorySource.Personal)
+                if (node.Source != InventorySource.Personal || IsKeptInPlace(node))
                 {
                     return null;
                 }
@@ -2873,6 +3026,52 @@ namespace LibFopSLop.Avalonia.ViewModels
             return anyChange ? copy : null;
         }
 
+        /// <summary>
+        /// Whether a drop on Favorites copies this row (can_move_to_landmarks, llinventoryfunctions.cpp:2307-2321) or a drop
+        /// on an outfit links it (can_move_to_outfit, :2273-2303; pictures are refused there as well).
+        /// </summary>
+        private static bool StaysWhenDroppedOn(InventoryTreeNodeViewModel node, int folderType)
+        {
+            if (node.Source != InventorySource.Personal || node.IsItem == false || node.IsFolderLink)
+            {
+                return false;
+            }
+
+            return folderType == FavoritesFolderType
+                ? node.IsLandmark
+                : CanWearOrAdd(node) && (node.IsObject && ((node.Item?.Flags ?? 0) & CoalescedObjectFlag) != 0) == false;
+        }
+
+        /// <summary>My Outfits itself or a folder in it.</summary>
+        private static bool IsBelowMyOutfits(InventoryTreeNodeViewModel folder)
+        {
+            for (var node = folder; node is not null; node = node.ParentFolder)
+            {
+                if (node.PreferredType == MyOutfitsFolderType)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Whether a drop below My Outfits makes an outfit of links from this row: an ordinary folder from elsewhere. One
+        /// that holds folders moves instead, and only groups outfits (llinventorybridge.cpp:2786-2823). What the folder
+        /// holds is checked when it is dropped, because it may not be loaded yet.
+        /// </summary>
+        private static bool BecomesOutfit(InventoryTreeNodeViewModel node)
+        {
+            return node.Source == InventorySource.Personal && node.IsFolder && node.IsFolderLink == false && node.IsRoot == false
+                && node.PreferredType == -1 && node.Subfolders.Count == 0 && IsBelowMyOutfits(node) == false;
+        }
+
+        private const int FavoritesFolderType = 23;
+
+        /// <summary>Also the asset type of a landmark: a kind and its folder share the number.</summary>
+        private const int LandmarksFolderType = 3;
+        private const int InboxFolderType = 50;
         private const int CurrentOutfitFolderType = 46;
         private const int CoalescedObjectFlag = 0x200000;
 
@@ -2940,7 +3139,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Moves (personal) or copies (Library) dragged rows into a folder, then reloads the touched folders.</summary>
-        public async Task DropAsync(IReadOnlyList<InventoryTreeNodeViewModel> dragged, InventoryTreeNodeViewModel destination)
+        public async Task DropAsync(IReadOnlyList<InventoryTreeNodeViewModel> dragged, InventoryTreeNodeViewModel destination, bool goThere = true)
         {
             if (_owner.Client is not { } client || DropEffect(dragged, destination) is null)
             {
@@ -2955,6 +3154,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var touched = new List<InventoryTreeNodeViewModel> { destination };
             var done = 0;
+            var madeOutfit = false;
             IsBusy = true;
             try
             {
@@ -2977,10 +3177,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                             await client.Inventory.CopyItemAsync(node.TargetId, destination.Id, InventorySource.Library, _owner.SessionToken).ConfigureAwait(true);
                         }
                     }
+                    else if (IsBelowMyOutfits(destination) && BecomesOutfit(node))
+                    {
+                        AddOutfitRow(await client.Appearance.CreateOutfitFromFolderAsync(node.Id, destination.Id, _owner.SessionToken).ConfigureAwait(true), destination);
+                        madeOutfit = true;
+                    }
                     else if (node.IsFolder && node.IsFolderLink == false)
                     {
                         await client.Inventory.MoveFolderAsync(node.Id, destination.Id, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
                         MoveFolderNode(node, destination);
+                    }
+                    else if (destination.PreferredType == SavedOutfitFolderType)
+                    {
+                        await client.Inventory.CreateItemLinkAsync(destination.Id, node.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                    }
+                    else if (destination.PreferredType == FavoritesFolderType)
+                    {
+                        await client.Inventory.CopyItemAsync(node.TargetId, destination.Id, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
                     }
                     else if (node.IsLink)
                     {
@@ -3014,10 +3227,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var verb = dragged.Any(node => node.Source == InventorySource.Library) ? "Copied" : "Moved";
+            var verb = destination.PreferredType == SavedOutfitFolderType ? "Linked"
+                : destination.PreferredType == FavoritesFolderType || dragged.Any(node => node.Source == InventorySource.Library) ? "Copied" : "Moved";
             var status = done == 1 ? $"{verb} {dragged[0].Name} to {destination.Name}." : $"{verb} {done} items to {destination.Name}.";
+            if (madeOutfit)
+            {
+                status = done == 1 ? $"Made the outfit {dragged[0].Name}. The folder is unchanged." : $"Made {done} outfits. The folders are unchanged.";
+            }
+
             SelectedNodes.Clear();
-            SelectedNode = destination;
+            SelectedNode = goThere ? destination : null;
             foreach (var folder in touched.Where(folder => folder.IsLoaded))
             {
                 await ReloadFolderAsync(folder).ConfigureAwait(true);
@@ -3025,6 +3244,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Status = status;
             _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+        }
+
+        /// <summary>Says here how a drop went that another window carried out.</summary>
+        public void ShowDropResult(InventoryViewModel from)
+        {
+            Status = from.Status;
+            ErrorMessage = from.ErrorMessage;
         }
 
         private Task MoveSelectedAsync() => MoveOrCopyAsync(copy: false);
@@ -3079,23 +3305,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ReportError(exception);
             }
-        }
-
-        private async Task OfferSelectedAsync()
-        {
-            if (SelectedNode is not { IsItem: true } node)
-            {
-                return;
-            }
-
-            var name = await PromptAsync("Offer item", "Resident name (First Last)").ConfigureAwait(true);
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                return;
-            }
-
-            await _owner.OfferInventoryItemToAsync(node.TargetId, name).ConfigureAwait(true);
-            Status = $"Inventory offer sent to {name}.";
         }
 
         private async Task LoadMoreSelectedAsync()
@@ -3202,7 +3411,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 folder.AddItems([item], [], ItemPageSize, reset: false);
                 ApplyWornMarks(folder);
                 ApplyFilter();
-                Status = $"Created {name}.";
+                var problem = kind == EditorKind.Script
+                    ? await _owner.StartNewScriptAsync(client, item.Id, item.Name, ScriptLanguage.Lsl, null, _owner.SessionToken).ConfigureAwait(true)
+                    : null;
+                Status = $"Created {name}.{(problem is null ? string.Empty : $" {problem}")}";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 var node = FindItemNode(folder, item.Id);
                 if (node is not null)
@@ -3501,8 +3713,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ApplyOutfitContents(InventoryContents contents, IReadOnlyList<OutfitAttachmentInfo> unlinkedAttachments)
         {
-            CurrentOutfit.Clear();
-            SelectedOutfitEntry = null;
+            if (_shownOutfit is { } shown && shown.Id == contents.Folder.Id && contents.Folder.Version < shown.Version)
+            {
+                // Its items took longer to look up than those of a later change
+                return;
+            }
+
+            _shownOutfit = contents.Folder;
+            var layers = OutfitLayers.Find(contents.Links);
+            var entries = new List<OutfitEntryViewModel>();
             _wornItemIds.Clear();
             _wornDetails.Clear();
             foreach (var link in contents.Links)
@@ -3526,7 +3745,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var point = FindAttachmentPoint(link.TargetId);
                 var wornDetail = DescribeWorn(item, link.TargetId, point);
-                CurrentOutfit.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item, wornDetail, attachmentPoint: point));
+                OutfitLayer? layer = layers.TryGetValue(link.Id, out var found) ? found : null;
+                if (layer is { Count: > 1 } several)
+                {
+                    wornDetail += $", layer {several.Index + 1} of {several.Count}{(several.Index == 0 ? " (next to the skin)" : string.Empty)}";
+                }
+
+                entries.Add(new OutfitEntryViewModel(link.Id, link.TargetId, name, kind, item, wornDetail, attachmentPoint: point, layer: layer));
                 _wornItemIds.Add(link.TargetId);
                 _wornDetails[link.TargetId] = wornDetail;
             }
@@ -3538,7 +3763,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var kind = InventoryText.AssetKind(item.AssetType, item.InventoryType);
                     var point = FindAttachmentPoint(item.Id);
                     var wornDetail = DescribeWorn(item, item.Id, point);
-                    CurrentOutfit.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item, wornDetail, attachmentPoint: point));
+                    entries.Add(new OutfitEntryViewModel(item.Id, item.Id, item.Name, kind, item, wornDetail, attachmentPoint: point));
                     _wornItemIds.Add(item.Id);
                     _wornDetails[item.Id] = wornDetail;
                 }
@@ -3555,7 +3780,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ? InventoryText.AssetKind(attachment.Item.AssetType, attachment.Item.InventoryType)
                     : "Attachment";
                 var wornDetail = $"attached to {AttachmentPoints.Find(attachment.Point)?.Name ?? InventoryText.AttachmentPointName(attachment.Point)}";
-                CurrentOutfit.Add(new OutfitEntryViewModel(
+                entries.Add(new OutfitEntryViewModel(
                     attachment.ItemId,
                     attachment.ItemId,
                     attachment.Name,
@@ -3565,6 +3790,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     attachment.ObjectId,
                     attachment.Point));
                 _wornDetails[attachment.ItemId] = wornDetail;
+            }
+
+            CurrentOutfit.Clear();
+            foreach (var entry in ArrangeOutfit(entries))
+            {
+                CurrentOutfit.Add(entry);
             }
 
             foreach (var root in Roots)
@@ -3635,6 +3866,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyOutfitFilter()
         {
             var text = OutfitFilterText.Trim();
+
+            // Emptying the list clears its selection
+            var selected = SelectedOutfitEntry?.ItemId;
             FilteredCurrentOutfit.Clear();
             foreach (var entry in CurrentOutfit)
             {
@@ -3653,11 +3887,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 FilteredCurrentOutfit.Add(entry);
             }
 
-            if (SelectedOutfitEntry is not null && FilteredCurrentOutfit.Contains(SelectedOutfitEntry) == false)
-            {
-                SelectedOutfitEntry = null;
-            }
-
+            SelectedOutfitEntry = selected is null ? null : FilteredCurrentOutfit.FirstOrDefault(entry => entry.ItemId == selected);
             OnPropertyChanged(nameof(HasOutfitFilter));
             OnPropertyChanged(nameof(OutfitFilterStatus));
         }
@@ -4020,7 +4250,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Personal items, links and movable folders can be cut; Library rows and protected folders cannot.</summary>
         public static bool IsCutTarget(InventoryTreeNodeViewModel node) =>
-            node.Source == InventorySource.Personal && node.IsPlaceholder == false && node.IsLoadMore == false
+            node.Source == InventorySource.Personal && node.IsPlaceholder == false && node.IsLoadMore == false && IsKeptInPlace(node) == false
             && (node.IsItem || (node.IsFolder && node.IsRoot == false && IsProtectedFolderType(node.PreferredType) == false));
 
         private void CutSelectionToClipboard()
@@ -4174,7 +4404,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else
                 {
-                    await client.Inventory.CreateItemLinkAsync(destination.Id, entry.TargetId, _owner.SessionToken).ConfigureAwait(true);
+                    await LinkItemAsync(client, destination.Id, entry.TargetId, entry.Name).ConfigureAwait(true);
                 }
 
                 return $"Pasted a link to {entry.Name} in {destination.Name}.";
@@ -4188,6 +4418,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                         .CopyLibraryFolderAsync(entry.TargetId, destination.Id, copySubfolders: true, _owner.SessionToken)
                         .ConfigureAwait(true);
                     return $"Copied folder {entry.Name} into {destination.Name}.";
+                }
+
+                if (IsBelowMyOutfits(destination) && (FindFolder(entry.TargetId) is not { } copied || BecomesOutfit(copied)))
+                {
+                    AddOutfitRow(await client.Appearance.CreateOutfitFromFolderAsync(entry.TargetId, destination.Id, _owner.SessionToken).ConfigureAwait(true), destination);
+                    return $"Made the outfit {entry.Name}. The folder is unchanged.";
                 }
 
                 var counts = await CopyPersonalFolderAsync(client, entry.TargetId, destination.Id, _owner.SessionToken).ConfigureAwait(true);
@@ -4631,13 +4867,40 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             TakeOffOutfitCommand.RaiseCanExecuteChanged();
             ReplaceOutfitCommand.RaiseCanExecuteChanged();
+            MoveLayerOutCommand.RaiseCanExecuteChanged();
+            MoveLayerInCommand.RaiseCanExecuteChanged();
             DeactivateOutfitGestureCommand.RaiseCanExecuteChanged();
+        }
+
+        /// <summary>Links an item. The grid answers 400 for a notecard that was never saved, which it does not explain.</summary>
+        private async Task LinkItemAsync(SecondLifeClient client, Guid folderId, Guid itemId, string name)
+        {
+            try
+            {
+                await client.Inventory.CreateItemLinkAsync(folderId, itemId, _owner.SessionToken).ConfigureAwait(true);
+            }
+            catch (GridException exception) when (exception.HttpStatus == 400
+                && _owner.InventoryCache.TryGetItem(itemId, out var item)
+                && InventorySearch.IsOfKind(item, NotecardKind)
+                && (item.AssetId ?? Guid.Empty) == Guid.Empty)
+            {
+                throw new InvalidOperationException($"{name} cannot be linked yet, because it was never saved. Open it, save it and try again.", exception);
+            }
         }
 
         private void ReportError(Exception exception)
         {
             ErrorMessage = ErrorText.Describe(exception);
             Status = "The inventory operation failed.";
+            DiagnosticsHub.Record("inventory", "Inventory operation failed.", new
+            {
+                type = exception.GetType().Name,
+                code = (exception as GridException)?.Code.ToString(),
+                status = (exception as GridException)?.HttpStatus,
+                server = (exception as GridException)?.ServerMessage,
+                exception.Message,
+                at = exception.StackTrace?.Split('\n').Select(static line => line.Trim()).Where(static line => line.Contains("LibFopSLop", StringComparison.Ordinal)).Take(6).ToArray(),
+            });
             _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
         }
 
@@ -4646,10 +4909,56 @@ namespace LibFopSLop.Avalonia.ViewModels
             DisposeFolderView();
             _owner.InventoryCache.FolderUpdated -= OnCacheFolderUpdated;
             _owner.InventoryCache.SyncCompleted -= OnCacheSyncCompleted;
+            _owner.InventoryFoldersChanged -= OnInventoryFoldersChanged;
+            _owner.ItemNotesChanged -= OnItemNotesChanged;
+            _searchTimer.Stop();
             _owner.RlvOutfitChanged -= OnRlvOutfitChanged;
+            _owner.CurrentOutfitChanged -= OnCurrentOutfitChanged;
+            _owner.RlvOutfitLocksChanged -= OnRlvOutfitLocksChanged;
         }
 
         /// <summary>A script changed what is worn (an RLV force command); show the outfit as it now stands.</summary>
+        private void OnRlvOutfitLocksChanged(object? sender, EventArgs e)
+        {
+            RaiseNodeCommands();
+            RaiseOutfitCommands();
+            TakeOffSelectedCommand.RaiseCanExecuteChanged();
+        }
+
+        /// <summary>Whether only an RLV lock keeps the selection from being worn (or taken off), so a menu shows the entry greyed.</summary>
+        public bool IsWearLocked => SelectionTargets().Any(CanWearOrAdd) && CanWearSelected() == false;
+
+        public bool IsAddLocked => SelectionTargets().Any(CanWearOrAdd) && CanAddSelected() == false;
+
+        /// <summary>Whether only RLV <c>@share</c> keeps the selected item from being offered.</summary>
+        public bool IsOfferLocked => _owner.RlvAllowsGiving == false && RowsToGive().Count > 0;
+
+        public bool IsTakeOffLocked => SelectionTargets().Any(IsTakeOffTarget) && TakeOffTargets().Count == 0;
+
+        public bool RlvAllowsAttaching(InventoryTreeNodeViewModel node, AttachmentPoint point)
+        {
+            return node.Item is not { } item || _owner.RlvOutfitLocks?.CanWear(item, point) != false;
+        }
+
+        /// <summary>Whether the locks let this item be worn; with replace, also whether nothing locked is in its place.</summary>
+        private bool RlvAllowsWearing(InventoryTreeNodeViewModel node, bool replace)
+        {
+            return node.IsGesture || node.Item is not { } item || _owner.RlvOutfitLocks is not { } locks
+                || (replace ? locks.CanReplace(item) : locks.CanWear(item));
+        }
+
+        private async void OnCurrentOutfitChanged(object? sender, InventoryContents outfit)
+        {
+            try
+            {
+                await ApplyOutfitWithResolutionAsync(outfit).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
         private async void OnRlvOutfitChanged(object? sender, OutfitChangeResult result)
         {
             try

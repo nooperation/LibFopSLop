@@ -8,7 +8,10 @@ using LibFopSLop.Protocol.Http;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>A track button (Water, Ground Level, Sky 2-4).</summary>
-    public sealed record DayCycleTrackOption(int Index, string Label);
+    public sealed record DayCycleTrackOption(int Index, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
     /// <summary>
     /// The day cycle editor (EV3, <c>LLFloaterEditExtDayCycle</c>, llfloatereditextdaycycle.cpp). One water and four sky
@@ -41,6 +44,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private global::Avalonia.Threading.DispatcherTimer? _playTimer;
         private DateTime _playStarted;
         private float _playStartTime;
+
+        /// <summary>The session, for the pickers of the window.</summary>
+        internal MainViewModel Session => _owner;
 
         public DayCycleEditorViewModel(MainViewModel owner, InventoryItem? item = null, InventorySource source = InventorySource.Personal)
         {
@@ -162,6 +168,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             : [];
 
         public bool CanClone => CloneSources.Count > 0;
+
+        public bool IsDirty => _dirty;
 
         public bool CanSave => _active && _busy == false && _item is not null && _source == InventorySource.Personal
             && ((_item.OwnerMask ?? PermissionModify) & PermissionModify) != 0 && _name.Trim().Length > 0;

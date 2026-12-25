@@ -23,9 +23,9 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
+            // Only a zoom multiplier can be left out, and then it is 1
             val = restriction
-                .Where(n => n.Args.Count > 0 && n.Args[0] is float)
-                .Select(n => (float)n.Args[0])
+                .Select(n => n.Args.Count > 0 && n.Args[0] is float number ? number : 1f)
                 .Max();
 
             return true;
@@ -41,8 +41,7 @@ namespace LibFopSLop.Rlv
             }
 
             val = restriction
-                .Where(n => n.Args.Count > 0 && n.Args[0] is float)
-                .Select(n => (float)n.Args[0])
+                .Select(n => n.Args.Count > 0 && n.Args[0] is float number ? number : 1f)
                 .Min();
 
             return true;
@@ -449,8 +448,36 @@ namespace LibFopSLop.Rlv
 
         public CameraRestrictions GetCameraRestrictions()
         {
-            var restrictions = new CameraRestrictions(_restrictionProvider);
+            var restrictions = new CameraRestrictions(_restrictionProvider, ForcedCameraOffsets);
             return restrictions;
+        }
+
+        /// <summary>Offsets set by <c>@setcam_eyeoffset=force</c> and its relatives.</summary>
+        internal RlvCameraOffsets ForcedCameraOffsets
+        {
+            get
+            {
+                lock (_forcedOffsetsGate)
+                {
+                    return _forcedCameraOffsets;
+                }
+            }
+            set
+            {
+                lock (_forcedOffsetsGate)
+                {
+                    _forcedCameraOffsets = value;
+                }
+            }
+        }
+
+        private readonly object _forcedOffsetsGate = new();
+        private RlvCameraOffsets _forcedCameraOffsets;
+
+        /// <summary>False while another object holds <c>@setcam</c> (RlvActions::canChangeCameraFOV).</summary>
+        internal bool CanUseCamera(Guid sender)
+        {
+            return IsRestrictedExcept(RlvRestrictionType.SetCam, sender) == false;
         }
 
         #endregion
@@ -670,6 +697,14 @@ namespace LibFopSLop.Rlv
         public bool CanShare(Guid? userId)
         {
             return CheckSecureRestriction(userId, null, RlvRestrictionType.Share, RlvRestrictionType.ShareSec, null);
+        }
+
+        /// <summary>Whether inventory may still be given to someone: no restriction, or at least one exception to it.</summary>
+        public bool CanShareWithAnyone()
+        {
+            return CanShare(null) == true
+                || _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.Share)
+                    .Any(restriction => restriction.IsException && restriction.Args is [Guid resident] && CanShare(resident));
         }
 
         public bool IsAutoAcceptPermissions()
@@ -949,17 +984,17 @@ namespace LibFopSLop.Rlv
         {
             return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.UnsharedWear).Count == 0;
         }
-        private bool CanUnsharedUnwear()
+        private bool CanUnsharedUnwear(Guid? exceptSender = null)
         {
-            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.UnsharedUnwear).Count == 0;
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.UnsharedUnwear).All(n => n.Sender == exceptSender);
         }
         private bool CanSharedWear()
         {
             return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SharedWear).Count == 0;
         }
-        private bool CanSharedUnwear()
+        private bool CanSharedUnwear(Guid? exceptSender = null)
         {
-            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SharedUnwear).Count == 0;
+            return _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.SharedUnwear).All(n => n.Sender == exceptSender);
         }
 
         private bool CanAttachWearable(RlvWearableType? typeToRemove)
@@ -969,17 +1004,19 @@ namespace LibFopSLop.Rlv
                 .Where(n => n.Args.Count == 0 || (n.Args[0] is RlvWearableType restrictedType && typeToRemove == restrictedType))
                 .Any();
         }
-        private bool CanDetachWearable(RlvWearableType? typeToRemove)
+        private bool CanDetachWearable(RlvWearableType? typeToRemove, Guid? exceptSender = null)
         {
             return !_restrictionProvider
                 .GetRestrictionsByType(RlvRestrictionType.RemOutfit)
+                .Where(n => n.Sender != exceptSender)
                 .Where(n => n.Args.Count == 0 || (n.Args[0] is RlvWearableType restrictedType && typeToRemove == restrictedType))
                 .Any();
         }
-        private bool CanDetachAttached(RlvAttachmentPoint? attachmentPoint)
+        private bool CanDetachAttached(RlvAttachmentPoint? attachmentPoint, Guid? exceptSender = null)
         {
             return !_restrictionProvider
                 .GetRestrictionsByType(RlvRestrictionType.RemAttach)
+                .Where(n => n.Sender != exceptSender)
                 .Where(n => n.Args.Count == 0 || (n.Args[0] is RlvAttachmentPoint restrictedAttachmentPoint && attachmentPoint == restrictedAttachmentPoint))
                 .Any();
         }
@@ -1012,6 +1049,16 @@ namespace LibFopSLop.Rlv
                 item.WornOn
             );
         }
+        /// <summary>
+        /// Whether an object may be attached. One that names no point needs at least one point that still takes objects
+        /// (RlvAttachmentLocks::canAttach, rlvlocks.h:426-436).
+        /// </summary>
+        public bool CanAttachObject(Guid? folderId, bool isShared, RlvAttachmentPoint? attachmentPoint)
+        {
+            return CanAttach(folderId, isShared, attachmentPoint, null)
+                && (attachmentPoint is not null || Enum.GetValues<RlvAttachmentPoint>().Any(point => point != RlvAttachmentPoint.Default && CanAttachAttached(point)));
+        }
+
         public bool CanAttach(Guid? objectFolderId, bool isShared, RlvAttachmentPoint? attachmentPoint, RlvWearableType? wearableType)
         {
             if (wearableType != null && !CanAttachWearable(wearableType))
@@ -1057,23 +1104,34 @@ namespace LibFopSLop.Rlv
 
         public bool CanDetach(RlvInventoryItem item)
         {
+            return CanDetach(item, null);
+        }
+
+        /// <summary>Whether the item may be taken off, ignoring the locks <paramref name="exceptSender"/> holds.</summary>
+        internal bool CanDetach(RlvInventoryItem item, Guid? exceptSender)
+        {
             return CanDetach(
                 item.Id,
                 item.AttachedPrimId,
                 item.FolderId,
                 item.Folder != null,
                 item.AttachedTo,
-                item.WornOn
+                item.WornOn,
+                exceptSender
             );
         }
         public bool CanDetach(Guid? itemId, Guid? primId, Guid? folderId, bool isShared, RlvAttachmentPoint? attachmentPoint, RlvWearableType? wearableType)
         {
-            if (wearableType != null && !CanDetachWearable(wearableType))
+            return CanDetach(itemId, primId, folderId, isShared, attachmentPoint, wearableType, null);
+        }
+        private bool CanDetach(Guid? itemId, Guid? primId, Guid? folderId, bool isShared, RlvAttachmentPoint? attachmentPoint, RlvWearableType? wearableType, Guid? exceptSender)
+        {
+            if (wearableType != null && !CanDetachWearable(wearableType, exceptSender))
             {
                 return false;
             }
 
-            if (attachmentPoint != null && !CanDetachAttached(attachmentPoint))
+            if (attachmentPoint != null && !CanDetachAttached(attachmentPoint, exceptSender))
             {
                 return false;
             }
@@ -1081,6 +1139,11 @@ namespace LibFopSLop.Rlv
             var detachRestrictions = _restrictionProvider.GetRestrictionsByType(RlvRestrictionType.Detach);
             foreach (var restriction in detachRestrictions)
             {
+                if (restriction.Sender == exceptSender)
+                {
+                    continue;
+                }
+
                 if (restriction.Args.Count == 0)
                 {
                     if (primId != null && primId == restriction.Sender)
@@ -1096,7 +1159,7 @@ namespace LibFopSLop.Rlv
 
             if (isShared)
             {
-                if (!CanSharedUnwear())
+                if (!CanSharedUnwear(exceptSender))
                 {
                     return false;
                 }
@@ -1108,7 +1171,7 @@ namespace LibFopSLop.Rlv
 
                 if (_restrictionProvider.TryGetLockedFolder(folderId.Value, out var lockedFolder))
                 {
-                    if (!lockedFolder.CanDetach)
+                    if (!lockedFolder.CanDetach && lockedFolder.DetachRestrictions.Any(n => n.Sender != exceptSender))
                     {
                         return false;
                     }
@@ -1116,7 +1179,7 @@ namespace LibFopSLop.Rlv
             }
             else
             {
-                if (!CanUnsharedUnwear())
+                if (!CanUnsharedUnwear(exceptSender))
                 {
                     return false;
                 }

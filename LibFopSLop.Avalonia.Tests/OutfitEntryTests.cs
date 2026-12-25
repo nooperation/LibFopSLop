@@ -37,6 +37,28 @@ public sealed class OutfitEntryTests
     }
 
     [Fact]
+    public void ClothingIsListedFromTheOutsideIn()
+    {
+        const int Shirt = 4;
+        InventoryLink Link(string name, int asset, int flags, string order) => new(
+            Guid.NewGuid(), Guid.Empty, name, order, Guid.NewGuid(), false,
+            new InventoryItem(Guid.NewGuid(), Guid.Empty, name, string.Empty, asset, asset, flags), null);
+        var links = new[]
+        {
+            Link("Shape", 13, 0, string.Empty), Link("Under", 5, Shirt, "@400"), Link("Trousers", 5, 5, "@500"),
+            Link("Over", 5, Shirt, "@402"), Link("Between", 5, Shirt, "@401"), Link("Hat", 6, 0, string.Empty),
+        };
+        var layers = OutfitLayers.Find(links);
+        Assert.Equal(new OutfitLayer(Shirt, 2, 3), layers[links[3].Id]);
+        Assert.Equal(new OutfitLayer(5, 0, 1), layers[links[2].Id]);
+        Assert.Equal(4, layers.Count);
+
+        var rows = links.Select(link => new OutfitEntryViewModel(
+            link.Id, link.TargetId, link.Name, string.Empty, link.Item, layer: layers.TryGetValue(link.Id, out var layer) ? layer : null));
+        Assert.Equal(["Hat", "Over", "Between", "Under", "Trousers", "Shape"], InventoryViewModel.ArrangeOutfit(rows).Select(row => row.Name));
+    }
+
+    [Fact]
     public void DetachOnlyAttachmentsCountAsAttachmentsEvenWithoutItemMetadata()
     {
         var entry = new OutfitEntryViewModel(

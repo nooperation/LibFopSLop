@@ -31,6 +31,31 @@ public sealed class ObjectPermissionEditRulesTests
     }
 
     [Fact]
+    public void OnlyTheOwnerItselfSetsTheGroup()
+    {
+        Assert.True(ObjectPermissionEditRules.CanSetGroup(Self, false, Self));
+        Assert.False(ObjectPermissionEditRules.CanSetGroup(Other, false, Self));
+        Assert.False(ObjectPermissionEditRules.CanSetGroup(Self, true, Self));
+        Assert.False(ObjectPermissionEditRules.CanSetGroup(Guid.Empty, false, Guid.Empty));
+    }
+
+    [Theory]
+    [InlineData(true, true, true, true, true)]
+    [InlineData(false, true, true, true, false)]
+    [InlineData(true, false, true, true, false)]
+    [InlineData(true, true, false, true, false)]
+    [InlineData(true, true, true, false, false)]
+    public void DeedingNeedsAGroupThePowerTransferAndSharing(bool hasGroup, bool hasPower, bool canTransfer, bool isShared, bool expected)
+    {
+        var obstacle = ObjectPermissionEditRules.DeedObstacle(
+            canTransfer ? (uint)ObjectPermissionBits.Transfer : 0,
+            isShared ? (uint)ObjectPermissionBits.Move : 0,
+            hasGroup ? Group : Guid.Empty,
+            hasPower ? 1UL << 36 : ~(1UL << 36));
+        Assert.Equal(expected, obstacle is null);
+    }
+
+    [Fact]
     public void EveryoneCopyNeedsOwnerCopyAndTransfer()
     {
         var copy = (uint)ObjectPermissionBits.Copy;

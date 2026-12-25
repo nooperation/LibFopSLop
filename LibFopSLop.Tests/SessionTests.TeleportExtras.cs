@@ -1,6 +1,7 @@
 using System.Numerics;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -94,6 +95,68 @@ namespace LibFopSLop.Tests
                 Assert.Equal("RegionEntryAccessBlocked", failure.AlertId);
                 Assert.Equal("Secret Isle", failure.RegionName);
                 Assert.Equal("Blocked from Secret Isle", failure.Detail);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Theory]
+        [InlineData("RegionTPAccessBlocked", "<? LLSD/XML ?>\n<llsd><map><key>REGION_NAME</key><string>Grown Isle</string><key>_region_access</key><integer>42</integer></map></llsd>\n")]
+        [InlineData("TeleportEntryAccessBlocked", "{'REGION_NAME':'Grown Isle','_region_access':i42}")]
+        public async Task ATeleportRefusedForTheRegionsRatingTellsTheRating(string alertName, string extra)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var refusals = client.Subscribe<TeleportRatingRefusedEvent>();
+            await using var reader = refusals.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var teleporting = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(12, 34, 56), new Vector3(0, 1, 0), token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Send(MessageId.TeleportFailed, 106, TeleportFailedBody(GridFixture.Agent, "No entry", alertName, extra), PacketFlags.Reliable);
+                Assert.Equal(MaturityPreference.Adult, (await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting)).RefusedRating);
+                var refused = await ExpectEventAsync<TeleportRatingRefusedEvent>(reader, _ => true);
+                Assert.Equal(new TeleportRatingRefusedEvent(NeighborHandle, "Grown Isle", MaturityPreference.Adult, true), refused);
+                Assert.True(client.Teleport.CanTryAgain);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ATeleportRefusedByAFullRegionCanBeRepeated()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var full = client.Subscribe<TeleportRegionFullEvent>();
+            await using var fullReader = full.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.False(client.Teleport.CanTryAgain);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => client.Teleport.TryAgainAsync(token));
+
+                var teleporting = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(12, 34, 56), new Vector3(0, 1, 0), token);
+                var first = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Send(MessageId.TeleportFailed, 106, TeleportFailedBody(GridFixture.Agent, "No room", "FullRegionTryAgain"), PacketFlags.Reliable);
+                Assert.True((await Assert.ThrowsAsync<RemoteTeleportException>(() => teleporting)).IsRegionFull);
+                await ExpectEventAsync<TeleportRegionFullEvent>(fullReader, item => item.DestinationHandle == NeighborHandle);
+
+                var again = client.Teleport.TryAgainAsync(token);
+                var second = await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                Assert.Equal(first.Body, second.Body);
+                Assert.Equal(1, client.Teleport.RequestCount);
+                grid.Simulator.Send(MessageId.TeleportFailed, 107, TeleportFailedBody(GridFixture.Agent, "blocked_tport"), PacketFlags.Reliable);
+                Assert.False((await Assert.ThrowsAsync<RemoteTeleportException>(() => again)).IsRegionFull);
             }
             finally
             {

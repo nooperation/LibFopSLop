@@ -1,0 +1,57 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.AnimationMakerWindow"
+        Title="Make an animation"
+        Width="460"
+        Height="500"
+        MinWidth="400"
+        MinHeight="400"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Make an animation">
+  <DockPanel Margin="14">
+    <TextBlock DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,10"
+               Text="Pose the avatar in the other window and add each pose here. One pose makes an animation that stands still; several are played one after the other." />
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+        <Button x:Name="ContinueButton" Content="Try or upload…" Click="OnContinueClick" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
+      </StackPanel>
+      <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Animation status" />
+    </DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">
+      <Grid x:Name="TimePanel" ColumnDefinitions="Auto,*,Auto,*" ColumnSpacing="8">
+        <TextBlock Text="Get there in (s)" VerticalAlignment="Center" />
+        <NumericUpDown x:Name="MoveBox" Grid.Column="1" Minimum="0.1" Maximum="60" Increment="0.1" FormatString="0.##" ValueChanged="OnTimeChanged"
+                       ToolTip.Tip="How long the way from the pose before takes. For the first pose, the way back to it at the end."
+                       AutomationProperties.Name="Seconds to get to the pose" />
+        <TextBlock Grid.Column="2" Text="Stay for (s)" VerticalAlignment="Center" />
+        <NumericUpDown x:Name="StayBox" Grid.Column="3" Minimum="0" Maximum="60" Increment="0.1" FormatString="0.##" ValueChanged="OnTimeChanged"
+                       AutomationProperties.Name="Seconds the pose stays" />
+      </Grid>
+      <CheckBox x:Name="BackBox" Content="Go back to the first pose and start over" IsCheckedChanged="OnChoiceChanged" />
+      <CheckBox x:Name="TurnedBox" Content="Only the joints I turned" IsCheckedChanged="OnChoiceChanged"
+                ToolTip.Tip="The rest of the body goes on with what it is doing." />
+    </StackPanel>
+    <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" ItemSpacing="8" LineSpacing="8">
+      <Button x:Name="AddButton" Content="Add my pose" Click="OnAddClick" ToolTip.Tip="Adds how you are held now, after the chosen pose." />
+      <Button x:Name="ReplaceButton" Content="Replace" Click="OnReplaceClick" ToolTip.Tip="Puts how you are held now in place of the chosen pose." />
+      <Button x:Name="ShowButton" Content="Show" Click="OnShowClick" ToolTip.Tip="Puts you in the chosen pose, to change it." />
+      <Button x:Name="UpButton" Content="Up" Click="OnUpClick" AutomationProperties.Name="Move the pose up" />
+      <Button x:Name="DownButton" Content="Down" Click="OnDownClick" AutomationProperties.Name="Move the pose down" />
+      <Button x:Name="RemoveButton" Content="Remove" Click="OnRemoveClick" AutomationProperties.Name="Remove the pose" />
+    </WrapPanel>
+    <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" DoubleTapped="OnShowClick" AutomationProperties.Name="Poses of the animation">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:AnimationStep">
+          <StackPanel>
+            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Text="{Binding TimeText}" Classes="muted" FontSize="12" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

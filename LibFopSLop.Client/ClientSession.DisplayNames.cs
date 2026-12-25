@@ -123,6 +123,7 @@ namespace LibFopSLop.Client
                     case "DisplayNameUpdate":
                         if (GridHttp.ReadDisplayNameUpdate(message) is { } update)
                         {
+                            session._nameCache.Add(update.Name, s_legacyDisplayNameLifetime);
                             session._events.TryWrite(new DisplayNameUpdatedEvent(update));
                         }
                         else
@@ -143,8 +144,8 @@ namespace LibFopSLop.Client
                             if (reply.Status == 409)
                             {
                                 // The viewer's cached name was stale: flush it, re-request the name and invalidate name
-                                // tags (llviewerdisplayname.cpp:149-157). This library has no persistent display-name
-                                // cache or name tags, so the re-request is the observable part.
+                                // tags (llviewerdisplayname.cpp:149-157). The new answer
+                                // replaces the cached name; name tags are the application's.
                                 var context = session._regionContext;
                                 if (context is not null)
                                 {
@@ -250,6 +251,7 @@ namespace LibFopSLop.Client
                     }
 
                     var name = await session._services.CapabilitiesHttp!.GetDisplayNameAsync(grants, agent, session._stopToken).ConfigureAwait(false);
+                    session._nameCache.Add(name, s_legacyDisplayNameLifetime);
                     session._events.TryWrite(new DisplayNameRefreshedEvent(name));
                 }
                 catch (OperationCanceledException)

@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -10,12 +11,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly ViewerSettings _settings;
         private string _accountName;
         private string _password = string.Empty;
+        private string? _startOnce;
         private string _startLocation;
         private bool _rememberAccount;
         private bool _rememberPassword;
         private bool _isBusy;
         private string _statusText = string.Empty;
         private string _errorMessage = string.Empty;
+        private int _savedAccountIndex = -1;
 
         public LoginViewModel(ViewerSettings settings)
         {
@@ -29,8 +32,81 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _password = CredentialProtector.Unprotect(settings.ProtectedPassword) ?? string.Empty;
             }
 
+            RefreshSavedAccounts();
             ConnectCommand = new AsyncRelayCommand(ConnectAsync, () => CanConnect, OnConnectionError);
             CancelCommand = new RelayCommand(() => CancelRequested?.Invoke(), () => IsBusy);
+        }
+
+        /// <summary>The names of the saved accounts, the last used first.</summary>
+        public ObservableCollection<string> SavedAccounts { get; } = [];
+
+        public bool HasSavedAccounts => SavedAccounts.Count > 0;
+
+        /// <summary>Choosing a saved account fills in its name and password.</summary>
+        public int SavedAccountIndex
+        {
+            get => _savedAccountIndex;
+            set
+            {
+                if (SetProperty(ref _savedAccountIndex, value) == false || value < 0 || value >= _settings.SavedAccounts.Count)
+                {
+                    return;
+                }
+
+                var account = _settings.SavedAccounts[value];
+                AccountName = account.Name;
+                Password = CredentialProtector.Unprotect(account.ProtectedPassword) ?? string.Empty;
+                RememberAccount = true;
+                RememberPassword = Password.Length > 0;
+                RequestFocus();
+            }
+        }
+
+        /// <summary>Signs in to a saved account as a shortcut asks (<see cref="StartArguments"/>), or fills in its name when there is no password.</summary>
+        public void SignInTo(string name, string? place)
+        {
+            var account = _settings.SavedAccounts.Find(saved => SavedAccount.IsSame(saved.Name, name));
+            AccountName = account?.Name ?? name;
+            Password = CredentialProtector.Unprotect(account?.ProtectedPassword) ?? string.Empty;
+            RememberAccount |= account is not null;
+            RememberPassword = Password.Length > 0;
+            RefreshSavedAccounts();
+            if (place is not null)
+            {
+                StartOnceAt(place);
+            }
+
+            DiagnosticsHub.Record("start-arguments", "Account from the shortcut.", new { isSaved = account is not null, hasPassword = Password.Length > 0, place });
+            if (Password.Length > 0 && ConnectCommand.CanExecute(null))
+            {
+                ConnectCommand.Execute(null);
+                return;
+            }
+
+            ShowError(account is null ? "This account is not saved here. Enter its password." : "The password of this account is not saved. Enter it.");
+            RequestFocus();
+        }
+
+        /// <summary>The account of the form, when a shortcut could sign in to it.</summary>
+        public string? ShortcutAccount =>
+            _settings.SavedAccounts.Find(saved => saved.ProtectedPassword is not null && SavedAccount.IsSame(saved.Name, _accountName))?.Name;
+
+        public bool CanMakeShortcut => AccountShortcut.IsAvailable && ShortcutAccount is not null;
+
+        /// <summary>Reads the saved accounts again, after a sign-in or after one was forgotten.</summary>
+        public void RefreshSavedAccounts()
+        {
+            SavedAccounts.Clear();
+            foreach (var account in _settings.SavedAccounts)
+            {
+                SavedAccounts.Add(account.Name);
+            }
+
+            // Set without filling in the form: the user may be typing
+            _savedAccountIndex = _settings.SavedAccounts.FindIndex(account => SavedAccount.IsSame(account.Name, _accountName));
+            OnPropertyChanged(nameof(SavedAccountIndex));
+            OnPropertyChanged(nameof(HasSavedAccounts));
+            OnPropertyChanged(nameof(CanMakeShortcut));
         }
 
         public string AccountName
@@ -40,6 +116,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _accountName, value))
                 {
+                    OnPropertyChanged(nameof(CanMakeShortcut));
                     ConnectCommand.RaiseCanExecuteChanged();
                     ErrorMessage = string.Empty;
                 }
@@ -70,6 +147,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
         }
+
+        /// <summary>A place to start at this time only: it is not remembered for the next sign-in.</summary>
+        public void StartOnceAt(string place)
+        {
+            _startOnce = place;
+            StartLocation = place;
+        }
+
+        /// <summary>The favourite and the lately visited places of the account in the form.</summary>
+        public (IReadOnlyList<StartPlace> Favorites, IReadOnlyList<StartPlace> Recent) FindStartPlaces()
+        {
+            if (string.IsNullOrWhiteSpace(AccountName))
+            {
+                return ([], []);
+            }
+
+            var directory = StartPlaces.Directory(AccountName);
+            return (StartPlaces.LoadFavorites(directory), StartPlaces.LoadRecent(directory));
+        }
+
+        public bool IsStartOnce => _startOnce is not null && StartLocation.Trim() == _startOnce;
 
         public bool RememberAccount
         {
@@ -185,6 +283,24 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void ClearSecret()
         {
             Password = string.Empty;
+        }
+
+        /// <summary>Set by the main view model; removes everything kept about an account.</summary>
+        public Action<string>? ForgetAccountRequested { get; set; }
+
+        /// <summary>Forgets the chosen saved account and empties the form.</summary>
+        public void ForgetSavedAccount()
+        {
+            if (SavedAccountIndex < 0 || SavedAccountIndex >= SavedAccounts.Count)
+            {
+                return;
+            }
+
+            var name = SavedAccounts[SavedAccountIndex];
+            AccountName = string.Empty;
+            Password = string.Empty;
+            ForgetAccountRequested?.Invoke(name);
+            RefreshSavedAccounts();
         }
 
         private async Task ConnectAsync()

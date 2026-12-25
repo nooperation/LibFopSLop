@@ -204,10 +204,10 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>The dialog closes with no reply, then the caller hears why, as a refused RLV action.</summary>
-        private static async Task DismissBlockedDialogAsync(ClientSession session, Guid requestId, CancellationToken cancellationToken)
+        private async Task DismissBlockedDialogAsync(ClientSession session, Guid requestId, CancellationToken cancellationToken)
         {
             await session.AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken).ConfigureAwait(false);
-            throw new RlvRestrictedException("sendchat", "Answering this dialog would speak in nearby chat, which is blocked by an RLV restriction.");
+            throw _client.Rlv.Announce(new RlvRestrictedException("sendchat", "Answering this dialog would speak in nearby chat, which is blocked by an RLV restriction."));
         }
 
         /// <summary>
@@ -224,6 +224,18 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(requestId, Guid.Empty);
             return _client.GetConnectedSession().AnswerScriptDialogAsync(requestId, 0, null, dismiss: true, cancellationToken);
+        }
+
+        /// <summary>
+        /// Makes a dialog that was answered, dismissed or ran out pending again, under a new id. The answer goes to the region
+        /// the object is in now, as far as that is known. Whether the script still listens cannot be known.
+        /// </summary>
+        public Task<ScriptDialogRequest> ReopenDialogAsync(ScriptDialogRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var session = _client.GetConnectedSession();
+            var region = _client.Objects.FindObserved(request.ObjectId)?.RegionHandle ?? request.SenderRegionHandle;
+            return session.ReopenScriptDialogAsync(request with { SenderRegionHandle = region }, cancellationToken);
         }
 
         /// <summary>

@@ -139,7 +139,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             else
             {
-                _owner.RequestResidentProfile(entry.ParticipantId, entry.Name);
+                _owner.RequestResidentProfile(entry.ParticipantId, entry.Name, isKnown: true);
             }
         }
 

@@ -15,6 +15,9 @@ namespace LibFopSLop.Client
         }
     }
 
+    /// <summary>How many names are known, and when that of one resident came from the grid.</summary>
+    public sealed record NameCacheState(int Agents, int Groups, int DisplayNames, DateTimeOffset? HeardAt);
+
     /// <summary>A group name resolved through the legacy name cache (UUIDGroupNameReply).</summary>
     public sealed record CachedGroupName(Guid GroupId, string Name);
 
@@ -26,38 +29,39 @@ namespace LibFopSLop.Client
 
     internal sealed partial class ClientSession
     {
-        private readonly ConcurrentDictionary<Guid, CachedAgentName> _agentNames = new();
-        private readonly ConcurrentDictionary<Guid, CachedGroupName> _groupNames = new();
+        private readonly NameCache _nameCache;
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _pendingAgentNames = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<bool>> _pendingGroupNames = new();
 
+        internal NameCacheState DescribeNameCache(Guid agentId) =>
+            new(_nameCache.AgentCount, _nameCache.GroupCount, _nameCache.DisplayNameCount, _nameCache.HeardAt(agentId));
+
         internal CachedAgentName? FindAgentName(Guid agentId)
         {
-            return _agentNames.TryGetValue(agentId, out var name) ? name : null;
+            return _nameCache.FindAgent(agentId);
         }
 
         internal CachedGroupName? FindGroupName(Guid groupId)
         {
-            return _groupNames.TryGetValue(groupId, out var name) ? name : null;
+            return _nameCache.FindGroup(groupId);
         }
 
         /// <summary>
         /// Resolves agent names through UUIDNameRequest, which the viewer's <c>LLCacheName</c> uses for every name it does
         /// not already have. Cached ids are answered without touching the wire; the rest are requested in viewer-sized batches.
+        /// Ids that get no answer are left out; it fails when none gets one.
         /// </summary>
         internal async Task<IReadOnlyList<CachedAgentName>> ResolveAgentNamesAsync(IReadOnlyList<Guid> agentIds, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(agentIds);
             var unique = Distinct(agentIds);
-            var missing = unique.Where(id => _agentNames.ContainsKey(id) == false).ToArray();
+            var missing = unique.Where(id => _nameCache.FindAgent(id) is null).ToArray();
             if (missing.Length > 0)
             {
                 await RequestNamesAsync(MessageId.UUIDNameRequest, missing, _pendingAgentNames, token).ConfigureAwait(false);
             }
 
-            return unique.Select(id => _agentNames.TryGetValue(id, out var name)
-                ? name
-                : throw new RegionException("AgentNameUnresolved")).ToArray();
+            return Found(unique, _nameCache.FindAgent);
         }
 
         /// <summary>Resolves group names through UUIDGroupNameRequest.</summary>
@@ -65,15 +69,20 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(groupIds);
             var unique = Distinct(groupIds);
-            var missing = unique.Where(id => _groupNames.ContainsKey(id) == false).ToArray();
+            var missing = unique.Where(id => _nameCache.FindGroup(id) is null).ToArray();
             if (missing.Length > 0)
             {
                 await RequestNamesAsync(MessageId.UUIDGroupNameRequest, missing, _pendingGroupNames, token).ConfigureAwait(false);
             }
 
-            return unique.Select(id => _groupNames.TryGetValue(id, out var name)
-                ? name
-                : throw new RegionException("GroupNameUnresolved")).ToArray();
+            return Found(unique, _nameCache.FindGroup);
+        }
+
+        private static T[] Found<T>(Guid[] ids, Func<Guid, T?> find)
+            where T : class
+        {
+            var found = ids.Select(find).OfType<T>().ToArray();
+            return found.Length > 0 ? found : throw new RegionException("NameResolutionTimeout");
         }
 
         private static Guid[] Distinct(IReadOnlyList<Guid> ids)
@@ -138,7 +147,7 @@ namespace LibFopSLop.Client
                 }
                 catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
                 {
-                    throw new RegionException("NameResolutionTimeout");
+                    // The caller takes what there is
                 }
             }
             finally
@@ -161,7 +170,7 @@ namespace LibFopSLop.Client
             foreach (var row in names)
             {
                 var name = CachedAgentName.FromReply(row);
-                _agentNames[row.Id] = name;
+                _nameCache.Add(name);
                 resolved.Add(name);
                 if (_pendingAgentNames.TryRemove(row.Id, out var waiting) == true)
                 {
@@ -186,7 +195,7 @@ namespace LibFopSLop.Client
             foreach (var row in names)
             {
                 var name = new CachedGroupName(row.Id, row.Name);
-                _groupNames[row.Id] = name;
+                _nameCache.Add(name);
                 resolved.Add(name);
                 if (_pendingGroupNames.TryRemove(row.Id, out var waiting) == true)
                 {

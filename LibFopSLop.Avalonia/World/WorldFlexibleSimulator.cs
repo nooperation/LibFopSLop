@@ -34,6 +34,8 @@ namespace LibFopSLop.Avalonia.World
         private const float MinimumUpdatePixelArea = 256f;
         internal const int MaximumUpdatePeriod = 32;
 
+        private static readonly WorldWindField s_calm = WorldWindField.Uniform(0f, 0f);
+
         private float _pixelsPerRadian;
         private float _screenPixelArea;
         private long _scheduledUpdates;
@@ -45,6 +47,9 @@ namespace LibFopSLop.Avalonia.World
         private float _lastPruneTime;
 
         public int Count => _states.Count;
+
+        /// <summary>No wind: flexible objects hang still, but still follow what they are attached to.</summary>
+        public bool IsCalm { get; set; }
 
         /// <summary>Updates that stepped the simulation since the last <see cref="ResetCounters"/>.</summary>
         public long ScheduledUpdates => Interlocked.Read(ref _scheduledUpdates);
@@ -180,6 +185,7 @@ namespace LibFopSLop.Avalonia.World
             stepped = false;
             ArgumentNullException.ThrowIfNull(attributes);
             ArgumentNullException.ThrowIfNull(wind);
+            wind = IsCalm ? s_calm : wind;
             PruneStale(timeSeconds);
             var state = _states.GetOrAdd(objectId, _ => new FlexibleState(timeSeconds));
             lock (state)

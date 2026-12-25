@@ -14,7 +14,7 @@ namespace LibFopSLop.Rlv.Tests.Commands
         {
             _actionCallbacks
                 .Setup(e => e.SetEnvAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns(Task.CompletedTask);
+                .Returns(Task.FromResult(true));
 
             // Act
             await _rlv.ProcessMessage($"@setenv_{settingName}:{settingValue}=force", _sender.Id, _sender.Name);

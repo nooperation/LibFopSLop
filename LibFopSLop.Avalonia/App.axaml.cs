@@ -14,6 +14,7 @@ namespace LibFopSLop.Avalonia;
 public partial class App : Application
 {
     private static ViewerTheme _currentTheme = ViewerTheme.System;
+    private static DispatcherTimer? _themeClock;
     private static DiagnosticsServer? s_diagnosticsServer;
 
     public override void Initialize()
@@ -35,10 +36,12 @@ public partial class App : Application
                     e.Handled = true;
                 }
             };
+            DataUse.Start(ViewerSettings.DataUsePath);
             DiagnosticsHub.ConfigureFromEnvironment();
             DiagnosticsTraceListener.Attach();
             UiThreadPriority.ApplyStartup();
             var settings = ViewerSettings.Load();
+            WindowPlacementKeeper.Start(settings);
             if (ViewerTestHooks.Enabled == true)
             {
                 // The live GUI smoke uses a separate neighbour-region limit without changing the saved preference.
@@ -70,6 +73,12 @@ public partial class App : Application
                 viewModel.NoteCrashReport("previous", unseen);
                 CrashReporter.MarkSeen();
             }
+
+            if (ViewerSettings.UnreadableCopyPath is { } unreadable)
+            {
+                viewModel.NoteUnreadableSettings(unreadable);
+            }
+
             s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
                 viewModel,
                 () => window.Viewport,
@@ -80,10 +89,26 @@ public partial class App : Application
                 s_diagnosticsServer.WorldChatFocused = () => window.WorldChatFocused;
                 s_diagnosticsServer.TopLevelAccessor = () => window;
             }
+            var closing = new CancellationTokenSource();
+            _ = Task.Run(() => OutsideLinks.ListenAsync(
+                link => Dispatcher.UIThread.Post(() => _ = window.OpenOutsideLinkAsync(link)),
+                closing.Token));
+            if (OutsideLinks.StartupLink is { } startupLink)
+            {
+                window.Opened += (_, _) => _ = window.OpenOutsideLinkAsync(startupLink);
+            }
+
+            if (StartArguments.Current is { } start)
+            {
+                window.Opened += (_, _) => viewModel.Login.SignInTo(start.Account, start.Place);
+            }
+
             desktop.Exit += (_, _) =>
             {
+                closing.Cancel();
                 DiagnosticsTraceListener.Detach();
                 MemoryBudget.Shared.Dispose();
+                DataUse.Current?.Dispose();
                 _ = s_diagnosticsServer?.DisposeAsync();
                 s_diagnosticsServer = null;
                 DiagnosticsHub.Shutdown();
@@ -104,15 +129,26 @@ public partial class App : Application
                 };
             }
 
-            Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) => ApplyWindowTheme(openedWindow));
+            IdleClock.Install();
+            Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) =>
+            {
+                ApplyWindowTheme(openedWindow);
+                ScreenPrivacy.ApplyToNew(openedWindow);
+            });
+            // Menus and hints are windows of their own to the system
+            Control.LoadedEvent.AddClassHandler<global::Avalonia.Controls.Primitives.PopupRoot>((popup, _) => ScreenPrivacy.ApplyToNew(popup));
+            ScreenPrivacy.SetMode(settings.ScreenPrivacy, desktop.Windows);
+            viewModel.PreferencesApplied += (_, _) => ScreenPrivacy.SetMode(settings.ScreenPrivacy, desktop.Windows);
             // The ADM's key_pressed flag (llwebrtc.cpp:72-98): any key in any viewer window arms voice transient suppression.
             global::Avalonia.Input.InputElement.KeyDownEvent.AddClassHandler<Window>((_, _) => viewModel.NoteVoiceKeyPress(),
                 global::Avalonia.Interactivity.RoutingStrategies.Tunnel, handledEventsToo: true);
             ApplyTheme(settings, window);
             viewModel.PreferencesApplied += (_, _) => ApplyTheme(settings, window);
+            _themeClock = new DispatcherTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, (_, _) => FollowThemeClock(settings, window));
+            _themeClock.Start();
             ActualThemeVariantChanged += (_, _) =>
             {
-                if (settings.Theme == ViewerTheme.System)
+                if (_currentTheme == ViewerTheme.System)
                 {
                     ApplyTheme(settings, window);
                 }
@@ -196,6 +232,19 @@ public partial class App : Application
         }, DispatcherPriority.Background);
     }
 
+    /// <summary>Changes the theme when its time has come; signed in or not.</summary>
+    internal static void FollowThemeClock(ViewerSettings settings, Window? window)
+    {
+        var theme = ViewerThemeManager.ThemeNow(settings);
+        if (theme == _currentTheme)
+        {
+            return;
+        }
+
+        DiagnosticsHub.Record("theme", "The theme changes by the clock.", new { from = _currentTheme.ToString(), to = theme.ToString() });
+        ApplyTheme(settings, window);
+    }
+
     /// <summary>Applies the selected theme's palette to the whole application and the high-contrast class.</summary>
     public static void ApplyTheme(ViewerSettings settings, Window? window = null)
     {
@@ -204,18 +253,19 @@ public partial class App : Application
             return;
         }
 
-        _currentTheme = settings.Theme;
         ViewerThemeManager.Apply(settings);
+        _currentTheme = ViewerThemeManager.ActiveTheme;
+        InterfaceFonts.Apply(settings.InterfaceFont);
         foreach (var openWindow in Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
                      ? desktop.Windows
                      : (IEnumerable<Window>)Array.Empty<Window>())
         {
-            SetHighContrast(openWindow, settings.Theme == ViewerTheme.HighContrast);
+            SetHighContrast(openWindow, _currentTheme == ViewerTheme.HighContrast);
         }
 
         if (window is not null)
         {
-            SetHighContrast(window, settings.Theme == ViewerTheme.HighContrast);
+            SetHighContrast(window, _currentTheme == ViewerTheme.HighContrast);
         }
     }
 

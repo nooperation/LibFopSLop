@@ -29,7 +29,14 @@ namespace LibFopSLop.Rlv
         public bool Enabled
         {
             get => _enabled;
-            set => _enabled = value;
+            set
+            {
+                _enabled = value;
+                if (value == false && Permissions is not null)
+                {
+                    Permissions.ForcedCameraOffsets = default;
+                }
+            }
         }
 
         public bool EnableInstantMessageProcessing
@@ -65,10 +72,43 @@ namespace LibFopSLop.Rlv
             Restrictions = new RlvRestrictionManager(Callbacks, actionCallbacks);
             Permissions = new RlvPermissionsService(Restrictions);
             var debugSettings = new RlvDebugSettings();
-            Commands = new RlvCommandProcessor(Permissions, Callbacks, actionCallbacks, Settings, debugSettings);
+            Effects = new RlvVisualEffects(TimeProvider.System);
+            Commands = new RlvCommandProcessor(Permissions, Callbacks, actionCallbacks, Settings, debugSettings, Effects);
+            Restrictions.RestrictionUpdated += OnRestrictionUpdated;
             GetRequestHandler = new RlvGetRequestHandler(Blacklist, Restrictions, Permissions, Callbacks, actionCallbacks, Commands.ForceCommandNames, Settings, debugSettings);
             Chat = new RlvChatFilter(Permissions, Settings);
             Enabled = enabled;
+        }
+
+        /// <summary>What <c>@setoverlay</c> and <c>@setsphere</c> ask the application to draw.</summary>
+        public RlvVisualEffects Effects { get; }
+
+        private void OnRestrictionUpdated(object? sender, EventArguments.RestrictionUpdatedEventArgs e)
+        {
+            var restriction = e.Restriction;
+            Effects.RestrictionChanged(restriction, e.IsNew);
+            if (e.IsNew)
+            {
+                return;
+            }
+
+            // A released offset goes back to the user's own, whatever a force command had set before
+            var forced = Permissions.ForcedCameraOffsets;
+            switch (restriction.Behavior)
+            {
+                case RlvRestrictionType.SetCam:
+                    Permissions.ForcedCameraOffsets = default;
+                    break;
+                case RlvRestrictionType.SetCamEyeOffset:
+                    Permissions.ForcedCameraOffsets = forced with { Eye = null };
+                    break;
+                case RlvRestrictionType.SetCamEyeOffsetScale:
+                    Permissions.ForcedCameraOffsets = forced with { EyeScale = null };
+                    break;
+                case RlvRestrictionType.SetCamFocusOffset:
+                    Permissions.ForcedCameraOffsets = forced with { Focus = null };
+                    break;
+            }
         }
 
         #region public

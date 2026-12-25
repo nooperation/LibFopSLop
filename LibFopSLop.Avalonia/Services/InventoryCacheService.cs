@@ -13,7 +13,7 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class InventoryCacheService : IDisposable
     {
-        private const int CacheSchemaVersion = 2;
+        private const int CacheSchemaVersion = 3;
         private const int SyncConcurrency = 4;
         private const int SaveBufferSize = 64 * 1024;
         private static readonly TimeSpan s_defaultQuietPeriod = TimeSpan.FromSeconds(5);
@@ -75,8 +75,13 @@ namespace LibFopSLop.Avalonia.Services
 
         public event EventHandler<Guid>? FolderUpdated;
 
+        private int _syncs;
+
         /// <summary>Raised after a full sync finishes or is cancelled, so open inventory views can apply the cache.</summary>
         public event EventHandler? SyncCompleted;
+
+        /// <summary>Whether every changed folder is being read, as after signing in.</summary>
+        public bool IsSyncing => Volatile.Read(ref _syncs) > 0;
 
         /// <summary>The last full-sync counters; <see cref="InventorySyncProgress.Fetched"/> is zero on a clean delta run.</summary>
         public InventorySyncProgress? LastSyncProgress { get; private set; }
@@ -225,6 +230,40 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>The matching items of one folder as it was last read, current or not; null for a folder that never was.</summary>
+        public IReadOnlyList<InventoryItem>? FindFolderItems(Guid folderId, InventorySource source, Func<InventoryItem, bool> predicate)
+        {
+            lock (_gate)
+            {
+                if (FoldersFor(source).TryGetValue(folderId, out var folder) == false)
+                {
+                    return null;
+                }
+
+                // The index holds these items decoded already
+                var itemsById = ItemsFor(source);
+                List<InventoryItem>? results = null;
+                foreach (var row in folder.Items)
+                {
+                    if (itemsById.TryGetValue(row.Id, out var item) && item.ParentId == folderId && predicate(item))
+                    {
+                        (results ??= []).Add(item);
+                    }
+                }
+
+                return results ?? (IReadOnlyList<InventoryItem>)[];
+            }
+        }
+
+        /// <summary>The links of one folder as it was last read, current or not; null for a folder that never was.</summary>
+        public IReadOnlyList<InventoryLink>? FindFolderLinks(Guid folderId, InventorySource source)
+        {
+            lock (_gate)
+            {
+                return FoldersFor(source).TryGetValue(folderId, out var folder) ? folder.Links.Select(ToInventoryLink).ToArray() : null;
+            }
+        }
+
         /// <summary>Finds an inventory item that owns an asset UUID, which enables the UDP sound fallback.</summary>
         public bool TryGetItemByAssetId(Guid assetId, out InventoryItem item, out InventorySource source)
         {
@@ -280,6 +319,73 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>
+        /// Marks folders as changed since they were read, so the next look at one fetches it again (also at the next login). What was
+        /// read stays searchable until then.
+        /// </summary>
+        public void MarkOutdated(IEnumerable<Guid> folderIds)
+        {
+            lock (_gate)
+            {
+                var changed = false;
+                foreach (var folderId in folderIds)
+                {
+                    if (_personalFolders.TryGetValue(folderId, out var folder) && folder.Version is not null)
+                    {
+                        folder.Version = null;
+                        changed = true;
+                    }
+                }
+
+                if (changed)
+                {
+                    MarkDirtyLocked();
+                }
+            }
+        }
+
+        /// <summary>Whether a folder was never read, or was changed since.</summary>
+        public bool IsOutdated(Guid folderId, InventorySource source)
+        {
+            lock (_gate)
+            {
+                return FoldersFor(source).TryGetValue(folderId, out var folder) == false || folder.Version is null;
+            }
+        }
+
+        /// <summary>Whether a personal folder was read at this version.</summary>
+        public bool HasVersion(Guid folderId, int version)
+        {
+            lock (_gate)
+            {
+                return _personalFolders.TryGetValue(folderId, out var folder) && folder.Version == version;
+            }
+        }
+
+        /// <summary>Drops a personal item that is gone. Returns the folder it was in, or an empty id when it was not known.</summary>
+        public Guid ForgetItem(Guid itemId)
+        {
+            lock (_gate)
+            {
+                if (_personalItemsById.Remove(itemId, out var item) == false)
+                {
+                    return Guid.Empty;
+                }
+
+                TakeFromFolderLocked(item.ParentId, itemId, InventorySource.Personal);
+                return item.ParentId;
+            }
+        }
+
+        // Search goes through a folder's own list while the window has not opened it, so an item that left must leave that as well
+        private void TakeFromFolderLocked(Guid folderId, Guid itemId, InventorySource source)
+        {
+            if (FoldersFor(source).TryGetValue(folderId, out var folder) && folder.Items.RemoveAll(existing => existing.Id == itemId) > 0)
+            {
+                MarkDirtyLocked();
+            }
+        }
+
         /// <summary>Adds a resolved link target to the item index without fetching its folder.</summary>
         public void RememberItem(InventoryItem item, InventorySource source = InventorySource.Personal)
         {
@@ -297,6 +403,11 @@ namespace LibFopSLop.Avalonia.Services
         {
             lock (_gate)
             {
+                if (ItemsFor(source).TryGetValue(item.Id, out var known) && known.ParentId != folderId)
+                {
+                    TakeFromFolderLocked(known.ParentId, item.Id, source);
+                }
+
                 ItemsFor(source)[item.Id] = item;
                 if (FoldersFor(source).TryGetValue(folderId, out var folder))
                 {
@@ -319,8 +430,13 @@ namespace LibFopSLop.Avalonia.Services
 
             lock (_gate)
             {
-                FoldersFor(source)[contents.Folder.Id] = updatedFolder;
                 var itemsById = ItemsFor(source);
+                if (FoldersFor(source).TryGetValue(contents.Folder.Id, out var previous))
+                {
+                    DropItemsLocked(itemsById, contents.Folder.Id, previous, contents.Items.Select(static item => item.Id).ToHashSet());
+                }
+
+                FoldersFor(source)[contents.Folder.Id] = updatedFolder;
                 foreach (var item in contents.Items)
                 {
                     itemsById[item.Id] = item;
@@ -338,6 +454,40 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             FolderUpdated?.Invoke(this, contents.Folder.Id);
+        }
+
+        /// <summary>Forgets a folder's items that are gone from it. One that was moved belongs to its new folder already.</summary>
+        private static void DropItemsLocked(Dictionary<Guid, InventoryItem> itemsById, Guid folderId, InventoryCachedFolder folder, HashSet<Guid> kept)
+        {
+            foreach (var row in folder.Items)
+            {
+                if (kept.Contains(row.Id) == false && itemsById.TryGetValue(row.Id, out var item) && item.ParentId == folderId)
+                {
+                    itemsById.Remove(row.Id);
+                }
+            }
+        }
+
+        /// <summary>Forgets the folders the inventory no longer has, with their items. Returns how many there were.</summary>
+        internal int DropMissingFolders(IReadOnlySet<Guid> existing, InventorySource source)
+        {
+            lock (_gate)
+            {
+                var folders = FoldersFor(source);
+                var gone = folders.Keys.Where(id => existing.Contains(id) == false).ToArray();
+                foreach (var folderId in gone)
+                {
+                    DropItemsLocked(ItemsFor(source), folderId, folders[folderId], []);
+                    folders.Remove(folderId);
+                }
+
+                if (gone.Length > 0)
+                {
+                    MarkDirtyLocked();
+                }
+
+                return gone.Length;
+            }
         }
 
         /// <summary>Writes pending changes now, if any stores have not been saved yet.</summary>
@@ -438,10 +588,29 @@ namespace LibFopSLop.Avalonia.Services
             CancellationToken token,
             IProgress<InventorySyncProgress>? progress = null)
         {
+            Interlocked.Increment(ref _syncs);
+            try
+            {
+                await SyncAllCoreAsync(client, agentId, token, progress).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _syncs);
+                SyncCompleted?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        private async Task SyncAllCoreAsync(SecondLifeClient client, Guid agentId, CancellationToken token, IProgress<InventorySyncProgress>? progress)
+        {
             await EnsureLoadedAsync(agentId, token).ConfigureAwait(false);
             var folders = new List<(InventoryFolder Folder, InventorySource Source)>();
             AddSkeletonFolders(client, InventorySource.Personal, folders);
             AddSkeletonFolders(client, InventorySource.Library, folders);
+            var personal = folders.Where(static entry => entry.Source == InventorySource.Personal).Select(static entry => entry.Folder.Id).ToHashSet();
+            if (personal.Count > 0)
+            {
+                DropMissingFolders(personal, InventorySource.Personal);
+            }
 
             var total = folders.Count;
             var completed = 0;
@@ -501,7 +670,6 @@ namespace LibFopSLop.Avalonia.Services
                     Volatile.Read(ref errors),
                     Volatile.Read(ref itemCount));
                 await SaveAsync(CancellationToken.None).ConfigureAwait(false);
-                SyncCompleted?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -678,7 +846,7 @@ namespace LibFopSLop.Avalonia.Services
                 var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
                 var document = JsonSerializer.Deserialize<InventoryCacheDocument>(json, s_jsonOptions);
                 if (document is null
-                    || document.SchemaVersion is not (1 or CacheSchemaVersion)
+                    || document.SchemaVersion is < 1 or > CacheSchemaVersion
                     || document.AgentId != agentId)
                 {
                     return;
@@ -692,6 +860,15 @@ namespace LibFopSLop.Avalonia.Services
                     _libraryItemsById.Clear();
                     LoadFolders(document.Folders ?? [], _personalFolders, _personalItemsById);
                     LoadFolders(document.LibraryFolders ?? [], _libraryFolders, _libraryItemsById);
+                    if (document.SchemaVersion < CacheSchemaVersion)
+                    {
+                        // Written without the items' dates: use what is here, but read every folder again
+                        foreach (var folder in _personalFolders.Values.Concat(_libraryFolders.Values))
+                        {
+                            folder.Version = null;
+                        }
+                    }
+
                     if (document.LastSyncCompleted is { } syncCompleted)
                     {
                         LastSyncProgress = new InventorySyncProgress(
@@ -767,6 +944,7 @@ namespace LibFopSLop.Avalonia.Services
                 ThumbnailId = item.ThumbnailId,
                 Favorite = item.Favorite,
                 AssetId = item.AssetId,
+                CreatedAt = item.CreatedAt,
                 CreatorId = item.CreatorId,
                 OwnerId = item.OwnerId,
                 GroupId = item.GroupId,
@@ -807,6 +985,7 @@ namespace LibFopSLop.Avalonia.Services
                 item.Favorite)
             {
                 AssetId = item.AssetId,
+                CreatedAt = item.CreatedAt,
                 CreatorId = item.CreatorId,
                 OwnerId = item.OwnerId,
                 GroupId = item.GroupId,
@@ -865,6 +1044,7 @@ namespace LibFopSLop.Avalonia.Services
             public Guid? ThumbnailId { get; set; }
             public bool Favorite { get; set; }
             public Guid? AssetId { get; set; }
+            public uint? CreatedAt { get; set; }
             public Guid? CreatorId { get; set; }
             public Guid? OwnerId { get; set; }
             public Guid? GroupId { get; set; }

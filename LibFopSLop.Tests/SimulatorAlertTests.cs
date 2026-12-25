@@ -79,6 +79,13 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void TheXmlHeaderOfALiveRegionIsRead()
+        {
+            var map = LlsdSerialized.ReadStringMap("<? LLSD/XML ?>\n<llsd><map><key>_region_access</key><integer>21</integer></map></llsd>\n"u8);
+            Assert.Equal("21", map["_region_access"]);
+        }
+
+        [Fact]
         public void MalformedOrEmptyParametersDecodeToAnEmptyMap()
         {
             Assert.Empty(LlsdSerialized.ReadStringMap(Encoding.UTF8.GetBytes("<llsd><map><key>A</key>")));

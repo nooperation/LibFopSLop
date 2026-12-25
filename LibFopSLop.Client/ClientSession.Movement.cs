@@ -128,7 +128,15 @@ namespace LibFopSLop.Client
             public void InitializeAvatar(LoginData login, Movement movement)
             {
                 session._circuit.Send(MessageId.AgentThrottle, SimMessages.Throttle(login.CircuitCode, login.Agent, login.Session, session._throttleBandwidthKbps), true, true, session.Now);
-                session._circuit.Send(MessageId.AgentHeightWidth, SimMessages.Viewport(login.CircuitCode, login.Agent, login.Session), true, false, session.Now);
+                // Every region is told the size on arrival (process_agent_movement_complete, llviewermessage.cpp:3034)
+                var viewport = session._viewportSize is { } size
+                    ? SimMessages.AgentHeightWidth(login.Agent, login.Session, login.CircuitCode, size.Height, size.Width)
+                    : SimMessages.Viewport(login.CircuitCode, login.Agent, login.Session);
+                session._circuit.Send(MessageId.AgentHeightWidth, viewport, true, false, session.Now);
+                if (session._fieldOfView is { } fieldOfView)
+                {
+                    session._circuit.Send(MessageId.AgentFOV, SimMessages.AgentFOV(login.Agent, login.Session, login.CircuitCode, fieldOfView), true, false, session.Now);
+                }
 
                 var look = movement.LookAt;
                 _yaw = MathF.Atan2(look.Y, look.X);

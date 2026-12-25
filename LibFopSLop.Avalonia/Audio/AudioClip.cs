@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using NAudio.Vorbis;
 
 namespace LibFopSLop.Avalonia.Audio
@@ -69,12 +70,31 @@ namespace LibFopSLop.Avalonia.Audio
                 frames += readFrames;
             }
 
+            frames = CutToLength(frames, bytes);
             if (frames * channels != samples.Length)
             {
                 Array.Resize(ref samples, frames * channels);
             }
 
             return new AudioClip(id, samples, channels, sampleRate);
+        }
+
+        /// <summary>
+        /// The last Ogg page says how many frames the sound has. The decoder package does not always cut the last block to that,
+        /// which leaves up to 10 ms too much, a gap in a looped sound.
+        /// </summary>
+        private static int CutToLength(int frames, ReadOnlySpan<byte> file)
+        {
+            const int LongestBlock = 8192;
+            const int EndOfStream = 4;
+            var page = file.LastIndexOf("OggS"u8);
+            if (page < 0 || file.Length < page + 14 || (file[page + 5] & EndOfStream) == 0)
+            {
+                return frames;
+            }
+
+            var length = BinaryPrimitives.ReadInt64LittleEndian(file[(page + 6)..]);
+            return length > 0 && length < frames && frames - length < LongestBlock ? (int)length : frames;
         }
     }
 }

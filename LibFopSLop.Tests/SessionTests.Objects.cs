@@ -272,6 +272,34 @@ namespace LibFopSLop.Tests
                 Assert.Equal(2, client.Objects.SelectedIds.Count);
                 Assert.Contains(activeId, client.Objects.SelectedIds);
 
+                // Two reads of one object at once: the second asks when the first has its answer.
+                var firstRead = client.Objects.GetPropertiesAsync(activeId, token);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                var secondRead = client.Objects.GetPropertiesAsync(activeId, token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.ObjectSelect, TimeSpan.FromMilliseconds(100), token));
+                grid.Simulator.Send(MessageId.ObjectProperties, 127, ObjectPropertiesBody(activeId, GridFixture.Agent, "Before"));
+                Assert.Equal("Before", (await firstRead).Name);
+                await grid.Simulator.ExpectAsync(MessageId.ObjectSelect, token);
+                grid.Simulator.Send(MessageId.ObjectProperties, 128, ObjectPropertiesBody(activeId, GridFixture.Agent, "After"));
+                Assert.Equal("After", (await secondRead).Name);
+
+                // Names for a list: selected and deselected at once, but not what the user has selected.
+                Assert.Equal(0, await client.Objects.RequestPropertiesAsync([activeId, neighbourId], token));
+                var listedId = Guid.NewGuid();
+                grid.Simulator.Send(MessageId.ObjectUpdate, 129, ObjectFull(62, listedId, new Vector3(10, 20, 25), ObjectFlags.CanModify));
+                await ExpectObjectChangesAsync(reader, listedId);
+                Assert.Equal(1, await client.Objects.RequestPropertiesAsync([activeId, listedId], token));
+                foreach (var message in new[] { MessageId.ObjectSelect, MessageId.ObjectDeselect })
+                {
+                    var request = await grid.Simulator.ExpectAsync(message, token);
+                    Assert.Equal(1, request.Body[32]);
+                    Assert.Equal(62u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(33)));
+                }
+
+                grid.Simulator.Send(MessageId.ObjectProperties, 130, ObjectPropertiesBody(listedId, GridFixture.Agent, "Listed"));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == listedId && update.Object.Properties?.Name == "Listed");
+                Assert.DoesNotContain(listedId, client.Objects.SelectedIds);
+
                 var deselecting = client.Objects.DeselectAsync(cancellationToken: token);
                 var activeDeselect = await grid.Simulator.ExpectAsync(MessageId.ObjectDeselect, token);
                 Assert.Equal(60u, BinaryPrimitives.ReadUInt32LittleEndian(activeDeselect.Body.AsSpan(33)));

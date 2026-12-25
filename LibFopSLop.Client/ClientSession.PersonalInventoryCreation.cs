@@ -53,7 +53,7 @@ namespace LibFopSLop.Client
             await _inventoryLifecycleGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await ReadInventoryManagementFolderAsync(folderId, ct).ConfigureAwait(false);
+                await ReadInventoryDestinationAsync(folderId, type, ct).ConfigureAwait(false);
                 var (callbackId, reply) = RegisterInventoryItemCallback();
                 try
                 {

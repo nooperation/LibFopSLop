@@ -137,6 +137,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var regionKey = handle == agentRegion ? 0UL : handle;
+                if (client.Regions.HasCapabilities(regionKey) == false)
+                {
+                    // Between a crossing and the destination's entry, or a child whose seed has not answered.
+                    continue;
+                }
+
                 if (region.ReportInFlight == false && now >= region.NextReport)
                 {
                     // One scene capture serves every region whose report is due this scan.
@@ -336,11 +342,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             // <unique combine="cancel_old"> on the AgentComplexityNotice context: the newer notice replaces the old one.
-            if (_complexityNotice is { } previous)
-            {
-                Notifications.Remove(previous);
-            }
-
+            Notifications.RemoveNamed(NotificationHistoryTab.System, "AgentComplexity");
+            Notifications.RemoveNamed(NotificationHistoryTab.System, "AgentComplexityWithVisibility");
             _complexityNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, notice.Name, "Avatar complexity", notice.Text, string.Empty, DateTimeOffset.UtcNow);
             _complexityNoticeExpiry = Stopwatch.GetTimestamp() + SecondsToTicks(expire);
             Notifications.Add(_complexityNotice);
@@ -492,11 +495,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (_hudNotice is { } previous)
-            {
-                Notifications.Remove(previous);
-            }
-
+            Notifications.RemoveNamed(NotificationHistoryTab.System, "HUDComplexityWarning");
             _hudNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, "HUDComplexityWarning", "HUD complexity", text, string.Empty, DateTimeOffset.UtcNow);
             _hudNoticeExpiry = now + SecondsToTicks(_settings.ShowMyComplexityChanges);
             Notifications.Add(_hudNotice);

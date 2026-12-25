@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         x:Class="LibFopSLop.Avalonia.Views.PreferencesWindow"
         x:DataType="vm:PreferencesViewModel"
         Title="Preferences"
@@ -47,12 +48,12 @@
     </DataTemplate>
   </Window.Resources>
   <DockPanel Margin="20">
-    <TextBlock DockPanel.Dock="Top"
-               Text="Preferences"
-               FontSize="24"
-               FontWeight="SemiBold"
-               Margin="0,0,0,12"
-               AutomationProperties.HeadingLevel="1" />
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+      <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="260" PlaceholderText="Find a setting" VerticalAlignment="Center"
+               TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" AutomationProperties.Name="Find a setting"
+               AutomationProperties.HelpText="Lists the settings of all pages that have these words. Enter goes to the first one." />
+      <TextBlock Text="Preferences" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    </DockPanel>
 
     <StackPanel DockPanel.Dock="Bottom"
                 Orientation="Horizontal"
@@ -74,10 +75,22 @@
               AutomationProperties.Name="Save preferences" />
     </StackPanel>
 
+    <Panel>
+    <TextBlock x:Name="NothingFound" Text="No setting has these words." Classes="muted" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
+    <ListBox x:Name="SearchResults" IsVisible="False" KeyDown="OnResultKeyDown" Tapped="OnResultTapped" AutomationProperties.Name="Settings found">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="services:PreferenceEntry">
+          <StackPanel Spacing="1">
+            <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Page}" Classes="muted" FontSize="11" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
     <TabControl x:Name="PreferenceTabs" AutomationProperties.Name="Preference categories">
       <TabItem Header="Appearance" AutomationProperties.Name="Appearance preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="Theme" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding ThemeOptions}"
                       SelectedIndex="{Binding ThemeIndex}"
@@ -87,6 +100,15 @@
                        Classes="muted"
                        TextWrapping="Wrap"
                        FontSize="12" />
+            <CheckBox Content="Another theme at night" IsChecked="{Binding ThemeByClock}"
+                      AutomationProperties.HelpText="By the clock of this computer." />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding ThemeByClock}" Margin="24,0,0,0">
+              <ComboBox ItemsSource="{Binding ThemeOptions}" SelectedIndex="{Binding NightThemeIndex}" MinWidth="130" AutomationProperties.Name="Theme at night" />
+              <TextBlock Text="from" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding QuietTimeOptions}" SelectedIndex="{Binding NightFromIndex}" MinWidth="110" AutomationProperties.Name="Theme at night from" />
+              <TextBlock Text="to" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding QuietTimeOptions}" SelectedIndex="{Binding NightToIndex}" MinWidth="110" AutomationProperties.Name="Theme at night until" />
+            </StackPanel>
             <TextBlock Text="Resident names" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding NameFormatOptions}"
                       SelectedIndex="{Binding NameFormatIndex}"
@@ -97,7 +119,21 @@
                       SelectedIndex="{Binding ScaleIndex}"
                       AutomationProperties.Name="Text size"
                       AutomationProperties.HelpText="Scales all text in the viewer. This also works with a screen reader zoom." />
+            <TextBlock Text="Font" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding InterfaceFontOptions}"
+                      SelectedIndex="{Binding InterfaceFontIndex}"
+                      MinWidth="240"
+                      AutomationProperties.Name="Font"
+                      AutomationProperties.HelpText="The font of the interface and the chat. Scripts keep a font whose letters are equally wide." />
+            <TextBlock Text="The quick brown fox jumps over the lazy dog. 0123456789, Il1 O0"
+                       FontFamily="{Binding InterfaceFontSample}"
+                       AutomationProperties.AccessibilityView="Raw" />
             <TextBlock Text="Transcript" Classes="subheading" />
+            <TextBlock Text="Chat text size" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ChatFontSizeOptions}"
+                      SelectedIndex="{Binding ChatFontSizeIndex}"
+                      AutomationProperties.Name="Chat text size"
+                      AutomationProperties.HelpText="You can also hold Ctrl and turn the mouse wheel over a transcript." />
             <CheckBox Content="Show timestamps in transcripts"
                       IsChecked="{Binding ShowTimestamps}"
                       AutomationProperties.Name="Show timestamps" />
@@ -107,6 +143,17 @@
             <CheckBox Content="Show seconds in timestamps"
                       IsChecked="{Binding ShowSeconds}"
                       AutomationProperties.Name="Show seconds" />
+            <CheckBox Content="Mark where another day and where unread messages begin"
+                      IsChecked="{Binding ShowChatDividers}"
+                      AutomationProperties.Name="Mark days and unread messages" />
+            <CheckBox Content="Show a card about a person when the pointer rests on them"
+                      IsChecked="{Binding ShowPersonCards}"
+                      ToolTip.Tip="In the chat, the list of chats, nearby people and friends"
+                      AutomationProperties.Name="Show a card about a person when the pointer rests on them" />
+            <CheckBox Content="Show what an object says again and again as one line with a count"
+                      IsChecked="{Binding JoinRepeatedChat}"
+                      ToolTip.Tip="For example &quot;Touch me for the menu (×5)&quot;. The saved chat log has every line."
+                      AutomationProperties.Name="Show what an object says again and again as one line with a count" />
             <CheckBox Content="Automatically scroll to new messages"
                       IsChecked="{Binding AutoScroll}"
                       AutomationProperties.Name="Automatically scroll transcripts" />
@@ -118,13 +165,18 @@
                       IsChecked="{Binding ScriptErrorsInWindow}"
                       IsEnabled="{Binding ShowScriptErrors}"
                       AutomationProperties.Name="Show script errors in the Script Debug window" />
+            <TextBlock Text="Editing scripts in another program" Classes="subheading" />
+            <TextBox Text="{Binding ExternalEditor}" PlaceholderText="Whatever Windows opens .lsl files with"
+                     AutomationProperties.Name="Program to edit scripts with" />
+            <TextBlock Text="The program, with %s where the file goes, for example: &quot;C:\Program Files\Notepad++\notepad++.exe&quot; &quot;%s&quot;. Used by File > Open in another program in the script editor."
+                       Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Chat colors" AutomationProperties.Name="Chat colors preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="Palette" Classes="subheading" />
             <TextBlock Classes="muted" TextWrapping="Wrap">
               Each theme keeps its own colors. Choose which theme to edit here; the active theme is
@@ -181,7 +233,7 @@
 
       <TabItem Header="Accessibility" AutomationProperties.Name="Accessibility preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="Screen-reader announcements" Classes="subheading" />
             <TextBlock Text="Announcements use the UI Automation live region. Screen readers that support live regions speak them without moving focus."
                        Classes="muted"
@@ -197,6 +249,8 @@
             <CheckBox Content="Announce residents entering and leaving the region"
                       IsChecked="{Binding AnnounceRegionPresence}"
                       AutomationProperties.Name="Announce residents entering and leaving the region" />
+            <CheckBox Content="Announce the parcel I enter" IsChecked="{Binding AnnounceParcels}"
+                      AutomationProperties.HelpText="Writes the name of each parcel in nearby chat when you walk or teleport onto it." />
             <CheckBox Content="Only announce when the viewer is not the active window" IsChecked="{Binding AnnounceOnlyWhenUnfocused}"
                       AutomationProperties.Name="Only announce when the viewer is inactive" />
             <CheckBox Content="Announce typing indicators" IsChecked="{Binding AnnounceTypingIndicators}"
@@ -232,7 +286,7 @@
 
       <TabItem Header="World" AutomationProperties.Name="World preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="World view" FontWeight="SemiBold" />
             <TextBlock Text="HUD attachments only is for using the viewer as a text client: the World tab shows just your worn HUDs, and the world's objects, avatars, textures and sky are never loaded or drawn. Choose it before opening the World tab on a slow computer."
                        Classes="muted"
@@ -253,6 +307,18 @@
                           MinWidth="140"
                           AutomationProperties.Name="Name tags"
                           AutomationProperties.HelpText="Off hides name tags. On shows the display name and username above residents in the 3D view. Show briefly fades each tag out ten seconds after the resident comes into view; chat brings it back." />
+            </StackPanel>
+            <CheckBox Content="Show how far away people are in their name tags" IsChecked="{Binding NameTagDistance}"
+                      AutomationProperties.Name="Distance in name tags" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Frames of the 3D view on battery power" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding BatteryFrameRateOptions}" SelectedIndex="{Binding BatteryFrameRateIndex}" MinWidth="180"
+                        AutomationProperties.Name="Frames of the 3D view on battery power" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Frames while I use another program" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding BackgroundFrameRateOptions}" SelectedIndex="{Binding BackgroundFrameRateIndex}" MinWidth="180"
+                        AutomationProperties.Name="Frames of the 3D view while another program is in front" />
             </StackPanel>
             <CheckBox Content="Show nearby chat in bubbles under name tags"
                       IsChecked="{Binding UseChatBubbles}"
@@ -282,6 +348,16 @@
                       SelectedIndex="{Binding AntiAliasingIndex}"
                       AutomationProperties.Name="Anti-aliasing mode"
                       AutomationProperties.HelpText="Chooses the world anti-aliasing filter: none, FXAA (the default single-pass filter) or SMAA (the official multi-pass morphological filter)." />
+            <TextBlock Text="Colours of the world" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ColorVisionOptions}"
+                      SelectedIndex="{Binding ColorVisionIndex}"
+                      AutomationProperties.Name="Colours of the world"
+                      AutomationProperties.HelpText="Changes the colours of the World view so that people with colour-blindness can tell more of them apart, or shows what they see. Snapshots and films keep the true colours." />
+            <Grid ColumnDefinitions="Auto,*,40" ColumnSpacing="8" IsVisible="{Binding ChangesColors}">
+              <TextBlock Text="How much" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="0" Maximum="100" SmallChange="5" LargeChange="10" Value="{Binding ColorVisionStrength}" AutomationProperties.Name="How much the colours change" />
+              <TextBlock Grid.Column="2" Text="{Binding ColorVisionStrength, StringFormat={}{0:0}%}" VerticalAlignment="Center" TextAlignment="Right" />
+            </Grid>
             <CheckBox Content="Use depth of field"
                       IsChecked="{Binding DepthOfField}"
                       AutomationProperties.Name="Depth of field"
@@ -294,6 +370,14 @@
                       IsChecked="{Binding ScreenSpaceReflections}"
                       AutomationProperties.Name="Screen-space reflections"
                       AutomationProperties.HelpText="Applies the official screen-space reflections: glossy surfaces trace their reflection through the previous frame's image and depth, so nearby avatars and moving objects appear in reflections that the probes miss. Off by default; needs HDR tone mapping and costs GPU time on glossy surfaces." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Particles" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding ParticleLimitOptions}" SelectedIndex="{Binding ParticleLimitIndex}" MinWidth="200"
+                        AutomationProperties.Name="Particles"
+                        AutomationProperties.HelpText="How many particles, such as smoke, fire and sparkles, are drawn at one time. Fewer are faster on a slow computer." />
+            </StackPanel>
+            <CheckBox Content="Do not draw the trees and grass of the land" IsChecked="{Binding HidePlants}"
+                      AutomationProperties.HelpText="Only the simple plants from the build tools. Trees that people made stay." />
             <TextBlock Text="Sharpening (HDR post)" FontWeight="SemiBold" />
             <TextBlock Text="Contrast-adaptive sharpening (AMD FidelityFX CAS) applied to the tone-mapped image before the sRGB conversion, as the official viewer's post pipeline does. The official default is 0.4; this client ships off by default. Only active while HDR tone mapping is on."
                        Classes="muted"
@@ -330,34 +414,130 @@
                       SelectedIndex="{Binding VolumeLodIndex}"
                       AutomationProperties.Name="Prim volume detail"
                       AutomationProperties.HelpText="Scales the projected-size thresholds used to choose prim tessellation." />
-            <TextBlock Text="Nearby regions" FontWeight="SemiBold" />
-            <TextBlock Text="Second Life simulators announce the regions around you. Keeping those circuits open lets the viewer track residents and objects across the border, so Nearby and both maps include live named people from connected regions. More regions use more bandwidth."
-                       Classes="muted"
-                       TextWrapping="Wrap" />
-            <ComboBox ItemsSource="{Binding NeighborRegionOptions}"
-                      SelectedIndex="{Binding NeighborRegionIndex}"
-                      AutomationProperties.Name="Nearby regions to connect"
-                      AutomationProperties.HelpText="Choose how many neighbouring simulators stay connected. None keeps only your current region." />
-            <TextBlock Text="Connected nearby regions show live dots with resident names on the maps. Regions you are not connected to still use anonymous estimate dots, which can be toggled on the world map."
-                       Classes="muted"
-                       TextWrapping="Wrap"
-                       FontSize="12" />
-            <Separator Margin="0,6" />
-            <TextBlock Text="Simulator bandwidth" FontWeight="SemiBold" />
-            <TextBlock Text="Total Kbps requested from the simulator. Texture and asset traffic keep most of the allocation; the rest covers movement, chat and land updates. Applies at the next login."
-                       Classes="muted"
-                       TextWrapping="Wrap" />
-            <ComboBox ItemsSource="{Binding NetworkBandwidthOptions}"
-                      SelectedIndex="{Binding NetworkBandwidthIndex}"
-                      AutomationProperties.Name="Simulator bandwidth"
-                      AutomationProperties.HelpText="Choose the total bandwidth requested from the simulator. Higher values download textures and objects faster on a fast connection." />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <TabItem Header="Viewing" AutomationProperties.Name="Viewing preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8,8,20,8" Spacing="10">
+            <TextBlock Text="Name tags" FontWeight="SemiBold" />
+            <CheckBox Content="Colour the names of my friends" IsChecked="{Binding NameTagFriends}"
+                      AutomationProperties.HelpText="Friends are light blue. A colour you gave somebody yourself stays." />
+            <CheckBox Content="Show usernames under display names" IsChecked="{Binding NameTagUsernames}"
+                      AutomationProperties.HelpText="The second, smaller line of a name tag." />
+            <CheckBox Content="Show my own name tag" IsChecked="{Binding NameTagSelf}"
+                      AutomationProperties.HelpText="Never shown in mouselook." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Group titles" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding NameTagTitleOptions}" SelectedIndex="{Binding NameTagTitlesIndex}" MinWidth="140"
+                        AutomationProperties.Name="Group titles in name tags" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Text floating over objects" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding TextDistanceOptions}" SelectedIndex="{Binding TextDistanceIndex}" MinWidth="200"
+                        AutomationProperties.Name="Text floating over objects"
+                        AutomationProperties.HelpText="Text on the HUDs you wear is always shown." />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="New lines over the world view" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding WorldChatLineOptions}" SelectedIndex="{Binding WorldChatLineIndex}" MinWidth="240"
+                        AutomationProperties.Name="New chat lines over the world view"
+                        AutomationProperties.HelpText="Each line stays for about 20 seconds. Alt+R answers the latest instant message there. Not during Do Not Disturb, and not for a chat that has its own window." />
+            </StackPanel>
+            <TextBlock Text="View" FontWeight="SemiBold" />
+            <Grid ColumnDefinitions="Auto,*,48" ColumnSpacing="8">
+              <TextBlock Text="View angle" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="10" Maximum="170" Value="{Binding ViewAngle}" SmallChange="1" LargeChange="10"
+                      AutomationProperties.Name="View angle in degrees"
+                      AutomationProperties.HelpText="60 is usual. A small angle is like a telephoto lens. Ctrl+8, Ctrl+9 and Ctrl+0 change it too." />
+              <TextBlock Grid.Column="2" Text="{Binding ViewAngleText}" VerticalAlignment="Center" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*,48" ColumnSpacing="8">
+              <TextBlock Text="Camera distance" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="50" Maximum="300" Value="{Binding CameraDistance}" SmallChange="5" LargeChange="25"
+                      AutomationProperties.Name="Camera distance in per cent"
+                      AutomationProperties.HelpText="How far the camera follows behind your avatar. A view you saved yourself keeps its own distance." />
+              <TextBlock Grid.Column="2" Text="{Binding CameraDistanceText}" VerticalAlignment="Center" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*,48" ColumnSpacing="8">
+              <TextBlock Text="Size of worn HUDs" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding HudSize}" SmallChange="5" LargeChange="10"
+                      AutomationProperties.Name="Size of worn HUDs in per cent"
+                      AutomationProperties.HelpText="Each HUD stays at its edge of the screen. While you edit a HUD it has its real size." />
+              <TextBlock Grid.Column="2" Text="{Binding HudSizeText}" VerticalAlignment="Center" />
+            </Grid>
+            <CheckBox Content="Move the camera to an object when I edit it" IsChecked="{Binding EditCameraMovement}"
+                      AutomationProperties.HelpText="And back behind me when the edit window closes. A camera you placed yourself stays when you start." />
+            <CheckBox Content="Move the camera to the part of my body I change" IsChecked="{Binding AppearanceCameraMovement}"
+                      AutomationProperties.HelpText="While you edit your appearance." />
+            <TextBlock Text="Mouselook" FontWeight="SemiBold" />
+            <Grid ColumnDefinitions="Auto,*,48" ColumnSpacing="8">
+              <TextBlock Text="Mouse speed" VerticalAlignment="Center" />
+              <Slider Grid.Column="1" Minimum="10" Maximum="500" Value="{Binding MouselookSensitivity}" SmallChange="5" LargeChange="25"
+                      AutomationProperties.Name="Mouse speed in mouselook, in per cent" />
+              <TextBlock Grid.Column="2" Text="{Binding MouselookSensitivityText}" VerticalAlignment="Center" />
+            </Grid>
+            <CheckBox Content="Moving the mouse up looks down" IsChecked="{Binding MouselookInvert}"
+                      AutomationProperties.HelpText="Inverts the mouse in mouselook." />
+            <CheckBox Content="Show my body" IsChecked="{Binding MouselookShowBody}"
+                      AutomationProperties.HelpText="Your avatar below the neck, with what it wears, is drawn in mouselook." />
+            <TextBlock Text="Moving and being away" FontWeight="SemiBold" />
+            <CheckBox Content="Letter keys start a chat line" IsChecked="{Binding LetterKeysStartChat}"
+                      AutomationProperties.HelpText="In the world view, typing begins to write nearby chat. The arrow keys move you then; not in mouselook." />
+            <CheckBox Content="Arrow keys move me while I write in the world view" IsChecked="{Binding ArrowKeysAlwaysMove}"
+                      AutomationProperties.HelpText="Also Page Up, Page Down and Home. They no longer move the cursor in the chat box of the world view." />
+            <CheckBox Content="Type in the air while I write nearby chat" IsChecked="{Binding PlayTypingAnimation}"
+                      AutomationProperties.HelpText="Off: others only see that you are typing." />
+            <CheckBox Content="Holding Jump takes off" IsChecked="{Binding JumpTakesOff}"
+                      AutomationProperties.HelpText="Off: you only fly when you press the fly key or button." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Show me as away when I do nothing" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding AwayOptions}" SelectedIndex="{Binding AwayIndex}" MinWidth="160"
+                        AutomationProperties.Name="Show me as away when I do nothing" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Sign out when I stay away" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding SignOutOptions}" SelectedIndex="{Binding SignOutIndex}" MinWidth="160"
+                        AutomationProperties.Name="Sign out when I stay away"
+                        AutomationProperties.HelpText="Counted from when you are shown as away. Your chats stay on screen. Not while filming." />
+            </StackPanel>
+            <CheckBox Content="Sit on the ground while I am away" IsChecked="{Binding SitWhenAway}"
+                      AutomationProperties.HelpText="Nobody can push you around then. You stand up when you come back." />
+            <CheckBox Content="Go home before the region restarts" IsChecked="{Binding LeaveBeforeRestart}"
+                      AutomationProperties.HelpText="One minute before. Whoever stays in a region that restarts is signed out." />
+            <CheckBox Content="Go back when it is up again" IsChecked="{Binding ReturnAfterRestart}" IsEnabled="{Binding LeaveBeforeRestart}" Margin="24,0,0,0"
+                      AutomationProperties.HelpText="To the same place, unless you have left your home by then." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Tell me when the running scripts of the region change" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding ScriptJumpOptions}" SelectedIndex="{Binding ScriptJumpIndex}" MinWidth="160"
+                        AutomationProperties.Name="Tell me when the running scripts of the region change" />
+            </StackPanel>
+            <CheckBox Content="Furniture may not move me after I stand up" IsChecked="{Binding RevokeAnimationsOnStand}"
+                      AutomationProperties.HelpText="Takes back the permission to animate you. Your own furniture keeps it." />
+            <TextBlock Text="Space on this computer" FontWeight="SemiBold" />
+            <TextBlock Text="Pictures and shapes already seen are kept, so that places appear faster the next time."
+                       Classes="muted" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="They may use" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding DiskSpaceOptions}" SelectedIndex="{Binding DiskSpaceIndex}" MinWidth="110"
+                        AutomationProperties.Name="Space for stored pictures and shapes"
+                        AutomationProperties.HelpText="Downloads keep to a new limit from the next time you sign in." />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Classes="compact" Content="Measure" Click="OnMeasureDiskCache"
+                      AutomationProperties.Name="Measure the space used" />
+              <Button Classes="compact" Content="Delete…" Click="OnClearDiskCache" IsEnabled="{Binding CanClearDiskCache}"
+                      AutomationProperties.Name="Delete stored pictures and shapes" />
+              <TextBlock x:Name="DiskCacheStatus" Text="{Binding DiskCacheText}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
 
       <TabItem Header="Sound" AutomationProperties.Name="Sound preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="The official Sound &amp; Media levels. Each category is multiplied by the master volume."
                        Classes="muted"
                        TextWrapping="Wrap" />
@@ -420,6 +600,20 @@
             <CheckBox Content="Play a sound when chat mentions me" IsChecked="{Binding PlaySoundChatMention}"
                       AutomationProperties.Name="Chat mention sound"
                       AutomationProperties.HelpText="Plays the mention sound instead of the new message chime when a resident's chat or message mentions you, except in Do Not Disturb." />
+            <TextBlock Text="Also play a sound for" FontWeight="SemiBold" />
+            <ItemsControl ItemsSource="{Binding MessageSoundOptions}" AutomationProperties.Name="Also play a sound for">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <UniformGrid Columns="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:MessageSoundOption">
+                  <CheckBox Content="{Binding Text}" IsChecked="{Binding IsOn}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="At most one a second, and none in Do Not Disturb." Classes="muted" TextWrapping="Wrap" />
             <TextBlock Text="Hear sounds from" FontWeight="SemiBold" />
             <ComboBox ItemsSource="{Binding EarLocationOptions}"
                       SelectedIndex="{Binding EarLocationIndex}"
@@ -430,7 +624,7 @@
       </TabItem>
       <TabItem Header="Voice" AutomationProperties.Name="Voice preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="Spatial voice chat: hear and talk to residents near you."
                        Classes="muted" TextWrapping="Wrap" />
             <CheckBox Content="Enable voice" IsChecked="{Binding EnableVoiceChat}"
@@ -496,7 +690,7 @@
       </TabItem>
       <TabItem Header="Chat" AutomationProperties.Name="Chat preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <CheckBox Content="Send typing indicators" IsChecked="{Binding SendTypingIndicators}"
                       AutomationProperties.Name="Send typing indicators"
                       AutomationProperties.HelpText="Tells the other resident when you are typing." />
@@ -507,14 +701,71 @@
               <Button Classes="compact" Content="Lists..." Click="OnAutoReplaceLists"
                       AutomationProperties.Name="Edit auto-replace lists" />
             </StackPanel>
+            <CheckBox Content="Close (( for me at the end of a line" IsChecked="{Binding CloseBrackets}"
+                      AutomationProperties.HelpText="For role play: a line that starts out of character with (( or [[ gets its )) or ]] when you send it." />
             <CheckBox Content="Auto-complete gestures in nearby chat" IsChecked="{Binding AutocompleteGestures}"
                       AutomationProperties.Name="Auto-complete gestures in nearby chat"
                       AutomationProperties.HelpText="Typing a slash lists the active gesture triggers that start with what you typed." />
+            <CheckBox Content="Open the chats of the last session again at sign-in" IsChecked="{Binding ReopenChats}"
+                      AutomationProperties.Name="Open the chats of the last session again"
+                      AutomationProperties.HelpText="Instant messages and group chats you had open. A chat you closed stays closed." />
+            <CheckBox Content="Keep messages I have not sent for the next session" IsChecked="{Binding KeepDrafts}"
+                      AutomationProperties.Name="Keep unsent messages"
+                      AutomationProperties.HelpText="Stored unprotected on this computer. The text is in the box again when that chat opens." />
+            <CheckBox Content="Flash the taskbar button for instant messages, mentions and alert texts" IsChecked="{Binding FlashTaskbar}"
+                      AutomationProperties.Name="Flash the taskbar button"
+                      AutomationProperties.HelpText="Only while another program is in front, and not during Do Not Disturb." />
+            <CheckBox Content="Minimise to the notification area" IsChecked="{Binding MinimizeToNotificationArea}"
+                      IsVisible="{Binding CanMinimizeToNotificationArea}"
+                      AutomationProperties.Name="Minimise to the notification area"
+                      AutomationProperties.HelpText="A minimised viewer is an icon next to the clock, with a dot while something is unread. Click it to open the viewer again." />
+            <CheckBox Content="Keep the computer awake while I am signed in" IsChecked="{Binding KeepComputerAwake}" IsVisible="{Binding CanKeepComputerAwake}"
+                      AutomationProperties.HelpText="A computer that goes to sleep ends the session. The screen still goes dark by itself. While filming this is always so." />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanKeepComputerAwake}">
+              <TextBlock Text="Leave out of screenshots and shared screens" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding ScreenPrivacyOptions}" SelectedIndex="{Binding ScreenPrivacyIndex}" MinWidth="190"
+                        AutomationProperties.Name="Windows to leave out of screenshots and shared screens"
+                        AutomationProperties.HelpText="Other programs cannot take pictures of these windows; you see them as always. The viewer's own snapshots are not affected." />
+            </StackPanel>
+            <CheckBox Content="Sign in again by itself when the connection is lost" IsChecked="{Binding ReconnectAutomatically}"
+                      AutomationProperties.Name="Sign in again by itself when the connection is lost"
+                      AutomationProperties.HelpText="Tries up to ten times, waiting longer each time. Not after you sign out, or when the grid disconnects you on purpose." />
+            <TextBlock Text="Do Not Disturb by the clock" FontWeight="SemiBold" />
+            <CheckBox Content="Turn it on and off by itself" IsChecked="{Binding QuietHours}"
+                      AutomationProperties.Name="Turn Do Not Disturb on and off by itself"
+                      AutomationProperties.HelpText="By the clock of this computer. If you change it by hand meanwhile, it stays as you set it until the next time." />
+            <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding QuietHours}" Margin="24,0,0,0">
+              <TextBlock Text="From" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding QuietTimeOptions}" SelectedIndex="{Binding QuietFromIndex}" MinWidth="110" AutomationProperties.Name="Do Not Disturb from" />
+              <TextBlock Text="to" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding QuietTimeOptions}" SelectedIndex="{Binding QuietToIndex}" MinWidth="110" AutomationProperties.Name="Do Not Disturb until" />
+            </StackPanel>
             <TextBlock Text="Do Not Disturb response" FontWeight="SemiBold" />
             <TextBox Text="{Binding DoNotDisturbResponse}" TextWrapping="Wrap" AcceptsReturn="False" MaxLength="1023"
                      IsReadOnly="{Binding !CanEditDoNotDisturbResponse}"
                      AutomationProperties.Name="Do Not Disturb response"
                      AutomationProperties.HelpText="Sent once per conversation, and to inventory offers, while Do Not Disturb is on." />
+            <TextBlock Text="An RLV restriction on sending messages keeps this text as it is for now." Classes="muted" TextWrapping="Wrap"
+                       IsVisible="{Binding !CanEditDoNotDisturbResponse}" />
+            <TextBlock Text="People coming and going" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ArrivalAlertRangeOptions}" SelectedIndex="{Binding ArrivalAlertRangeIndex}" MinWidth="240"
+                      AutomationProperties.Name="Report people coming and going"
+                      AutomationProperties.HelpText="A line in nearby chat names who arrived." />
+            <StackPanel Orientation="Horizontal" Spacing="16" IsVisible="{Binding ReportsArrivals}">
+              <CheckBox Content="Also report leaving" IsChecked="{Binding ArrivalAlertDepartures}" AutomationProperties.Name="Also report leaving" />
+              <CheckBox Content="Play a sound for arrivals" IsChecked="{Binding ArrivalAlertSound}" AutomationProperties.Name="Play a sound for arrivals" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="New accounts in the region" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding NewAccountOptions}" SelectedIndex="{Binding NewAccountIndex}" MinWidth="200"
+                        AutomationProperties.Name="Report new accounts in the region"
+                        AutomationProperties.HelpText="A line in nearby chat, once for each person. Friends are left out." />
+            </StackPanel>
+            <CheckBox Content="Tell me when a region runs another simulator version" IsChecked="{Binding SimulatorVersionNotices}"
+                      AutomationProperties.HelpText="A line in nearby chat after you enter it. Useful when a script works in one region and not in another." />
+            <CheckBox Content="Tell me when friends come online or go offline" IsChecked="{Binding FriendOnlineNotices}"
+                      AutomationProperties.Name="Tell me when friends come online or go offline"
+                      AutomationProperties.HelpText="A line in nearby chat, and in an open conversation with that friend. The List button of the Friends panel can limit this to one list of friends." />
             <TextBlock Text="Text alerts" FontWeight="SemiBold" />
             <TextBlock Text="One word or phrase on each line. It is found anywhere in a chat line, also inside longer words."
                        Classes="muted" TextWrapping="Wrap" />
@@ -532,6 +783,46 @@
                         AutomationProperties.Name="Alert sound" />
               <Button Classes="compact" Content="Play" Click="OnPlayChatAlertSample"
                       AutomationProperties.Name="Play the alert sound" />
+            </StackPanel>
+            <TextBlock Text="Hidden chat" FontWeight="SemiBold" />
+            <TextBlock Text="One word or phrase on each line. A chat line that holds one is not shown or saved. Instant messages from people are always shown."
+                       Classes="muted" TextWrapping="Wrap" />
+            <TextBox Text="{Binding HiddenChatText}" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="70" MaxHeight="180"
+                     AutomationProperties.Name="Hidden chat texts"
+                     AutomationProperties.HelpText="One word or phrase on each line. Capital letters do not matter." />
+            <CheckBox Content="Only hide what objects say" IsChecked="{Binding HiddenChatObjectsOnly}"
+                      AutomationProperties.Name="Only hide what objects say"
+                      AutomationProperties.HelpText="When off, matching lines from people nearby, in groups and in conferences are hidden too." />
+            <TextBlock Text="Translation" FontWeight="SemiBold" />
+            <TextBlock Text="Uses your own account with one of these services, which may cost money. Lines that are translated are sent to it, with the names in them."
+                       Classes="muted" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+              <TextBlock Text="Service" VerticalAlignment="Center" />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding TranslationServiceOptions}" SelectedIndex="{Binding TranslationServiceIndex}" MinWidth="240"
+                        AutomationProperties.Name="Translation service" />
+              <TextBlock Grid.Row="1" Text="Key" VerticalAlignment="Center" IsVisible="{Binding HasTranslationService}" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding TranslationKey}" PasswordChar="●" IsVisible="{Binding HasTranslationService}"
+                       AutomationProperties.Name="Translation key" />
+              <TextBlock Grid.Row="2" Text="Address" VerticalAlignment="Center" IsVisible="{Binding IsAzureTranslation}" />
+              <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding TranslationAddress}" PlaceholderText="Empty for the usual one" IsVisible="{Binding IsAzureTranslation}"
+                       AutomationProperties.Name="Translation address" />
+              <TextBlock Grid.Row="3" Text="Region" VerticalAlignment="Center" IsVisible="{Binding IsAzureTranslation}" />
+              <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding TranslationRegion}" PlaceholderText="For example westeurope. Empty for a global resource"
+                       IsVisible="{Binding IsAzureTranslation}" AutomationProperties.Name="Translation region" />
+              <TextBlock Grid.Row="4" Text="Into" VerticalAlignment="Center" IsVisible="{Binding HasTranslationService}" />
+              <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding TranslationLanguageOptions}" SelectedIndex="{Binding TranslationLanguageIndex}"
+                        MinWidth="240" IsVisible="{Binding HasTranslationService}" AutomationProperties.Name="Translate into" />
+            </Grid>
+            <StackPanel Spacing="10" IsVisible="{Binding HasTranslationService}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="compact" Content="Test the translation" Click="OnTestTranslationClick" IsEnabled="{Binding CanTestTranslation}" />
+                <TextBlock Text="{Binding TranslationStatus}" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="420"
+                           AutomationProperties.Name="Translation status" AutomationProperties.LiveSetting="Polite" />
+              </StackPanel>
+              <TextBlock Text="Right-click a chat line to translate it." Classes="muted" TextWrapping="Wrap" />
+              <CheckBox Content="Translate what people say nearby and in groups by itself" IsChecked="{Binding TranslateChat}" />
+              <CheckBox Content="Instant messages too" IsChecked="{Binding TranslateInstantMessages}" IsEnabled="{Binding TranslateChat}" Margin="24,0,0,0" />
+              <CheckBox Content="What objects say too" IsChecked="{Binding TranslateObjectChat}" IsEnabled="{Binding TranslateChat}" Margin="24,0,0,0" />
             </StackPanel>
             <TextBlock Text="RestrainedLove (RLV)" FontWeight="SemiBold" />
             <CheckBox Content="Let scripts in my objects restrict and control the viewer (RLV)" IsChecked="{Binding RlvEnabled}"
@@ -568,6 +859,18 @@
             <CheckBox Content="Accept RLV commands from temporary attachments" IsChecked="{Binding RlvTemporaryAttachments}"
                       AutomationProperties.Name="Temporary attachments"
                       AutomationProperties.HelpText="Objects an experience attaches for a while can restrict you like your own attachments." />
+            <CheckBox Content="Do not tell scripts about locked clothing layers" IsChecked="{Binding RlvHideLockedLayers}"
+                      AutomationProperties.Name="Hide locked layers from scripts"
+                      AutomationProperties.HelpText="A script that asks what you are wearing is told a layer is empty when nothing on it can be taken off. The object that locked the layer still sees it." />
+            <CheckBox Content="Do not tell scripts about locked attachments" IsChecked="{Binding RlvHideLockedAttachments}"
+                      AutomationProperties.Name="Hide locked attachments from scripts"
+                      AutomationProperties.HelpText="A script that asks what you have attached is told a point is empty when nothing on it can be detached. The object that locked it still sees it." />
+            <CheckBox Content="Show others that I am typing while my chat is redirected" IsChecked="{Binding RlvShowRedirectedChatTyping}"
+                      AutomationProperties.Name="Show typing while chat is redirected"
+                      AutomationProperties.HelpText="When a script sends your chat to a channel, people nearby still see you type." />
+            <CheckBox Content="Click through objects a script keeps me from touching" IsChecked="{Binding RlvTouchThisIgnoresClicks}"
+                      AutomationProperties.Name="Click through blocked objects"
+                      AutomationProperties.HelpText="Clicks reach what is behind an object that a script blocked by name, instead of stopping at it." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />
@@ -579,7 +882,7 @@
       </TabItem>
       <TabItem Header="Privacy" AutomationProperties.Name="Privacy preferences">
         <ScrollViewer>
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="{Binding PrivacyStatus}" Classes="muted" TextWrapping="Wrap"
                        IsVisible="{Binding PrivacyStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <CheckBox Content="Show my profile info in Search results" IsChecked="{Binding ShowInSearch}"
@@ -590,6 +893,41 @@
                       IsEnabled="{Binding CanEditOnlineStatus}"
                       AutomationProperties.Name="Only friends and groups know I'm online"
                       AutomationProperties.HelpText="Hides your online status from everyone else. Saved to your account." />
+            <CheckBox Content="Tell objects my language" IsChecked="{Binding ScriptLanguageIsPublic}"
+                      AutomationProperties.HelpText="Lets scripts greet you in your language." />
+            <ComboBox ItemsSource="{Binding ScriptLanguages}" SelectedIndex="{Binding ScriptLanguageIndex}"
+                      IsEnabled="{Binding ScriptLanguageIsPublic}" AutomationProperties.Name="Language to tell objects" />
+            <TextBlock Text="Content I want to see" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding ContentRatings}" SelectedIndex="{Binding ContentRatingIndex}"
+                      IsEnabled="{Binding CanEditContentRating}" MinWidth="260"
+                      AutomationProperties.Name="Content I want to see"
+                      AutomationProperties.HelpText="Decides which regions you can visit and what Search finds. Saved to your account." />
+            <CheckBox Content="Hide floods of chat, messages and requests" IsChecked="{Binding FloodProtection}"
+                      AutomationProperties.Name="Hide floods of chat, messages and requests"
+                      AutomationProperties.HelpText="When one person or their objects send too much at once, it is hidden until it stops. Your own objects are never held back." />
+            <TextBlock Text="Items I am given" FontWeight="SemiBold" />
+            <CheckBox Content="Accept notecards, landmarks and pictures without asking" IsChecked="{Binding AutoAcceptInventoryOffers}"
+                      AutomationProperties.HelpText="They go to the folder of their type, and a line in nearby chat names them. Everything else is still offered. Items you decline from people who are not friends stay declined." />
+            <CheckBox Content="Tell me what came in while I was away" IsChecked="{Binding TellsWhatCameWhileAway}"
+                      AutomationProperties.HelpText="One line in nearby chat when you come back: who wrote to you, busy group chats, notices and payments." />
+            <TextBlock Text="People who are not my friends" FontWeight="SemiBold" />
+            <CheckBox Content="Decline their teleport offers" IsChecked="{Binding AutoDeclineTeleportOffers}"
+                      AutomationProperties.Name="Decline their teleport offers" />
+            <CheckBox Content="Decline their friendship offers" IsChecked="{Binding AutoDeclineFriendshipOffers}"
+                      AutomationProperties.Name="Decline their friendship offers" />
+            <CheckBox Content="Decline their group invitations" IsChecked="{Binding AutoDeclineGroupInvitations}"
+                      AutomationProperties.Name="Decline their group invitations" />
+            <CheckBox Content="Decline items they send me" IsChecked="{Binding AutoDeclineInventoryOffers}"
+                      AutomationProperties.Name="Decline items they send me"
+                      AutomationProperties.HelpText="Items from objects are still offered." />
+            <CheckBox Content="Hold back their messages, calls and teleport requests" IsChecked="{Binding HideStrangerMessages}"
+                      AutomationProperties.HelpText="You are told once who it was. Start a chat with them to read what they wrote; from then on they reach you. Group chat is not changed." />
+            <CheckBox Content="Answer their first message with this text" IsChecked="{Binding AutoResponseEnabled}"
+                      AutomationProperties.Name="Answer their first message with this text"
+                      AutomationProperties.HelpText="Sent once per person and login, not during Do Not Disturb." />
+            <TextBox Text="{Binding AutoResponseText}" TextWrapping="Wrap" AcceptsReturn="False" MaxLength="1023"
+                     IsEnabled="{Binding AutoResponseEnabled}" AutomationProperties.Name="Automatic answer" />
+            <TextBlock Text="Where I am looking" FontWeight="SemiBold" />
             <CheckBox Content="Enable LookAt" IsChecked="{Binding LookAtHints}"
                       AutomationProperties.Name="Enable LookAt"
                       AutomationProperties.HelpText="Lets nearby residents see where your avatar is looking." />
@@ -603,6 +941,14 @@
             <CheckBox Content="Ask before opening web links" IsChecked="{Binding ConfirmWebLinks}"
                       AutomationProperties.Name="Ask before opening web links"
                       AutomationProperties.HelpText="Shows where a web link really goes before it opens. Links that look deceptive always ask." />
+            <CheckBox Content="Open Second Life links from web pages in this viewer" IsChecked="{Binding OpensBrowserLinks}"
+                      IsVisible="{Binding CanOpenBrowserLinks}"
+                      AutomationProperties.HelpText="For your Windows account only. Switching it off gives the links back to the viewer that had them before." />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Ask again before I pay" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding PayConfirmOptions}" SelectedIndex="{Binding PayConfirmIndex}" MinWidth="180"
+                        AutomationProperties.Name="Ask again before I pay" />
+            </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="8">
               <Button Content="Web address rules" Click="OnUrlRulesClick"
                       AutomationProperties.Name="Web address rules"
@@ -617,9 +963,82 @@
           </StackPanel>
         </ScrollViewer>
       </TabItem>
+      <TabItem Header="Network" AutomationProperties.Name="Network preferences">
+        <ScrollViewer>
+          <StackPanel Margin="8,8,20,8" Spacing="10">
+            <TextBlock Text="Nearby regions" FontWeight="SemiBold" />
+            <TextBlock Text="Second Life simulators announce the regions around you. Keeping those circuits open lets the viewer track residents and objects across the border, so Nearby and both maps include live named people from connected regions. More regions use more bandwidth."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding NeighborRegionOptions}"
+                      SelectedIndex="{Binding NeighborRegionIndex}"
+                      AutomationProperties.Name="Nearby regions to connect"
+                      AutomationProperties.HelpText="Choose how many neighbouring simulators stay connected. None keeps only your current region." />
+            <TextBlock Text="Connected nearby regions show live dots with resident names on the maps. Regions you are not connected to still use anonymous estimate dots, which can be toggled on the world map."
+                       Classes="muted"
+                       TextWrapping="Wrap"
+                       FontSize="12" />
+            <Separator Margin="0,6" />
+            <TextBlock Text="Simulator bandwidth" FontWeight="SemiBold" />
+            <TextBlock Text="Total Kbps requested from the simulator. Texture and asset traffic keep most of the allocation; the rest covers movement, chat and land updates. Applies at the next login."
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+            <ComboBox ItemsSource="{Binding NetworkBandwidthOptions}"
+                      SelectedIndex="{Binding NetworkBandwidthIndex}"
+                      AutomationProperties.Name="Simulator bandwidth"
+                      AutomationProperties.HelpText="Choose the total bandwidth requested from the simulator. Higher values download textures and objects faster on a fast connection." />
+            <Separator Margin="0,6" />
+            <TextBlock Text="Data in a month" FontWeight="SemiBold" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Warn me when the viewer has used" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding DataLimitOptions}" SelectedIndex="{Binding DataLimitIndex}" MinWidth="140"
+                        AutomationProperties.Name="Warn me when the viewer has used this much data in a month" />
+            </StackPanel>
+            <TextBlock Text="Warns at four fifths of it and again when it is used up. Nothing is switched off. The Statistics window in the View menu shows what was used."
+                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+            <Separator Margin="0,6" />
+            <TextBlock Text="Port" FontWeight="SemiBold" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <CheckBox Content="Always use this local port:" IsChecked="{Binding ConnectionPortEnabled}"
+                        AutomationProperties.HelpText="For a firewall or router that lets only one port through. Applies at the next sign-in." />
+              <NumericUpDown Value="{Binding ConnectionPort}" Minimum="1024" Maximum="65535" Increment="1" FormatString="0" Width="110"
+                             ShowButtonSpinner="False" IsEnabled="{Binding ConnectionPortEnabled}" AutomationProperties.Name="Local port" />
+            </StackPanel>
+            <TextBlock Text="Only needed for a strict firewall or router. Applies at the next sign-in. A second viewer on this computer takes the next free port."
+                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+            <Separator Margin="0,6" />
+            <TextBlock Text="Proxy" FontWeight="SemiBold" />
+            <CheckBox Content="Connect through a SOCKS 5 proxy" IsChecked="{Binding SocksProxyEnabled}"
+                      AutomationProperties.HelpText="For networks that do not let Second Life through. The proxy has to pass on UDP." />
+            <Grid ColumnDefinitions="Auto,*,Auto,120" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6"
+                  IsEnabled="{Binding SocksProxyEnabled}">
+              <TextBlock Text="Address" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding SocksProxyHost}" PlaceholderText="proxy.example.com" AutomationProperties.Name="Proxy address" />
+              <TextBlock Grid.Column="2" Text="Port" VerticalAlignment="Center" />
+              <NumericUpDown Grid.Column="3" Value="{Binding SocksProxyPort}" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                             ShowButtonSpinner="False" AutomationProperties.Name="Proxy port" />
+              <TextBlock Grid.Row="1" Text="User name" VerticalAlignment="Center" />
+              <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SocksProxyUserName}" PlaceholderText="Only when it asks for one"
+                       AutomationProperties.Name="Proxy user name" />
+              <TextBlock Grid.Row="1" Grid.Column="2" Text="Password" VerticalAlignment="Center" />
+              <TextBox Grid.Row="1" Grid.Column="3" Text="{Binding SocksProxyPassword}" PasswordChar="●" AutomationProperties.Name="Proxy password" />
+            </Grid>
+            <CheckBox Content="Use it for web requests too: sign-in, textures, map and music" IsChecked="{Binding SocksProxyForWeb}"
+                      IsEnabled="{Binding SocksProxyEnabled}" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <Button Classes="compact" Content="Test the proxy" Click="OnTestProxyClick" IsEnabled="{Binding CanTestProxy}" />
+              <TextBlock Text="{Binding SocksProxyStatus}" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="420"
+                         AutomationProperties.Name="Proxy status" AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
+            <TextBlock Text="Applies at the next sign-in. Voice always connects directly, so voice services still see your own address."
+                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
       <TabItem Header="Game control" AutomationProperties.Name="Game control preferences">
         <ScrollViewer DataContext="{Binding GameControl}" x:DataType="vm:GameControlPreferencesViewModel">
-          <StackPanel Margin="8" Spacing="10">
+          <StackPanel Margin="8,8,20,8" Spacing="10">
             <TextBlock Text="Controller (gamepad) settings. Each camera mode has its own action mappings; an input drives one action per mode."
                        Classes="muted"
                        TextWrapping="Wrap" />
@@ -723,5 +1142,6 @@
         </ScrollViewer>
       </TabItem>
     </TabControl>
+    </Panel>
   </DockPanel>
 </Window>

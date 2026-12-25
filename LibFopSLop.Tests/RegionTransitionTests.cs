@@ -2,6 +2,9 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Numerics;
 using System.Text;
+using System.Xml.Linq;
+using LibFopSLop.Protocol;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -133,6 +136,26 @@ namespace LibFopSLop.Tests
             writer.Write(value.X);
             writer.Write(value.Y);
             writer.Write(value.Z);
+        }
+
+        [Fact]
+        public async Task TheLastAcknowledgementNeverEndsTheAgentsQueue()
+        {
+            // The simulator takes done=true as the end of the agent's queue in that region for good: an agent that came
+            // back got a new queue that delivered nothing, so teleports and parcel reads hung.
+            var body = string.Empty;
+            var grants = new RegionCapabilities(new Dictionary<string, Uri> { ["EventQueueGet"] = new("https://example.invalid/queue") });
+            using var http = new GridHttp(new StubHttpHandler(async (request, token) =>
+            {
+                body = await request.Content!.ReadAsStringAsync(token);
+                return GridFixture.Ok("<llsd><undef /></llsd>");
+            }));
+
+            await http.AcknowledgeEventQueueAsync(grants, new LlsdXml.Scalar<int>(7), TestContext.Current.CancellationToken);
+
+            var map = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(body)));
+            Assert.Equal(new LlsdXml.Scalar<int>(7), map.Entries["ack"]);
+            Assert.Equal(new LlsdXml.Scalar<bool>(false), map.Entries["done"]);
         }
     }
 }

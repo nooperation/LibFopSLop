@@ -9,23 +9,28 @@ using LibFopSLop.Protocol.Http;
 namespace LibFopSLop.Avalonia.Views
 {
     /// <summary>
-    /// A compact inventory browser used by the PBR editor's texture and material pickers. It starts in
-    /// the system Textures or Materials folder, lets the user navigate folders, and returns the chosen
-    /// item's asset UUID. The official material editor opens the full inventory floater; this keeps
+    /// A compact inventory browser used by the PBR editor's texture and material pickers, among others. It starts in
+    /// the system folder of the wanted kind, lets the user navigate folders, and returns the chosen
+    /// items or their asset UUID. The official material editor opens the full inventory floater; this keeps
     /// the picker scoped and automatable.
     /// </summary>
     public partial class InventoryItemPickerWindow : Window
     {
-        private sealed record PickerRow(string Label, Guid? FolderId, Guid? AssetId)
+        private sealed record PickerRow(string Label, Guid? FolderId, InventoryItem? Item)
         {
             public override string ToString() => Label;
         }
 
         private readonly MainViewModel? _owner;
         private readonly InventoryPickKind _kind;
-        private readonly Action<Guid>? _onPicked;
+        private readonly Action<IReadOnlyList<InventoryItem>>? _onPicked;
         private readonly string? _titleHint;
+        private readonly Func<InventoryItem, bool>? _accepts;
         private readonly List<(Guid Id, string Name)> _path = [];
+        private const int ShortestSearch = 2;
+        private const int MostFound = 200;
+        private IReadOnlyList<PickerRow> _folderRows = [];
+        private string _folderStatus = string.Empty;
         private bool _busy;
 
         public InventoryItemPickerWindow()
@@ -38,13 +43,26 @@ namespace LibFopSLop.Avalonia.Views
             InventoryPickKind kind,
             Action<Guid> onPicked,
             string? titleHint = null)
+            : this(owner, kind, items => onPicked(items[0].AssetId!.Value), titleHint, allowsSeveral: false)
+        {
+        }
+
+        public InventoryItemPickerWindow(
+            MainViewModel owner,
+            InventoryPickKind kind,
+            Action<IReadOnlyList<InventoryItem>> onPicked,
+            string? titleHint,
+            bool allowsSeveral,
+            Func<InventoryItem, bool>? accepts = null)
             : this()
         {
             _owner = owner;
             _kind = kind;
             _onPicked = onPicked;
             _titleHint = titleHint;
-            var label = kind == InventoryPickKind.Material ? "material" : "texture";
+            _accepts = accepts;
+            ItemList.SelectionMode = allowsSeveral ? SelectionMode.Multiple : SelectionMode.Single;
+            var label = InventoryPickerRules.Label(kind);
             Title = $"Pick {label}";
             HeadingText.Text = string.IsNullOrWhiteSpace(titleHint)
                 ? $"Pick an inventory {label}"
@@ -94,24 +112,23 @@ namespace LibFopSLop.Avalonia.Views
                     .Select(folder => new PickerRow($"[Folder] {folder.Name}", folder.Id, null))
                     .ToList();
                 var items = contents.Items
-                    .Where(item => InventoryPickerRules.IsPickable(_kind, item))
+                    .Concat(contents.Links.Where(static link => link.IsFolderLink == false).Select(static link => link.Item).OfType<InventoryItem>())
+                    .Where(item => InventoryPickerRules.IsPickable(_kind, item) && _accepts?.Invoke(item) != false)
+                    .DistinctBy(static item => item.Id)
                     .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-                    .Select(item => new PickerRow(
-                        $"{item.Name} — {item.AssetId:D}",
-                        null,
-                        item.AssetId))
+                    .Select(item => new PickerRow(Describe(item), null, item))
                     .ToList();
                 var rows = new List<PickerRow>(folders.Count + items.Count);
                 rows.AddRange(folders);
                 rows.AddRange(items);
-                ItemList.ItemsSource = rows;
-                if (rows.Count > 0)
+                var label = InventoryPickerRules.Label(_kind);
+                _folderRows = rows;
+                _folderStatus = $"{folders.Count} folder(s), {items.Count} {(_kind == InventoryPickKind.Any ? string.Empty : label + " ")}item(s).";
+                if (IsSearching == false)
                 {
-                    ItemList.SelectedIndex = 0;
+                    Show(rows, _folderStatus);
                 }
 
-                var label = _kind == InventoryPickKind.Material ? "material" : "texture";
-                StatusText.Text = $"{folders.Count} folder(s), {items.Count} {label} item(s).";
                 PathText.Text = string.Join(" / ", _path.Select(part => part.Name));
                 DiagnosticsHub.Record("inventory-picker", "Picker folder loaded.", new
                 {
@@ -137,6 +154,54 @@ namespace LibFopSLop.Avalonia.Views
             {
                 _busy = false;
             }
+        }
+
+        private bool IsSearching => (SearchBox.Text ?? string.Empty).Trim().Length >= ShortestSearch;
+
+        private string Describe(InventoryItem item) => _kind switch
+        {
+            InventoryPickKind.Any => $"{item.Name} — {InventoryText.AssetKind(item.AssetType, item.InventoryType)}",
+            InventoryPickKind.Animation or InventoryPickKind.Notecard or InventoryPickKind.Sound => item.Name,
+            _ => $"{item.Name} — {item.AssetId:D}",
+        };
+
+        private void Show(IReadOnlyList<PickerRow> rows, string status)
+        {
+            ItemList.ItemsSource = rows;
+            StatusText.Text = status;
+            if (rows.Count > 0)
+            {
+                ItemList.SelectedIndex = 0;
+            }
+        }
+
+        private void OnSearchChanged(object? sender, TextChangedEventArgs e)
+        {
+            FolderBar.IsEnabled = IsSearching == false;
+            if (_owner is not { Client: { } client } owner)
+            {
+                return;
+            }
+
+            if (IsSearching == false)
+            {
+                Show(_folderRows, _folderStatus);
+                return;
+            }
+
+            var typed = SearchBox.Text!.Trim();
+            var folders = client.Inventory.GetSkeleton()?.Folders.ToDictionary(static folder => folder.Id) ?? [];
+            var trash = InventoryPickerRules.FoldersInTrash(folders.Values);
+            var found = owner.InventoryCache.FindItems(InventorySource.Personal, item => trash.Contains(item.ParentId) == false
+                    && item.Name.Contains(typed, StringComparison.CurrentCultureIgnoreCase)
+                    && InventoryPickerRules.IsPickable(_kind, item) && _accepts?.Invoke(item) != false)
+                .OrderBy(static item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+            var rows = found.Take(MostFound)
+                .Select(item => new PickerRow(folders.TryGetValue(item.ParentId, out var folder) ? $"{Describe(item)} (in {folder.Name})" : Describe(item), null, item))
+                .ToArray();
+            Show(rows, found.Length > MostFound ? $"The first {MostFound} of {found.Length} found. Type more to narrow it down."
+                : found.Length == 0 ? "Nothing found that fits here." : $"{found.Length} found.");
         }
 
         private async void OnRefreshClick(object? sender, RoutedEventArgs e)
@@ -208,15 +273,17 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (row.AssetId is { } assetId)
+            var items = ItemList.SelectedItems?.OfType<PickerRow>().Select(static selected => selected.Item).OfType<InventoryItem>().ToArray() ?? [];
+            if (items.Length > 0)
             {
                 DiagnosticsHub.Record("inventory-picker", "Inventory item picked.", new
                 {
                     kind = _kind.ToString(),
-                    assetId,
+                    assetId = items[0].AssetId,
+                    count = items.Length,
                     label = row.Label,
                 });
-                _onPicked?.Invoke(assetId);
+                _onPicked?.Invoke(items);
                 Close();
             }
         }

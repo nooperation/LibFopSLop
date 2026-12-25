@@ -31,15 +31,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
     public sealed class LandAccessRow
     {
-        public LandAccessRow(Guid id, string name)
+        /// <param name="until">Unix seconds at which the entry ends, 0 for one that stays (llfloaterland.cpp, "always").</param>
+        public LandAccessRow(Guid id, string name, int until = 0)
         {
             Id = id;
             Name = name;
+            HasEnded = until > 0 && until < DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            Until = until > 0 ? $"until {DateTimeOffset.FromUnixTimeSeconds(until).LocalDateTime:g}" : string.Empty;
         }
 
         public Guid Id { get; }
         public string Name { get; }
-        public string AccessibleName => Name;
+        public string Until { get; }
+        public bool HasEnded { get; }
+        public string ShownName => Until.Length == 0 ? Name : $"{Name} ({Until})";
+        public string AccessibleName => ShownName;
     }
 
     public sealed class LandExperienceRow
@@ -63,7 +69,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     }
 
     /// <summary>About Land for the parcel the avatar is standing on, with the official client's sections.</summary>
-    public sealed class AboutLandViewModel : ObservableObject
+    public sealed partial class AboutLandViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
         private SimParcelProperties _parcel;
@@ -120,6 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ClearLandingPointCommand = new AsyncRelayCommand(ClearLandingPointAsync, () => !IsBusy && CanChangeLandingPoint, ReportError);
             TeleportToLandingPointCommand = new AsyncRelayCommand(TeleportToLandingPointAsync, () => !IsBusy && HasLandingPoint, ReportError);
             ApplyParcel(parcel, notifyComputed: false);
+            owner.ParcelObjectOwnersReceived += OnMoreObjectOwners;
         }
 
         public SimParcelProperties Parcel => _parcel;
@@ -129,6 +136,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string RegionName => _owner.RegionName;
         public string PositionText => _owner.PositionText;
         public string AreaText => $"{_parcel.Area:N0} m²";
+        public string TrafficText { get; private set; } = "Loading…";
         public string LocalIdText => _parcel.LocalId.ToString(CultureInfo.InvariantCulture);
         public string PrimText => $"{_parcel.TotalPrims:N0} prims in use of {_parcel.MaxPrims:N0}; {_parcel.OwnerPrims:N0} owned by the parcel owner, {_parcel.GroupPrims:N0} group, {_parcel.OtherPrims:N0} other. Prim bonus {_parcel.PrimBonus:0.##}.";
         public string SaleText => _parcel.ForSale ? $"For sale for L${_parcel.SalePrice:N0}." : "Not for sale.";
@@ -158,7 +166,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool CanChangeTerrain => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 21);
         public bool CanChangeParcelOptions => IsEstateManager || IsParcelOwner || HasGroupPower(1UL << 22);
         public bool CanEditParcel => CanChangeParcelIdentity || CanChangeLandingPoint || CanChangeMedia
-            || CanChangeTerrain || CanChangeParcelOptions;
+            || CanChangeTerrain || CanChangeParcelOptions || CanManageAccess;
 
         public string ParcelPermissionText => CanEditParcel
             ? string.Empty
@@ -497,8 +505,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await LoadParcelAsync(client, token).ConfigureAwait(true);
                 await LoadOwnerAsync(client, token).ConfigureAwait(true);
+                await LoadTrafficAsync(client, token).ConfigureAwait(true);
+                await LoadRegionTypeAsync(client, token).ConfigureAwait(true);
                 await LoadCovenantAsync(client, token).ConfigureAwait(true);
                 await LoadObjectsAsync(client, token).ConfigureAwait(true);
+                await LoadAccessGroupNameAsync(client, token).ConfigureAwait(true);
                 await LoadAccessAsync(client, token).ConfigureAwait(true);
                 await LoadExperiencesAsync(client, token).ConfigureAwait(true);
                 await LoadEnvironmentAsync(client, token).ConfigureAwait(true);
@@ -528,6 +539,51 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ResidentProfileRequested?.Invoke(this, _parcel.OwnerId);
             }
+        }
+
+        /// <summary>What the region is sold as, and its rating ("land_type" and "rating" of floater_about_land.xml).</summary>
+        public string LandTypeText { get; private set; } = "Not reported";
+
+        public string RatingText { get; private set; } = "Not reported";
+
+        private async Task LoadRegionTypeAsync(SecondLifeClient client, CancellationToken token)
+        {
+            try
+            {
+                var region = await client.Diagnostics.GetRegionInfoAsync(token).ConfigureAwait(true);
+                var rating = MainViewModel.SimAccessName(region.SimAccess);
+                LandTypeText = string.IsNullOrEmpty(region.ProductName) ? LandTypeText : region.ProductName;
+                RatingText = rating.Length == 0 ? RatingText : rating;
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                // Both keep saying that nothing was reported
+            }
+
+            OnPropertyChanged(nameof(LandTypeText));
+            OnPropertyChanged(nameof(RatingText));
+        }
+
+        private async Task LoadTrafficAsync(SecondLifeClient client, CancellationToken token)
+        {
+            if (_parcel.LocalId <= 0)
+            {
+                TrafficText = "Not reported";
+            }
+            else
+            {
+                try
+                {
+                    var dwell = await client.Parcels.GetDwellAsync(_parcel.LocalId, token).ConfigureAwait(true);
+                    TrafficText = dwell.Dwell.ToString("N0", CultureInfo.CurrentCulture);
+                }
+                catch (Exception) when (token.IsCancellationRequested == false)
+                {
+                    TrafficText = "Not reported";
+                }
+            }
+
+            OnPropertyChanged(nameof(TrafficText));
         }
 
         private async Task LoadParcelAsync(SecondLifeClient client, CancellationToken token)
@@ -566,7 +622,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 else if (_parcel.OwnerId != Guid.Empty)
                 {
                     var name = await client.Names.ResolveAgentNameAsync(_parcel.OwnerId, token).ConfigureAwait(true);
-                    OwnerName = name.FullName;
+                    OwnerName = _owner.RlvNameFor(_parcel.OwnerId, name.FullName);
                 }
                 else
                 {
@@ -600,25 +656,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var owners = await client.Parcels.GetObjectOwnersAsync(_parcel.LocalId, cancellationToken: token).ConfigureAwait(true);
                 ObjectOwners.Clear();
-                var names = await ResolveOwnerNamesAsync(client, owners, token).ConfigureAwait(true);
-                foreach (var owner in owners.OrderByDescending(entry => entry.Count))
-                {
-                    ObjectOwners.Add(new LandObjectOwnerRow(
-                        owner.OwnerId,
-                        names.GetValueOrDefault(owner.OwnerId, owner.OwnerId.ToString()),
-                        owner.IsGroupOwned,
-                        owner.Count,
-                        owner.Online));
-                }
-
-                ObjectsSummary = ObjectOwners.Count == 0
-                    ? "No objects are recorded for this parcel."
-                    : $"{ObjectOwners.Sum(row => row.Count):N0} objects from {ObjectOwners.Count} owner{(ObjectOwners.Count == 1 ? string.Empty : "s")}.";
+                await AddOwnersAsync(client, owners, token).ConfigureAwait(true);
             }
             catch (Exception) when (token.IsCancellationRequested == false)
             {
                 ObjectsSummary = "The parcel object list could not be loaded.";
             }
+        }
+
+        private async Task AddOwnersAsync(SecondLifeClient client, IReadOnlyList<ParcelObjectOwner> owners, CancellationToken token)
+        {
+            var names = await ResolveOwnerNamesAsync(client, owners, token).ConfigureAwait(true);
+            foreach (var owner in owners.Where(owner => ObjectOwners.Any(row => row.OwnerId == owner.OwnerId) == false))
+            {
+                var name = names.GetValueOrDefault(owner.OwnerId, owner.OwnerId.ToString());
+                var row = new LandObjectOwnerRow(
+                    owner.OwnerId,
+                    owner.IsGroupOwned ? name : _owner.RlvNameFor(owner.OwnerId, name),
+                    owner.IsGroupOwned,
+                    owner.Count,
+                    owner.Online);
+                var fewer = ObjectOwners.FirstOrDefault(other => other.Count < row.Count);
+                ObjectOwners.Insert(fewer is null ? ObjectOwners.Count : ObjectOwners.IndexOf(fewer), row);
+            }
+
+            ObjectsSummary = ObjectOwners.Count == 0
+                ? "The region names no owners here. It tells only those who may return the objects."
+                : $"{ObjectOwners.Sum(row => row.Count):N0} objects from {ObjectOwners.Count} owner{(ObjectOwners.Count == 1 ? string.Empty : "s")}.";
         }
 
         private static async Task<IReadOnlyDictionary<Guid, string>> ResolveOwnerNamesAsync(
@@ -695,12 +759,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 foreach (var entry in access.Where(entry => entry.Id != Guid.Empty))
                 {
-                    AllowedResidents.Add(new LandAccessRow(entry.Id, names.GetValueOrDefault(entry.Id, entry.Id.ToString())));
+                    AllowedResidents.Add(new LandAccessRow(entry.Id, names.GetValueOrDefault(entry.Id, entry.Id.ToString()), entry.Time));
                 }
 
                 foreach (var entry in banned.Where(entry => entry.Id != Guid.Empty))
                 {
-                    BannedResidents.Add(new LandAccessRow(entry.Id, names.GetValueOrDefault(entry.Id, entry.Id.ToString())));
+                    BannedResidents.Add(new LandAccessRow(entry.Id, names.GetValueOrDefault(entry.Id, entry.Id.ToString()), entry.Time));
                 }
 
                 AccessSummary = AllowedResidents.Count == 0 && BannedResidents.Count == 0
@@ -889,7 +953,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             flags = WithFlag(flags, 28, AllowObjectEntryEveryone || AllowObjectEntryGroup);
             flags = WithFlag(flags, 29, VoiceEnabled);
             flags = WithFlag(flags, 30, VoiceRestrictedToParcel == false);
-            return _parcel with
+            return _accessRules.ApplyTo(_parcel with
             {
                 MusicUrl = MusicUrl.Trim(),
                 MediaUrl = MediaHomePage.Trim(),
@@ -909,7 +973,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 UserLocation = _landingLocation,
                 UserLookAt = _landingLookAt,
                 LandingType = (byte)LandingTypeIndex,
-            };
+            });
         }
 
         private void ApplyParcel(SimParcelProperties parcel, bool notifyComputed = true)
@@ -947,6 +1011,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _landingLocation = parcel.UserLocation;
             _landingLookAt = parcel.UserLookAt;
             LandingTypeIndex = parcel.LandingType;
+            _accessRules = ParcelAccessRules.From(parcel);
             if (notifyComputed == false)
             {
                 return;
@@ -964,8 +1029,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(OwnerId));
             OnPropertyChanged(nameof(GroupId));
             OnPropertyChanged(nameof(AccessText));
+            NotifyAccess();
             OnPropertyChanged(nameof(HasLandingPoint));
             OnPropertyChanged(nameof(LandingPointText));
+            NotifyObjects();
             OnPropertyChanged(nameof(IsParcelOwner));
             OnPropertyChanged(nameof(ParcelGroupPowers));
             OnPropertyChanged(nameof(CanChangeParcelIdentity));

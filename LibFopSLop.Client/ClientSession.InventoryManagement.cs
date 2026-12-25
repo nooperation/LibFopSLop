@@ -35,6 +35,11 @@ namespace LibFopSLop.Client
             (59, "glbin", 28, "glbin"),
         ];
 
+        private const int FavoritesFolder = 23;
+        private const int MeshFolder = 49;
+        private const int InboxFolder = 50;
+        private const int LandmarkAssetType = 3;
+
         public async Task<InventoryItem> UpdateInventoryItemMetadataAsync(Guid itemId, string? name, string? description, CancellationToken token)
         {
             var (item, _) = await ReadInventoryManagementItemAsync(itemId, token).ConfigureAwait(false);
@@ -140,10 +145,10 @@ namespace LibFopSLop.Client
                 if (identityMatches == true)
                 {
                     var result = InventoryAis.ReadDetails(refreshed, refreshedMap);
-                    if ((ownerMask is null || result.OwnerMask == ownerMask)
-                        && (nextOwnerMask is null || result.NextOwnerMask == nextOwnerMask)
-                        && (groupMask is null || result.GroupMask == groupMask)
-                        && (everyoneMask is null || result.EveryoneMask == everyoneMask))
+                    if (IsMaskTaken(ownerMask, result.OwnerMask)
+                        && IsMaskTaken(nextOwnerMask, result.NextOwnerMask)
+                        && IsMaskTaken(groupMask, result.GroupMask)
+                        && IsMaskTaken(everyoneMask, result.EveryoneMask))
                     {
                         return result;
                     }
@@ -156,6 +161,16 @@ namespace LibFopSLop.Client
 
                 await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// Whether the grid took a mask. It sets the bits outside the ones a person can choose as it likes, so a mask that comes
+        /// back different there was still saved.
+        /// </summary>
+        private static bool IsMaskTaken(uint? sent, uint? read)
+        {
+            const uint chosen = (uint)(ObjectPermissionBits.Transfer | ObjectPermissionBits.Modify | ObjectPermissionBits.Copy | ObjectPermissionBits.Move);
+            return sent is not { } wanted || (read is { } mask && ((mask ^ wanted) & chosen) == 0);
         }
 
         /// <summary>
@@ -375,7 +390,7 @@ namespace LibFopSLop.Client
             var type = InventoryAis.Field(map, "type");
             if (InventoryAis.Field(map, "linked_id") is not null || type is LlsdXml.Scalar<int> { Data: InventoryItemLinkType or 25 } or LlsdXml.Scalar<string> { Data: "link" or "link_f" })
             {
-                throw new InvalidOperationException("The specified entry is a link, not a base item.");
+                throw new InventoryLinkException(InventoryAis.Field(map, "linked_id") is null ? Guid.Empty : InventoryAis.Id(map, "linked_id"));
             }
 
             if (type is not (LlsdXml.Scalar<string> { Data.Length: > 0 } or LlsdXml.Scalar<int> { Data: >= 0 and < 255 })
@@ -471,10 +486,32 @@ namespace LibFopSLop.Client
             throw InventoryAis.Invalid();
         }
 
+        /// <summary>
+        /// Folders whose items can be managed: ordinary folders, the asset-type folders, and the places things arrive or are
+        /// collected in. Not Trash, the current outfit and the marketplace folders, which have rules of their own.
+        /// </summary>
         private static bool IsInventoryManagementContainer(int preferredType)
         {
-            // Ordinary folders and the viewer's standard asset-type storage folders only.
-            return preferredType is InventoryAis.OrdinaryFolder or 0 or 1 or 2 or 3 or 5 or 6 or 7 or 10 or 13 or 15 or 20 or 21 or 56 or 57;
+            return preferredType is InventoryAis.OrdinaryFolder or 0 or 1 or 2 or 3 or 5 or 6 or 7 or 10 or 13 or 15 or LostAndFoundFolder or 20 or 21
+                or FavoritesFolder or InventoryAis.SavedOutfit or MyOutfitsFolder or MeshFolder or InboxFolder or 56 or 57;
+        }
+
+        /// <summary>
+        /// Reads a folder an item is about to be put into, with LLFolderBridge::dragItemIntoFolder's rules
+        /// (llinventorybridge.cpp:5848-5857,5897-5912): Favorites holds landmarks only and outfits hold links. The grid alone
+        /// fills Received Items and Lost And Found.
+        /// </summary>
+        private async Task<InventoryContents> ReadInventoryDestinationAsync(Guid folderId, int? assetType, CancellationToken token, Guid? allowedTrash = null)
+        {
+            var destination = await ReadInventoryManagementFolderAsync(folderId, token, allowedTrash).ConfigureAwait(false);
+            var refusal = destination.Folder.PreferredType switch
+            {
+                FavoritesFolder when assetType != LandmarkAssetType => "The Favorites folder holds landmarks only.",
+                InventoryAis.SavedOutfit or MyOutfitsFolder => "An outfit holds links to items, not the items themselves.",
+                InboxFolder or LostAndFoundFolder => "Only the grid puts items into this folder.",
+                _ => null,
+            };
+            return refusal is null ? destination : throw new InvalidOperationException(refusal);
         }
 
         private static int GetLinkInventoryType(LlsdXml.Map item)

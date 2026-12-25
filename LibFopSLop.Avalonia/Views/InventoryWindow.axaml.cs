@@ -23,6 +23,8 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>The open Inventory Settings window, for diagnostics.</summary>
         public InventorySettingsWindow? SettingsWindow { get; private set; }
 
+        private void OnAnotherWindowClick(object? sender, RoutedEventArgs e) => (Owner as MainWindow)?.OpenAnotherInventoryWindow();
+
         private void OnInventorySettingsClick(object? sender, RoutedEventArgs e) => OpenSettingsWindow();
 
         /// <summary>LLFloaterInventorySettings.</summary>
@@ -147,7 +149,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            new EditorWindow(_owner, request.ItemId, request.Name, request.Kind, request.Source).Show(this);
+            OpenItemWindows.Show(this, request.ItemId, () => new EditorWindow(_owner, request.ItemId, request.Name, request.Kind, request.Source));
         }
 
         private void OnItemPropertiesRequested(object? sender, InventoryPropertiesRequest request)
@@ -171,205 +173,23 @@ namespace LibFopSLop.Avalonia.Views
                 DispatcherPriority.Background);
         }
 
-        private async void OnItemOpenRequested(object? sender, InventoryItemOpenRequest request)
+        private void OnItemOpenRequested(object? sender, InventoryItemOpenRequest request)
         {
-            if (_owner is null)
+            if (_owner is not null)
             {
-                return;
-            }
-
-            if (request.AssetType is { } assetType)
-            {
-                switch (assetType)
-                {
-                    case 0:
-                        await OpenTextureAsync(request);
-                        return;
-                    case 1:
-                        new SoundWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 20:
-                        new AnimationWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 21:
-                        new GestureWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 3:
-                        await OpenLandmarkAsync(request);
-                        return;
-                }
-            }
-            else
-            {
-                switch (request.InventoryType)
-                {
-                    case 0 or 15:
-                        await OpenTextureAsync(request);
-                        return;
-                    case 1:
-                        new SoundWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 19:
-                        new AnimationWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 20:
-                        new GestureWindow(_owner, request.ItemId, request.Name, request.Source).Show(this);
-                        return;
-                    case 3:
-                        await OpenLandmarkAsync(request);
-                        return;
-                }
-            }
-
-            ShowItemProperties(request);
-        }
-
-        private void ShowItemProperties(InventoryItemOpenRequest request)
-        {
-            var window = new ItemPropertiesWindow(
-                _owner!,
-                request.ItemId,
-                request.Name,
-                request.Source,
-                newName => _viewModel?.ApplyItemProperties(request.ItemId, newName, request.Source));
-            window.Show(this);
-        }
-
-        private async Task OpenTextureAsync(InventoryItemOpenRequest request)
-        {
-            if (_owner?.Client is not { } client)
-            {
-                return;
-            }
-
-            try
-            {
-                var viewer = new ImageViewerWindow(
-                    $"Texture — {request.Name}",
-                    string.Empty,
-                    $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}",
-                    itemId: request.ItemId)
-                {
-                    OpenResidentProfile = _owner.RequestResidentProfile,
-                    BuildResidentMenu = (id, name) => ResidentMenu.Build(_owner, this, id, name),
-                };
-                viewer.Show(this);
-                await viewer.LoadAsync(async () =>
-                {
-                    var assetId = request.AssetId;
-                    if (assetId is not { } id || id == Guid.Empty)
-                    {
-                        var details = await client.Inventory
-                            .FetchItemDetailsAsync(request.ItemId, request.Source, _owner.SessionToken)
-                            .ConfigureAwait(true);
-                        assetId = details.AssetId;
-                    }
-
-                    if (assetId is not { } textureId || textureId == Guid.Empty)
-                    {
-                        return new ImageViewerLoadResult(
-                            null,
-                            Guid.Empty,
-                            Error: "This texture has no asset yet.");
-                    }
-
-                    var bitmap = await _owner.Textures
-                        .GetTextureAsync(client, textureId, _owner.SessionToken, maximumDimension: 0)
-                        .ConfigureAwait(true);
-                    ImageViewerUploader? uploader = null;
-                    var comment = await _owner.Textures
-                        .GetCommentAsync(client, textureId, _owner.SessionToken)
-                        .ConfigureAwait(true);
-                    if (comment is not null)
-                    {
-                        string? uploaderName = null;
-                        if (comment.UploaderId != Guid.Empty)
-                        {
-                            var names = await _owner
-                                .ResolveResidentNamesAsync([comment.UploaderId], _owner.SessionToken)
-                                .ConfigureAwait(true);
-                            uploaderName = names.GetValueOrDefault(comment.UploaderId);
-                        }
-
-                        uploader = new ImageViewerUploader(comment.UploaderId, uploaderName, comment.UploadedAt);
-                    }
-
-                    return new ImageViewerLoadResult(
-                        bitmap,
-                        textureId,
-                        Metadata: $"Inventory item: {request.Name}{Environment.NewLine}Item UUID: {request.ItemId:D}",
-                        Error: bitmap is null ? "The texture could not be loaded." : null,
-                        Uploader: uploader);
-                });
-            }
-            catch (Exception exception)
-            {
-                _owner.Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive);
+                _ = InventoryItemOpener.OpenAsync(this, _owner, request, name => _viewModel?.ApplyItemProperties(request.ItemId, name, request.Source));
             }
         }
 
         private Task OpenLandmarkForNodeAsync(InventoryTreeNodeViewModel node)
         {
-            return OpenLandmarkAsync(new InventoryItemOpenRequest(
+            return _owner is null ? Task.CompletedTask : InventoryItemOpener.OpenLandmarkAsync(_owner, new InventoryItemOpenRequest(
                 node.TargetId,
                 node.Name,
                 node.Source,
                 node.Item?.AssetId,
                 node.Item?.AssetType,
                 node.Item?.InventoryType));
-        }
-
-        private async Task OpenLandmarkAsync(InventoryItemOpenRequest request)
-        {
-            if (_owner?.Client is not { } client)
-            {
-                return;
-            }
-
-            try
-            {
-                var target = await LandmarkService.ResolveAsync(
-                    client,
-                    request.ItemId,
-                    request.Source,
-                    request.Name,
-                    _owner.SessionToken);
-                _owner.RequestMapFocus(target);
-                _owner.Announcer.Announce($"Map opened at {target.CoordinatesText}.", AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                _owner.Announcer.Announce(
-                    $"The landmark could not be opened: {ErrorText.Describe(exception)}",
-                    AnnouncementPriority.Assertive);
-            }
-        }
-
-        private async Task TeleportToLandmarkAsync(InventoryTreeNodeViewModel node)
-        {
-            if (_owner?.Client is not { } client)
-            {
-                return;
-            }
-
-            try
-            {
-                var target = await LandmarkService.ResolveAsync(
-                    client,
-                    node.TargetId,
-                    node.Source,
-                    node.Name,
-                    _owner.SessionToken);
-                _owner.Announcer.Announce($"Teleporting to {target.RegionName}…", AnnouncementPriority.Polite);
-                var region = await LandmarkService.TeleportAsync(client, target, _owner.SessionToken);
-                _owner.Announcer.Announce($"Arrived in {region}.", AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                _owner.Announcer.Announce(
-                    $"The landmark teleport failed: {ErrorText.Describe(exception)}",
-                    AnnouncementPriority.Assertive);
-            }
         }
 
         private void OnTreeContextRequested(object? sender, ContextRequestedEventArgs e)
@@ -571,9 +391,9 @@ namespace LibFopSLop.Avalonia.Views
             AddSection(menu, items);
 
             var wearItems = new List<MenuItem>();
-            AddIfCanExecute(wearItems, "Wear", _viewModel.WearSelectedCommand);
-            AddIfCanExecute(wearItems, "Add", _viewModel.AddSelectedCommand);
-            AddIfCanExecute(wearItems, "Take off", _viewModel.TakeOffSelectedCommand);
+            AddIfCanExecute(wearItems, "Wear", _viewModel.WearSelectedCommand, _viewModel.IsWearLocked);
+            AddIfCanExecute(wearItems, "Add", _viewModel.AddSelectedCommand, _viewModel.IsAddLocked);
+            AddIfCanExecute(wearItems, "Take off", _viewModel.TakeOffSelectedCommand, _viewModel.IsTakeOffLocked);
             AddSection(menu, wearItems);
 
             var maintenance = new List<MenuItem>();
@@ -583,10 +403,16 @@ namespace LibFopSLop.Avalonia.Views
                 maintenance.Add(CreateActionItem("Create folder from selected…", () => _ = viewModel.CreateFolderFromSelectionAsync()));
             }
 
+            AddIfCanExecute(maintenance, "Give to…", _viewModel.OfferSelectedCommand, _viewModel.IsOfferLocked);
             AddIfCanExecute(maintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
             AddIfCanExecute(maintenance, "Restore Item", _viewModel.RestoreSelectedCommand);
             AddIfCanExecute(maintenance, "Purge Item", _viewModel.PurgeSelectedCommand);
             AddSection(menu, maintenance);
+
+            if (_viewModel.SelectedSet is [var firstFolder, var secondFolder] && InventoryViewModel.CanCompareFolder(firstFolder) && InventoryViewModel.CanCompareFolder(secondFolder))
+            {
+                AddSection(menu, [CreateActionItem("Compare these two folders", () => _ = CompareFolderAsync(firstFolder, secondFolder))]);
+            }
 
             // Calling cards in a multi-selection: Conference Chat with the selected online friends (beginIMSession).
             var selection = _viewModel.SelectedSet.ToArray();
@@ -718,6 +544,7 @@ namespace LibFopSLop.Avalonia.Views
 
                 var folderMaintenance = new List<MenuItem>();
                 AddIfCanExecute(folderMaintenance, "Rename…", _viewModel.RenameSelectedCommand);
+                AddIfCanExecute(folderMaintenance, "Give to…", _viewModel.OfferSelectedCommand, _viewModel.IsOfferLocked);
                 AddIfCanExecute(folderMaintenance, "Add to Favorites", _viewModel.AddFavoriteCommand);
                 AddIfCanExecute(folderMaintenance, "Remove from Favorites", _viewModel.RemoveFavoriteCommand);
                 if (node.Source == InventorySource.Personal && node.IsRoot == false)
@@ -734,7 +561,25 @@ namespace LibFopSLop.Avalonia.Views
                     AddIfCanExecute(folderMaintenance, "Empty Lost And Found…", _viewModel.PurgeLostAndFoundCommand);
                 }
 
+                if (node.Source == InventorySource.Personal && _owner is { } savingOwner)
+                {
+                    folderMaintenance.Add(CreateActionItem("Save on this computer…", () => new InventorySaveWindow(savingOwner, node, DiagnosticSavePath).Show(this)));
+                }
+
+                if (InventoryViewModel.CanCompareFolder(node))
+                {
+                    folderMaintenance.Add(CreateActionItem("Compare with another folder…", () => _ = CompareFolderAsync(node, second: null)));
+                }
+
                 AddIfCanExecute(folderMaintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
+                if (InventoryViewModel.CanProtectFolder(node))
+                {
+                    var viewModel = _viewModel;
+                    folderMaintenance.Add(node.IsProtected
+                        ? CreateActionItem("Stop protecting", () => viewModel.SetFolderProtected(node, protect: false))
+                        : CreateActionItem("Protect from moving and deleting", () => viewModel.SetFolderProtected(node, protect: true)));
+                }
+
                 if (InventoryViewModel.CanUngroupFolder(node)
                     && (node.IsLoaded == false || node.Subfolders.Count > 0 || node.AllItems.Count > 0 || node.AllLinks.Count > 0))
                 {
@@ -775,9 +620,16 @@ namespace LibFopSLop.Avalonia.Views
             if (node.IsLandmark)
             {
                 primaryItems.Add(CreateActionItem("Show on map", () => _ = OpenLandmarkForNodeAsync(node)));
-                primaryItems.Add(CreateActionItem("Teleport to landmark", () => _ = TeleportToLandmarkAsync(node)));
+                var teleport = CreateActionItem("Teleport to landmark", () => _ = _owner?.TeleportToLandmarkAsync(node.TargetId, node.Source, node.Name));
+                teleport.IsEnabled = _owner?.RlvAllowsTeleportToLandmark != false;
+                primaryItems.Add(teleport);
                 primaryItems.Add(CreateActionItem("About landmark", () => _ = ShowLandmarkAboutAsync(node)));
                 primaryItems.Add(CreateActionItem("Copy SLurl", () => _ = CopyLandmarkSlurlAsync(node)));
+                if (node.Source == InventorySource.Personal && node.IsLink == false && _viewModel is { } landmarks)
+                {
+                    var isFavorite = InventoryViewModel.IsBelowFavorites(node);
+                    primaryItems.Add(CreateActionItem(isFavorite ? "Move to Landmarks" : "Move to favourite places", () => _ = landmarks.MoveLandmarkAsync(node, isFavorite == false)));
+                }
             }
 
             if (node.Item is { } settingsItem && MyEnvironmentsViewModel.IsSettingsItem(settingsItem) && _owner is { } environmentOwner)
@@ -798,12 +650,12 @@ namespace LibFopSLop.Avalonia.Views
                 // Edit come from AddItemTypeActions); an unworn one Wear, Add and the attach menus.
                 if (node.IsWorn)
                 {
-                    AddIfCanExecute(primaryItems, "Detach From Yourself", _viewModel.TakeOffSelectedCommand);
+                    AddIfCanExecute(primaryItems, "Detach From Yourself", _viewModel.TakeOffSelectedCommand, _viewModel.IsTakeOffLocked);
                 }
                 else
                 {
-                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
-                    AddIfCanExecute(primaryItems, "Add", _viewModel.AddSelectedCommand);
+                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand, _viewModel.IsWearLocked);
+                    AddIfCanExecute(primaryItems, "Add", _viewModel.AddSelectedCommand, _viewModel.IsAddLocked);
                     var occupants = _viewModel.GetAttachmentOccupants()
                         .ToDictionary(occupant => occupant.Point, occupant => occupant.Name);
                     primaryItems.Add(BuildAttachmentPointMenu("Attach To", AttachmentPoints.Body, node, _viewModel, occupants));
@@ -817,7 +669,7 @@ namespace LibFopSLop.Avalonia.Views
                 // gets Add, greyed while worn, and Take Off, greyed while not worn. Body parts have neither.
                 if (node.IsWorn == false)
                 {
-                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand);
+                    AddIfCanExecute(primaryItems, "Wear", _viewModel.WearSelectedCommand, _viewModel.IsWearLocked);
                 }
 
                 if (node.Item?.AssetType == 5)
@@ -890,7 +742,7 @@ namespace LibFopSLop.Avalonia.Views
             AddIfCanExecute(maintenanceItems, "Rename…", _viewModel.RenameSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Move…", _viewModel.MoveSelectedCommand);
             AddIfCanExecute(maintenanceItems, "Copy to folder…", _viewModel.CopySelectedCommand);
-            AddIfCanExecute(maintenanceItems, "Offer…", _viewModel.OfferSelectedCommand);
+            AddIfCanExecute(maintenanceItems, "Give to…", _viewModel.OfferSelectedCommand, _viewModel.IsOfferLocked);
             AddIfCanExecute(maintenanceItems, "Move to Trash", _viewModel.TrashSelectedCommand);
             if (_viewModel.CanCreateFolderFromSelection())
             {
@@ -918,14 +770,14 @@ namespace LibFopSLop.Avalonia.Views
             var resident = InventoryCallingCards.Resident(node, owner.SelfId);
             var good = resident != Guid.Empty;
             var online = good && owner.IsFriendOnline(resident);
-            var name = good ? owner.DisplayNameFor(resident, node.Name) : node.Name;
+            var name = good ? owner.ResidentNameFor(resident, node.Name) : node.Name;
             var im = CreateActionItem("Send instant message", () =>
             {
                 // begin_im (llinventorybridge.cpp:6641-6657).
-                owner.OpenDirectMessage(resident, name);
+                owner.OpenDirectMessage(resident, name, isKnown: true);
                 DiagnosticsHub.Record("inventory-item-action", "Calling card action.", new { action = "begin_im", itemId = node.TargetId, resident });
             });
-            im.IsEnabled = good;
+            im.IsEnabled = good && owner.RlvAllowsConversation(resident);
             var offer = CreateActionItem("Offer teleport…", () =>
             {
                 DiagnosticsHub.Record("inventory-item-action", "Calling card action.", new { action = "lure", itemId = node.TargetId, resident });
@@ -1079,7 +931,7 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 var target = await LandmarkService.ResolveAsync(client, node.TargetId, node.Source, node.Name, _owner.SessionToken);
-                var slurl = InventoryViewModel.LandmarkSlurl(target);
+                var slurl = InventoryViewModel.RequireLandmarkSlurl(target);
                 CopyToClipboard(slurl, "SLurl copied to the clipboard.");
                 DiagnosticsHub.Record("inventory-item-action", "Landmark SLurl copied.", new { action = "copy_slurl", itemId = node.TargetId, slurl });
             }
@@ -1245,7 +1097,9 @@ namespace LibFopSLop.Avalonia.Views
                 var label = occupants.TryGetValue(info.Point, out var occupant) == true
                     ? $"{info.DisplayName} — {occupant}"
                     : info.DisplayName;
-                menu.Items.Add(CreateActionItem(label, () => _ = viewModel.AttachNodeToPointAsync(node, info.Point)));
+                var item = CreateActionItem(label, () => _ = viewModel.AttachNodeToPointAsync(node, info.Point));
+                item.IsEnabled = viewModel.RlvAllowsAttaching(node, info.Point);
+                menu.Items.Add(item);
             }
 
             return menu;
@@ -1289,7 +1143,7 @@ namespace LibFopSLop.Avalonia.Views
             var headers = new List<string>();
             foreach (var entry in menu.Items.OfType<MenuItem>())
             {
-                var header = prefix + entry.Header;
+                var header = prefix + HeaderText(entry);
                 headers.Add(entry.IsEnabled ? header : header + " (disabled)");
                 if (entry.Items.Count > 0)
                 {
@@ -1300,23 +1154,26 @@ namespace LibFopSLop.Avalonia.Views
             return headers;
         }
 
+        private static string? HeaderText(MenuItem entry) => entry.Header is TextBlock block ? block.Text : entry.Header as string;
+
         internal static MenuItem? FindMenuItem(ItemsControl menu, string path)
         {
             // A header may itself contain a slash: try the whole path first.
-            if (menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(entry.Header as string, path, StringComparison.Ordinal)) is { } whole)
+            if (menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(HeaderText(entry), path, StringComparison.Ordinal)) is { } whole)
             {
                 return whole;
             }
 
             var slash = path.IndexOf('/');
             var head = slash < 0 ? path : path[..slash];
-            var match = menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(entry.Header as string, head, StringComparison.Ordinal));
+            var match = menu.Items.OfType<MenuItem>().FirstOrDefault(entry => string.Equals(HeaderText(entry), head, StringComparison.Ordinal));
             return match is null || slash < 0 ? match : FindMenuItem(match, path[(slash + 1)..]);
         }
 
         /// <summary>Runs a menu entry the way a click would: its command, else its Click handlers.</summary>
         internal static void InvokeMenuItem(MenuItem item)
         {
+            SwitchCheckMark(item);
             if (item.Command is { } command)
             {
                 if (command.CanExecute(item.CommandParameter))
@@ -1330,6 +1187,15 @@ namespace LibFopSLop.Avalonia.Views
             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         }
 
+        /// <summary>What a real click does to a check or radio mark before anything else (DefaultMenuInteractionHandler.Click).</summary>
+        internal static void SwitchCheckMark(MenuItem item)
+        {
+            if (item.ToggleType != MenuItemToggleType.None)
+            {
+                item.IsChecked = item.ToggleType == MenuItemToggleType.Radio || item.IsChecked == false;
+            }
+        }
+
         private static MenuItem CreateActionItem(string header, Action action)
         {
             var item = new MenuItem { Header = header };
@@ -1337,9 +1203,10 @@ namespace LibFopSLop.Avalonia.Views
             return item;
         }
 
-        private static void AddIfCanExecute(ICollection<MenuItem> items, string header, ICommand command)
+        /// <param name="locked">An RLV lock alone stops the command: the entry shows greyed instead of missing.</param>
+        private static void AddIfCanExecute(ICollection<MenuItem> items, string header, ICommand command, bool locked = false)
         {
-            if (command.CanExecute(null))
+            if (locked || command.CanExecute(null))
             {
                 items.Add(CommandItem(header, command));
             }
@@ -1490,6 +1357,12 @@ namespace LibFopSLop.Avalonia.Views
             var menu = new ContextMenu();
             menu.Items.Add(CommandItem("Take off", _viewModel.TakeOffOutfitCommand));
             menu.Items.Add(CommandItem("Replace with selected inventory item", _viewModel.ReplaceOutfitCommand));
+            if (entry.Layer is { Count: > 1 })
+            {
+                menu.Items.Add(CommandItem("Move outwards", _viewModel.MoveLayerOutCommand));
+                menu.Items.Add(CommandItem("Move towards the skin", _viewModel.MoveLayerInCommand));
+            }
+
             if (entry.IsGesture == true)
             {
                 menu.Items.Add(CommandItem("Deactivate gesture", _viewModel.DeactivateOutfitGestureCommand));
@@ -1507,9 +1380,187 @@ namespace LibFopSLop.Avalonia.Views
             e.Handled = true;
         }
 
+        /// <summary>Goes to the Search tab with the cursor in its text field.</summary>
+        public void ShowSearch()
+        {
+            InventoryTabs.SelectedIndex = 1;
+            Dispatcher.UIThread.Post(() => InventorySearchBox.Focus(), DispatcherPriority.Loaded);
+        }
+
+        private async void OnSearchInsideClick(object? sender, RoutedEventArgs e) => await (_viewModel?.SearchInsideAsync() ?? Task.CompletedTask);
+
+        private async void OnFindDeadLandmarksClick(object? sender, RoutedEventArgs e) => await (_viewModel?.FindDeadLandmarksAsync() ?? Task.CompletedTask);
+
+        private async void OnFindBrokenLinksClick(object? sender, RoutedEventArgs e) => await (_viewModel?.FindBrokenLinksAsync() ?? Task.CompletedTask);
+
+        private async void OnFindEmptyFoldersClick(object? sender, RoutedEventArgs e) => await (_viewModel?.FindEmptyFoldersAsync() ?? Task.CompletedTask);
+
+        private async Task CompareFolderAsync(InventoryTreeNodeViewModel first, InventoryTreeNodeViewModel? second)
+        {
+            if (_viewModel is not { } model || (second ?? await new FolderPickerWindow(model.Roots.ToArray(), $"Compare {first.Name} with").ShowDialog<InventoryTreeNodeViewModel?>(this)) is not { } other)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(first, other) || InventoryViewModel.CanCompareFolder(other) == false)
+            {
+                _owner?.Announcer.Announce("Choose another folder to compare with.", AnnouncementPriority.Assertive);
+                return;
+            }
+
+            var window = new FolderCompareWindow(model, first, other);
+            window.ShowItemRequested += id => _ = ShowComparedItemAsync(model, id);
+            window.Show(this);
+        }
+
+        private async Task ShowComparedItemAsync(InventoryViewModel model, Guid itemId)
+        {
+            if (await model.ShowItemAsync(itemId))
+            {
+                ShowSelectedInTree();
+                Activate();
+            }
+        }
+
+        private void OnFindCopiesClick(object? sender, RoutedEventArgs e) => _viewModel?.FindCopies();
+
+        private async void OnTrashFindsClick(object? sender, RoutedEventArgs e) => await (_viewModel?.TrashFindsAsync() ?? Task.CompletedTask);
+
+        private void OnStopDeepSearchClick(object? sender, RoutedEventArgs e) => _viewModel?.StopDeepSearch();
+
+        private async void OnShowSearchRowClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel?.SelectedSearchRow is { } row && await _viewModel.SelectSearchRowAsync(row))
+            {
+                _viewModel.LeaveSingleFolderMode();
+                ShowSelectedInTree();
+            }
+        }
+
+        /// <summary>Goes to the Inventory tab and scrolls to what is selected.</summary>
+        public void ShowSelectedInTree()
+        {
+            InventoryTabs.SelectedIndex = 0;
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    if (_viewModel?.SelectedNode is { } node)
+                    {
+                        InventoryTree.ScrollIntoView(node);
+                    }
+                },
+                DispatcherPriority.Background);
+        }
+
+        private void OnSavedSearchesClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not { } model || sender is not Control button)
+            {
+                return;
+            }
+
+            var menu = new ContextMenu();
+            foreach (var saved in model.SavedSearches)
+            {
+                // Underscores of a name are not access keys
+                menu.Items.Add(CreateActionItem(saved.Name.Replace("_", "__", StringComparison.Ordinal), () => model.UseSearch(saved)));
+            }
+
+            if (menu.Items.Count > 0)
+            {
+                menu.Items.Add(new Separator());
+            }
+
+            menu.Items.Add(CreateActionItem("Save this search…", () => _ = SaveSearchAsync(model)));
+            if (model.SavedSearches.Count > 0)
+            {
+                var delete = new MenuItem { Header = "Delete" };
+                foreach (var saved in model.SavedSearches)
+                {
+                    delete.Items.Add(CreateActionItem(saved.Name.Replace("_", "__", StringComparison.Ordinal), () => model.DeleteSearch(saved.Name)));
+                }
+
+                menu.Items.Add(delete);
+            }
+
+            menu.Open(button);
+        }
+
+        private async Task SaveSearchAsync(InventoryViewModel model)
+        {
+            var name = await new TextPromptWindow("Save this search", "Name of the search", model.SearchText.Trim()).ShowDialog<string?>(this);
+            if (string.IsNullOrWhiteSpace(name) == false)
+            {
+                model.SaveSearch(name);
+            }
+        }
+
+        private async void OnSearchRowDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            await ActivateSearchRowAsync();
+        }
+
+        private async void OnSearchListKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                await ActivateSearchRowAsync();
+            }
+            else if (e.Key == Key.Delete && _viewModel is not null && ChosenSearchRows() is { Count: > 0 } rows)
+            {
+                e.Handled = true;
+                await _viewModel.TrashSearchRowsAsync(rows);
+            }
+        }
+
+        private List<InventoryTreeNodeViewModel> ChosenSearchRows() =>
+            InventorySearchList.SelectedItems?.OfType<InventoryTreeNodeViewModel>().ToList() ?? [];
+
+        private async Task ActivateSearchRowAsync()
+        {
+            if (_viewModel?.SelectedSearchRow is { } row && await _viewModel.SelectSearchRowAsync(row) && _viewModel.SelectedNode is { } node)
+            {
+                await _viewModel.ActivateNodeAsync(node);
+            }
+        }
+
+        private async void OnSearchRowContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            e.Handled = true;
+            if (_viewModel is null)
+            {
+                return;
+            }
+
+            var row = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as InventoryTreeNodeViewModel
+                ?? _viewModel.SelectedSearchRow;
+            if (row is null)
+            {
+                return;
+            }
+
+            var chosen = ChosenSearchRows();
+            if (chosen.Count > 1 && chosen.Contains(row))
+            {
+                var several = new ContextMenu();
+                var trash = new MenuItem { Header = $"Move {chosen.Count:N0} rows to Trash…" };
+                trash.Click += async (_, _) => await _viewModel.TrashSearchRowsAsync(chosen);
+                several.Items.Add(trash);
+                several.Open(InventorySearchList);
+                return;
+            }
+
+            _viewModel.SelectedSearchRow = row;
+            if (await _viewModel.SelectSearchRowAsync(row) && _viewModel.SelectedNode is { } node)
+            {
+                BuildInventoryMenu(node).Open(InventorySearchList);
+            }
+        }
+
         private void OnTabSelectionChanged(object? sender, SelectionChangedEventArgs e)
         {
-            if (_viewModel is null || ReferenceEquals(e.Source, InventoryTabs) == false || InventoryTabs.SelectedIndex != 1)
+            if (_viewModel is null || ReferenceEquals(e.Source, InventoryTabs) == false || ReferenceEquals(InventoryTabs.SelectedItem, OutfitTab) == false)
             {
                 return;
             }

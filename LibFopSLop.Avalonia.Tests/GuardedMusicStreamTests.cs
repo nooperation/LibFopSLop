@@ -84,6 +84,40 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(Audio, await ReadAsync(stream.LocalUrl));
         }
 
+        [Fact]
+        public async Task SongTitlesAreTakenOutOfTheAudio()
+        {
+            // Audio in sixes: an empty block, one with a title, and a last piece
+            var title = Encoding.UTF8.GetBytes("StreamTitle='Björk - It's Oh So Quiet';StreamUrl='';");
+            var block = new byte[(title.Length + 15) / 16 * 16];
+            title.CopyTo(block, 0);
+            byte[] body = [.. Audio[..6], 0, .. Audio[6..12], (byte)(block.Length / 16), .. block, .. Audio[12..18]];
+            using var server = new TestServer(_ => [.. "ICY 200 OK\r\nicy-metaint: 6\r\ncontent-type: audio/mpeg\r\n\r\n"u8, .. body]);
+            using var stream = await GuardedMusicStream.OpenAsync(server.Url("127.0.0.1", "/"), (_, _, _) => Task.FromResult(true), TestContextToken);
+            Assert.Equal(Audio[..18], await ReadAsync(stream.LocalUrl));
+            Assert.Equal("Björk - It's Oh So Quiet", stream.Title);
+        }
+
+        [Fact]
+        public void TitlesSurviveAnyCutOfTheStream()
+        {
+            byte[] block = [2, .. "StreamTitle='caf\u00e9';".Select(static character => (byte)character), .. new byte[13]];
+            Assert.Equal(33, block.Length);
+            byte[] whole = [1, 2, 3, .. block, 4, 5, 6, 0, 7];
+            for (var size = 1; size <= whole.Length; size++)
+            {
+                var titles = new IcyTitles(3);
+                var audio = new List<byte>();
+                foreach (var piece in whole.Chunk(size))
+                {
+                    audio.AddRange(piece[..titles.KeepAudio(piece)]);
+                }
+
+                Assert.Equal([1, 2, 3, 4, 5, 6, 7], audio);
+                Assert.Equal("caf\u00e9", titles.Title);
+            }
+        }
+
         [Theory]
         [InlineData("text/html")]
         [InlineData("video/x-ms-asf")]

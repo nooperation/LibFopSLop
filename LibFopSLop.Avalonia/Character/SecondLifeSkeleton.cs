@@ -25,7 +25,9 @@ namespace LibFopSLop.Avalonia.Character
             Name = name;
             Aliases = aliases;
             ParentIndex = parentIndex;
-            Position = position;
+            DefaultPosition = position;
+            // The avatar stands at its pelvis (LLAvatarAppearance::buildCharacter, llavatarappearance.cpp:878)
+            Position = parentIndex < 0 ? Vector3.Zero : position;
             RotationDegrees = rotationDegrees;
             Scale = scale;
             Pivot = pivot;
@@ -50,7 +52,11 @@ namespace LibFopSLop.Avalonia.Character
         /// <summary>Parent joint index, or -1 for a top-level bone whose parent is the implicit root.</summary>
         public int ParentIndex { get; }
 
+        /// <summary>Where the joint rests. The pelvis is at the avatar's own position, not at the 1.067 m of the file.</summary>
         public Vector3 Position { get; }
+
+        /// <summary>The file's position, which tells whether a mesh moves the joint (LLJoint::getDefaultPosition, llavatarappearance.cpp:641).</summary>
+        public Vector3 DefaultPosition { get; }
 
         /// <summary>Euler angles in degrees, applied X then Y then Z (the viewer's mayaQ XYZ order).</summary>
         public Vector3 RotationDegrees { get; }

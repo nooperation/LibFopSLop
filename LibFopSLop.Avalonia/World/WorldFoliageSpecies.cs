@@ -82,6 +82,15 @@ namespace LibFopSLop.Avalonia.World
             };
         }
 
+        private static readonly System.Collections.Frozen.FrozenSet<Guid> s_textures = System.Collections.Frozen.FrozenSet.ToFrozenSet(
+            [.. Array.ConvertAll(s_grass, grass => grass.TextureId), .. Array.ConvertAll(s_trees, tree => tree.TextureId)]);
+
+        /// <summary>Whether a texture is one the foliage pools draw with.</summary>
+        public static bool IsFoliageTexture(Guid textureId)
+        {
+            return s_textures.Contains(textureId);
+        }
+
         /// <summary>The species for a grass object's attachment-state byte; unknown ids use the first entry, like the viewer.</summary>
         public static WorldGrassSpecies GetGrass(byte species)
         {

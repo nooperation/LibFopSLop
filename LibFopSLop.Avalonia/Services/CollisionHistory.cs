@@ -107,24 +107,8 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The timeStr "[hour:min:second]" in Second Life time (US Pacific).</summary>
         public static string FormatSlt(uint unixSeconds)
         {
-            var utc = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
-            var slt = s_pacific is null ? utc.ToOffset(TimeSpan.FromHours(-8)) : TimeZoneInfo.ConvertTime(utc, s_pacific);
+            var slt = GridClock.At(DateTimeOffset.FromUnixTimeSeconds(unixSeconds));
             return slt.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        }
-
-        private static readonly TimeZoneInfo? s_pacific = FindPacific();
-
-        private static TimeZoneInfo? FindPacific()
-        {
-            foreach (var id in new[] { "America/Los_Angeles", "Pacific Standard Time" })
-            {
-                if (TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone))
-                {
-                    return zone;
-                }
-            }
-
-            return null;
         }
     }
 }

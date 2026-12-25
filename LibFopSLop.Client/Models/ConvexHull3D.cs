@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace LibFopSLop.Avalonia.World
+namespace LibFopSLop.Client.Models
 {
     /// <summary>
     /// Incremental 3D convex hull. The official viewer builds physics hull meshes with the convex decomposition
@@ -9,7 +9,7 @@ namespace LibFopSLop.Avalonia.World
     /// Point counts here are small (decomposition hulls hold at most 256 points, prim volumes at physics detail a few
     /// hundred), so the O(points x faces) insertion is cheaper than a full quickhull.
     /// </summary>
-    internal static class ConvexHull3D
+    public static class ConvexHull3D
     {
         /// <summary>Appends the hull's outward-facing triangles to <paramref name="triangles"/> (three positions each).</summary>
         public static bool Build(ReadOnlySpan<Vector3> points, List<Vector3> triangles)

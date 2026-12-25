@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
@@ -79,6 +80,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 state.TypingUntil = now.AddSeconds(WorldAvatarChatBubbleText.TypingSeconds);
                 RefreshChatBubbleDirectory();
+                RefreshTypingTags();
                 return;
             }
 
@@ -86,6 +88,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 existing.TypingUntil = default;
                 RefreshChatBubbleDirectory();
+                RefreshTypingTags();
             }
         }
 
@@ -136,6 +139,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (changed)
             {
                 RefreshChatBubbleDirectory();
+                RefreshTypingTags();
+            }
+        }
+
+        /// <summary>Whether the name tag says "Typing"; the chat bubble shows it when bubbles are on.</summary>
+        private bool IsTypingNearby(Guid avatarId) => _settings.WorldUseChatBubbles == false
+            && _chatBubbles.TryGetValue(avatarId, out var state) && state.TypingUntil > DateTimeOffset.UtcNow;
+
+        private void RefreshTypingTags()
+        {
+            if (_settings.WorldUseChatBubbles == false)
+            {
+                RefreshNameTagDirectory();
             }
         }
 
@@ -218,7 +234,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _worldChatText, value))
                 {
                     OnPropertyChanged(nameof(CanSendWorldChat));
-                    QueueTypingSignal(value, _nearbyConversation);
+                    QueueTypingSignal(value, WorldChatConversation);
                 }
             }
         }
@@ -235,9 +251,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             set
             {
                 // onChatBoxFocusLost / stopChat: closing the bar ends the typing animation.
-                if (SetProperty(ref _worldChatOpen, value) && value == false && ReferenceEquals(_typingConversation, _nearbyConversation))
+                if (SetProperty(ref _worldChatOpen, value) && value == false)
                 {
-                    _ = StopTypingAsync();
+                    if (ReferenceEquals(_typingConversation, WorldChatConversation))
+                    {
+                        _ = StopTypingAsync();
+                    }
+
+                    SetWorldChatTarget(null);
                 }
             }
         }
@@ -246,6 +267,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Sends the World bar's text as nearby chat through the same channel/gesture/command path as
         /// the main composer, without disturbing the selected conversation or its draft.
         /// </summary>
+        /// <summary>Ctrl+Up and Ctrl+Down: puts an earlier or later sent line into the chat box, or the world view's. False at the end.</summary>
+        public bool RecallSentLine(bool older, bool inWorldBar)
+        {
+            var lines = (inWorldBar ? WorldChatConversation : SelectedConversation ?? _nearbyConversation).SentLines;
+            if ((older ? lines.Older(inWorldBar ? WorldChatText : InputText) : lines.Newer()) is not { } line)
+            {
+                return false;
+            }
+
+            if (inWorldBar)
+            {
+                WorldChatText = line;
+            }
+            else
+            {
+                SetInputWithoutTyping(line);
+            }
+
+            return true;
+        }
+
         public async Task SendWorldChatAsync()
         {
             var text = WorldChatText.Trim();
@@ -254,24 +296,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var conversation = WorldChatConversation;
+            if (conversation.Kind == ConversationKind.Direct && Conversations.Contains(conversation) == false)
+            {
+                // Closed while the answer was written
+                conversation = GetOrCreateDirectConversation(conversation.TargetId, conversation.Title, select: false);
+            }
+
             WorldChatText = string.Empty;
+            UntranslatedWorldChat = string.Empty;
             // A send consumes the line, so the bar folds away again and the viewport gets the height
             // back; the shell moves focus out of the now-hidden text box.
             WorldChatOpen = false;
-            var previousInput = InputText;
-            var previousConversation = SelectedConversation;
-            try
+            if (await SendLineAsync(conversation, text).ConfigureAwait(true) == false)
             {
-                // SendCurrentAsync resolves the nearby branch from the selected conversation; the
-                // draft and selection are restored below so the bar is side-effect free.
-                SelectedConversation = _nearbyConversation;
-                SetInputWithoutTyping(text);
-                await SendCurrentAsync().ConfigureAwait(true);
+                KeepUnsent(conversation, text);
             }
-            finally
+            else if (conversation.Kind == ConversationKind.Direct)
             {
-                SelectedConversation = previousConversation;
-                SetInputWithoutTyping(previousInput);
+                conversation.MarkRead();
             }
         }
 
@@ -296,6 +339,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     unread = conversation.UnreadCount,
                     draft = conversation.Draft,
                     typingText = conversation.TypingText,
+                    isSilenced = conversation.IsSilenced,
+                    isPinned = conversation.IsPinned,
+                    participants = conversation.Participants.Take(50).Select(static participant => new { participant.AgentId, participant.DisplayName, participant.IsModerator, participant.IsTextMuted }).ToArray(),
                     messages = conversation.Messages
                         .TakeLast(count)
                         .Select(message => new
@@ -306,21 +352,39 @@ namespace LibFopSLop.Avalonia.ViewModels
                             kind = message.Kind.ToString(),
                             isOwn = message.IsOwn,
                             text = message.Text,
+                            suffix = message.SenderSuffix,
                         })
                         .ToArray(),
                 }).ToArray(),
+                closed = _closedChats.Select(static chat => chat.Conversation.Title).ToArray(),
+                overWorld = WorldChatLines.Select(static line => new { line.Sender, line.Text, line.Opacity }).ToArray(),
             };
         }
 
         private async Task SendCurrentAsync()
         {
-            var text = InputText.Trim();
-            if (text.Length == 0 || !IsConnected)
+            var conversation = SelectedConversation ?? _nearbyConversation;
+            if (await SendLineAsync(conversation, InputText).ConfigureAwait(true))
             {
-                return;
+                conversation.Draft = string.Empty;
+                conversation.UntranslatedDraft = string.Empty;
+                InputText = string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Sends a line to a conversation, or runs it as a command or gesture. False when it was not sent and belongs back in
+        /// its box; a failure is told in the conversation.
+        /// </summary>
+        public async Task<bool> SendLineAsync(ConversationViewModel conversation, string line)
+        {
+            var text = line.Trim();
+            if (text.Length == 0 || IsConnected == false)
+            {
+                return false;
             }
 
-            var conversation = SelectedConversation ?? _nearbyConversation;
+            conversation.SentLines.Add(text);
             var channel = 0;
             // The official strips a leading special channel number before any trigger
             // (LLFloaterIMNearbyChat::sendChat, llfloaterimnearbychat.cpp:687), and only channel-zero
@@ -331,9 +395,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 text = ChatChannelParser.Strip(text, ref _lastSpecialChatChannel, out channel);
                 if (text.Length == 0)
                 {
-                    conversation.Draft = string.Empty;
-                    InputText = string.Empty;
-                    return;
+                    return true;
                 }
 
                 if (channel == 0)
@@ -345,9 +407,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         text = gestureMatch.Text;
                         if (text.Length == 0)
                         {
-                            conversation.Draft = string.Empty;
-                            InputText = string.Empty;
-                            return;
+                            return true;
                         }
                     }
                 }
@@ -357,24 +417,70 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            if (gestureTriggered == false && channel == 0 && await TryHandleLocalCommandAsync(text).ConfigureAwait(true))
+            if (gestureTriggered == false && channel == 0 && RollDice(text) is { } rolled)
             {
-                InputText = string.Empty;
-                return;
+                // What fell is said, where the others in the conversation see it
+                text = rolled;
+                gestureTriggered = true;
+            }
+
+            if (gestureTriggered == false && channel == 0 && await TryHandleLocalCommandAsync(text, conversation).ConfigureAwait(true))
+            {
+                return true;
             }
 
             // Emoji text activation triggers (e.g. ":)" -> 😊, ":smile:" -> 😄). Applied after the
             // channel and gesture/command parsing so "/123 :)" speaks the emoji on channel 123.
             text = EmojiShortcodes.Replace(text);
+            if (_settings.CloseBrackets && channel == 0)
+            {
+                text = ChatBrackets.Close(text);
+            }
+
+            // A script on a channel gets the name as typed
+            text = channel == 0 ? Mentions.ToLinks(text, conversation.PickedMentions) : text;
 
             var client = _session.Client;
             if (client is null)
             {
-                return;
+                return false;
             }
 
+            return await SendPartsAsync(client, conversation, channel == 0 ? ChatParts.Split(text) : [text], channel).ConfigureAwait(true);
+        }
+
+        private async Task<bool> SendPartsAsync(SecondLifeClient client, ConversationViewModel conversation, IReadOnlyList<string> parts, int channel)
+        {
             var token = _sessionLifetime.Token;
             await StopTypingAsync().ConfigureAwait(true);
+            if (parts.Count > ChatParts.MaximumParts)
+            {
+                StatusDetail = $"That is too long for a chat: at most {ChatParts.MaximumParts * ChatParts.MaximumBytes:N0} bytes. A notecard holds more.";
+                Announcer.Announce(StatusDetail, AnnouncementPriority.Assertive);
+                return false;
+            }
+
+            for (var index = 0; index < parts.Count; index++)
+            {
+                if (await SendPartAsync(client, conversation, parts[index], channel, token).ConfigureAwait(true))
+                {
+                    continue;
+                }
+
+                if (index > 0)
+                {
+                    AddMessageTo(conversation, "System", Guid.Empty, $"Only the first {index} of {parts.Count} parts were sent.", ChatMessageKind.Error, markUnread: false, isOwn: false);
+                }
+
+                // The line stays in the box only when nothing of it went out; Ctrl+Up has it otherwise
+                return index > 0;
+            }
+
+            return true;
+        }
+
+        private async Task<bool> SendPartAsync(SecondLifeClient client, ConversationViewModel conversation, string text, int channel, CancellationToken token)
+        {
             try
             {
                 var kind = ChatMessageKind.Nearby;
@@ -405,8 +511,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RecordUsedEmojis(echo);
                 }
 
-                conversation.Draft = string.Empty;
-                InputText = string.Empty;
+                return true;
             }
             catch (Exception exception)
             {
@@ -414,6 +519,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AddMessageTo(conversation, "System", Guid.Empty, message, ChatMessageKind.Error, markUnread: false, isOwn: false);
                 StatusDetail = message;
                 Announcer.Announce(message, AnnouncementPriority.Assertive);
+                return false;
             }
         }
 
@@ -427,9 +533,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 kind,
                 isOwn: true,
                 _settings,
-                conversation.Title);
+                conversation.Title,
+                isModerator: conversation.IsModerator(_selfId));
             conversation.AddMessage(message, markUnread: false, isActive: true);
-            ChatLogService.Append(_settings, conversation.Title, message);
+            ShowOverWorld(conversation, message);
+            NoteRecentRecipient(conversation);
+            ChatLogService.Append(_settings, LogNameOf(conversation), message);
             TouchConversationLog(conversation);
             if (_settings.SpeakSentMessages == true)
             {
@@ -460,10 +569,40 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings,
                 contextName ?? conversation.Title,
                 senderKind,
-                ownerId);
-            var isActive = ReferenceEquals(conversation, SelectedConversation);
-            conversation.AddMessage(message, markUnread && !isActive, isActive, updateTitleFromSender);
-            if (isOwn == false && senderId != _selfId && SlUrlMatcher.ContainsAgentMention(text, _selfId) == true)
+                ownerId,
+                isModerator: senderKind == ChatSenderKind.Agent && conversation.IsModerator(senderId));
+            var isActive = ReferenceEquals(conversation, SelectedConversation) || conversation.IsReadInOwnWindow;
+            var isQuiet = isOwn == false && conversation.Kind == ConversationKind.Group && IsGroupQuiet(conversation.TargetId);
+            var isHidden = isOwn == false && conversation.HidesLine(message);
+            markUnread = markUnread && isQuiet == false && isHidden == false;
+            if (isOwn == false && senderKind == ChatSenderKind.Agent)
+            {
+                NoteRecentSpeaker(conversation, senderId, senderName, kind);
+                if (kind == ChatMessageKind.Direct)
+                {
+                    _lastMessageFrom = conversation.TargetId;
+                }
+            }
+
+            var isSeen = conversation.IsReadInOwnWindow || (isActive && IsWindowActive);
+            conversation.AddMessage(
+                message,
+                markUnread && !isActive,
+                isActive,
+                updateTitleFromSender,
+                isMissed: markUnread && isOwn == false && isSeen == false,
+                // A translation that is on its way looks for the line it was asked for
+                joinRepeats: _settings.JoinRepeatedChat && (_settings.TranslateChat && _settings.TranslateObjectChat) == false);
+            if (isHidden == false)
+            {
+                ShowOverWorld(conversation, message);
+            }
+
+            if (isQuiet || isHidden)
+            {
+                // Shown, and nothing more
+            }
+            else if (isOwn == false && senderId != _selfId && SlUrlMatcher.ContainsAgentMention(text, _selfId) == true)
             {
                 // flashConversationItemWidget(session, true, contains_mention): the row takes MentionFlashBgColor.
                 if (isActive == false && markUnread == true)
@@ -472,16 +611,50 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 PlayChatMentionSound(senderKind);
+                RequestAttention("mention");
+            }
+            else if (isOwn == false && markUnread == true && conversation.IsReadInOwnWindow == false
+                && conversation.Kind == ConversationKind.Direct && kind != ChatMessageKind.System)
+            {
+                RequestAttention("instant message");
             }
 
-            CheckChatAlert(message);
-            ChatLogService.Append(_settings, conversation.Title, message);
+            if (isQuiet == false)
+            {
+                // An alert text is found in hidden lines too
+                CheckChatAlert(message);
+                if (isOwn == false && markUnread && senderId != _selfId && kind != ChatMessageKind.System)
+                {
+                    if (conversation.Kind != ConversationKind.Nearby || senderKind == ChatSenderKind.Agent)
+                    {
+                        NoteWhileAway(conversation, SlUrlMatcher.ContainsAgentMention(text, _selfId));
+                    }
+
+                    // A mention that makes its own sound does not make this one too (play_snd_mention)
+                    var mentions = _settings.PlaySoundChatMention && senderKind != ChatSenderKind.Object && SlUrlMatcher.ContainsAgentMention(text, _selfId);
+                    PlayMessageSound(mentions ? MessageSounds.None : MessageSoundRules.For(conversation.Kind, senderKind, IsFriend(senderId)));
+                }
+            }
+
+            ChatLogService.Append(_settings, LogNameOf(conversation), message);
             TouchConversationLog(conversation);
-            ScrollToLatest?.Invoke(this, conversation);
+            TranslateByItself(conversation, message);
             return message;
         }
 
-        public event EventHandler<ConversationViewModel>? ScrollToLatest;
+        /// <summary>
+        /// Something a user would want to know about while another program is in front: an instant message, a mention or an
+        /// alert text. The argument names it. Quiet while Do Not Disturb is on.
+        /// </summary>
+        public event EventHandler<string>? AttentionRequested;
+
+        private void RequestAttention(string reason)
+        {
+            if (_settings.FlashTaskbar == true && IsDoNotDisturbOn() == false)
+            {
+                AttentionRequested?.Invoke(this, reason);
+            }
+        }
 
         /// <summary>
         /// Leaves a group chat or conference and closes its conversation tab. Direct messages
@@ -549,6 +722,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
             if (Conversations.Remove(conversation) == true)
             {
+                NoteChatClosed(conversation);
                 conversation.PropertyChanged -= OnConversationPropertyChanged;
                 if (ReferenceEquals(SelectedConversation, conversation))
                 {
@@ -561,7 +735,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>A resident's name as the world shows it: a stand-in under <c>@shownames</c>.</summary>
         public string DisplayNameFor(Guid agentId, string fallback)
+        {
+            return RlvHidesName(agentId) ? RlvNameFor(agentId, fallback) : ResidentNameFor(agentId, fallback);
+        }
+
+        /// <summary>A resident's name whatever restrictions hold, for conversations and the friends list.</summary>
+        public string ResidentNameFor(Guid agentId, string fallback)
         {
             if (agentId == _selfId && SelfName.Length > 0)
             {
@@ -582,7 +763,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            return fallback;
+            return LabelledName(agentId, fallback, null, fallback);
         }
 
         /// <summary>Whether a direct conversation with this resident is already open.</summary>
@@ -591,6 +772,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private ConversationViewModel GetOrCreateDirectConversation(Guid senderId, string senderName, bool select)
         {
+            senderName = NameWithoutLabel(senderId, senderName);
             var existing = Conversations.FirstOrDefault(conversation =>
                 conversation.Kind == ConversationKind.Direct && conversation.TargetId == senderId);
             if (existing is not null)
@@ -613,8 +795,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             var conversation = new ConversationViewModel(
                 ConversationKind.Direct,
                 senderId,
-                string.IsNullOrWhiteSpace(senderName) ? "Unknown resident" : senderName);
+                string.IsNullOrWhiteSpace(senderName) ? "Unknown resident" : senderName)
+            {
+                Label = LabelFor(senderId)?.Name ?? string.Empty,
+            };
+            _ = LogNameOf(conversation) == conversation.Title ? ResolveLogNameAsync(senderId) : Task.CompletedTask;
             AddConversation(conversation, select);
+            ReleaseHeldMessages(conversation);
             _ = LoadDirectHistoryAsync(conversation, _sessionLifetime.Token);
             return conversation;
         }
@@ -716,7 +903,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>
-        /// CL1: with chat logging on, nearby chat starts with the tail of its newest local log, as the official nearby
+        /// CL1: with chat logging on, nearby chat starts with the tail of its local logs, as the official nearby
         /// chat floater does when LogShowHistory is set (llfloaterimnearbychat.cpp:206-212,280-290). The file is
         /// read on the thread pool; rows land through <see cref="ConversationViewModel.PrependHistory"/>.
         /// </summary>
@@ -731,7 +918,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var title = conversation.Title;
-                var lines = await Task.Run(() => ChatLogService.ReadRecentHistory(_settings, title)).ConfigureAwait(true);
+                var lines = await Task.Run(() => ChatLogService.ReadTranscript(_settings.ResolvedChatLogDirectory, saved => ChatLogService.IsSameTitle(saved, title))).ConfigureAwait(true);
                 var messages = new ChatMessage[lines.Count];
                 for (var index = 0; index < lines.Count; index++)
                 {
@@ -758,7 +945,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? parsed
                 : DateTimeOffset.Now;
             var isOwn = entry.FromId == _selfId;
-            var name = isOwn ? SelfName : DisplayNameFor(entry.FromId, entry.FromName);
+            var name = isOwn ? SelfName : ResidentNameFor(entry.FromId, entry.FromName);
             return ChatMessage.Create(
                 timestamp,
                 entry.FromId,
@@ -809,13 +996,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : ChatMessageKind.Conference;
             var messages = history.Entries
                 .TakeLast(100)
+                .Where(entry => entry.FromId == _selfId || IsHiddenChat(entry.Text, entry.From, fromObject: false) == false)
                 .Select(entry =>
                 {
                     var timestamp = entry.Time > 0
                         ? DateTimeOffset.FromUnixTimeSeconds(entry.Time)
                         : DateTimeOffset.Now;
                     var isOwn = entry.FromId == _selfId;
-                    var name = isOwn ? SelfName : DisplayNameFor(entry.FromId, entry.From);
+                    var name = isOwn ? SelfName : ResidentNameFor(entry.FromId, entry.From);
                     return ChatMessage.Create(
                         timestamp,
                         entry.FromId,
@@ -863,6 +1051,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            // The names took time: with the rows from before, a mute that came meanwhile would be undone
+            rows = client.Chat.GetSessionParticipants(sessionId);
             var participants = rows
                 .Select(row => new ChatParticipantViewModel(
                     row.AgentId,
@@ -871,7 +1061,46 @@ namespace LibFopSLop.Avalonia.ViewModels
                     row.MutedText == true))
                 .OrderBy(participant => participant.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
+            conversation.ShowsSpeakersFirst = _settings.ShowsSpeakersFirst;
             conversation.SetParticipants(participants);
+            var isSilenced = participants.Any(participant => participant.AgentId == _selfId && participant.IsTextMuted);
+            if (isSilenced && conversation.IsSilenced == false)
+            {
+                AddMessageTo(conversation, "System", Guid.Empty, "Your text chat has been muted by a moderator.", ChatMessageKind.System, markUnread: false, isOwn: false);
+            }
+
+            conversation.IsSilenced = isSilenced;
+            OnPropertyChanged(nameof(CanSend));
+            SendCommand.RaiseCanExecuteChanged();
+        }
+
+        /// <summary>LLFloaterIMContainer::isGroupModerator: the grid says who moderates a group chat.</summary>
+        public bool CanModerateChat(ConversationViewModel conversation, Guid agentId)
+        {
+            return conversation.Kind == ConversationKind.Group
+                && agentId != _selfId
+                && conversation.Participants.Any(participant => participant.AgentId == _selfId && participant.IsModerator);
+        }
+
+        /// <summary>"Allow text chat" on and off (LLIMSpeakerMgr::toggleAllowTextChat). The list changes when the grid says so.</summary>
+        public async Task SetParticipantTextMutedAsync(ConversationViewModel conversation, ChatParticipantViewModel participant, bool isMuted)
+        {
+            if (_session.Client is not { } client || CanModerateChat(conversation, participant.AgentId) == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await client.Chat.MuteConferenceSpeakerAsync(conversation.TargetId, participant.AgentId, muteText: isMuted, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                StatusDetail = $"{participant.Name} may {(isMuted ? "no longer" : "again")} write in {conversation.Title}.";
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                StatusDetail = $"The moderation of {participant.Name} failed: {ErrorText.Describe(exception)}";
+            }
+
+            DiagnosticsHub.Record("chat-moderation", StatusDetail, new { group = conversation.TargetId, participant.AgentId, isMuted });
         }
 
         private string ParticipantName(Guid agentId, IReadOnlyDictionary<Guid, string> resolved)
@@ -886,12 +1115,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return name;
             }
 
-            return DisplayNameFor(agentId, agentId == Guid.Empty ? "Unknown participant" : agentId.ToString("D"));
+            return ResidentNameFor(agentId, agentId == Guid.Empty ? "Unknown participant" : agentId.ToString("D"));
         }
 
         private void AddConversation(ConversationViewModel conversation, bool select)
         {
-            Conversations.Add(conversation);
+            ForgetClosedChat(conversation);
+            conversation.IsPinned = IsPinnedChat(conversation);
+            Conversations.Insert(PlaceForConversation(conversation), conversation);
+            NoteChatOpened(conversation);
+            RestoreDraft(conversation);
             conversation.PropertyChanged += OnConversationPropertyChanged;
             if (select == true)
             {
@@ -976,6 +1209,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (isSystem == false && IsHiddenChat(chat.Text, chat.SenderName, chat.Source == ChatSource.Object))
+            {
+                return;
+            }
+
+            if (chat.Source == ChatSource.Object
+                && IsFlood(FloodKind.ObjectChat, ownerId == Guid.Empty ? chat.SourceId : ownerId, RlvFilterText(chat.SenderName, filterLocation: false)))
+            {
+                return;
+            }
+
             if (isSystem == false && chat.Audibility == ChatAudibility.Fully)
             {
                 NoteHeardChat(chat.SourceId);
@@ -1023,18 +1267,23 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind, senderKind, ownerId);
+                if (_nearbyConversation.HidesLine(message) == false)
+                {
+                    AnnounceChatMessage(_nearbyConversation, sender, chat.SourceId, chat.Text, kind, senderKind, ownerId);
+                }
             }
 
             // Nearby-chat bubbles sit above the speaking avatar (LLVOAvatar::addChat); object and
             // system chat stay in the chat history only.
             if (chat.Source == ChatSource.Agent)
             {
+                // An emote has its name in the bubble and no "whispers:" before it (LLViewerChat::formatChatMsg)
+                var isEmote = Emote.Is(chat.Text);
                 AddChatBubble(
                     chat.SourceId,
-                    chat.Text,
-                    chat.Kind == NearbyChatKind.Whisper,
-                    chat.Kind == NearbyChatKind.Shout);
+                    Emote.WithName(sender, chat.Text),
+                    chat.Kind == NearbyChatKind.Whisper && isEmote == false,
+                    chat.Kind == NearbyChatKind.Shout && isEmote == false);
             }
         }
 
@@ -1047,7 +1296,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ChatSenderKind senderKind = ChatSenderKind.Agent,
             Guid ownerId = default)
         {
-            if (_settings.AnnounceChat == false)
+            if (_settings.AnnounceChat == false || (conversation.Kind == ConversationKind.Group && IsGroupQuiet(conversation.TargetId)))
             {
                 return;
             }
@@ -1093,7 +1342,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var senderName = ResidentNameFor(message.SenderId, message.SenderName);
+            if (message.IsOffline == false && IsFlood(FloodKind.Message, message.SenderId, senderName))
+            {
+                return;
+            }
+
+            if (HoldsBack(message, senderName))
+            {
+                return;
+            }
+
             var isNewConversation = HasConversation(ConversationKind.Direct, message.SenderId) == false;
             var conversation = GetOrCreateDirectConversation(message.SenderId, senderName, select: false);
             PlayNewConversationSound(isNewConversation && message.IsOffline == false, message.Text);
@@ -1106,6 +1365,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ChatMessageKind.Direct,
                 markUnread: true,
                 isOwn: false);
+            if (message.IsOffline == false)
+            {
+                _ = AutoRespondAsync(message.SenderId, conversation);
+            }
 
             if (_settings.AnnounceInstantMessages == false)
             {
@@ -1128,15 +1391,84 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce(chatMessage.AccessibleText, AnnouncementPriority.Polite);
         }
 
-        private void HandleGroupChat(GroupChatMessageEvent message)
+        /// <summary>Whether a group's chat is to leave the resident alone.</summary>
+        public bool IsGroupQuiet(Guid groupId)
         {
-            if (message.SenderId == _selfId)
+            return _settings.QuietGroups.Contains(groupId)
+                || (_settings.PausedGroups.TryGetValue(groupId, out var until) && until > DateTimeOffset.UtcNow);
+        }
+
+        public static readonly IReadOnlyList<(string Label, TimeSpan Length)> GroupPauses =
+        [
+            ("an hour", TimeSpan.FromHours(1)),
+            ("8 hours", TimeSpan.FromHours(8)),
+        ];
+
+        /// <summary>Quiet for a while: the chat comes back by itself.</summary>
+        public void PauseGroup(Guid groupId, string name, TimeSpan length)
+        {
+            if (groupId == Guid.Empty || length <= TimeSpan.Zero)
             {
                 return;
             }
 
-            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var until = DateTimeOffset.UtcNow + length;
+            _settings.QuietGroups.Remove(groupId);
+            _settings.PausedGroups[groupId] = until;
+            _settings.Save();
+            DiagnosticsHub.Record("group-chat", "Group chat paused.", new { groupId, until });
+            RefreshGroupStatus(groupId);
+            Announcer.Announce($"{name}: group chat is quiet until {until.LocalDateTime:t}.", AnnouncementPriority.Polite);
+        }
+
+        /// <summary>
+        /// Quiet: what the group says opens no conversation, and in an open one it is only shown. Kept on this computer; the
+        /// resident stays in the group and can open its chat at any time.
+        /// </summary>
+        public void SetGroupQuiet(Guid groupId, string name, bool quiet)
+        {
+            if (groupId == Guid.Empty || IsGroupQuiet(groupId) == quiet)
+            {
+                return;
+            }
+
+            if (quiet)
+            {
+                _settings.QuietGroups.Add(groupId);
+            }
+            else
+            {
+                _settings.QuietGroups.Remove(groupId);
+                _settings.PausedGroups.Remove(groupId);
+            }
+
+            _settings.Save();
+            DiagnosticsHub.Record("group-chat", "Quiet group chat changed.", new { groupId, quiet });
+            RefreshGroupStatus(groupId);
+            Announcer.Announce(quiet ? $"{name}: group chat is quiet." : $"{name}: group chat is back.", AnnouncementPriority.Polite);
+        }
+
+        /// <summary>The session of a quiet group without a conversation: joined, but nothing of it is shown.</summary>
+        private bool IsClosedQuietSession(Guid sessionId)
+        {
+            var groupId = _groupChatSessionIds.TryGetValue(sessionId, out var known) ? known : sessionId;
+            return IsGroupQuiet(groupId) && HasConversation(ConversationKind.Group, groupId) == false;
+        }
+
+        internal void HandleGroupChat(GroupChatMessageEvent message)
+        {
+            if (message.SenderId == _selfId || IsHiddenChat(message.Text, message.SenderName, fromObject: false))
+            {
+                return;
+            }
+
+            var senderName = ResidentNameFor(message.SenderId, message.SenderName);
             var isNewConversation = HasConversation(ConversationKind.Group, message.GroupId) == false;
+            if (isNewConversation && IsGroupQuiet(message.GroupId))
+            {
+                return;
+            }
+
             var conversation = GetOrCreateGroupConversation(
                 message.GroupId,
                 select: false,
@@ -1160,12 +1492,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleConferenceMessage(ConferenceMessageReceivedEvent message)
         {
-            if (message.SenderId == _selfId)
+            if (message.SenderId == _selfId || IsHiddenChat(message.Text, message.SenderName, fromObject: false))
             {
                 return;
             }
 
-            var senderName = DisplayNameFor(message.SenderId, message.SenderName);
+            var senderName = ResidentNameFor(message.SenderId, message.SenderName);
             var group = _groupMap.GetValueOrDefault(message.ConferenceId);
             if (group is null
                 && _groupChatSessionIds.TryGetValue(message.ConferenceId, out var groupId) == true)
@@ -1175,6 +1507,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (group is not null)
             {
+                if (IsGroupQuiet(group.GroupId) && HasConversation(ConversationKind.Group, group.GroupId) == false)
+                {
+                    return;
+                }
+
                 var groupConversation = GetOrCreateGroupConversation(group.GroupId, select: false, groupName: group.Name);
                 AddMessageTo(
                     groupConversation,
@@ -1219,7 +1556,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var senderName = DisplayNameFor(typing.SenderId, typing.SenderName);
+            var senderName = ResidentNameFor(typing.SenderId, typing.SenderName);
             conversation.SetTyping(senderName, typing.IsTyping);
             if (typing.IsTyping && _settings.AnnounceTypingIndicators)
             {
@@ -1244,6 +1581,36 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Announcer.Announce($"{name} is typing nearby.", AnnouncementPriority.Polite);
             }
         }
+
+        /// <summary>Takes the unsent line of a conversation out of the main window, for its own window.</summary>
+        public string TakeDraft(ConversationViewModel conversation)
+        {
+            var isSelected = ReferenceEquals(SelectedConversation, conversation);
+            var draft = isSelected ? InputText : conversation.Draft;
+            conversation.Draft = string.Empty;
+            if (isSelected)
+            {
+                SetInputWithoutTyping(string.Empty);
+            }
+
+            return draft;
+        }
+
+        /// <summary>The other way round, unless something else has been typed there since.</summary>
+        public void ReturnDraft(ConversationViewModel conversation, string text)
+        {
+            if (ReferenceEquals(SelectedConversation, conversation) == false)
+            {
+                conversation.Draft = conversation.Draft.Length == 0 ? text : conversation.Draft;
+            }
+            else if (InputText.Length == 0)
+            {
+                SetInputWithoutTyping(text);
+            }
+        }
+
+        /// <summary>A line changed in the box of a conversation's own window.</summary>
+        public void NoteTyping(ConversationViewModel conversation, string text) => QueueTypingSignal(text, conversation);
 
         private void QueueTypingSignal(string text) => QueueTypingSignal(text, SelectedConversation);
 
@@ -1321,7 +1688,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else if (conversation.Kind == ConversationKind.Nearby)
                 {
-                    await client.Chat.SendTypingAsync(typing, _sessionLifetime.Token).ConfigureAwait(true);
+                    await client.Chat.SendTypingAsync(typing, _sessionLifetime.Token, _settings.PlayTypingAnimation).ConfigureAwait(true);
                 }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -1353,7 +1720,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task<bool> TryHandleLocalCommandAsync(string text)
+        /// <summary>"/roll 2d6" becomes the emote that says what fell. Null for any other text, also for dice that cannot be thrown.</summary>
+        private static string? RollDice(string text)
+        {
+            return text.StartsWith("/roll", StringComparison.OrdinalIgnoreCase) && (text.Length == 5 || text[5] == ' ')
+                ? Dice.Parse(text[5..])?.Throw()
+                : null;
+        }
+
+        private async Task<bool> TryHandleLocalCommandAsync(string text, ConversationViewModel conversation)
         {
             if (!text.StartsWith('/'))
             {
@@ -1361,7 +1736,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             // An emote is chat, not a command: "/me waves" and "/me's hat" go out as typed
-            if (text.StartsWith("/me ", StringComparison.Ordinal) || text.StartsWith("/me'", StringComparison.Ordinal))
+            if (Emote.Is(text))
             {
                 return false;
             }
@@ -1369,8 +1744,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             var space = text.IndexOf(' ');
             var command = (space < 0 ? text[1..] : text[1..space]).ToLowerInvariant();
             var argument = space < 0 ? string.Empty : text[(space + 1)..].Trim();
-            var conversation = SelectedConversation ?? _nearbyConversation;
-
             switch (command)
             {
                 case "say":
@@ -1404,10 +1777,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     AddLocalInfo(conversation, GetCommandHelp());
                     return true;
                 case "pos":
-                    AddLocalInfo(conversation, $"Region {RegionName}, position {PositionText}.");
+                    AddLocalInfo(conversation, $"Region {RlvLocationText(RegionName)}, position {PositionText}.");
                     return true;
                 case "region":
-                    AddLocalInfo(conversation, $"Region {RegionName}. Parcel {ParcelSummaryText}. Position {PositionText}.");
+                    AddLocalInfo(conversation, $"Region {RlvLocationText(RegionName)}. Parcel {ParcelSummaryText}. Position {PositionText}.");
                     return true;
                 case "balance":
                     var client = _session.Client;
@@ -1423,7 +1796,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     AddLocalInfo(conversation, "Transcript cleared.");
                     return true;
                 case "close":
-                    CloseSelectedConversation();
+                    CloseChatToReopen(conversation);
                     return true;
                 case "next":
                     SelectNextUnread();
@@ -1440,7 +1813,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case "tp":
                     if (argument.Length == 0)
                     {
-                        AddLocalInfo(conversation, "Usage: /tp Region/X/Y/Z, or /tp home.");
+                        AddLocalInfo(conversation, "Usage: /tp Region/X/Y/Z, /tp home or /tp back.");
                         return true;
                     }
 
@@ -1448,11 +1821,64 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         await GoHomeAsync().ConfigureAwait(true);
                     }
+                    else if (string.Equals(argument, "back", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await HandleBackCommandAsync(conversation).ConfigureAwait(true);
+                    }
                     else
                     {
                         await TeleportToDestinationAsync(argument).ConfigureAwait(true);
                     }
 
+                    return true;
+                case "back":
+                    await HandleBackCommandAsync(conversation).ConfigureAwait(true);
+                    return true;
+                case "height":
+                    if (float.TryParse(argument, NumberStyles.Float, CultureInfo.InvariantCulture, out var height) == false
+                        || height is not (>= 0 and <= 4096)
+                        || _session.Client?.Avatar.Location is not { } standing)
+                    {
+                        AddLocalInfo(conversation, "Usage: /height metres, 0 to 4096. Teleports you straight up or down; 0 is the ground.");
+                        return true;
+                    }
+
+                    await TeleportToWorldPointAsync(standing.Position with { Z = height }).ConfigureAwait(true);
+                    return true;
+                case "dd":
+                    HandleDrawDistanceCommand(argument, conversation);
+                    return true;
+                case "calc":
+                    AddLocalInfo(conversation, Arithmetic.Evaluate(argument) is { } result
+                        ? $"{argument} = {Arithmetic.Format(result)}"
+                        : "Usage: /calc 2 * (3 + 4). It knows + - * / % ^, brackets, pi, sqrt, abs, round, sin, cos and tan.");
+                    return true;
+                case "roll":
+                    // Dice that can be thrown went out as an emote
+                    AddLocalInfo(conversation, $"Usage: /roll 2d6+1. Up to {Dice.MostDice} dice of up to {Dice.MostSides} sides; /roll alone is one die of six. Everyone in the conversation sees it.");
+                    return true;
+                case "face":
+                    if (CompassHeading.Parse(argument) is not { } heading)
+                    {
+                        AddLocalInfo(conversation, "Usage: /face north, /face sw or /face 135. North is 0 and east is 90.");
+                        return true;
+                    }
+
+                    await TurnToHeadingAsync(heading).ConfigureAwait(true);
+                    AddLocalInfo(conversation, MovementStatus);
+                    return true;
+                case "map":
+                    // Not waited for: the chat box stays free while the grid is asked
+                    _ = HandleMapCommandAsync(argument, conversation);
+                    return true;
+                case "note":
+                    HandleNoteCommand(argument, conversation);
+                    return true;
+                case "offer":
+                    await HandleOfferCommandAsync(argument, conversation).ConfigureAwait(true);
+                    return true;
+                case "key":
+                    _ = HandleKeyCommandAsync(argument, conversation);
                     return true;
                 case "home":
                     await GoHomeAsync().ConfigureAwait(true);
@@ -1518,7 +1944,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 text = gestureMatch.Text;
                 if (text.Length == 0)
                 {
-                    InputText = string.Empty;
                     return;
                 }
 
@@ -1535,8 +1960,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     AddOwnMessage(_nearbyConversation, echo, messageKind);
                 }
-
-                InputText = string.Empty;
             }
             catch (Exception exception)
             {
@@ -1551,9 +1974,39 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddMessageTo(conversation, "System", Guid.Empty, text, kind, markUnread: false, isOwn: false);
         }
 
+        private async Task HandleBackCommandAsync(ConversationViewModel conversation)
+        {
+            if (CanTeleportBack == false)
+            {
+                AddLocalInfo(conversation, "You have not teleported since you signed in.");
+                return;
+            }
+
+            await TeleportBackAsync().ConfigureAwait(true);
+        }
+
+        private void HandleDrawDistanceCommand(string argument, ConversationViewModel conversation)
+        {
+            if (string.Equals(argument, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                WorldDrawDistance = 0;
+            }
+            else if (int.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var metres) && metres > 0)
+            {
+                WorldDrawDistance = metres;
+            }
+            else if (argument.Length > 0)
+            {
+                AddLocalInfo(conversation, "Usage: /dd metres (32 to 1024), or /dd auto to follow the graphics quality.");
+                return;
+            }
+
+            AddLocalInfo(conversation, $"Draw distance is {EffectiveWorldDrawDistance:0} m{(WorldDrawDistance == 0 ? ", following the graphics quality" : string.Empty)}.");
+        }
+
         private string GetCommandHelp()
         {
-            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /home, /sit, /stand, /fly, /run, /jump. Gestures: /gestures, /gesture name|trigger|number. Status: /pos, /region, /who, /balance, /clear, /next, /close, /help. Messages without a slash go to the selected conversation; a word matching an active gesture's trigger plays it.";
+            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /offer First Last, /key First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /map Region/X/Y/Z, /back, /height metres, /home, /sit, /stand, /fly, /run, /jump, /face north|135. Gestures: /gestures, /gesture name|trigger|number. Status: /pos, /region, /who, /balance, /dd metres, /calc 2+3, /roll 2d6, /note text, /clear, /next, /close, /help. Messages without a slash go to the selected conversation; a word matching an active gesture's trigger plays it.";
         }
 
         /// <summary>Lists the active gestures with their trigger, key and step count (agent/debug helper).</summary>
@@ -1696,6 +2149,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var resolved = await ResolveResidentAsync(nameQuery).ConfigureAwait(true);
+            if (resolved is null && tokens.Length > 1 && await ResolveResidentAsync(tokens[0]).ConfigureAwait(true) is { } newcomer)
+            {
+                // Accounts without a last name: "/im name hello there". The two words can also be a mistyped name, so what follows
+                // goes only to somebody the user knows
+                if (IsFriend(newcomer.Id) == false && HasDirectConversation(newcomer.Id) == false)
+                {
+                    AddLocalInfo(fallback, $"No resident named {nameQuery} was found, so nothing was sent. If you mean {newcomer.Name}, type /im {tokens[0]} and write to them there.");
+                    return;
+                }
+
+                resolved = newcomer;
+                message = string.Join(' ', tokens[1..]);
+            }
+
             if (resolved is not { } target)
             {
                 AddLocalInfo(fallback, $"No resident named {nameQuery} was found.");
@@ -1740,21 +2207,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var conversation = Conversations.LastOrDefault(candidate => candidate.Kind == ConversationKind.Direct);
-            if (conversation is null)
+            if (LatestMessageConversation() is not { } conversation)
             {
-                AddLocalInfo(fallback, "There is no recent instant message conversation to reply to.");
+                AddLocalInfo(fallback, "There is no recent instant message to reply to.");
                 return;
             }
 
-            try
+            if (await SendPartsAsync(client, conversation, ChatParts.Split(argument), 0).ConfigureAwait(true))
             {
-                await client.Chat.SendDirectAsync(conversation.TargetId, argument, _sessionLifetime.Token).ConfigureAwait(true);
-                AddOwnMessage(conversation, argument, ChatMessageKind.Direct);
-            }
-            catch (Exception exception)
-            {
-                AddLocalInfo(conversation, ErrorText.Describe(exception), ChatMessageKind.Error);
+                conversation.MarkRead();
             }
         }
 
@@ -1821,7 +2282,139 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            RequestResidentProfile(target.Id, target.Name);
+            RequestResidentProfile(target.Id, target.Name, isKnown: true);
+        }
+
+        /// <summary>"/map Ahern/10/20/30" shows a place, "/map First Last" a friend, "/map" where you are.</summary>
+        private async Task HandleMapCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (_session.Client is null)
+            {
+                return;
+            }
+
+            if (argument.Length == 0)
+            {
+                await FindResidentOnMapAsync(_selfId, SelfName).ConfigureAwait(true);
+                return;
+            }
+
+            if (_friendMap.Values.FirstOrDefault(friend => string.Equals(friend.Name, argument, StringComparison.OrdinalIgnoreCase)) is { } found)
+            {
+                await FindResidentOnMapAsync(found.AgentId, found.Name).ConfigureAwait(true);
+                return;
+            }
+
+            if (TryParseDestination(argument, out var regionName, out var position) == false)
+            {
+                AddLocalInfo(conversation, "Usage: /map Region/X/Y/Z, or /map and the name of a friend.");
+                return;
+            }
+
+            if (await ShowPlaceOnMapAsync(regionName, position.X, position.Y, position.Z).ConfigureAwait(true) is { } problem)
+            {
+                AddLocalInfo(conversation, problem);
+            }
+        }
+
+        /// <summary>Opens the world map at a place. Returns what went wrong, or null.</summary>
+        public async Task<string?> ShowPlaceOnMapAsync(string regionName, float x, float y, float z)
+        {
+            if (_session.Client is not { } client)
+            {
+                return "Sign in first.";
+            }
+
+            try
+            {
+                var region = await client.Map.GetRegionAsync(regionName, _sessionLifetime.Token).ConfigureAwait(true);
+                RequestMapFocus(new LandmarkTarget(region.Name, region.Name, RegionsClient.HandleFromGlobal(region.X * 256.0, region.Y * 256.0), region.X, region.Y, x, y, z));
+                return null;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return $"{regionName} is not on the map: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        /// <summary>"/note text" writes down something about this place.</summary>
+        private void HandleNoteCommand(string argument, ConversationViewModel conversation)
+        {
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, "Usage: /note text. View, Notes shows what you wrote down.");
+                return;
+            }
+
+            AddLocalInfo(conversation, AddNote(argument, isAboutHere: true) is not null
+                ? "Written down. You are told about it when you come back to this region."
+                : "Not written down: where you are is not known, or a restriction hides it.");
+        }
+
+        /// <summary>Offers a teleport by name, or to the other one in a private chat.</summary>
+        private async Task HandleOfferCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (argument.Length == 0 && conversation.Kind == ConversationKind.Direct)
+            {
+                await OfferTeleportToAsync(conversation.TargetId, conversation.Title).ConfigureAwait(true);
+                return;
+            }
+
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, "Usage: /offer First Last. In a private chat /offer alone will do.");
+                return;
+            }
+
+            if (await ResolveResidentAsync(argument).ConfigureAwait(true) is not { } target)
+            {
+                AddLocalInfo(conversation, $"No resident named {argument} was found.");
+                return;
+            }
+
+            await OfferTeleportToAsync(target.Id, target.Name).ConfigureAwait(true);
+        }
+
+        /// <summary>A name to a UUID, as scripts need it, or a UUID to a name.</summary>
+        private async Task HandleKeyCommandAsync(string argument, ConversationViewModel conversation)
+        {
+            if (_session.Client is not { } client)
+            {
+                return;
+            }
+
+            if (Guid.TryParse(argument, out var id))
+            {
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    var name = await client.Names.ResolveAgentNameAsync(id, timeout.Token).ConfigureAwait(true);
+                    AddLocalInfo(conversation, $"{id} is {RlvNameFor(id, name.FullName)}.");
+                }
+                catch (Exception) when (_sessionLifetime.IsCancellationRequested == false)
+                {
+                    AddLocalInfo(conversation, $"{id} is not a resident, or the grid did not answer.");
+                }
+
+                return;
+            }
+
+            if (argument.Length == 0 && conversation.Kind != ConversationKind.Direct)
+            {
+                AddLocalInfo(conversation, "Usage: /key First Last, or /key and a UUID. In a private chat /key alone is about the other one.");
+                return;
+            }
+
+            if (argument.Length == 0)
+            {
+                AddLocalInfo(conversation, $"{conversation.Title}: {conversation.TargetId}");
+                return;
+            }
+
+            AddLocalInfo(conversation, await ResolveResidentAsync(argument).ConfigureAwait(true) is { } target
+                ? $"{target.Name}: {target.Id}"
+                : $"No resident named {argument} was found.");
         }
 
         private async Task HandleAddFriendCommandAsync(string argument, ConversationViewModel conversation)
@@ -1890,68 +2483,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task<bool> MuteResidentByNameAsync(string query)
+        /// <summary>Notes a gift in the chat with that person when one is open (LLGiveInventory::logInventoryOffer, llgiveinventory.cpp:312-346).</summary>
+        internal void NoteGift(Guid agentId, string name, bool isFolder)
         {
-            var client = _session.Client;
-            if (client is null || string.IsNullOrWhiteSpace(query))
+            if (Conversations.FirstOrDefault(open => open.Kind == ConversationKind.Direct && open.TargetId == agentId) is { } conversation)
             {
-                return false;
-            }
-
-            var resolved = await ResolveResidentAsync(query).ConfigureAwait(true);
-            if (resolved is not { } target)
-            {
-                AddSystemMessage($"No resident named {query} was found.", ChatMessageKind.Notice);
-                Announcer.Announce($"No resident named {query} was found.", AnnouncementPriority.Assertive);
-                return false;
-            }
-
-            try
-            {
-                await client.Chat.AddServerMuteAsync(target.Id, target.Name, ObjectMuteType.Agent, 0, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Muted {target.Name}.", ChatMessageKind.Notice);
-                Announcer.Announce($"Muted {target.Name}.", AnnouncementPriority.Polite);
-                return true;
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-                return false;
-            }
-        }
-
-        public async Task OfferInventoryItemToAsync(Guid itemId, string residentName)
-        {
-            var client = _session.Client;
-            if (client is null || itemId == Guid.Empty)
-            {
-                return;
-            }
-
-            var resolved = await ResolveResidentAsync(residentName).ConfigureAwait(true);
-            if (resolved is not { } target)
-            {
-                AddSystemMessage($"No resident named {residentName} was found.", ChatMessageKind.Notice);
-                Announcer.Announce($"No resident named {residentName} was found.", AnnouncementPriority.Assertive);
-                return;
-            }
-
-            try
-            {
-                await client.Inventory.OfferItemAsync(target.Id, itemId, _sessionLifetime.Token).ConfigureAwait(true);
-                // VEFFECT giveInventory (llgiveinventory.cpp:411-416): a 1 s beam from us to the recipient's avatar,
-                // when the recipient is in view (findObject(to_agent)).
-                if (RenderScene.TryGetObject(target.Id, out var recipient) && recipient is not null)
-                {
-                    BroadcastSpiralEffect(SimMessages.ViewerEffectBeam, _selfId, target.Id, null, 1f, "give-inventory");
-                }
-
-                AddSystemMessage($"Inventory offer sent to {target.Name}.", ChatMessageKind.Notice);
-                Announcer.Announce($"Inventory offer sent to {target.Name}.", AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
+                AddLocalInfo(conversation, $"You offered {(isFolder ? "the folder " : string.Empty)}\"{name}\".");
             }
         }
 
@@ -1965,6 +2502,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                name = RlvContactName(agentId, name);
                 var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to be friends?" : reason.Trim();
                 await client.Friends.OfferAsync(agentId, text, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Friendship offer sent to {name}.", ChatMessageKind.Notice);
@@ -1986,6 +2524,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                name = RlvContactName(agentId, name);
                 var text = string.IsNullOrWhiteSpace(reason) ? "Could you please offer me a teleport?" : reason.Trim();
                 await client.Teleport.RequestFromAsync(
                     agentId,
@@ -2000,6 +2539,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The name a block list holds: the account's, not the one shown (callbackBlockPicked, llpanelblockedlist.cpp:245).</summary>
+        private async Task<string> AccountNameAsync(SecondLifeClient client, Guid agentId, string fallback)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                return (await client.Names.ResolveAgentNameAsync(agentId, timeout.Token).ConfigureAwait(true)).FullName is { Length: > 0 } name ? name : fallback;
+            }
+            catch (Exception)
+            {
+                return fallback;
+            }
+        }
+
         public async Task BlockResidentAsync(Guid agentId, string name, bool confirm = true)
         {
             var client = _session.Client;
@@ -2008,6 +2562,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            // The block list on the grid needs the real name, whatever is shown here
+            var listedName = await AccountNameAsync(client, agentId, UnhiddenName(agentId, name)).ConfigureAwait(true);
+            name = RlvContactName(agentId, name);
             if (confirm == true
                 && ConfirmAsync is not null
                 && !await ConfirmAsync("Block resident", $"Block {name}? You will no longer see their chat or instant messages.").ConfigureAwait(true))
@@ -2017,38 +2574,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Chat.AddServerMuteAsync(agentId, name, ObjectMuteType.Agent, 0, _sessionLifetime.Token).ConfigureAwait(true);
+                await client.Chat.AddServerMuteAsync(agentId, listedName, ObjectMuteType.Agent, 0, _sessionLifetime.Token).ConfigureAwait(true);
+                ForgetTimedBlock(agentId);
                 AddSystemMessage($"Blocked {name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Blocked {name}.", AnnouncementPriority.Polite);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        public async Task OfferFriendshipByNameAsync(string query, string? reason = null)
-        {
-            var client = _session.Client;
-            if (client is null || string.IsNullOrWhiteSpace(query))
-            {
-                return;
-            }
-
-            var resolved = await ResolveResidentAsync(query).ConfigureAwait(true);
-            if (resolved is not { } target)
-            {
-                AddSystemMessage($"No resident named {query} was found.", ChatMessageKind.Notice);
-                Announcer.Announce($"No resident named {query} was found.", AnnouncementPriority.Assertive);
-                return;
-            }
-
-            try
-            {
-                var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to be friends?" : reason.Trim();
-                await client.Friends.OfferAsync(target.Id, text, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Friendship offer sent to {target.Name}.", ChatMessageKind.Notice);
-                Announcer.Announce($"Friendship offer sent to {target.Name}.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -2084,12 +2613,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(20));
                 var search = await client.Names.SearchAsync(needle, timeout.Token).ConfigureAwait(true);
-                if (search.Matches.Count > 0)
+                if (ResidentNameMatch.Find(needle, search.Matches) is { } match)
                 {
-                    var match = search.Matches.FirstOrDefault(candidate =>
-                                    string.Equals(candidate.DisplayName, needle, StringComparison.CurrentCultureIgnoreCase)
-                                    || string.Equals(candidate.Username.Replace('.', ' '), needle, StringComparison.CurrentCultureIgnoreCase))
-                                ?? search.Matches[0];
                     var name = string.IsNullOrWhiteSpace(match.DisplayName) || match.DisplayName == "??"
                         ? match.Username.Replace('.', ' ')
                         : match.DisplayName;
@@ -2105,10 +2630,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(20));
                 var people = await client.Directory.FindPeopleAsync(needle, cancellationToken: timeout.Token).ConfigureAwait(true);
-                var match = people.FirstOrDefault(candidate =>
-                                string.Equals(candidate.DisplayName, needle, StringComparison.CurrentCultureIgnoreCase))
-                            ?? people.FirstOrDefault();
-                if (match is not null)
+                var account = ResidentNameMatch.AccountName(needle);
+                if (people.FirstOrDefault(candidate => ResidentNameMatch.AccountName(candidate.DisplayName) == account) is { } match)
                 {
                     return (match.AgentId, match.DisplayName);
                 }

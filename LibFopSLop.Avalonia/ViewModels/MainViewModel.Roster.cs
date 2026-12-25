@@ -102,6 +102,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public ObservableCollection<FriendViewModel> Friends { get; } = [];
         public ObservableCollection<GroupViewModel> Groups { get; } = [];
+        public RosterFilter<FriendViewModel> FriendFilter { get; }
+        public RosterFilter<GroupViewModel> GroupFilter { get; }
         public ObservableCollection<RadarAvatarViewModel> NearbyAvatars { get; } = [];
         public ObservableCollection<RadarObjectViewModel> NearbyObjects { get; } = [];
         public ObservableCollection<RadarAvatarViewModel> FilteredNearbyAvatars { get; } = [];
@@ -118,6 +120,27 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(NearbyFilterStatus));
                     RebuildNearbyFilteredCollections();
                 }
+            }
+        }
+
+        public IReadOnlyList<string> NearbySortNames { get; } = ["Nearest", "Name", "Newest", "Last spoke", "Account age"];
+
+        /// <summary>menu_people_nearby_view.xml: the order of Nearby people.</summary>
+        public int NearbySort
+        {
+            get => _settings.NearbySort;
+            set
+            {
+                if (value is < 0 or > SortByAccountAge || value == _settings.NearbySort)
+                {
+                    return;
+                }
+
+                _settings.NearbySort = value;
+                _settings.Save();
+                OnPropertyChanged(nameof(NearbySort));
+                SortNearbyAvatars();
+                RebuildNearbyFilteredCollections();
             }
         }
 
@@ -335,6 +358,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            if (RlvHidesName(avatar.AgentId))
+            {
+                // The stand-in alone: a group title can tell who somebody is (LLVOAvatar::idleUpdateNameTagText)
+                var standIn = RlvNameFor(avatar.AgentId, avatar.Name);
+                return new WorldAvatarNameTagEntry(
+                    avatar.AgentId, standIn, string.Empty, standIn, away, busy, null, IsAvatarAppearanceClouded(avatar.AgentId), null);
+            }
+
             return new WorldAvatarNameTagEntry(
                 avatar.AgentId,
                 avatar.RawDisplayName,
@@ -342,8 +373,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 avatar.LegacyName,
                 away,
                 busy,
-                _avatarTitles.GetValueOrDefault(avatar.AgentId),
-                IsAvatarAppearanceClouded(avatar.AgentId));
+                _settings.NameTagTitles == 2 ? _avatarTitles.GetValueOrDefault(avatar.AgentId) : null,
+                IsAvatarAppearanceClouded(avatar.AgentId),
+                LabelFor(avatar.AgentId),
+                ShowUsername: _settings.NameTagUsernames,
+                IsFriend: _settings.NameTagFriends && IsFriend(avatar.AgentId),
+                Rgb: ColorFor(avatar.AgentId),
+                Typing: IsTypingNearby(avatar.AgentId));
         }
 
         /// <summary>
@@ -353,7 +389,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private bool TryBuildSelfNameTagEntry(out WorldAvatarNameTagEntry entry)
         {
-            if (_selfNameValues is { } selfValues
+            if (_settings.NameTagSelf && _selfNameValues is { } selfValues
                 && selfValues.TryGetValue("FirstName", out var selfFirst)
                 && selfValues.TryGetValue("LastName", out var selfLast))
             {
@@ -367,7 +403,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         LegacyName: selfLegacyName,
                         Away: IsAway,
                         Busy: IsDoNotDisturb,
-                        Title: selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null);
+                        Title: _settings.NameTagTitles != 0 && selfValues.TryGetValue("Title", out var selfTitle) ? selfTitle : null);
                     return true;
                 }
             }
@@ -476,6 +512,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasGroups => Groups.Count > 0;
 
+        private string GroupCount => IsConnected && Client?.Groups.MembershipLimit is { } limit ? $"{Groups.Count} of {limit}" : $"{Groups.Count}";
+
         public string GroupsSummary
         {
             get
@@ -487,8 +525,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var active = Groups.FirstOrDefault(group => group.IsActive);
                 return IsNoActiveGroup || active is null
-                    ? $"{Groups.Count} group memberships. No active group."
-                    : $"{Groups.Count} group memberships. Active group: {active.Name}.";
+                    ? $"{GroupCount} group memberships. No active group."
+                    : $"{GroupCount} group memberships. Active group: {active.Name}.";
             }
         }
 
@@ -557,11 +595,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (!_friendMap.TryGetValue(buddy.AgentId, out var friend))
                 {
                     var cached = client.Names.FindCachedAgentName(buddy.AgentId)?.FullName;
-                    if (string.IsNullOrWhiteSpace(cached))
-                    {
-                        unresolved.Add(buddy.AgentId);
-                    }
-
+                    // Known ones as well: their display names have to be asked for
+                    unresolved.Add(buddy.AgentId);
                     friend = new FriendViewModel(
                         this,
                         buddy.AgentId,
@@ -569,6 +604,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                         buddy.Online,
                         buddy.RightsTo,
                         buddy.RightsFrom);
+                    if (client.Names.FindLastDisplayName(buddy.AgentId) is { } last)
+                    {
+                        friend.UpdateDisplayName(last.Username, last.DisplayName);
+                    }
+
                     _friendMap.Add(buddy.AgentId, friend);
                     Friends.Add(friend);
                     friendsChanged = true;
@@ -592,6 +632,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 // RenderAvatarComplexityMode's friend exemption depends on this list.
                 InvalidateJellyScan();
+                RefreshNameTagDirectory();
+                HandleFriendsForShownPeople();
             }
 
             SortFriends();
@@ -604,6 +646,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task ResolveFriendNamesAsync(SecondLifeClient client, IReadOnlyList<Guid> ids, CancellationToken token)
         {
+            // Beside the other names, which can take 20 s when one of them gets no answer
+            var displayNames = FetchDisplayNamesAsync(client, ids, token);
             try
             {
                 var names = await client.Names.ResolveAgentNamesAsync(ids, token).ConfigureAwait(true);
@@ -615,7 +659,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
                 }
 
-                await FetchDisplayNamesAsync(client, ids, token).ConfigureAwait(true);
+                await displayNames.ConfigureAwait(true);
                 SortFriends();
             }
             catch (Exception)
@@ -630,6 +674,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .ThenBy(friend => friend.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
             RosterOrdering.ApplyOrder(Friends, ordered);
+            FriendFilter.Refresh();
         }
 
         private async Task RefreshGroupsAsync(SecondLifeClient client, CancellationToken token)
@@ -694,6 +739,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .ThenBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
             RosterOrdering.ApplyOrder(Groups, ordered);
+            GroupFilter.Refresh();
         }
 
         /// <summary>Refreshes the Nearby radar from the observed scene snapshot. Called every two seconds.</summary>
@@ -724,21 +770,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 IndexDirectConversations();
                 if (currentRegion != 0)
                 {
-                    // Child-region coarse rows become the current region's fallback after a crossing.
-                    // Keep the destination snapshot briefly so the targeted resident stays visible
-                    // and trackable until the root circuit sends full avatar updates.
-                    var now = DateTimeOffset.UtcNow;
                     foreach (var handle in _coarseRegions.Keys.ToArray())
                     {
-                        var isCurrent = handle == currentRegion;
-                        var isNeighbor = neighborRegions.Contains(handle);
-                        var staleCurrent = isCurrent
-                            && _coarseRegionUpdatedAt.TryGetValue(handle, out var updatedAt)
-                            && now - updatedAt > TimeSpan.FromSeconds(30);
-                        if ((isCurrent == false && isNeighbor == false) || staleCurrent)
+                        if (handle != currentRegion && neighborRegions.Contains(handle) == false)
                         {
                             _coarseRegions.Remove(handle);
-                            _coarseRegionUpdatedAt.Remove(handle);
                         }
                     }
 
@@ -789,10 +825,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     UpdateDirectConversationTitle(entity.Id, avatar, name);
                 }
 
-                // Neighbour simulators report their residents through CoarseLocationUpdate on the
-                // child circuit. Use those live, named rows when no full avatar update is available;
-                // the snapshot for a region that just became current remains the fallback until the
-                // root circuit replaces it with full updates.
+                // Coarse positions stand in for everyone without a full avatar update: residents of
+                // neighbouring regions, and those of this region beyond the draw distance.
                 foreach (var pair in _coarseRegions)
                 {
                     if (pair.Key != currentRegion && neighborRegions.Contains(pair.Key) == false)
@@ -828,6 +862,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                         UpdateDirectConversationTitle(agentId, avatar, name);
                     }
                 }
+
+                UpdateArrivalAlerts(currentRegion);
+                NoteVisitors(currentRegion);
+                UpdateAccountAges(currentRegion);
 
                 // The main list keeps only the nearest objects so a region with thousands of prims
                 // cannot flood the UI. The dedicated objects browser reads the full snapshot.
@@ -949,7 +987,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var resolved = avatar.FormattedName;
+            var resolved = NameWithoutLabel(agentId, avatar.FormattedName);
             if (string.IsNullOrWhiteSpace(resolved) || resolved == "Resolving name…")
             {
                 resolved = legacyName;
@@ -1035,6 +1073,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 // The library's object table skips avatars; the camera reads the self seat from here.
                 _selfSceneEntity = changed.Entity;
+                TrackSeat(changed.Entity);
                 UpsertRenderAvatar(changed.Entity, isSelf: true);
                 return;
             }
@@ -1271,8 +1310,16 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void SortNearbyAvatars()
         {
-            var ordered = NearbyAvatars
-                .OrderBy(avatar => avatar.Distance ?? double.MaxValue)
+            IOrderedEnumerable<RadarAvatarViewModel> sorted = _settings.NearbySort switch
+            {
+                1 => NearbyAvatars.OrderBy(avatar => avatar.FormattedName, StringComparer.CurrentCultureIgnoreCase),
+                2 => NearbyAvatars.OrderByDescending(static avatar => avatar.FirstSeen),
+                SortByAccountAge => NearbyAvatars.OrderByDescending(avatar => _accountDates.GetValueOrDefault(avatar.AgentId) ?? DateOnly.MinValue),
+                3 => NearbyAvatars.OrderByDescending(avatar => _recentPeople.When(avatar.AgentId) ?? DateTimeOffset.MinValue),
+                _ => NearbyAvatars.OrderBy(avatar => avatar.Distance ?? double.MaxValue),
+            };
+            var ordered = sorted
+                .ThenBy(avatar => avatar.Distance ?? double.MaxValue)
                 .ThenBy(avatar => avatar.FormattedName, StringComparer.CurrentCultureIgnoreCase)
                 .ToArray();
             RosterOrdering.ApplyOrder(NearbyAvatars, ordered);
@@ -1285,7 +1332,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? []
                 : NearbyAvatars
                     .Where(avatar => filter.Length == 0
-                        || avatar.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                        || (RlvHidesName(avatar.AgentId) == false && avatar.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
                         || avatar.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase))
                     .ToArray();
             var objects = NearbyObjects
@@ -1399,6 +1446,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             SelectedRadarObject = null;
             _activeGroupId = Guid.Empty;
             _rosterLoaded = false;
+            ResetAutoAnswers();
+            ResetHeldMessages();
+            ResetAccountAges();
+            ForgetSeat();
+            _arrivals.Reset();
+            _floods.Reset();
             _lastRadarNameResolution = DateTimeOffset.MinValue;
             _lastNameTagDisplayNameFetch = DateTimeOffset.MinValue;
             lock (_avatarStateLock)
@@ -1421,9 +1474,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             NotifyRosterSummaries();
         }
 
-        public void OpenDirectMessage(Guid agentId, string name)
+        /// <param name="agentId">The resident.</param>
+        /// <param name="name">The title of a new conversation.</param>
+        /// <param name="isKnown">The user picked the resident by name (friends, groups, search), so nothing is given away.</param>
+        public void OpenDirectMessage(Guid agentId, string name, bool isKnown = false)
         {
-            if (!IsConnected || agentId == Guid.Empty)
+            if (!IsConnected || agentId == Guid.Empty || (isKnown == false && RlvPermitsIdentifying(agentId) == false))
             {
                 return;
             }
@@ -1505,7 +1561,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public void RequestResidentProfile(Guid agentId, string name)
         {
-            if (IsConnected && agentId != Guid.Empty)
+            RequestResidentProfile(agentId, name, isKnown: false);
+        }
+
+        /// <param name="agentId">The resident.</param>
+        /// <param name="name">The name to show until the profile arrives.</param>
+        /// <param name="isKnown">The user picked the resident by name (friends, groups, search), so nothing is given away.</param>
+        public void RequestResidentProfile(Guid agentId, string name, bool isKnown)
+        {
+            if (IsConnected && agentId != Guid.Empty && (isKnown || RlvPermitsIdentifying(agentId)))
             {
                 ResidentProfileRequested?.Invoke(this, new ProfileRequest(agentId, name));
             }
@@ -1552,12 +1616,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (IsConnected && targetId != Guid.Empty
                 && RlvPermits(isObject ? RlvViewerFeature.BuyObject : RlvViewerFeature.PayResident))
             {
-                PayRequested?.Invoke(this, new PayRequest(targetId, targetName, isObject));
+                PayRequested?.Invoke(this, new PayRequest(targetId, isObject ? targetName : RlvContactName(targetId, targetName), isObject));
             }
         }
 
         /// <summary>Live for-sale state read from the object properties; null when unreadable.</summary>
-        public readonly record struct ObjectSaleInfo(ObjectSaleType SaleType, int SalePrice, string Name);
+        public readonly record struct ObjectSaleInfo(ObjectSaleType SaleType, int SalePrice, string Name, uint NextOwnerMask);
 
         /// <summary>A buy confirmation was requested for a for-sale object (the viewer's Buy dialog).</summary>
         public sealed record BuyRequest(Guid ObjectId, string ObjectName);
@@ -1661,7 +1725,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var saleType = Enum.IsDefined(typeof(ObjectSaleType), properties.SaleType)
                     ? (ObjectSaleType)properties.SaleType
                     : ObjectSaleType.NotForSale;
-                return new ObjectSaleInfo(saleType, properties.SalePrice, properties.Name);
+                return new ObjectSaleInfo(saleType, properties.SalePrice, properties.Name, properties.NextOwnerMask);
             }
             catch (Exception exception)
             {
@@ -1709,10 +1773,32 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
+                name = RlvContactName(agentId, name);
                 var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to teleport to me?" : reason.Trim();
                 await client.Teleport.OfferAsync(agentId, text, _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Teleport offer sent to {name}.", ChatMessageKind.Notice);
                 Announcer.Announce($"Teleport offer sent to {name}.", AnnouncementPriority.Polite);
+            }
+            catch (Exception exception)
+            {
+                ReportError(exception);
+            }
+        }
+
+        /// <summary>Offers a teleport to several residents in one request, as the official multi-selection menu does.</summary>
+        public async Task OfferTeleportToAsync(IReadOnlyList<Guid> agentIds, string reason)
+        {
+            if (_session.Client is not { } client || agentIds.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var text = string.IsNullOrWhiteSpace(reason) ? "Would you like to teleport to me?" : reason.Trim();
+                await client.Teleport.OfferAsync(agentIds, text, cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                AddSystemMessage($"Teleport offer sent to {agentIds.Count} people.", ChatMessageKind.Notice);
+                Announcer.Announce($"Teleport offer sent to {agentIds.Count} people.", AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -1963,6 +2049,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Bans, and removes a member from the group: a ban alone only keeps people from joining (llpanelgrouproles.cpp, handleBanMember).</summary>
+        internal async Task BanFromGroupAsync(SecondLifeClient client, Guid groupId, Guid agentId, bool isMember)
+        {
+            await client.Groups.SetBanAsync(groupId, agentId, true, _sessionLifetime.Token).ConfigureAwait(true);
+            DiagnosticsHub.Record("group", "Banned.", new { group = groupId, agentId, isMember });
+            if (isMember)
+            {
+                await client.Groups.EjectMemberAsync(groupId, agentId, _sessionLifetime.Token).ConfigureAwait(true);
+            }
+        }
+
         public async Task BanGroupChatParticipantAsync(Guid groupId, Guid agentId, string name)
         {
             var client = _session.Client;
@@ -1982,7 +2079,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Groups.SetBanAsync(groupId, agentId, true, _sessionLifetime.Token).ConfigureAwait(true);
+                await BanFromGroupAsync(client, groupId, agentId, isMember: true).ConfigureAwait(true);
                 AddSystemMessage($"Banned {name} from {groupName}.", ChatMessageKind.Notice);
             }
             catch (Exception exception)
@@ -2100,6 +2197,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ? client.Objects.RequestTouchAsync(objectId, picked, _sessionLifetime.Token)
                     : client.Objects.RequestTouchAsync(objectId, _sessionLifetime.Token);
                 await touch.ConfigureAwait(true);
+                RememberTouch(objectId, surface);
                 DiagnosticsHub.Record("touch", "Touch request sent.", new
                 {
                     objectId,
@@ -2188,6 +2286,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // SitOnAsync returns once the simulator has parented the avatar to the seat.
                 await client.Movement.SitOnAsync(objectId, offset, _sessionLifetime.Token).ConfigureAwait(true);
                 IsSeated = true;
+                RememberSeat(objectId, displayName);
                 AddSystemMessage($"Requested to sit on {(string.IsNullOrWhiteSpace(displayName) ? "the object" : displayName)}.", ChatMessageKind.System);
             }
             catch (Exception exception)
@@ -2233,6 +2332,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public async Task ReturnObjectAsync(Guid objectId, string displayName)
         {
+            displayName = NameOrThis(displayName);
             var client = _session.Client;
             if (client is null || ConfirmAsync is null)
             {
@@ -2324,15 +2424,44 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         Kind = kind,
                         Placement = ObjectPlacement.SurfacePoint,
+                        Scale = _settings.NewObjects.Size,
+                        Material = _settings.NewObjects.Material,
                     },
                     _sessionLifetime.Token).ConfigureAwait(true);
                 AddSystemMessage($"Created {kind}.", ChatMessageKind.System);
+                await FinishNewObjectAsync(client, created.Id).ConfigureAwait(true);
                 return created;
             }
             catch (Exception exception)
             {
                 ReportError(exception);
                 return null;
+            }
+        }
+
+        /// <summary>The parts of <see cref="NewObjectDefaults"/> that ObjectAdd cannot carry: the texture and the flags.</summary>
+        private async Task FinishNewObjectAsync(SecondLifeClient client, Guid objectId)
+        {
+            var defaults = _settings.NewObjects;
+            var token = _sessionLifetime.Token;
+            try
+            {
+                if (defaults.IsBlank)
+                {
+                    var faces = await client.Objects.GetSurfaceFacesAsync(objectId, token).ConfigureAwait(true);
+                    var blank = faces.Select(static face => face with { TextureId = LibFopSLop.Client.Blueprints.BlueprintsClient.BlankTexture }).ToArray();
+                    await client.Objects.SetSurfaceFacesAsync(objectId, blank, token).ConfigureAwait(true);
+                }
+
+                // Last: a physical object may roll away, and a temporary one has its time running
+                if (defaults.Behavior is { } behavior)
+                {
+                    await client.Objects.SetBehaviorAsync(objectId, behavior, token).ConfigureAwait(true);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                AddSystemMessage($"The object is there, but not all of the values for new objects could be set: {ErrorText.Describe(exception)}", ChatMessageKind.Error);
             }
         }
 
@@ -2428,6 +2557,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ObjectScriptAction.Reset => ("Reset Progress", "reset"),
                     ObjectScriptAction.Start => ("Set Running Progress", "set running"),
                     ObjectScriptAction.Stop => ("Set Not Running Progress", "set not running"),
+                    ObjectScriptAction.Delete => ("Delete Progress", "delete"),
                     _ => ("Recompilation Progress", "recompile"),
                 };
                 var queue = new ScriptQueueViewModel(title);
@@ -2480,6 +2610,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ObjectScriptAction.Reset => "Reset",
                     ObjectScriptAction.Start => "Set running",
                     ObjectScriptAction.Stop => "Set not running",
+                    ObjectScriptAction.Delete => "Deleted",
                     _ => "Recompiled",
                 };
                 var failure = failed > 0 ? $" ({failed} skipped or failed)" : string.Empty;
@@ -2545,6 +2676,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                             case ObjectScriptAction.Stop:
                                 queue.Add("Not running: " + name);
                                 await client.Objects.SetScriptRunningAsync(objectId, itemId, false, token).ConfigureAwait(true);
+                                break;
+                            case ObjectScriptAction.Delete:
+                                queue.Add("Deleting: " + name);
+                                await client.Objects.RemoveInventoryItemAsync(objectId, itemId, token).ConfigureAwait(true);
                                 break;
                             default:
                                 if (await RecompileScriptAsync(client, objectId, script, action, queue, contributorExperiences, token).ConfigureAwait(true) == false)
@@ -2619,7 +2754,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var source = await client.Objects.GetScriptSourceAsync(objectId, details.Item.Id, token).ConfigureAwait(true);
-            var result = await client.Objects.UploadScriptAsync(objectId, details.Item.Id, source.Source, true, target, experience, token).ConfigureAwait(true);
+            var text = source.Source;
+            PreparedScript? prepared = null;
+            if (target != "luau" && Scripting.ScriptSourceEnvelope.Unwrap(text) is (var written, true))
+            {
+                // A preprocessed script takes the files it includes as they are now
+                prepared = await PrepareScriptAsync(written, name, target == "mono", token).ConfigureAwait(true);
+                if (prepared.Result is { HasErrors: true } failed)
+                {
+                    // The script in the object goes on as it is
+                    queue.Add($"Preprocessing of \"{name}\" failed:");
+                    foreach (var message in failed.Messages.Where(static message => message.IsError))
+                    {
+                        queue.Add($"({message.Line}, {message.Column}) : {message.Text}");
+                    }
+
+                    return false;
+                }
+
+                text = prepared.Upload;
+            }
+
+            var result = await client.Objects.UploadScriptAsync(objectId, details.Item.Id, text, true, target, experience, token).ConfigureAwait(true);
             if (result.Compiled)
             {
                 queue.Add($"Compilation of \"{name}\" succeeded");
@@ -2629,7 +2785,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             queue.Add($"Compilation of \"{name}\" failed:");
             foreach (var line in result.Errors)
             {
-                queue.Add(line.Replace("\n", string.Empty, StringComparison.Ordinal));
+                queue.Add((prepared?.ToErrorRow(line).Text ?? line).Replace("\n", string.Empty, StringComparison.Ordinal));
             }
 
             return false;
@@ -2798,6 +2954,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task TakeObjectAsync(Guid objectId, string displayName)
         {
+            displayName = NameOrThis(displayName);
             var client = _session.Client;
             if (client is null || ConfirmAsync is null)
             {
@@ -2806,7 +2963,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var confirmed = await ConfirmAsync(
                 $"Take {displayName}?",
-                "Taking transfers the object to your inventory if you have permission. This can remove it from the region.").ConfigureAwait(true);
+                ObjectRemovalWarning.Above(
+                    ObjectRemovalWarning.ForTaking(RootFlagsOf(client, [objectId])),
+                    "Taking transfers the object to your inventory if you have permission. This can remove it from the region.")).ConfigureAwait(true);
             if (!confirmed)
             {
                 return;
@@ -2829,6 +2988,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task TakeObjectCopyAsync(Guid objectId, string displayName)
         {
+            displayName = NameOrThis(displayName);
             var client = _session.Client;
             if (client is null || ConfirmAsync is null)
             {
@@ -2899,8 +3059,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>An object's name only arrives with its properties, so a question may come before it.</summary>
+        private static string NameOrThis(string name) => string.IsNullOrWhiteSpace(name) ? "this object" : name;
+
+        /// <summary>A linked part has the rights of its root.</summary>
+        private ObjectFlags?[] RootFlagsOf(SecondLifeClient client, IReadOnlyCollection<Guid> objectIds)
+        {
+            return [.. objectIds.Select(id => client.Objects.FindObserved(id) is { } found ? (RootOf(client, found) ?? found).Flags : (ObjectFlags?)null)];
+        }
+
         public async Task DeleteObjectAsync(Guid objectId, string displayName)
         {
+            displayName = NameOrThis(displayName);
             var client = _session.Client;
             if (client is null || ConfirmAsync is null)
             {
@@ -2909,7 +3079,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var confirmed = await ConfirmAsync(
                 $"Delete {displayName}?",
-                "Deleting moves the object to your Trash if you have permission. This can remove it from the region.").ConfigureAwait(true);
+                ObjectRemovalWarning.Above(
+                    ObjectRemovalWarning.ForDeleting(RootFlagsOf(client, [objectId])),
+                    "Deleting moves the object to your Trash if you have permission. This can remove it from the region.")).ConfigureAwait(true);
             if (!confirmed)
             {
                 return;
@@ -2962,6 +3134,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 : (separate
                     ? "Every object is transferred to your inventory as its own item if you have permission. This can remove them from the region."
                     : "The objects are transferred to your inventory as one combined item if you have permission. This can remove them from the region.");
+            if (copy == false)
+            {
+                message = ObjectRemovalWarning.Above(ObjectRemovalWarning.ForTaking(RootFlagsOf(client, ids)), message);
+            }
+
             var confirmed = await ConfirmAsync(title, message).ConfigureAwait(true);
             if (!confirmed)
             {
@@ -3045,7 +3222,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var confirmed = await ConfirmAsync(
                 $"Delete {ids.Length} objects?",
-                "Deleting moves the objects to your Trash if you have permission. This can remove them from the region.").ConfigureAwait(true);
+                ObjectRemovalWarning.Above(
+                    ObjectRemovalWarning.ForDeleting(RootFlagsOf(client, ids)),
+                    "Deleting moves the objects to your Trash if you have permission. This can remove them from the region.")).ConfigureAwait(true);
             if (!confirmed)
             {
                 return;
@@ -3133,7 +3312,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // size needs modify rights, and the library keeps the same per-field gate.
                 var observed = client.Objects.FindObserved(objectId);
                 WorldObjectSnapshot snapshot;
-                if (observed is { ParentLocalId: not 0 })
+                if (observed is { ParentLocalId: not 0 } worn && IsWornRoot(worn))
+                {
+                    // A worn root: its parent is the avatar, and the position is an attachment-point offset.
+                    var worldTransform = new ObjectTransform(
+                        move ? position : null,
+                        move ? rotation : null,
+                        resize ? scale : null);
+                    var confirmed = await client.Objects.SetTransformsAsync(
+                        [new ObjectBatchTransform(objectId, worldTransform)],
+                        _sessionLifetime.Token).ConfigureAwait(true);
+                    snapshot = confirmed[0];
+                }
+                else if (observed is { ParentLocalId: not 0 })
                 {
                     // The editor's fields are the stored transform: parent-relative for a linked
                     // part, which is exactly what SetPartTransformAsync sends.
@@ -3168,6 +3359,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     scale = new[] { scale.X, scale.Y, scale.Z },
                     success = true,
                 });
+                if (resize && observed?.Scale is { } before)
+                {
+                    FitTextures([new Resized(objectId, before, scale)]);
+                }
+
                 return new ObjectTransformOutcome(true, snapshot);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -3346,6 +3542,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     scale = new[] { scale.X, scale.Y, scale.Z },
                     success = true,
                 });
+                FitTextures(ResizedBy(rootTransforms, partTargets, observed));
                 return new ObjectTransformBatchOutcome(true, confirmed);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -3393,6 +3590,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                     && snapshot.Pcode != 47
                     && (includeParts || snapshot.ParentLocalId == 0))
                 .ToArray();
+        }
+
+        /// <summary>True for the root prim of a worn object: its parent is an avatar, not a prim.</summary>
+        public bool IsWornRoot(WorldObjectSnapshot snapshot)
+        {
+            if (snapshot.ParentLocalId == 0 || _session.Client is not { } client)
+            {
+                return false;
+            }
+
+            var parent = client.Objects.GetObserved().FirstOrDefault(
+                candidate => candidate.LocalId == snapshot.ParentLocalId && candidate.RegionHandle == snapshot.RegionHandle);
+            // The own avatar can be missing from the observed set just after a region change.
+            return parent is null ? snapshot.AttachmentItemId != Guid.Empty : parent.Pcode == 47;
         }
 
         /// <summary>Opens the scoped object transform editor for one linkset root or a root selection.</summary>
@@ -3763,6 +3974,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleGroupInvitation(GroupInvitationEvent invitation)
         {
+            if (AutoDeclines(invitation) == true)
+            {
+                return;
+            }
+
+            invitation = invitation with { SenderName = RlvFilterText(invitation.SenderName, filterLocation: false) };
             var fee = invitation.Fee > 0 ? $" Joining costs L${invitation.Fee}." : string.Empty;
             var text = $"{invitation.SenderName} invited you to join a group. {invitation.Text}{fee}";
             AddSystemMessage(text, ChatMessageKind.Notice);
@@ -3787,6 +4004,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleFriendshipOffer(FriendshipOfferEvent offer)
         {
+            if (AutoDeclines(offer) == true)
+            {
+                return;
+            }
+
+            offer = offer with { SenderName = RlvContactName(offer.SenderId, offer.SenderName) };
             TrackFriendshipOffer(offer);
             var text = $"{offer.SenderName} wants to be your friend: {offer.Text}";
             AddSystemMessage(text, ChatMessageKind.Notice);
@@ -3796,6 +4019,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleFriendshipAccepted(FriendshipAcceptedEvent accepted)
         {
+            accepted = accepted with { SenderName = RlvContactName(accepted.SenderId, accepted.SenderName) };
             AddSystemMessage($"{accepted.SenderName} accepted your friendship offer.", ChatMessageKind.Notice);
             Announcer.Announce($"{accepted.SenderName} accepted your friendship offer.", AnnouncementPriority.Polite);
             if (_session.Client is { } client)
@@ -3817,15 +4041,20 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleFriendPresence(IReadOnlyList<Guid> agentIds, bool online)
         {
-            var changed = new List<string>();
+            var changed = new List<FriendViewModel>();
             foreach (var id in agentIds)
             {
                 if (_friendMap.TryGetValue(id, out var friend))
                 {
                     if (friend.Online != online)
                     {
+                        if (online == false)
+                        {
+                            NoteLastSeen([id]);
+                        }
+
                         friend.UpdatePresence(online);
-                        changed.Add(friend.Name);
+                        changed.Add(friend);
                     }
                 }
             }
@@ -3834,6 +4063,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 SortFriends();
                 NotifyRosterSummaries();
+                SayFriendPresence(changed, online);
             }
 
             if (!_rosterLoaded && _session.Client is { } client)
@@ -3876,10 +4106,30 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleInventoryOffer(InventoryOfferEvent offer)
         {
+            if (AutoDeclines(offer) == true)
+            {
+                return;
+            }
+
+            offer = offer with { SenderName = RlvContactName(offer.SenderId, offer.SenderName) };
             TrackInventoryOffer(offer);
+            if (IsFlood(FloodKind.Request, offer.SenderId, offer.SenderName))
+            {
+                // Still in Notifications, where it can be answered
+                return;
+            }
+
+            if (AutoAccepts(offer) == true)
+            {
+                PlayMessageSound(MessageSounds.ItemOffer);
+                _ = RespondToInventoryOfferAsync(offer, accept: true);
+                return;
+            }
+
             var text = $"{offer.SenderName} offered you an inventory item: {offer.Text}";
             AddSystemMessage(text, ChatMessageKind.Notice);
             Announcer.Announce(text, AnnouncementPriority.Polite);
+            PlayMessageSound(MessageSounds.ItemOffer);
             InventoryOfferReceived?.Invoke(this, offer);
         }
 
@@ -3993,6 +4243,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         Reset,
         Start,
         Stop,
+        Delete,
         CompileMono,
         CompileLsl,
         CompileLslLuau,

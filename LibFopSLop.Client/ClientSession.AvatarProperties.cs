@@ -149,7 +149,7 @@ namespace LibFopSLop.Client
             while (true)
             {
                 var read = await SendPickInfoRequestAsync(login.Agent, targetPickId, token).ConfigureAwait(false);
-                if (read.Name == draft.Name)
+                if (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description))
                 {
                     return read;
                 }
@@ -215,8 +215,26 @@ namespace LibFopSLop.Client
                     draft.Flags,
                     draft.PriceForListing),
                 token).ConfigureAwait(false);
-            return await GetAvatarClassifiedAsync(id, token).ConfigureAwait(false);
+
+            // As with picks, the row is stored after the update leaves the simulator
+            var deadline = TimeSpan.FromSeconds(6);
+            var elapsed = TimeSpan.Zero;
+            var interval = TimeSpan.FromMilliseconds(500);
+            while (true)
+            {
+                var read = await GetAvatarClassifiedAsync(id, token).ConfigureAwait(false);
+                if (elapsed >= deadline || (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description)))
+                {
+                    return read;
+                }
+
+                await Task.Delay(interval, _services.Time, token).ConfigureAwait(false);
+                elapsed += interval;
+            }
         }
+
+        // The grid stores line ends as one character
+        private static bool SameText(string stored, string sent) => stored.TrimEnd() == sent.ReplaceLineEndings("\n").TrimEnd();
 
         /// <summary>Sends ClassifiedDelete; the dataserver has no direct reply, so completion means queued.</summary>
         public Task DeleteClassifiedAsync(Guid classifiedId, CancellationToken token)

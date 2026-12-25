@@ -89,12 +89,23 @@
       <MenuItem Header="_File">
         <MenuItem Header="Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
         <MenuItem Header="Revert All Changes" Command="{Binding ReloadCommand}" />
+        <MenuItem Header="Earlier versions..." Click="OnVersionsClick"
+                  ToolTip.Tip="The texts you saved here before, and what has changed since." />
         <Separator />
         <!-- Beyond upstream: starter scripts (filled per language by RebuildSnippetMenus). -->
         <MenuItem x:Name="TemplateMenu" Header="New from template" />
+        <MenuItem x:Name="NewScriptTextMenu" Header="New scripts begin with" SubmenuOpened="OnNewScriptTextMenuOpened">
+          <MenuItem Header="This text" Tag="this" Click="OnNewScriptTextClick"
+                    ToolTip.Tip="In every new script, %name% becomes its name, %me% yours and %date% the day." />
+          <MenuItem x:Name="NewScriptUsualItem" Header="The usual text" Tag="usual" Click="OnNewScriptTextClick" />
+        </MenuItem>
         <Separator />
         <MenuItem Header="Load from file..." Click="OnLoadFromFileClick" />
         <MenuItem Header="Save to file..." Click="OnSaveToFileClick" />
+        <Separator />
+        <MenuItem Header="Open in another program" Click="OnOpenExternallyClick"
+                  ToolTip.Tip="Saving there saves the script here. Keep this window open." />
+        <MenuItem Header="Choose the other program..." Click="OnChooseExternalClick" />
       </MenuItem>
       <MenuItem Header="_Edit">
         <MenuItem Header="Undo" InputGesture="Ctrl+Z" Click="OnUndoClick" />
@@ -113,6 +124,20 @@
         <MenuItem Header="Go to line..." InputGesture="Ctrl+G" Click="OnOpenGotoClick" />
       </MenuItem>
       <!-- Code-editor conveniences beyond LLScriptEdCore; every entry also has the shortcut shown. -->
+      <MenuItem x:Name="PreprocessorMenu" Header="_Preprocessor" SubmenuOpened="OnPreprocessorMenuOpened">
+        <MenuItem Header="Show what the compiler gets..." Tag="show" Click="OnPreprocessorClick" />
+        <Separator />
+        <MenuItem x:Name="PreprocessorOnItem" Header="Use #include, #define and the rest" ToggleType="CheckBox" Tag="on" Click="OnPreprocessorClick"
+                  ToolTip.Tip="A script that uses none of them is stored as it is. A script that does is stored with your text in a comment at its top, as other viewers do it." />
+        <MenuItem x:Name="PreprocessorSwitchItem" Header="switch, case and break" ToggleType="CheckBox" Tag="switch" Click="OnPreprocessorClick" />
+        <MenuItem x:Name="PreprocessorListsItem" Header="Lists with brackets: (integer)list[0], list[0] = 5" ToggleType="CheckBox" Tag="lists" Click="OnPreprocessorClick" />
+        <MenuItem x:Name="PreprocessorUnusedItem" Header="Leave out unused functions and variables" ToggleType="CheckBox" Tag="unused" Click="OnPreprocessorClick" />
+        <MenuItem x:Name="PreprocessorCompactItem" Header="Without spaces and line breaks" ToggleType="CheckBox" Tag="compact" Click="OnPreprocessorClick" />
+        <Separator />
+        <MenuItem Header="Folder for files to include..." Tag="folder" Click="OnPreprocessorClick"
+                  ToolTip.Tip="#include &quot;name&quot; takes a script or notecard from your inventory first, then a file from this folder." />
+        <MenuItem x:Name="PreprocessorNoFolderItem" Header="Do not use the folder" Tag="noFolder" Click="OnPreprocessorClick" />
+      </MenuItem>
       <MenuItem Header="_Code">
         <MenuItem Header="Show completions" InputGesture="Ctrl+Space" Tag="complete" Click="OnCodeCommandClick" />
         <MenuItem Header="Parameter info" InputGesture="Ctrl+Shift+Space" Tag="signature" Click="OnCodeCommandClick" />
@@ -183,6 +208,15 @@
                     AutomationProperties.HelpText="Starts or stops the script in the object now; a save keeps this state." />
           <Button Content="Reset" Command="{Binding ResetCommand}" IsVisible="{Binding IsLive}"
                   AutomationProperties.Name="Reset the script" />
+          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsLive}" ToolTip.Tip="{Binding ExperienceHelp}">
+            <CheckBox Content="Use experience" IsChecked="{Binding UsesExperience}" IsEnabled="{Binding CanUseExperience}"
+                      AutomationProperties.HelpText="{Binding ExperienceHelp}" />
+            <ComboBox ItemsSource="{Binding Experiences}" SelectedItem="{Binding Experience}" DisplayMemberBinding="{Binding Name}"
+                      IsVisible="{Binding UsesExperience}" IsEnabled="{Binding CanUseExperience}" MinWidth="160" MaxWidth="240"
+                      AutomationProperties.Name="Experience of the script" />
+            <Button Content="Profile" Click="OnExperienceProfileClick" IsVisible="{Binding UsesExperience}"
+                    AutomationProperties.Name="Profile of the experience" />
+          </StackPanel>
         </StackPanel>
 
         <!-- LLFloaterScriptSearch (floater_script_search.xml), docked in the editor instead of a dependent floater. -->
@@ -191,13 +225,13 @@
             <TextBlock Text="Search" VerticalAlignment="Center" />
             <TextBox x:Name="SearchBox" Grid.Column="1" Text="{Binding SearchText}" KeyDown="OnSearchBoxKeyDown"
                      AutomationProperties.Name="Search for" />
-            <TextBlock Grid.Row="1" Text="Replace" VerticalAlignment="Center" />
-            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReplaceText}" AutomationProperties.Name="Replace with" />
+            <TextBlock Grid.Row="1" Text="Replace" VerticalAlignment="Center" IsVisible="{Binding CanSave}" />
+            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReplaceText}" IsVisible="{Binding CanSave}" AutomationProperties.Name="Replace with" />
             <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8">
               <CheckBox Content="Case Insensitive" IsChecked="{Binding CaseInsensitive}" />
               <Button Content="Search" Click="OnSearchClick" />
-              <Button Content="Replace" Click="OnReplaceClick" />
-              <Button Content="Replace All" Click="OnReplaceAllClick" />
+              <Button Content="Replace" Click="OnReplaceClick" IsVisible="{Binding CanSave}" />
+              <Button Content="Replace All" Click="OnReplaceAllClick" IsVisible="{Binding CanSave}" />
             </StackPanel>
             <Button Grid.Column="2" Content="Close" Click="OnCloseSearchClick" AutomationProperties.Name="Close search" />
           </Grid>
@@ -219,6 +253,8 @@
         <StackPanel Orientation="Horizontal" Spacing="12">
           <TextBlock Text="{Binding CursorText}" Classes="muted" VerticalAlignment="Center"
                      AutomationProperties.Name="Cursor position" />
+          <TextBlock x:Name="SizeText" Text="{Binding SizeText}" Classes="muted" VerticalAlignment="Center"
+                     AutomationProperties.Name="Size of the text" />
           <!-- mFunctions, the "Insert..." combo (panel_script_ed.xml; onBtnInsertFunction, llpreviewscript.cpp:1132-1143). -->
           <ComboBox x:Name="InsertCombo" ItemsSource="{Binding InsertList}" PlaceholderText="Insert…" MinWidth="220"
                     MaxDropDownHeight="360" IsVisible="{Binding HasKeywords}" SelectionChanged="OnInsertSelected"
@@ -230,6 +266,10 @@
                     AutomationProperties.HelpText="Lists the script's states, event handlers and functions; choosing one moves the cursor there." />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+          <Button Content="Find…" Click="OnOpenSearchClick" IsVisible="{Binding !IsScript}"
+                  ToolTip.Tip="Ctrl+F. F3 goes to the next place." />
+          <Button Content="Earlier versions…" Click="OnVersionsClick" IsVisible="{Binding !IsScript}"
+                  ToolTip.Tip="The texts you saved here before, and what has changed since." />
           <Button Content="Reload" Command="{Binding ReloadCommand}" />
           <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
           <Button Content="Save" Command="{Binding SaveCommand}" MinWidth="100"

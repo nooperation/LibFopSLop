@@ -44,7 +44,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public IReadOnlyList<MapLabel> MapLabels
         {
-            get => _mapLabels;
+            get => RlvHidesLocation ? [] : _mapLabels;
             private set => SetProperty(ref _mapLabels, value);
         }
 
@@ -194,7 +194,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatarGridX + position.X / 256.0,
                         avatarGridY + position.Y / 256.0,
                         avatar.DisplayName,
-                        IsFriend: avatar.IsFriend));
+                        IsFriend: avatar.IsFriend,
+                        Id: avatar.AgentId,
+                        Rgb: ColorFor(avatar.AgentId)));
                 }
 
                 if (_remoteMapDotsRegionHandle != region.Handle)
@@ -239,7 +241,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _ = RefreshRemoteMapDotsAsync(client, LocalMapRegionX, LocalMapRegionY);
 
                 var regionLabel = new MapLabel(regionGridX, regionGridY, region.Name);
-                if (MapLabels.Count != 1 || MapLabels[0] != regionLabel)
+                if (_mapLabels.Count != 1 || _mapLabels[0] != regionLabel)
                 {
                     MapLabels = [regionLabel];
                 }
@@ -357,6 +359,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ClearMapProjection()
         {
+            ClearLocalMapLayers();
             MapDots = Array.Empty<MapDot>();
             MapLabels = Array.Empty<MapLabel>();
             _remoteMapDots = Array.Empty<MapDot>();

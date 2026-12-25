@@ -92,6 +92,11 @@ namespace LibFopSLop.Client
                     && map.Entries.GetValueOrDefault("new_asset") is LlsdXml.Scalar<Guid> asset
                     && asset.Data != Guid.Empty)
                 {
+                    if (isCategory == true)
+                    {
+                        _personalFolders?.SetThumbnail(inventoryId, asset.Data);
+                    }
+
                     return asset.Data;
                 }
 

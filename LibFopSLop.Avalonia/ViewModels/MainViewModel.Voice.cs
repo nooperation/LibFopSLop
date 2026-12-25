@@ -506,6 +506,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     if (participant.IsSelf)
                     {
                         UpdateSelfVoiceActivity(speaking, (float)participant.Level);
+                        NoteOwnVoiceModeration(participant.IsModeratorMuted);
                     }
                 }
             }
@@ -540,6 +541,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            IdleClock.Touch();
             if (IsAway)
             {
                 _ = SetAwayAsync(false);

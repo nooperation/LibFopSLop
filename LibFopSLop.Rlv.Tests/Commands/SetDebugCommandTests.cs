@@ -11,7 +11,7 @@ namespace LibFopSLop.Rlv.Tests.Commands
         {
             _actionCallbacks
                 .Setup(e => e.SetDebugAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns(Task.CompletedTask);
+                .Returns(Task.FromResult(true));
 
             Assert.True(await _rlv.ProcessMessage("@setdebug_RenderResolutionDivisor:4=force", _sender.Id, _sender.Name));
 
@@ -47,11 +47,21 @@ namespace LibFopSLop.Rlv.Tests.Commands
         }
 
         [Fact]
+        public async Task SetDebug_FailsWhenTheViewerCannotApplyIt()
+        {
+            _actionCallbacks
+                .Setup(e => e.SetDebugAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(Task.FromResult(false));
+
+            Assert.False(await _rlv.ProcessMessage("@setdebug_RenderResolutionDivisor:4=force", _sender.Id, _sender.Name));
+        }
+
+        [Fact]
         public async Task SetDebug_Invalid()
         {
             _actionCallbacks
                 .Setup(e => e.SetDebugAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns(Task.CompletedTask);
+                .Returns(Task.FromResult(true));
 
             // Act
             Assert.False(await _rlv.ProcessMessage($"@setdebug_:42=force", _sender.Id, _sender.Name));

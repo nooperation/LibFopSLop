@@ -215,6 +215,7 @@ namespace LibFopSLop.Avalonia.Services
                     {
                         Time = Math.Max(existing.Time, nowUnix),
                         Name = string.IsNullOrWhiteSpace(name) ? existing.Name : name,
+                        HistoryFileName = string.IsNullOrWhiteSpace(historyFileName) ? existing.HistoryFileName : historyFileName,
                         HasOfflineMessages = existing.HasOfflineMessages || hasOfflineMessages,
                     };
                     if (updated == existing)

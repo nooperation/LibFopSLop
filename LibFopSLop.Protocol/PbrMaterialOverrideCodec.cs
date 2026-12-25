@@ -108,6 +108,20 @@ namespace LibFopSLop.Protocol
         /// <summary>Serializes an override document exactly as the official material editor does.</summary>
         public static string Encode(PbrMaterialOverride material)
         {
+            return Encode(material, forOverride: true);
+        }
+
+        /// <summary>
+        /// Serializes a material of its own (LLMaterialEditor::getEncodedAsset): values as they are, without the marks and
+        /// nudges that tell an override's defaults from "not overridden". Slots left at Inherit have no texture.
+        /// </summary>
+        public static string EncodeAsset(PbrMaterialOverride material)
+        {
+            return Encode(material, forOverride: false);
+        }
+
+        private static string Encode(PbrMaterialOverride material, bool forOverride)
+        {
             ArgumentNullException.ThrowIfNull(material);
             Validate(material);
 
@@ -120,9 +134,7 @@ namespace LibFopSLop.Protocol
             var normalTexture = AddTexture(material.NormalTexture, images, textures);
             var metallicRoughnessTexture = AddTexture(material.MetallicRoughnessTexture, images, textures);
             var emissiveTexture = AddTexture(material.EmissiveTexture, images, textures);
-            var occlusionTexture = material.MetallicRoughnessTexture.State == PbrTextureState.Inherit
-                ? null
-                : AddTexture(material.MetallicRoughnessTexture, images, textures);
+            var occlusionTexture = AddTexture(material.MetallicRoughnessTexture, images, textures);
 
             var pbr = new JsonObject();
             if (baseColorTexture is not null)
@@ -131,7 +143,7 @@ namespace LibFopSLop.Protocol
             }
 
             var baseColor = material.BaseColor;
-            if (baseColor == Vector4.One)
+            if (forOverride && baseColor == Vector4.One)
             {
                 // Nudge the alpha off the default so the verifier sees an explicit value.
                 baseColor = new Vector4(1f, 1f, 1f, 1f - FloatEpsilon);
@@ -147,8 +159,8 @@ namespace LibFopSLop.Protocol
                 pbr["metallicRoughnessTexture"] = metallicRoughnessTexture;
             }
 
-            pbr["metallicFactor"] = JsonValue.Create(NudgeUnit(material.MetallicFactor));
-            pbr["roughnessFactor"] = JsonValue.Create(NudgeUnit(material.RoughnessFactor));
+            pbr["metallicFactor"] = JsonValue.Create(forOverride ? NudgeUnit(material.MetallicFactor) : material.MetallicFactor);
+            pbr["roughnessFactor"] = JsonValue.Create(forOverride ? NudgeUnit(material.RoughnessFactor) : material.RoughnessFactor);
 
             var materialObject = new JsonObject
             {
@@ -170,7 +182,7 @@ namespace LibFopSLop.Protocol
             }
 
             var emissive = material.EmissiveColor;
-            if (emissive == Vector3.Zero)
+            if (forOverride && emissive == Vector3.Zero)
             {
                 // Nudge X off black so the verifier sees an explicit emissive colour.
                 emissive = new Vector3(FloatEpsilon, 0f, 0f);
@@ -181,16 +193,16 @@ namespace LibFopSLop.Protocol
                 JsonValue.Create(emissive.Y),
                 JsonValue.Create(emissive.Z));
             materialObject["alphaMode"] = JsonValue.Create(AlphaModeName(material.AlphaMode));
-            materialObject["alphaCutoff"] = JsonValue.Create(NudgeAlphaCutoff(material.AlphaCutoff));
+            materialObject["alphaCutoff"] = JsonValue.Create(forOverride ? NudgeAlphaCutoff(material.AlphaCutoff) : material.AlphaCutoff);
             materialObject["doubleSided"] = JsonValue.Create(material.DoubleSided);
 
             var extras = new JsonObject();
-            if (material.AlphaModeSpecified && material.AlphaMode == PbrAlphaMode.Opaque)
+            if (forOverride && material.AlphaModeSpecified && material.AlphaMode == PbrAlphaMode.Opaque)
             {
                 extras["override_alpha_mode"] = true;
             }
 
-            if (material.DoubleSidedSpecified && material.DoubleSided == false)
+            if (forOverride && material.DoubleSidedSpecified && material.DoubleSided == false)
             {
                 extras["override_double_sided"] = true;
             }
@@ -276,14 +288,18 @@ namespace LibFopSLop.Protocol
         private static JsonObject? AddTexture(PbrTextureBinding binding, JsonArray images, JsonArray textures)
         {
             ArgumentNullException.ThrowIfNull(binding);
-            if (binding.State == PbrTextureState.Inherit)
+            if (binding.State == PbrTextureState.Inherit && binding.EffectiveTransform.IsDefault)
             {
                 return null;
             }
 
-            var textureId = binding.State == PbrTextureState.None
-                ? OverrideNullTextureId
-                : binding.TextureId;
+            // A placement of its own for the base material's texture goes with an empty id (llvocache_test.cpp:84)
+            var textureId = binding.State switch
+            {
+                PbrTextureState.None => OverrideNullTextureId,
+                PbrTextureState.Inherit => Guid.Empty,
+                _ => binding.TextureId,
+            };
             var imageIndex = images.Count;
             images.Add(new JsonObject { ["uri"] = textureId.ToString("D") });
             var textureIndex = textures.Count;
@@ -340,6 +356,11 @@ namespace LibFopSLop.Protocol
                     ReadVector2(transformObject["offset"], Vector2.Zero),
                     ReadVector2(transformObject["scale"], Vector2.One),
                     ReadFloat(transformObject["rotation"], 0f));
+            }
+
+            if (textureId == Guid.Empty)
+            {
+                return new PbrTextureBinding(PbrTextureState.Inherit, default, transform);
             }
 
             return textureId == OverrideNullTextureId

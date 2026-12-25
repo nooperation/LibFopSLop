@@ -315,7 +315,7 @@ namespace LibFopSLop.Client
             };
         }
 
-        private bool CanReturnParcelObjects(SimParcelProperties parcel, ParcelReturnType type)
+        internal bool CanReturnParcelObjects(SimParcelProperties parcel, ParcelReturnType type)
         {
             if (type == ParcelReturnType.List)
             {

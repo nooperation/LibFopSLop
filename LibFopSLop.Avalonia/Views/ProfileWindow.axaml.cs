@@ -25,10 +25,10 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel = new ProfileViewModel(owner, agentId, name)
             {
                 PickProfileImageBytesAsync = PickImageBytesAsync,
-                EditPickDialog = async (pickName, pickDescription) =>
-                    await new PickEditorWindow(pickName ?? string.Empty, pickDescription ?? string.Empty)
-                        .ShowDialog<PickEditResult?>(this),
+                EditPickDialog = (pickName, pickDescription, pictureId) =>
+                    new PickEditorWindow(owner, pickName, pickDescription, pictureId).ShowDialog<PickEditResult?>(this),
             };
+            _viewModel.Classifieds.AskAsync = request => new ClassifiedEditorWindow(owner, request).ShowDialog<ClassifiedEditResult?>(this);
             DataContext = _viewModel;
             Opened += (_, _) =>
             {
@@ -178,6 +178,20 @@ namespace LibFopSLop.Avalonia.Views
                     viewModel.PickSnapshotAssetId,
                     string.Empty);
             }
+        }
+
+        private void OnClassifiedImageClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel?.Classifieds is { Picture: { } image } classifieds)
+            {
+                OpenViewer(classifieds.PictureAlt, string.Empty, image, classifieds.PictureId, string.Empty);
+            }
+        }
+
+        /// <summary>Brings the classified ads to the front, for a <c>classified/create</c> link.</summary>
+        public void ShowClassifieds()
+        {
+            ClassifiedsTab.IsSelected = true;
         }
 
         private void OpenViewer(

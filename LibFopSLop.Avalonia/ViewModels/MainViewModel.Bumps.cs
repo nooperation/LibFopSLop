@@ -48,7 +48,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var names = await ResolveResidentNamesAsync(perpetrators, _sessionLifetime.Token).ConfigureAwait(true);
                 foreach (var (id, name) in names)
                 {
-                    Collisions.SetName(id, name);
+                    Collisions.SetName(id, RlvNameFor(id, name));
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException || _sessionLifetime.IsCancellationRequested == false)

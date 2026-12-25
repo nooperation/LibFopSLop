@@ -43,4 +43,15 @@ public sealed class AccessibilityTextTests
         Assert.Contains(shortcuts, shortcut => shortcut.Keys == "Ctrl+Shift+C");
         Assert.All(shortcuts, shortcut => Assert.False(string.IsNullOrWhiteSpace(shortcut.Action)));
     }
+
+    [Fact]
+    public void ShortcutHelpFindsAllWordsAndKeepsTheHeadings()
+    {
+        var found = ViewerShortcuts.Describe("camera ROLL").Split(Environment.NewLine);
+
+        Assert.Equal("CAMERA AND VIEW", found[0]);
+        Assert.Equal(2, found.Length);
+        Assert.StartsWith("Shift+Q", found[1]);
+        Assert.Empty(ViewerShortcuts.Describe("camera nonsense"));
+    }
 }

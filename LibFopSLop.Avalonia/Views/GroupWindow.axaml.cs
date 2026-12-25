@@ -39,14 +39,38 @@ namespace LibFopSLop.Avalonia.Views
                     RequestNoticesOnce();
                 }
             };
+            Insignia.PictureChanged += (_, _) => _viewModel.EditInsigniaId = Insignia.PictureId;
+            UnsavedChanges.Guard(this, _viewModel.DescribeUnsaved, _viewModel.SaveAllAsync, () => _viewModel.HasUnsavedSettings);
             Closed += (_, _) => _viewModel.Detach();
         }
 
+        /// <summary>0 General, 1 Members, 2 Notices, 3 Land, 4 Experiences.</summary>
         public void SelectTab(int index)
         {
-            if (index >= 0 && index < Tabs.Items.Count)
+            TabItem[] tabs = [GeneralTab, MembersTab, NoticesTab, LandTab, ExperiencesTab];
+            if (index >= 0 && index < tabs.Length)
             {
-                Tabs.SelectedIndex = index;
+                Tabs.SelectedItem = tabs[index];
+            }
+        }
+
+        private void OnEditInfoClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is { } viewModel)
+            {
+                viewModel.EditInfoCommand.Execute(null);
+                Insignia.Attach(viewModel.Owner, viewModel.EditInsigniaId);
+            }
+        }
+
+        private void OnSaveInfoClick(object? sender, RoutedEventArgs e) => _viewModel?.SaveInfoCommand.Execute(null);
+
+        private async void OnBanPeopleClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is { } viewModel && viewModel.CreateBanPicker() is { } picker
+                && await new ResidentPickerWindow(picker).ShowDialog<ResidentPickerResult?>(this) is { } picked)
+            {
+                await viewModel.BanPeopleAsync(picked.Residents);
             }
         }
 
@@ -57,20 +81,35 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            _viewModel.IsGeneralTabSelected = Tabs.SelectedIndex == 0;
-            if (Tabs.SelectedIndex == 2)
+            var tab = Tabs.SelectedItem;
+            _viewModel.IsGeneralTabSelected = ReferenceEquals(tab, GeneralTab);
+            if (ReferenceEquals(tab, NoticesTab))
             {
                 RequestNoticesOnce();
             }
-            else if (Tabs.SelectedIndex == 3 && _viewModel.LoadAccountCommand.CanExecute(null))
+            else if (ReferenceEquals(tab, LandTab) && _viewModel.LoadAccountCommand.CanExecute(null))
             {
                 _viewModel.LoadAccountCommand.Execute(null);
             }
-            else if (Tabs.SelectedIndex == 4 && _viewModel.LoadExperiencesCommand.CanExecute(null))
+            else if (ReferenceEquals(tab, ExperiencesTab) && _viewModel.LoadExperiencesCommand.CanExecute(null))
             {
                 _viewModel.LoadExperiencesCommand.Execute(null);
             }
+            else if (ReferenceEquals(tab, BansTab) && _viewModel.LoadBansCommand.CanExecute(null))
+            {
+                _viewModel.LoadBansCommand.Execute(null);
+            }
         }
+
+        private async void OnParcelTeleportClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not null)
+            {
+                await _viewModel.TeleportToParcelAsync();
+            }
+        }
+
+        private void OnParcelMapClick(object? sender, RoutedEventArgs e) => _viewModel?.ShowParcelOnMap();
 
         private void RequestNoticesOnce()
         {
@@ -93,7 +132,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            _viewModel.Owner.RequestResidentProfile(_viewModel.OwnerId, _viewModel.OwnerName);
+            _viewModel.Owner.RequestResidentProfile(_viewModel.OwnerId, _viewModel.OwnerName, isKnown: true);
         }
 
         private void OnFounderClick(object? sender, RoutedEventArgs e)
@@ -103,7 +142,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            _viewModel.Owner.RequestResidentProfile(_viewModel.FounderId, _viewModel.FounderName);
+            _viewModel.Owner.RequestResidentProfile(_viewModel.FounderId, _viewModel.FounderName, isKnown: true);
         }
 
         private void OnMemberContextRequested(object? sender, ContextRequestedEventArgs e)
@@ -123,8 +162,10 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.SelectedMember = member;
             var owner = _viewModel.Owner;
             var menu = new ContextMenu();
-            menu.Items.Add(CreateMenuItem("View profile", () => owner.RequestResidentProfile(member.AgentId, member.Name)));
-            menu.Items.Add(CreateMenuItem("Send IM", () => owner.OpenDirectMessage(member.AgentId, member.Name)));
+            menu.Items.Add(CreateMenuItem("View profile", () => owner.RequestResidentProfile(member.AgentId, member.Name, isKnown: true)));
+            var message = CreateMenuItem("Send IM", () => owner.OpenDirectMessage(member.AgentId, member.Name, isKnown: true));
+            message.IsEnabled = owner.RlvAllowsConversation(member.AgentId);
+            menu.Items.Add(message);
             menu.Items.Add(CreateMenuItem("Add friend", () => _ = RequestPrompts.OfferFriendshipAsync(owner, this, member.AgentId, member.Name)));
             menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = RequestPrompts.OfferTeleportAsync(owner, this, member.AgentId, member.Name)));
             menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(member.AgentId, member.Name)));
@@ -182,6 +223,33 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        /// <summary>Whether letting go here gives the dragged item to the notice being written.</summary>
+        internal bool IsNoticeDrop(Visual at)
+        {
+            return _viewModel is { CanSendNotices: true } && WriteNotice.IsExpanded && WriteNotice.IsVisualAncestorOf(at);
+        }
+
+        internal GroupWindowViewModel? ViewModel => _viewModel;
+
+        private void OnChooseNoticeItemClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is { } viewModel)
+            {
+                _ = new InventoryItemPickerWindow(
+                    viewModel.Owner,
+                    InventoryPickKind.Any,
+                    items => viewModel.AttachToNotice(items[0]),
+                    "to send with the notice",
+                    allowsSeveral: false,
+                    item => viewModel.RefusesNoticeItem(item) is null).ShowDialog(this);
+            }
+        }
+
+        private void OnRemoveNoticeItemClick(object? sender, RoutedEventArgs e)
+        {
+            _viewModel?.RemoveNoticeItem();
+        }
+
         private async void OnInviteMemberClick(object? sender, RoutedEventArgs e)
         {
             if (_viewModel is null)
@@ -189,31 +257,11 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            var value = await new TextPromptWindow(
-                "Invite group member",
-                "Resident name or UUID").ShowDialog<string?>(this);
-            if (string.IsNullOrWhiteSpace(value))
+            if (await _viewModel.CreateInvitePickerAsync() is { } picker
+                && await new ResidentPickerWindow(picker).ShowDialog<ResidentPickerResult?>(this) is { } picked)
             {
-                return;
+                await _viewModel.InvitePeopleAsync(picked.Residents, picked.Option?.Id ?? Guid.Empty);
             }
-
-            var query = value.Trim();
-            if (Guid.TryParse(query, out var invitee) && invitee != Guid.Empty)
-            {
-                await _viewModel.InviteMemberAsync(invitee);
-                return;
-            }
-
-            var resident = await _viewModel.Owner.ResolveResidentAsync(query);
-            if (resident is not { } target)
-            {
-                _viewModel.Owner.Announcer.Announce(
-                    $"No resident named {query} was found.",
-                    AnnouncementPriority.Assertive);
-                return;
-            }
-
-            await _viewModel.InviteMemberAsync(target.Id, target.Name);
         }
 
         private async void OnExportMembersClick(object? sender, RoutedEventArgs e)
@@ -256,11 +304,11 @@ namespace LibFopSLop.Avalonia.Views
                 foreach (var member in _viewModel.Members)
                 {
                     await writer.WriteLineAsync(string.Join(',',
-                        EscapeCsv(member.Name),
-                        EscapeCsv(member.AgentId.ToString("D")),
-                        EscapeCsv(member.Title),
+                        CsvText.Field(member.Name),
+                        CsvText.Field(member.AgentId.ToString("D")),
+                        CsvText.Field(member.Title),
                         member.IsOwner ? "yes" : "no",
-                        EscapeCsv(member.StatusText)));
+                        CsvText.Field(member.StatusText)));
                 }
 
                 _viewModel.Owner.Announcer.Announce(
@@ -273,11 +321,6 @@ namespace LibFopSLop.Avalonia.Views
                     $"The member list could not be exported: {ErrorText.Describe(exception)}",
                     AnnouncementPriority.Assertive);
             }
-        }
-
-        private static string EscapeCsv(string value)
-        {
-            return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
         }
 
         private void OnGroupImageClick(object? sender, RoutedEventArgs e)

@@ -11,6 +11,7 @@ namespace LibFopSLop.Avalonia.World
     /// </summary>
     public static class ObjectPermissionEditRules
     {
+        public const ulong GroupPowerObjectDeed = 1UL << 36;
         public const ulong GroupPowerObjectManipulate = 1UL << 38;
         public const ulong GroupPowerObjectSetSale = 1UL << 39;
 
@@ -53,6 +54,33 @@ namespace LibFopSLop.Avalonia.World
             return groupId != Guid.Empty
                 && activeGroupId == groupId
                 && (activeGroupPowers & GroupPowerObjectSetSale) != 0;
+        }
+
+        /// <summary>The Set button of the group (llpanelpermissions.cpp:518): the agent itself owns the object.</summary>
+        public static bool CanSetGroup(Guid ownerId, bool groupOwned, Guid selfId)
+        {
+            return groupOwned == false && selfId != Guid.Empty && ownerId == selfId;
+        }
+
+        /// <summary>The Deed button (llpanelpermissions.cpp:810-830): why it is off, or null when it is on.</summary>
+        public static string? DeedObstacle(uint ownerMask, uint groupMask, Guid groupId, ulong groupPowers)
+        {
+            if (groupId == Guid.Empty)
+            {
+                return "To deed the object, set a group first.";
+            }
+
+            if ((groupPowers & GroupPowerObjectDeed) == 0)
+            {
+                return "Your role in this group does not let you deed objects to it.";
+            }
+
+            if ((ownerMask & (uint)ObjectPermissionBits.Transfer) == 0)
+            {
+                return "You may not transfer this object, so it cannot be deeded.";
+            }
+
+            return (groupMask & (uint)ObjectPermissionBits.Move) == 0 ? "To deed the object, share it with the group first." : null;
         }
 
         public static bool EveryoneMove(uint ownerMask)

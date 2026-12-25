@@ -815,6 +815,9 @@ namespace LibFopSLop.Avalonia.Services
             return value;
         }
 
+        /// <summary>The occurrence of a stackless (cancellation) entry at which its stack is taken after all.</summary>
+        private const int RoutineStackCount = 200;
+
         private static void OnFirstChance(object? sender, FirstChanceExceptionEventArgs e)
         {
             if (t_busy == true)
@@ -844,6 +847,12 @@ namespace LibFopSLop.Avalonia.Services
                         known.Count++;
                         known.Last = now;
                         known.Message = message;
+                        if (known.Count == RoutineStackCount && known.Stack is null)
+                        {
+                            // Something cancels in a loop: one stack says what.
+                            known.Stack = new StackTrace(1, fNeedFileInfo: false);
+                        }
+
                         return;
                     }
 

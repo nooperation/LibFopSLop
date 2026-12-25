@@ -30,6 +30,7 @@ namespace LibFopSLop.Avalonia.Views
             _rootIds = rootIds;
             HeadingText.Text = $"Adjust content permissions: {name}";
             OutputList.ItemsSource = _output;
+            _output.CollectionChanged += (_, _) => OutputList.ScrollIntoView(Math.Max(0, _output.Count - 1));
             var settings = owner.BulkPermissionSettings;
             _typeChecks = BulkPermissionTypes.All.Select((entry, index) => new CheckBox
             {

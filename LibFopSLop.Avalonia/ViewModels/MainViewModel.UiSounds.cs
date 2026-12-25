@@ -102,7 +102,31 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            _lastMessageSound = Environment.TickCount64;
             PlayUiSoundEvent(SoundIds.UiNewIncomingImSession, "newConversation");
+        }
+
+        /// <summary>A burst of lines makes one sound a second, and a new conversation is not heard twice.</summary>
+        private const long MessageSoundSpacing = 1000;
+
+        private long _lastMessageSound;
+
+        /// <summary>The PlaySound* setting of one kind of message, offer or call. Quiet while Do Not Disturb is on.</summary>
+        private void PlayMessageSound(MessageSounds kind)
+        {
+            if (kind == MessageSounds.None || (_settings.MessageSounds & kind) == 0 || IsDoNotDisturbOn())
+            {
+                return;
+            }
+
+            var now = Environment.TickCount64;
+            if (now - _lastMessageSound < MessageSoundSpacing)
+            {
+                return;
+            }
+
+            _lastMessageSound = now;
+            PlayUiSoundEvent(kind == MessageSounds.VoiceCall ? SoundIds.UiStartIm : SoundIds.UiNewIncomingImSession, kind.ToString());
         }
 
         /// <summary>

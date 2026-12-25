@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.Controls
             var now = Stopwatch.GetTimestamp();
             var seconds = _cloudScrollTimestamp == 0 ? 0d : Stopwatch.GetElapsedTime(_cloudScrollTimestamp, now).TotalSeconds;
             _cloudScrollTimestamp = now;
-            if (_cloudsPaused)
+            if (_cloudsPaused || _lessMotion)
             {
                 return;
             }

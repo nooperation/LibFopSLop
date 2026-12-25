@@ -12,6 +12,7 @@ namespace LibFopSLop.Client
 
         private readonly SessionServices _services;
         private readonly GridHttp? _http;
+        private readonly Task _namesLoaded;
         private readonly bool _receiveNearbyChat;
         private bool? _autoAcceptConferenceInvitations;
         private bool? _autoFetchConferenceHistory;
@@ -36,6 +37,9 @@ namespace LibFopSLop.Client
         public VoiceClient Voice { get; }
         public NamesClient Names { get; }
         public ObjectsClient Objects { get; }
+
+        /// <summary>Saves own objects as data and builds them again.</summary>
+        public Blueprints.BlueprintsClient Blueprints { get; }
         public ScriptsClient Scripts { get; }
         public SoundClient Sounds { get; }
         public ViewerEffectsClient Effects { get; }
@@ -69,6 +73,22 @@ namespace LibFopSLop.Client
             return _services.AssetCache?.ClearAsync(cancellationToken) ?? Task.CompletedTask;
         }
 
+        /// <summary>Removes the persisted bytes of these assets, so that the next request for each downloads it again.</summary>
+        public async Task ForgetAssetsAsync(ViewerAssetType type, IEnumerable<Guid> assetIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(assetIds);
+            ThrowIfDisposed();
+            if (_services.AssetCache is not { } cache)
+            {
+                return;
+            }
+
+            foreach (var assetId in assetIds)
+            {
+                await cache.RemoveAsync(type, assetId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         internal Task<byte[]> GetCachedAssetAsync(ViewerAssetType type, Guid assetId, Func<CancellationToken, Task<byte[]>> download, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -92,6 +112,18 @@ namespace LibFopSLop.Client
         }
 
         private int _maximumNeighborRegions = 8;
+
+        /// <summary>
+        /// The SOCKS 5 proxy for the UDP traffic of the next connection. Web requests have <see cref="NetworkProxy"/>; voice
+        /// always goes directly.
+        /// </summary>
+        public SocksProxy? Proxy { get; set; }
+
+        /// <summary>
+        /// The local port the simulators send to. Not the one asked for in the constructor when that was taken; 0 without a
+        /// socket of its own.
+        /// </summary>
+        public int LocalUdpPort { get; }
 
         /// <summary>
         /// Maximum neighbouring simulator circuits that may stay open for child-region avatar and
@@ -167,8 +199,8 @@ namespace LibFopSLop.Client
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
             IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null, AssetCacheOptions? assetCacheOptions = null,
-            ObjectCacheOptions? objectCacheOptions = null) : this(
-                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions, objectCacheOptions),
+            ObjectCacheOptions? objectCacheOptions = null, int localUdpPort = 0, string? nameCachePath = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions, objectCacheOptions, localUdpPort, nameCachePath),
                 receiveNearbyChat, ownsHttp: true)
         {
         }
@@ -239,6 +271,8 @@ namespace LibFopSLop.Client
                 ? services with { AssetCache = new AssetDiskCache(options, diagnostic => _events.TryWrite(diagnostic)) }
                 : services;
             _http = ownsHttp ? services.CapabilitiesHttp : null;
+            _namesLoaded = _services.Names is { } names ? Task.Run(names.Load) : Task.CompletedTask;
+            LocalUdpPort = services.Hub?.LocalEndPoint.Port ?? 0;
             _receiveNearbyChat = receiveNearbyChat;
             _maximumNeighborRegions = Math.Clamp(services.MaximumNeighborRegions, 0, 32);
             Appearance = new AppearanceClient(this);
@@ -258,6 +292,7 @@ namespace LibFopSLop.Client
             Voice = new VoiceClient(this);
             Names = new NamesClient(this);
             Objects = new ObjectsClient(this);
+            Blueprints = new Blueprints.BlueprintsClient(this);
             Scripts = new ScriptsClient(this);
             Sounds = new SoundClient(this);
             Effects = new ViewerEffectsClient(this);
@@ -277,7 +312,7 @@ namespace LibFopSLop.Client
             Rlv = new RlvClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions, int localUdpPort, string? nameCachePath)
         {
             var cacheOptions = assetCacheOptions ?? new AssetCacheOptions();
             if (cacheOptions.Enabled)
@@ -287,7 +322,7 @@ namespace LibFopSLop.Client
             var requested = additionalCapabilities?.ToArray();
             var http = new GridHttp();
             // One unconnected socket for every simulator so neighbour and teleport destinations can reach the agent.
-            var hub = new DatagramHub();
+            var hub = new DatagramHub(localUdpPort);
             // The viewer announces the UDP listen port on every capability request so uploads bind to the agent.
             http.UdpListenPort = hub.LocalEndPoint.Port;
             var objectCache = objectCacheOptions is { Enabled: true } && string.IsNullOrWhiteSpace(objectCacheOptions.Directory) == false
@@ -307,7 +342,8 @@ namespace LibFopSLop.Client
                 AutoFetchConferenceHistory: true,
                 AgentPreferencesStore: agentPreferencesStore,
                 AssetCacheOptions: cacheOptions,
-                ObjectCache: objectCache);
+                ObjectCache: objectCache,
+                Names: new NameCache(TimeProvider.System, nameCachePath));
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>
@@ -318,9 +354,32 @@ namespace LibFopSLop.Client
             return ConnectAsync(username, LoginCredential.FromPassword(password), start, cancellationToken);
         }
 
+        /// <summary>The proof of an answered multi-factor challenge from this session's login; empty when none was needed.</summary>
+        public string MultifactorHash
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _session?.MultifactorHash ?? string.Empty;
+                }
+            }
+        }
+
         /// <summary>Connects using a precomputed credential and completes after initial region entry.</summary>
         public Task ConnectAsync(string username, LoginCredential credential, string start = "last", CancellationToken cancellationToken = default)
         {
+            return ConnectAsync(username, credential, start, LoginAnswers.None, cancellationToken);
+        }
+
+        /// <summary>
+        /// Connects with answers to the grid's questions. A question ends an attempt with a <see cref="ConnectionException"/>
+        /// whose inner <see cref="GridException"/> has the code <see cref="GridErrorCode.MfaRequired"/>,
+        /// <see cref="GridErrorCode.TermsRequired"/> or <see cref="GridErrorCode.CriticalMessageRequired"/> and the text to show.
+        /// </summary>
+        public Task ConnectAsync(string username, LoginCredential credential, string start, LoginAnswers answers, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(answers);
             ArgumentException.ThrowIfNullOrWhiteSpace(username);
             ArgumentNullException.ThrowIfNull(credential);
             ArgumentException.ThrowIfNullOrWhiteSpace(start);
@@ -334,9 +393,13 @@ namespace LibFopSLop.Client
                     throw new InvalidOperationException("A session is already active or closing.");
                 }
 
+                var login = _services.CapabilitiesHttp is { } http && ReferenceEquals(answers, LoginAnswers.None) == false
+                    ? (name, secret, location, token) => http.LoginAsync(name, secret, location, answers, token)
+                    : _services.Login;
                 _session = new ClientSession(
                     _services with
                     {
+                        Login = _services.Hub is { } hub ? LoginThroughProxy(login, hub, Proxy) : login,
                         AutoAcceptConferenceInvitations = _autoAcceptConferenceInvitations ?? _services.AutoAcceptConferenceInvitations,
                         AutoFetchConferenceHistory = _autoFetchConferenceHistory ?? _services.AutoFetchConferenceHistory,
                         MaximumNeighborRegions = _maximumNeighborRegions,
@@ -348,9 +411,23 @@ namespace LibFopSLop.Client
                 _session.KnownGesture = Gestures.FindParsed;
                 _session.AutoResponsePermitted = Rlv.PermitsAutoResponse;
                 _session.SessionInvitationPermitted = Rlv.PermitsSessionInvitation;
+                _session.WearNewClothingPermitted = Rlv.PermitsWearNewClothingAsync;
                 _session.RegionReady = Effects.SendHeldRows;
                 return _session.Connected;
             }
+        }
+
+        // The proxy comes first: without it the region that the login names could not be reached
+        private static Func<string, LoginCredential, string, CancellationToken, Task<LoginData>> LoginThroughProxy(
+            Func<string, LoginCredential, string, CancellationToken, Task<LoginData>> login,
+            DatagramHub hub,
+            SocksProxy? proxy)
+        {
+            return async (name, secret, location, token) =>
+            {
+                hub.UseRelay(proxy is null ? null : await SocksRelay.ConnectAsync(proxy, token).ConfigureAwait(false));
+                return await login(name, secret, location, token).ConfigureAwait(false);
+            };
         }
 
         internal ClientSession GetActiveSession()
@@ -412,6 +489,8 @@ namespace LibFopSLop.Client
                 await session.Finished.ConfigureAwait(false);
             }
 
+            await _namesLoaded.ConfigureAwait(false);
+            _services.Names?.Save();
             _http?.Dispose();
             if (_http is not null && _services.ObjectCache is IDisposable objectCache)
             {
@@ -442,5 +521,6 @@ namespace LibFopSLop.Client
         AssetCacheOptions? AssetCacheOptions = null,
         AssetDiskCache? AssetCache = null,
         IObjectCacheStore? ObjectCache = null,
-        float InitialDrawDistance = 256f);
+        float InitialDrawDistance = 256f,
+        NameCache? Names = null);
 }

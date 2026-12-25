@@ -128,5 +128,17 @@
         ShowSelf,
         ShowSelfHead,
         SetCamMouselook,
+        /// <summary><c>@setcam</c>: only the holder's camera commands count.</summary>
+        SetCam,
+        /// <summary>Synonym of <see cref="CamAvDist"/>.</summary>
+        SetCamAvDist,
+        SetCamOriginDistMin,
+        SetCamOriginDistMax,
+        SetCamEyeOffset,
+        SetCamEyeOffsetScale,
+        SetCamFocusOffset,
+        SetOverlay,
+        SetOverlayTouch,
+        SetSphere,
     }
 }

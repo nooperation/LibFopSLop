@@ -3,16 +3,19 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
-    /// <summary>One prim row of the object details list (LLFloaterInspect columns).</summary>
+    /// <summary>One prim row of the object details list (LLFloaterInspect columns, and the link number).</summary>
     public sealed record ObjectInspectRow(
         Guid ObjectId,
-        bool IsRoot,
+        int LinkNumber,
         string Name,
         Guid OwnerId,
         string OwnerName,
         Guid CreatorId,
         string CreatorName,
-        string CreationDate);
+        string CreationDate)
+    {
+        public override string ToString() => $"Link {LinkNumber}, {Name}, owner {OwnerName}, creator {CreatorName}, made {CreationDate}";
+    }
 
     /// <summary>
     /// Object details (<c>llfloaterinspect.cpp:193-311</c>): every prim of the selected linksets with name, owner,
@@ -41,7 +44,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var observed = client.Objects.GetObserved();
             var byId = new Dictionary<Guid, WorldObjectSnapshot>(observed.Count);
-            var children = new Dictionary<(ulong Region, uint Parent), List<Guid>>();
+            var children = new Dictionary<(ulong Region, uint Parent), List<WorldObjectSnapshot>>();
             foreach (var snapshot in observed)
             {
                 byId[snapshot.Id] = snapshot;
@@ -53,7 +56,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         children[key] = list = [];
                     }
 
-                    list.Add(snapshot.Id);
+                    list.Add(snapshot);
                 }
             }
 
@@ -70,7 +73,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (byId.TryGetValue(rootId, out var root)
                     && children.TryGetValue((root.RegionHandle, root.LocalId), out var parts))
                 {
-                    foreach (var part in parts)
+                    foreach (var part in client.Objects.SortByLink(rootId, parts.OrderBy(static part => part.LocalId).Select(static part => part.Id).ToArray()))
                     {
                         if (seen.Add(part))
                         {
@@ -83,15 +86,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             return result;
         }
 
-        public async Task<IReadOnlyList<ObjectInspectRow>> LoadObjectInspectRowsAsync(IReadOnlyList<Guid> rootIds)
+        public async Task<IReadOnlyList<ObjectInspectRow>> LoadObjectInspectRowsAsync(IReadOnlyList<Guid> rootIds, bool wholeLinksets = true)
         {
             if (Client is not { } client || rootIds.Count == 0)
             {
                 return [];
             }
 
-            var ids = ExpandLinksetPrims(rootIds);
-            var rootSet = rootIds.ToHashSet();
+            var ids = wholeLinksets ? ExpandLinksetPrims(rootIds) : rootIds;
             var alreadySelected = client.Objects.SelectedIds.ToHashSet();
             var toSelect = ids.Where(id => alreadySelected.Contains(id) == false).ToArray();
             var properties = new Dictionary<Guid, ObjectProperties>(ids.Count);
@@ -148,22 +150,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var rows = new List<ObjectInspectRow>(ids.Count);
+            var links = LinkNumbersOf(ids);
             foreach (var id in ids)
             {
+                var link = links.GetValueOrDefault(id);
                 if (properties.TryGetValue(id, out var item) == false)
                 {
-                    rows.Add(new ObjectInspectRow(id, rootSet.Contains(id), "(properties unavailable)", Guid.Empty, string.Empty, Guid.Empty, string.Empty, "Unknown"));
+                    rows.Add(new ObjectInspectRow(id, link, "(properties unavailable)", Guid.Empty, string.Empty, Guid.Empty, string.Empty, "Unknown"));
                     continue;
                 }
 
                 rows.Add(new ObjectInspectRow(
                     id,
-                    rootSet.Contains(id),
+                    link,
                     item.Name,
                     item.OwnerId,
-                    NameOrId(names, item.OwnerId),
+                    RlvNameFor(item.OwnerId, NameOrId(names, item.OwnerId)),
                     item.CreatorId,
-                    NameOrId(names, item.CreatorId),
+                    RlvCreatorName(item.CreatorId, item.OwnerId, NameOrId(names, item.CreatorId)),
                     FormatCreationDate(item.CreationDate)));
             }
 
@@ -172,9 +176,63 @@ namespace LibFopSLop.Avalonia.ViewModels
                 roots = rootIds.Count,
                 prims = rows.Count,
                 selected = toSelect.Length,
-                rows = rows.Take(8).Select(row => new { row.Name, row.OwnerName, row.CreatorName, row.CreationDate }).ToArray(),
+                rows = rows.Take(8).Select(row => new { row.LinkNumber, row.Name, row.OwnerName, row.CreatorName, row.CreationDate }).ToArray(),
             });
             return rows;
+        }
+
+        /// <summary>What llGetLinkNumber gives: 0 for a prim on its own, else 1 for the root and so on.</summary>
+        private Dictionary<Guid, int> LinkNumbersOf(IReadOnlyList<Guid> ids)
+        {
+            var numbers = new Dictionary<Guid, int>(ids.Count);
+            foreach (var id in ids)
+            {
+                if (numbers.ContainsKey(id))
+                {
+                    continue;
+                }
+
+                var members = RenderScene.CollectLinksetInOrder(id);
+                for (var index = 0; index < members.Length; index++)
+                {
+                    numbers[members[index]] = members.Length == 1 ? 0 : index + 1;
+                }
+            }
+
+            return numbers;
+        }
+
+        /// <summary>
+        /// Names parts one after the other (<see cref="PartNames"/>). Returns what to tell the user; stops at the first that is
+        /// refused, because the rest of the object would be too.
+        /// </summary>
+        public async Task<string> RenamePartsAsync(IReadOnlyList<Guid> partIds, string pattern, IProgress<int>? progress = null)
+        {
+            if (Client is not { } client)
+            {
+                return "Sign in first.";
+            }
+
+            var renamed = 0;
+            string? error = null;
+            try
+            {
+                foreach (var id in partIds)
+                {
+                    progress?.Report(renamed);
+                    await client.Objects.SetNameAsync(id, PartNames.For(pattern.Trim(), renamed + 1), _sessionLifetime.Token).ConfigureAwait(true);
+                    renamed++;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                error = exception is ArgumentException ? "Object names have at most 63 characters and no line breaks or |." : ErrorText.Describe(exception);
+            }
+
+            DiagnosticsHub.Record("object-inspect", "Parts renamed.", new { renamed, of = partIds.Count, pattern, error });
+            return error is null
+                ? $"Renamed {renamed} part{(renamed == 1 ? string.Empty : "s")}."
+                : $"Renamed {renamed} of {partIds.Count} parts. {error}";
         }
 
         /// <summary>
@@ -190,7 +248,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             return DateTimeOffset.FromUnixTimeSeconds((long)(microseconds / 1_000_000))
                 .ToLocalTime()
-                .ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                .ToString("G", System.Globalization.CultureInfo.CurrentCulture);
         }
 
         private static string NameOrId(IReadOnlyDictionary<Guid, string> names, Guid id)

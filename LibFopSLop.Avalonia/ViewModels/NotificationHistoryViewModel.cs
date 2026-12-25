@@ -108,6 +108,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool CanBlockOffer => Offer is { ShowBlock: true };
 
+        public bool CanOpenOffer => Offer is { OpenLabel: not null };
+
+        public string OfferOpenLabel => Offer?.OpenLabel ?? string.Empty;
+
         public string OfferAcceptLabel => Offer?.AcceptLabel ?? string.Empty;
 
         public string OfferDeclineLabel => Offer?.DeclineLabel ?? string.Empty;
@@ -191,6 +195,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             });
             SaveAttachmentCommand = new RelayCommand<NotificationHistoryEntry>(entry => SaveAttachment(entry));
             AcceptOfferCommand = new AsyncRelayCommand<NotificationHistoryEntry>(entry => RespondToOfferAsync(entry, OfferChoice.Accept), entry => entry is { CanAcceptOffer: true });
+            OpenOfferCommand = new AsyncRelayCommand<NotificationHistoryEntry>(entry => RespondToOfferAsync(entry, OfferChoice.AcceptAndOpen), entry => entry is { CanOpenOffer: true });
             DeclineOfferCommand = new AsyncRelayCommand<NotificationHistoryEntry>(entry => RespondToOfferAsync(entry, OfferChoice.Decline), entry => entry is { CanDeclineOffer: true });
             BlockOfferCommand = new AsyncRelayCommand<NotificationHistoryEntry>(entry => RespondToOfferAsync(entry, OfferChoice.Block), entry => entry is { CanBlockOffer: true });
             foreach (var list in new[] { System, Transactions, GroupInvitations, GroupNotices })
@@ -282,6 +287,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public AsyncRelayCommand<NotificationHistoryEntry> AcceptOfferCommand { get; }
 
+        public AsyncRelayCommand<NotificationHistoryEntry> OpenOfferCommand { get; }
+
         public AsyncRelayCommand<NotificationHistoryEntry> DeclineOfferCommand { get; }
 
         public AsyncRelayCommand<NotificationHistoryEntry> BlockOfferCommand { get; }
@@ -337,6 +344,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return entry is not null && ListFor(entry.Tab).Remove(entry);
+        }
+
+        /// <summary>Removes every row of one notification, for a notice whose newer value replaces the older ones.</summary>
+        public void RemoveNamed(NotificationHistoryTab tab, string notificationName)
+        {
+            var list = ListFor(tab);
+            for (var index = list.Count - 1; index >= 0; index--)
+            {
+                if (string.Equals(list[index].NotificationName, notificationName, StringComparison.Ordinal) == true)
+                {
+                    list.RemoveAt(index);
+                }
+            }
         }
 
         /// <summary>An invitation answered anywhere leaves the Invitations list.</summary>
@@ -432,7 +452,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// process_money_balance_reply_extended (llviewermessage.cpp:4659-4800): the PaymentSent / PaymentFailure /
-        /// PaymentReceived message, or null for a pure balance update (no source and no destination).
+        /// PaymentReceived message, or null for a pure balance update (no source and no destination) and for a payment of nothing.
         /// </summary>
         public static (string NotificationName, string Message, Guid PartyId, bool PartyIsGroup)? DescribePayment(
             MoneyTransaction transaction,
@@ -447,6 +467,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var reason = ReasonFromTransactionType(transaction.Type, transaction.ItemDescription);
+            if (transaction.Amount == 0 && success && reason.Length == 0)
+            {
+                // The grid books giving someone an item as a payment of L$0
+                return null;
+            }
+
             var amount = transaction.Amount.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
             var gift = transaction.Type == TransactionGift;
             if (transaction.SourceId == selfId)

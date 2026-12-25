@@ -33,7 +33,10 @@ namespace LibFopSLop.Avalonia.Views
 
             DataContext = viewModel;
             Opened += async (_, _) => await viewModel.LoadAsync();
+            Closing += (_, _) => viewModel.KeepNote();
         }
+
+        private void OnNoteLostFocus(object? sender, RoutedEventArgs e) => (DataContext as ItemPropertiesViewModel)?.KeepNote();
 
         private async void OnCopyItemIdClick(object? sender, RoutedEventArgs e)
         {

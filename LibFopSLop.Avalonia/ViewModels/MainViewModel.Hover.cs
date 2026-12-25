@@ -254,6 +254,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
+            // Under @shownames this is the stand-in, which needs no lookup
             var local = DisplayNameFor(ownerId, string.Empty);
             if (string.IsNullOrWhiteSpace(local) == false)
             {

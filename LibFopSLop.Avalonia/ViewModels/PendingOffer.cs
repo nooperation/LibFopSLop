@@ -6,6 +6,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         Accept,
         Decline,
         Block,
+        AcceptAndOpen,
     }
 
     /// <summary>
@@ -53,6 +54,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string AcceptLabel { get; init; } = "Accept";
 
         public string DeclineLabel { get; init; } = "Decline";
+
+        /// <summary>The second way to accept, which also opens what was accepted; null when there is nothing to open.</summary>
+        public string? OpenLabel { get; init; }
 
         public bool ShowAccept { get; init; } = true;
 

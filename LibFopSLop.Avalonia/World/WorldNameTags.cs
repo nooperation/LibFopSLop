@@ -8,9 +8,19 @@ namespace LibFopSLop.Avalonia.World
     /// known), the account name shown on the smaller second line, the official status line
     /// (Away / Do Not Disturb), and the resident's active group title, all shown above the name.
     /// </summary>
-    public sealed record WorldAvatarNameTag(string PrimaryLine, string SecondaryLine, string StatusLine = "", string TitleLine = "")
+    public sealed record WorldAvatarNameTag(string PrimaryLine, string SecondaryLine, string StatusLine = "", string TitleLine = "", uint? NameRgb = null)
     {
+        /// <summary>NameTagFriend, which is EmphasisColor (0.3 0.82 1, colors.xml).</summary>
+        public const uint FriendRgb = 0x4DD1FF;
+
         public bool IsEmpty => PrimaryLine.Length == 0;
+
+        /// <summary>The tag with the whole metres to its resident in the status line.</summary>
+        public WorldAvatarNameTag WithDistance(float metres)
+        {
+            var text = $"{MathF.Round(metres):0} m";
+            return this with { StatusLine = StatusLine.Length == 0 ? text : $"{StatusLine}, {text}" };
+        }
 
         /// <summary>
         /// Chooses the tag lines from whatever name data has arrived. Display names stream in
@@ -27,7 +37,12 @@ namespace LibFopSLop.Avalonia.World
             bool away = false,
             bool busy = false,
             string? title = null,
-            bool loading = false)
+            bool loading = false,
+            PersonLabel? label = null,
+            bool showUsername = true,
+            bool isFriend = false,
+            uint? rgb = null,
+            bool typing = false)
         {
             var display = Clean(displayName);
             var legacy = Clean(legacyName);
@@ -50,7 +65,14 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
-            var secondary = displayIsDefault ? string.Empty : accountName;
+            var secondary = displayIsDefault || showUsername == false ? string.Empty : accountName;
+            if (label is { Name.Length: > 0 })
+            {
+                // The user's own name for them comes first; the account name under it says who it is
+                primary = label.Name;
+                secondary = accountName.Length > 0 ? accountName : legacy;
+            }
+
             if (secondary.Length > 0 && SameName(secondary, primary))
             {
                 secondary = string.Empty;
@@ -74,8 +96,14 @@ namespace LibFopSLop.Avalonia.World
                 statusParts.Add("Loading");
             }
 
+            // Not in the official tag, which leaves it to the chat bubble
+            if (typing)
+            {
+                statusParts.Add("Typing");
+            }
+
             var status = string.Join(", ", statusParts);
-            return new WorldAvatarNameTag(primary, secondary, status, CleanTitle(title));
+            return new WorldAvatarNameTag(primary, secondary, status, CleanTitle(title), label?.Rgb ?? rgb ?? (isFriend ? FriendRgb : null));
         }
 
         private static string CleanTitle(string? value)
@@ -148,7 +176,12 @@ namespace LibFopSLop.Avalonia.World
         bool Away = false,
         bool Busy = false,
         string? Title = null,
-        bool Loading = false);
+        bool Loading = false,
+        PersonLabel? Label = null,
+        bool ShowUsername = true,
+        bool IsFriend = false,
+        uint? Rgb = null,
+        bool Typing = false);
 
     /// <summary>
     /// Immutable id-to-name snapshot the viewport queries while drawing floating name tags. The
@@ -197,7 +230,7 @@ namespace LibFopSLop.Avalonia.World
                     continue;
                 }
 
-                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName, entry.Away, entry.Busy, entry.Title, entry.Loading) is { } tag)
+                if (WorldAvatarNameTag.Create(entry.DisplayName, entry.Username, entry.LegacyName, entry.Away, entry.Busy, entry.Title, entry.Loading, entry.Label, entry.ShowUsername, entry.IsFriend, entry.Rgb, entry.Typing) is { } tag)
                 {
                     tags[entry.AvatarId] = tag;
                 }

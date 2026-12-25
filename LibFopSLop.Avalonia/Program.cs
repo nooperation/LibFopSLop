@@ -13,6 +13,18 @@ class Program
     {
         // Before anything else, so a failure during startup is reported too.
         Services.CrashReporter.Install();
+        if (Services.OutsideLinks.FromArguments(args) is { } link)
+        {
+            if (Services.OutsideLinks.TrySend(link))
+            {
+                return;
+            }
+
+            Services.OutsideLinks.StartupLink = link;
+        }
+
+        Services.StartArguments.Current = Services.StartArguments.Read(args);
+
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

@@ -141,6 +141,8 @@ namespace LibFopSLop.Avalonia.Scripting
     /// <summary>One completion list entry.</summary>
     public sealed record ScriptCompletionItem(string Name, ScriptCompletionKind Kind, string Detail, string Description, IReadOnlyList<ScriptParameter> Parameters)
     {
+        public override string ToString() => Detail.Length == 0 ? Name : $"{Name}, {Detail}";
+
         /// <summary>A short kind marker for the list (no icon fonts needed).</summary>
         public string Glyph => Kind switch
         {
@@ -1781,6 +1783,7 @@ namespace LibFopSLop.Avalonia.Scripting
                     }
                 }
 
+                AddMacros(symbols, text, tokens, seen);
                 return symbols;
             }
 
@@ -1844,6 +1847,45 @@ namespace LibFopSLop.Avalonia.Scripting
             }
 
             return symbols;
+        }
+
+        /// <summary>The names #define gives: with arguments as functions, the others as variables.</summary>
+        private static void AddMacros(ScriptDocumentSymbols symbols, string text, List<Token> tokens, HashSet<string> seen)
+        {
+            string Word(int index) => index < tokens.Count && tokens[index].Word ? text.Substring(tokens[index].Start, tokens[index].Length) : string.Empty;
+            for (var index = 0; index + 2 < tokens.Count; index++)
+            {
+                if (tokens[index].Word || text[tokens[index].Start] != '#' || Word(index + 1) != "define" || Word(index + 2) is not { Length: > 0 } name
+                    || ScriptSyntaxHighlighter.DirectiveLength(text, tokens[index].Start) == 0)
+                {
+                    continue;
+                }
+
+                var after = tokens[index + 2].Start + tokens[index + 2].Length;
+                if (after >= text.Length || text[after] != '(')
+                {
+                    if (seen.Contains("f:" + name) == false && seen.Add("v:" + name))
+                    {
+                        symbols.Variables.Add(new ScriptUserVariable(name, "#define", tokens[index + 2].Start));
+                    }
+
+                    continue;
+                }
+
+                var parameters = new List<ScriptParameter>();
+                for (var at = index + 4; at < tokens.Count && text[tokens[at].Start] != ')'; at++)
+                {
+                    if (Word(at) is { Length: > 0 } parameter)
+                    {
+                        parameters.Add(new ScriptParameter(parameter, string.Empty, string.Empty));
+                    }
+                }
+
+                if (seen.Add("f:" + name))
+                {
+                    symbols.Functions.Add(new ScriptUserFunction(name, "#define", parameters, tokens[index + 2].Start));
+                }
+            }
         }
 
         private static List<ScriptParameter> LuauParameters(List<Token> tokens, int start, Func<int, string> word, Func<int, char, bool> isChar, string text)

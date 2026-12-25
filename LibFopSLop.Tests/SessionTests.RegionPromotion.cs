@@ -126,6 +126,52 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task ARegionThatLeavesOutTheInventoryServiceIsAskedAgain()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.InventoryHandler = (_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError));
+            grid.SeedRequestWithoutInventory = 2;
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Contains("InventoryAPIv3", client.Capabilities.GetGranted());
+                await grid.Polls.Reader.ReadAsync(token);
+                using var refreshed = client.Subscribe<CapabilitiesRefreshedEvent>();
+                await using var refreshedReader = refreshed.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                grid.Simulator.Send(MessageId.CrossedRegion, 105, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                await grid.Polls.Reader.ReadAsync(token);
+                Assert.Equal(2, grid.SeedRequests);
+                Assert.DoesNotContain("InventoryAPIv3", client.Capabilities.GetGranted());
+
+                for (var step = 0; step < 100 && grid.SeedRequests < 3; step++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                    await Task.Delay(20, token);
+                }
+
+                var complete = await ExpectEventAsync<CapabilitiesRefreshedEvent>(refreshedReader, _ => true);
+                Assert.Contains("InventoryAPIv3", complete.Names);
+                Assert.Contains("InventoryAPIv3", client.Capabilities.GetGranted());
+                Assert.Equal(3, grid.SeedRequests);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task TeleportCompletedByACrossedRegionResumesMovement()
         {
             using var deadline = Watchdog();
@@ -279,7 +325,7 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task FarTeleportEndsTheDepartingQueueWithATerminatingAck()
+        public async Task FarTeleportAcknowledgesTheDepartingQueueWithoutEndingIt()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
@@ -297,14 +343,19 @@ namespace LibFopSLop.Tests
                 grid.Simulator.Send(MessageId.TeleportFinish, 106, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, farHandle), PacketFlags.Reliable);
                 await EnterPromotedRegionAsync(grid, enteredReader, farHandle, token);
 
-                // A region that will not stay a child is abandoned, so the transition batch is acknowledged with
-                // a terminating request; otherwise the simulator redelivers it on the next visit.
-                while (grid.TerminatingPolls == 0)
+                // A region that will not stay a child is abandoned, so the transition batch is acknowledged with one last
+                // request; otherwise the simulator redelivers it on the next visit. That request must not say done: the
+                // simulator would never serve this agent's queue in that region again.
+                var acknowledged = false;
+                var freshMain = false;
+                while (acknowledged == false || freshMain == false)
                 {
-                    await Task.Delay(10, token);
+                    var poll = await grid.Polls.Reader.ReadAsync(token);
+                    acknowledged |= poll.Ack.Name.LocalName == "integer" && poll.Ack.Value == "1";
+                    freshMain |= poll.Ack.Name.LocalName == "undef";
                 }
 
-                Assert.Equal(1, grid.TerminatingPolls);
+                Assert.Equal(0, grid.TerminatingPolls);
             }
             finally
             {
@@ -313,14 +364,19 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static async Task EnterPromotedRegionAsync(NameGrid grid, IAsyncEnumerator<RegionEnteredEvent> enteredReader, ulong handle, CancellationToken token)
+        private static Task EnterPromotedRegionAsync(NameGrid grid, IAsyncEnumerator<RegionEnteredEvent> enteredReader, ulong handle, CancellationToken token)
         {
-            var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
-            grid.Neighbor.Ack(100, useCircuit.Sequence);
-            grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Promoted Isle", 0));
-            var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
-            grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, handle));
-            grid.Neighbor.Ack(103, reply.Sequence);
+            return EnterPromotedRegionAsync(grid.Neighbor, enteredReader, handle, token);
+        }
+
+        private static async Task EnterPromotedRegionAsync(SimulatorFixture simulator, IAsyncEnumerator<RegionEnteredEvent> enteredReader, ulong handle, CancellationToken token)
+        {
+            var useCircuit = await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+            simulator.Ack(100, useCircuit.Sequence);
+            simulator.Send(MessageId.RegionHandshake, 101, HandshakeBody("Promoted Isle", 0));
+            var reply = await simulator.ExpectAsync(MessageId.RegionHandshakeReply, token);
+            simulator.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, handle));
+            simulator.Ack(103, reply.Sequence);
             await ExpectEventAsync<RegionEnteredEvent>(enteredReader, item => item.RegionHandle == handle);
         }
 

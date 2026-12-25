@@ -1,0 +1,33 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.PlayingAnimationsWindow"
+        Title="Playing animations"
+        Width="480"
+        Height="420"
+        MinWidth="360"
+        MinHeight="260"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Playing animations">
+  <DockPanel Margin="14">
+    <TextBlock x:Name="CountText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="StopButton" Content="Stop" Click="OnStopClick" AutomationProperties.HelpText="A script can start the animation again." />
+      <Button x:Name="CopyButton" Content="Copy UUID" Click="OnCopyClick" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
+    <ListBox x:Name="AnimationList" Classes="roster" AutomationProperties.Name="Animations on your avatar">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:PlayingAnimation">
+          <StackPanel>
+            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.Name="{Binding AccessibleName}" />
+            <TextBlock Text="{Binding Source}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

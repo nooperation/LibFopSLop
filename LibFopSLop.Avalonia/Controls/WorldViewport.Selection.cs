@@ -111,7 +111,8 @@ namespace LibFopSLop.Avalonia.Controls
         private long _selectionFamilyHash;
         // Selected linkset roots; the official viewer keeps a full object selection, but our selection
         // only needs the roots to expand families, draw the highlight and drive de-rez operations.
-        private readonly Dictionary<Guid, WorldSceneObject> _selectionRoots = [];
+        // In the order they were selected: the last one becomes the root when they are linked.
+        private readonly OrderedDictionary<Guid, WorldSceneObject> _selectionRoots = [];
         private Guid[] _selectionModelObjectIds = [];
         private bool _selectionIsContext;
         private WorldSceneObject? _selectedObject;
@@ -120,8 +121,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Diagnostics: the transient right-click selection is the active selection.</summary>
         internal bool SelectionIsContext => _selectionIsContext;
 
-        /// <summary>Diagnostics: selected linkset roots (multi-selection), sorted for stable output.</summary>
-        internal IReadOnlyList<Guid> SelectedRootIds => _selectionRoots.Keys.Order().ToArray();
+        /// <summary>
+        /// The selected linkset roots, the last selected first (LLObjectSelection::addNode, llselectmgr.cpp:7977-7982).
+        /// Linking takes them in this order, so it decides the root and the link numbers.
+        /// </summary>
+        internal IReadOnlyList<Guid> SelectedRootIds => _selectionRoots.Keys.Reverse().ToArray();
 
         /// <summary>Diagnostics: number of selected linkset roots; the official VisibleTakeMultiple gate.</summary>
         internal int SelectedRootCount => _selectionRoots.Count;
@@ -742,12 +746,16 @@ namespace LibFopSLop.Avalonia.Controls
             return scene.CollectSelectionFamilies(_selectionRoots.Keys);
         }
 
+        /// <summary>The selected objects with their linksets, after each change. The set is not changed afterwards.</summary>
+        internal event Action<IReadOnlySet<Guid>>? SelectionFamilyChanged;
+
         /// <summary>Re-expands every selected root's linkset after the selection set changes.</summary>
         private void RebuildSelectionFamily()
         {
             _selectionFamily = BuildSelectionFamily();
             _selectionFamilySet = new HashSet<Guid>(_selectionFamily);
             _selectionFamilyHash = WorldSelectionGeometry.ComputeFamilyHash(_selectionFamily);
+            SelectionFamilyChanged?.Invoke(_selectionFamilySet);
         }
 
         /// <summary>

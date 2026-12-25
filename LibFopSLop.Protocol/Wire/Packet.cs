@@ -174,6 +174,7 @@ namespace LibFopSLop.Protocol.Wire
         ParcelSelectObjects = 0xFFFF00CA,
         ModifyLand = 0xFFFF007C,
         UndoLand = 0xFFFF004D,
+        ForceObjectSelect = 0xFFFF00CD,
         ParcelBuyPass = 0xFFFF00CE,
         ParcelDeedToGroup = 0xFFFF00CF,
         ParcelReclaim = 0xFFFF00D0,

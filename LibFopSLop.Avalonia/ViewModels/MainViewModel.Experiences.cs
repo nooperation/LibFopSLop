@@ -89,7 +89,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var fields = log.Entry is LlsdXml.Map map ? map.Entries : new Dictionary<string, LlsdXml.Value>();
             var permission = ExperienceFields.Integer(fields, "Permission");
             var ownerId = ExperienceFields.Uuid(fields, "OwnerID");
-            var time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            var time = DateTime.Now.ToString("G", CultureInfo.CurrentCulture);
             if (ExperienceEvents.Count > 0 && ExperienceEvents[0] is { } last
                 && last.ExperienceId == log.PublicId && last.ObjectName == log.ObjectName && last.OwnerId == ownerId
                 && last.ParcelName == log.ParcelName && last.Permission == permission)

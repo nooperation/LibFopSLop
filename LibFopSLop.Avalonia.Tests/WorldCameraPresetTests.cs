@@ -60,6 +60,43 @@ public sealed class WorldCameraPresetTests
     }
 
     [Fact]
+    public void ASavedViewShowsTheSameAgainAndFollowsTheAvatar()
+    {
+        var camera = new WorldCamera();
+        camera.Update(Avatar, Vector3.UnitX);
+        camera.Orbit(0.8f, 0.2f);
+        camera.Zoom(2f);
+        Settle(camera);
+        var wanted = camera.CapturePose();
+        var offsets = camera.MeasureOwnView()!.Value;
+
+        camera.SetOwnView(offsets);
+        Settle(camera);
+        var saved = camera.CapturePose();
+        Assert.True(Vector3.Distance(wanted.Eye, saved.Eye) < 1e-3f);
+        Assert.True(Vector3.Distance(wanted.Focus, saved.Focus) < 1e-3f);
+        Assert.Equal(0f, camera.CaptureView().OrbitYaw);
+
+        // A quarter turn of the avatar turns the view with it
+        Settle(camera, Vector3.UnitY);
+        var offset = wanted.Eye - Avatar;
+        Assert.True(Vector3.Distance(Avatar + new Vector3(-offset.Y, offset.X, offset.Z), camera.CapturePose().Eye) < 1e-3f);
+
+        camera.SetOwnView(null);
+        Settle(camera, Vector3.UnitY);
+        Assert.True(Vector3.Distance(Avatar - Vector3.UnitY * 3f + Vector3.UnitZ * 1.75f, camera.CapturePose().Eye) < 1e-3f);
+    }
+
+    [Fact]
+    public void AViewFarFromTheAvatarCannotBeSaved()
+    {
+        var camera = new WorldCamera();
+        camera.Update(Avatar, Vector3.UnitX);
+        camera.AnimateTo(Avatar + new Vector3(100f, 0f, 0f), Avatar + new Vector3(102f, 0f, 0f));
+        Assert.Null(camera.MeasureOwnView());
+    }
+
+    [Fact]
     public void CustomizeZoomStaysWithinTheAppearanceRange()
     {
         var camera = new WorldCamera();
@@ -83,11 +120,13 @@ public sealed class WorldCameraPresetTests
     }
 
     /// <summary>Runs the camera past its transition and smoothing so the captured pose is the target.</summary>
-    private static void Settle(WorldCamera camera)
+    private static void Settle(WorldCamera camera) => Settle(camera, Vector3.UnitX);
+
+    private static void Settle(WorldCamera camera, Vector3 heading)
     {
         for (var step = 0; step < 200; step++)
         {
-            camera.Update(Avatar, Vector3.UnitX);
+            camera.Update(Avatar, heading);
             camera.Advance(0.05f);
         }
     }

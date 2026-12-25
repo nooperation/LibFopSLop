@@ -139,6 +139,16 @@ namespace LibFopSLop.Rlv
             { "viewwireframe", RlvRestrictionType.ViewWireframe },
             { "showself", RlvRestrictionType.ShowSelf },
             { "showselfhead", RlvRestrictionType.ShowSelfHead },
+            { "setcam", RlvRestrictionType.SetCam },
+            { "setcam_avdist", RlvRestrictionType.SetCamAvDist },
+            { "setcam_origindistmin", RlvRestrictionType.SetCamOriginDistMin },
+            { "setcam_origindistmax", RlvRestrictionType.SetCamOriginDistMax },
+            { "setcam_eyeoffset", RlvRestrictionType.SetCamEyeOffset },
+            { "setcam_eyeoffsetscale", RlvRestrictionType.SetCamEyeOffsetScale },
+            { "setcam_focusoffset", RlvRestrictionType.SetCamFocusOffset },
+            { "setoverlay", RlvRestrictionType.SetOverlay },
+            { "setoverlay_touch", RlvRestrictionType.SetOverlayTouch },
+            { "setsphere", RlvRestrictionType.SetSphere },
         }.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
 
         private static readonly ImmutableDictionary<RlvRestrictionType, string> _restrictionToNameMap = _nameToRestrictionMap
@@ -478,6 +488,12 @@ namespace LibFopSLop.Rlv
                 return false;
             }
 
+            if (isAddingRestriction && newCommand.Behavior == RlvRestrictionType.SetSphere
+                && GetRestrictionsByType(RlvRestrictionType.SetSphere).Count >= RlvVisualEffects.MaximumSpheres)
+            {
+                return false;
+            }
+
             if (isAddingRestriction)
             {
                 AddRestriction(newCommand);
@@ -526,7 +542,7 @@ namespace LibFopSLop.Rlv
 
         private static bool IsSingleHolderRestriction(RlvRestrictionType restrictionType)
         {
-            return restrictionType is RlvRestrictionType.SetDebug or RlvRestrictionType.SetEnv;
+            return restrictionType is RlvRestrictionType.SetDebug or RlvRestrictionType.SetEnv or RlvRestrictionType.SetCam;
         }
 
         public bool TryGetLockedFolder(Guid folderId, [NotNullWhen(true)] out LockedFolderPublic? lockedFolder)

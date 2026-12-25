@@ -405,8 +405,17 @@ namespace LibFopSLop.Tests
 
                 var request = await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoRequest, token);
                 Assert.Equal(id, new Guid(request.Body.AsSpan(32, 16), bigEndian: true));
+                // The row as it was before the change is not taken for the answer
                 grid.Simulator.Send(MessageId.ClassifiedInfoReply, 105, ClassifiedInfoBody(id));
-                Assert.Equal(id, (await saving).ClassifiedId);
+                var again = grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoRequest, token);
+                while (await Task.WhenAny(again, Task.Delay(50, token)) != again)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(500));
+                }
+
+                await again;
+                grid.Simulator.Send(MessageId.ClassifiedInfoReply, 106, ClassifiedInfoBody(id, "Fixture Listing", "Listing details", snapshot));
+                Assert.Equal("Fixture Listing", (await saving).Name);
 
                 await client.Avatar.DeleteClassifiedAsync(id, token);
                 var delete = await grid.Simulator.ExpectAsync(MessageId.ClassifiedDelete, token);
@@ -418,7 +427,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] ClassifiedInfoBody(Guid classifiedId)
+        private static byte[] ClassifiedInfoBody(Guid classifiedId, string name = "Fixture Classified", string description = "Classified description", Guid snapshotId = default)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -428,11 +437,11 @@ namespace LibFopSLop.Tests
             writer.Write(1700000000u);
             writer.Write(1800000000u);
             writer.Write(12u);
-            WriteString8(writer, "Fixture Classified");
-            WriteString16(writer, "Classified description");
+            WriteString8(writer, name);
+            WriteString16(writer, description);
             writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
             writer.Write(1u);
-            writer.Write(Guid.Empty.ToByteArray(bigEndian: true));
+            writer.Write(snapshotId.ToByteArray(bigEndian: true));
             WriteString8(writer, "Fixture Sim");
             writer.Write(128.5);
             writer.Write(64.25);

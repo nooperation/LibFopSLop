@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using LibFopSLop.Avalonia.ViewModels;
+using Vector3 = System.Numerics.Vector3;
 
 namespace LibFopSLop.Avalonia.Views;
 
@@ -58,6 +59,32 @@ public partial class ColorPickerWindow : Window
     {
         Accepted = accept;
         Close();
+    }
+
+    /// <summary>
+    /// Shows a picker beside <paramref name="parent"/> that hands every change to <paramref name="set"/>: the picked colour
+    /// after OK, and the one before after any other way of closing.
+    /// </summary>
+    public static ColorPickerWindow Open(Window parent, MainViewModel owner, Vector3 before, Action<Vector3> set)
+    {
+        var picker = new ColorPickerViewModel(before.X, before.Y, before.Z, owner.CustomColorPalette, owner.ColorPickerApplyImmediately);
+        picker.ColorChanged += (red, green, blue) => set(new Vector3(red, green, blue));
+        picker.CustomPaletteChanged += palette => owner.CustomColorPalette = palette;
+        picker.PipetteRequested += () => owner.BeginPipette(material => picker.ApplyPipette(material?.Color));
+        picker.PipetteCancelled += owner.CancelPipette;
+        var window = new ColorPickerWindow(picker);
+        window.Closed += (_, _) =>
+        {
+            if (picker.IsPipetteActive)
+            {
+                owner.CancelPipette();
+            }
+
+            owner.ColorPickerApplyImmediately = picker.ApplyImmediately;
+            set(window.Accepted ? new Vector3(picker.Red, picker.Green, picker.Blue) : before);
+        };
+        window.Show(parent);
+        return window;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

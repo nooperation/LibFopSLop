@@ -11,8 +11,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         Script,
     }
 
-    /// <summary>A script inside an object (LLLiveLSLEditor): the object, and what its contents listing reported.</summary>
-    public sealed record ObjectScriptTarget(Guid ObjectId, string ObjectName, string? Runtime, bool? Running);
+    /// <summary>A script or notecard inside an object: the object, and what its contents listing reported.</summary>
+    public sealed record ObjectScriptTarget(Guid ObjectId, string ObjectName, string? Runtime, bool? Running)
+    {
+        /// <summary>False opens the item without Save (LLPreview::canModify: the object's and the item's modify right).</summary>
+        public bool CanSave { get; init; } = true;
+    }
 
     /// <summary>One entry of the compile-target combo (panel_script_ed.xml:245-257).</summary>
     public sealed record ScriptCompileTarget(string Value, string Label)
@@ -24,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// Reads and saves one notecard or script: from personal inventory, or (with an <see cref="ObjectScriptTarget"/>) a
     /// script inside an object with Running and Reset as LLLiveLSLEditor offers them.
     /// </summary>
-    public sealed class EditorViewModel : ObservableObject
+    public sealed partial class EditorViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
         private string _text = string.Empty;
@@ -41,20 +45,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             Kind = kind;
             Source = source;
             Live = live;
-            _canSave = source == InventorySource.Personal || live is not null;
+            _canSave = live?.CanSave ?? source == InventorySource.Personal;
             _isRunning = live?.Running ?? false;
             SaveCommand = new AsyncRelayCommand(SaveAsync, () => CanSave && !IsBusy, ReportError);
             ReloadCommand = new AsyncRelayCommand(ReloadAsync, () => !IsBusy, ReportError);
-            ResetCommand = new AsyncRelayCommand(ResetAsync, () => Live is not null && !IsBusy, ReportError);
+            ResetCommand = new AsyncRelayCommand(ResetAsync, () => IsLive && !IsBusy, ReportError);
             CompileTargets = BuildCompileTargets(live?.Runtime);
             _compileTarget = PickCompileTarget(CompileTargets, live?.Runtime);
         }
 
-        /// <summary>The object holding the script, or null for a personal inventory item.</summary>
+        /// <summary>The object holding the script or notecard, or null for a personal inventory item.</summary>
         public ObjectScriptTarget? Live { get; }
 
         /// <summary>A script inside an object: Running and Reset are offered.</summary>
-        public bool IsLive => Live is not null;
+        public bool IsLive => Live is not null && Kind == EditorKind.Script;
 
         // ---- Compile target, Running, Reset (LLLiveLSLEditor) ------------------------------------------------------
 
@@ -244,7 +248,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public EditorKind Kind { get; }
         public InventorySource Source { get; }
         public string WindowTitle => (IsDirty ? "• " : string.Empty) + (Live is { } live
-            ? $"Script — {ItemName} (in {live.ObjectName})"
+            ? $"{(Kind == EditorKind.Notecard ? "Notecard" : "Script")} — {ItemName} (in {live.ObjectName})"
             : $"{(Kind == EditorKind.Notecard ? "Notecard" : "Script")} — {ItemName}");
         public bool IsScript => Kind == EditorKind.Script;
 
@@ -256,8 +260,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _text, value))
                 {
                     RaiseDirtyChanged();
+                    SizeText = ItemTextSize.Describe(_embeddedRows.Count > 0 ? NotecardEmbeddedText.ToStored(value, _embeddedRows) : value, IsScript);
                 }
             }
+        }
+
+        private string _sizeText = string.Empty;
+
+        /// <summary>The size beside the most the grid takes, while the text is near or over it.</summary>
+        public string SizeText
+        {
+            get => _sizeText;
+            private set => SetProperty(ref _sizeText, value);
         }
 
         // ---- Unsaved changes (LLScriptEdCore::hasChanged / canClose, llpreviewscript.cpp:782, 961-1007) ---------
@@ -273,7 +287,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>A save of <paramref name="saved"/> finished; edits typed while it ran stay unsaved.</summary>
         private void MarkSaved(string saved)
         {
+            KeepVersion(_savedText, saved);
             _savedText = saved;
+            _owner.ItemTexts.Forget(ItemId);
             RaiseDirtyChanged();
             if (IsDirty == false)
             {
@@ -457,6 +473,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasEmbeddedItems => EmbeddedItems.Count > 0;
 
+        /// <summary>The parts of the text a replacement leaves alone: the names of embedded items.</summary>
+        public IReadOnlyList<(int Start, int End)> KeptRanges => NotecardEmbeddedText.TokenRanges(Text, _embeddedRows);
+
         private IReadOnlyList<NotecardEmbeddedRow> _embeddedRows = [];
 
         private void SetEmbeddedItems(IReadOnlyList<LibFopSLop.Protocol.NotecardEmbeddedItem> items)
@@ -498,7 +517,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Status = $"Copying {row.Name} to your inventory…";
-            await client.Inventory.CopyFromNotecardAsync(ItemId, row.Item.ItemId, destinationFolderId: folderId, cancellationToken: token).ConfigureAwait(true);
+            await client.Inventory.CopyFromNotecardAsync(ItemId, row.Item.ItemId, objectId: Live?.ObjectId ?? Guid.Empty, destinationFolderId: folderId, cancellationToken: token).ConfigureAwait(true);
             Guid? copied = null;
             for (var attempt = 0; before is not null && attempt < 30 && copied is null; attempt++)
             {
@@ -599,7 +618,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Replaces the text from a file (loadScriptFromFile): only when the file has something in it.</summary>
         public bool LoadFromFileText(string fileText)
         {
-            var text = ScriptEditorText.NormalizeLoadedScript(fileText);
+            var text = ScriptEditorText.NormalizeLoadedScript(Scripting.ScriptSourceEnvelope.Unwrap(fileText).Source);
             if (text.Length == 0)
             {
                 return false;
@@ -610,23 +629,33 @@ namespace LibFopSLop.Avalonia.ViewModels
             return true;
         }
 
-        private void ShowCompileResult(bool compiled, IReadOnlyList<string> errors)
+        private void ShowCompileResult(bool compiled, IReadOnlyList<ScriptErrorRow> errors, string preparation)
         {
             Errors.Clear();
             if (compiled)
             {
-                CompileStatus = "Save complete.";
+                CompileStatus = $"Save complete.{preparation}";
                 return;
             }
 
             CompileStatus = string.Empty;
             foreach (var error in errors)
             {
-                Errors.Add(ScriptEditorText.ToErrorRow(error));
+                Errors.Add(error);
             }
         }
 
         public async Task LoadAsync()
+        {
+            await LoadTextAsync().ConfigureAwait(true);
+            // After the item set its compile target, so the language is right (LLScriptEdCore::processKeywords).
+            if (IsScript && _keywords is null)
+            {
+                await LoadKeywordsAsync().ConfigureAwait(true);
+            }
+        }
+
+        private async Task LoadTextAsync()
         {
             var client = _owner.Client;
             if (client is null)
@@ -640,11 +669,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = Kind == EditorKind.Notecard ? "Reading notecard…" : "Reading script…";
             try
             {
-                if (Live is { } liveTarget)
+                if (Live is { } liveTarget && IsScript)
                 {
                     // LLLiveLSLEditor::loadAsset: the source through the task inventory, then the running/Mono state.
                     var liveScript = await client.Objects.GetScriptSourceAsync(liveTarget.ObjectId, ItemId, _owner.SessionToken).ConfigureAwait(true);
-                    Text = liveScript.Source;
+                    SetScriptSource(liveScript.Source);
                     MarkClean();
                     CheckForDraft();
                     Errors.Clear();
@@ -656,6 +685,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         CompileTarget = CompileTargets[mono ? 0 : 1];
                     }
 
+                    await LoadExperienceAsync(client, liveTarget).ConfigureAwait(true);
                     Status = state.Running ? "Script loaded (running)." : "Script loaded (not running).";
                     return;
                 }
@@ -670,7 +700,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 if (Kind == EditorKind.Notecard)
                 {
-                    var notecard = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
+                    var notecard = await ReadNotecardAsync(client).ConfigureAwait(true);
                     SetEmbeddedItems(notecard.Items);
                     Text = NotecardEmbeddedText.ToDisplay(notecard.Text, _embeddedRows);
                     MarkClean();
@@ -679,7 +709,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     {
                         Status = "New notecard. Save to create its first asset.";
                     }
-                    else if (notecard.HasUnparsedEmbeddedItems)
+                    else if (notecard.Unparsed)
                     {
                         CanSave = false;
                         Status = "Notecard loaded read-only: its embedded-item block could not be decoded.";
@@ -694,7 +724,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 else
                 {
                     var script = await client.Inventory.GetScriptSourceAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
-                    Text = script.Source;
+                    SetScriptSource(script.Source);
                     MarkClean();
                     CheckForDraft();
                     Errors.Clear();
@@ -712,12 +742,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 IsBusy = false;
             }
+        }
 
-            // After the item set its compile target, so the language is right (LLScriptEdCore::processKeywords).
-            if (IsScript && _keywords is null)
+        private async Task<(Guid AssetId, string Text, IReadOnlyList<LibFopSLop.Protocol.NotecardEmbeddedItem> Items, bool Unparsed)> ReadNotecardAsync(SecondLifeClient client)
+        {
+            if (Live is { } live)
             {
-                await LoadKeywordsAsync().ConfigureAwait(true);
+                var inside = await client.Objects.GetNotecardAsync(live.ObjectId, ItemId, _owner.SessionToken).ConfigureAwait(true);
+                return (inside.AssetId, inside.Text, inside.Items, inside.HasUnparsedEmbeddedItems);
             }
+
+            var own = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
+            return (own.AssetId, own.Text, own.Items, own.HasUnparsedEmbeddedItems);
         }
 
         /// <summary>Saves and waits for the result (the close prompt's Save button).</summary>
@@ -737,13 +773,32 @@ namespace LibFopSLop.Avalonia.ViewModels
             var savingText = _text;
             try
             {
+                var prepared = IsScript ? await PrepareAsync().ConfigureAwait(true) : null;
+                var tooLong = ItemTextSize.DescribeTooLong(prepared?.Upload ?? NotecardEmbeddedText.ToStored(savingText, _embeddedRows), IsScript);
+                if (tooLong is not null)
+                {
+                    ErrorMessage = prepared?.Result is null ? tooLong : $"{tooLong} It is stored together with what the preprocessor makes of it.";
+                    Status = "Not saved.";
+                    _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+                    return;
+                }
+
                 if (Kind == EditorKind.Notecard)
                 {
-                    await client.Inventory.SaveNotecardAsync(ItemId, NotecardEmbeddedText.ToStored(Text, _embeddedRows), _owner.SessionToken).ConfigureAwait(true);
+                    var stored = NotecardEmbeddedText.ToStored(Text, _embeddedRows);
+                    if (Live is { } live)
+                    {
+                        await client.Objects.SaveNotecardAsync(live.ObjectId, ItemId, stored, _owner.SessionToken).ConfigureAwait(true);
+                    }
+                    else
+                    {
+                        await client.Inventory.SaveNotecardAsync(ItemId, stored, _owner.SessionToken).ConfigureAwait(true);
+                    }
+
                     if (_embeddedRows.Count > 0)
                     {
                         // The grid stores embedded items under new item ids on every save; copies need the stored ids.
-                        var saved = await client.Inventory.GetNotecardAsync(ItemId, _owner.SessionToken).ConfigureAwait(true);
+                        var saved = await ReadNotecardAsync(client).ConfigureAwait(true);
                         SetEmbeddedItems(saved.Items);
                     }
 
@@ -753,13 +808,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
                 else
                 {
+                    var upload = prepared!.Upload;
                     var (compiled, errors) = Live is { } liveTarget
-                        ? await UploadLiveAsync(client, liveTarget).ConfigureAwait(true)
-                        : await UploadPersonalAsync(client).ConfigureAwait(true);
-                    var result = (Compiled: compiled, Errors: errors);
+                        ? await UploadLiveAsync(client, liveTarget, upload).ConfigureAwait(true)
+                        : await UploadPersonalAsync(client, upload).ConfigureAwait(true);
+                    var result = (Compiled: compiled, Errors: DescribeErrors(prepared, errors));
                     // The text is stored even when it does not compile (the upload comes first).
                     MarkSaved(savingText);
-                    ShowCompileResult(result.Compiled, result.Errors);
+                    ShowCompileResult(result.Compiled, result.Errors, DescribePreparation(prepared));
+                    if (result.Compiled == false && prepared.IsLibrary)
+                    {
+                        // What the compiler says about a script without a state helps no one
+                        Errors.Clear();
+                        CompileStatus = "Saved. It has no default state, so it does not run by itself; other scripts can #include it.";
+                        Status = "Script saved for #include.";
+                        _owner.Announcer.Announce(CompileStatus, AnnouncementPriority.Polite);
+                        FirstErrorReady?.Invoke(this, EventArgs.Empty);
+                        return;
+                    }
+
                     FirstErrorReady?.Invoke(this, EventArgs.Empty);
                     if (result.Compiled)
                     {
@@ -787,16 +854,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task<(bool Compiled, IReadOnlyList<string> Errors)> UploadPersonalAsync(SecondLifeClient client)
+        private async Task<(bool Compiled, IReadOnlyList<string> Errors)> UploadPersonalAsync(SecondLifeClient client, string text)
         {
-            var result = await client.Inventory.UploadScriptAsync(ItemId, Text, CompileTarget.Value, _owner.SessionToken).ConfigureAwait(true);
+            var result = await client.Inventory.UploadScriptAsync(ItemId, text, CompileTarget.Value, _owner.SessionToken).ConfigureAwait(true);
             return (result.Compiled, result.Errors);
         }
 
         /// <summary>LLLiveLSLEditor::saveIfNeeded (llpreviewscript.cpp:2684-2700): the running checkbox goes with the upload.</summary>
-        private async Task<(bool Compiled, IReadOnlyList<string> Errors)> UploadLiveAsync(SecondLifeClient client, ObjectScriptTarget live)
+        private async Task<(bool Compiled, IReadOnlyList<string> Errors)> UploadLiveAsync(SecondLifeClient client, ObjectScriptTarget live, string text)
         {
-            var result = await client.Objects.UploadScriptAsync(live.ObjectId, ItemId, Text, IsRunning, CompileTarget.Value, Guid.Empty, _owner.SessionToken).ConfigureAwait(true);
+            var experience = await ExperienceForSaveAsync(client, live).ConfigureAwait(true);
+            var result = await client.Objects.UploadScriptAsync(live.ObjectId, ItemId, text, IsRunning, CompileTarget.Value, experience, _owner.SessionToken).ConfigureAwait(true);
             if (result.State is { } state)
             {
                 SetRunningQuietly(state.Running);

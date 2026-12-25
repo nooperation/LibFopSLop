@@ -292,6 +292,11 @@ public partial class MainWindow
         var dt = _gamepadLastPoll == 0 ? 0f : MathF.Min((now - _gamepadLastPoll) / 1000f, 0.2f);
         _gamepadLastPoll = now;
         _gamepadLastCommands = actions.Commands == GamepadCommands.None ? _gamepadLastCommands : actions.Commands;
+        if (actions.Commands != GamepadCommands.None || actions.Flycam != default || actions.YawAmplitude != 0 || actions.PitchAmplitude != 0)
+        {
+            IdleClock.Touch();
+        }
+
         if ((actions.Commands & GamepadCommands.ToggleCursor) != 0)
         {
             _gamepadCursorMode = !_gamepadCursorMode;
@@ -490,6 +495,11 @@ public partial class MainWindow
     private void ApplyGamepadControls(MovementControls target, MovementControls keyboard, bool running, long now)
     {
         var viewModel = _viewModel!;
+        if (target != MovementControls.None)
+        {
+            IdleClock.Touch();
+        }
+
         var released = _gamepadHeld & ~target & ~keyboard;
         var pressed = target & ~_gamepadHeld & ~keyboard;
         _gamepadHeld = target;
@@ -516,7 +526,7 @@ public partial class MainWindow
             {
                 _gamepadUpSince = now;
             }
-            else if (_gamepadAutoFlew == false && now - _gamepadUpSince > 500 && viewModel.FlyCommand.CanExecute(null))
+            else if (viewModel.JumpTakesOff && _gamepadAutoFlew == false && now - _gamepadUpSince > 500 && viewModel.FlyCommand.CanExecute(null))
             {
                 _gamepadAutoFlew = true;
                 viewModel.FlyCommand.Execute(null);

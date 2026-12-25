@@ -33,8 +33,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _online = online;
             _rightsTo = rightsTo;
             _rightsFrom = rightsFrom;
-            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName));
-            ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name));
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName, isKnown: true), () => _owner.RlvAllowsConversation(AgentId));
+            ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name, isKnown: true));
             TrackCommand = new AsyncRelayCommand(() => _owner.TrackFriendAsync(this));
             TerminateCommand = new AsyncRelayCommand(() => _owner.TerminateFriendshipAsync(this));
         }
@@ -71,9 +71,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public string FormattedName => _owner.FormatResidentName(Name, _username, _displayName);
+        public string FormattedName => _owner.FormatResidentName(AgentId, Name, _username, _displayName);
+        public string UnlabelledName => _owner.FormatResidentName(Name, _username, _displayName);
         public string DisplayName => Online ? FormattedName : $"{FormattedName} (offline)";
-        public string StatusText => Online ? "Online" : "Offline";
+        public string StatusText => Online ? "Online" : _owner.LastSeenText(AgentId) is { Length: > 0 } seen ? $"Offline, seen online {seen}" : "Offline";
         public string Initial => string.IsNullOrWhiteSpace(FormattedName) ? "?" : FormattedName.Trim()[..1].ToUpperInvariant();
 
         public Bitmap? AvatarImage
@@ -115,6 +116,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _avatarLoading = false;
             }
+        }
+
+        /// <summary>The time the friend was seen became known.</summary>
+        public void RefreshStatus()
+        {
+            OnPropertyChanged(nameof(StatusText));
+            OnPropertyChanged(nameof(AccessibleName));
         }
 
         public uint RightsTo
@@ -259,10 +267,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(Initial));
         }
 
+        /// <summary>The colour of the user's own label or of a list this friend is on.</summary>
+        public IBrush? LabelBrush => _owner.LabelBrushFor(AgentId);
+        public bool HasLabelBrush => LabelBrush is not null;
+
         public void RefreshNameFormat()
         {
             OnPropertyChanged(nameof(FormattedName));
             OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(LabelBrush));
+            OnPropertyChanged(nameof(HasLabelBrush));
             OnPropertyChanged(nameof(AccessibleName));
             OnPropertyChanged(nameof(AvatarImageAlt));
             OnPropertyChanged(nameof(Initial));
@@ -405,7 +419,28 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool AcceptNotices
         {
             get => _acceptNotices;
-            private set => SetProperty(ref _acceptNotices, value);
+            private set
+            {
+                if (SetProperty(ref _acceptNotices, value))
+                {
+                    RefreshStatus();
+                }
+            }
+        }
+
+        /// <summary>What is switched off for the group; empty for one with everything on.</summary>
+        public string StatusText => (AcceptNotices, _owner.IsGroupQuiet(GroupId)) switch
+        {
+            (true, true) => "Chat quiet",
+            (false, false) => "No notices",
+            (false, true) => "No notices, chat quiet",
+            _ => string.Empty,
+        };
+
+        public void RefreshStatus()
+        {
+            OnPropertyChanged(nameof(StatusText));
+            OnPropertyChanged(nameof(AccessibleName));
         }
 
         public Guid InsigniaId
@@ -432,7 +467,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string CopySlurlText => $"secondlife:///app/group/{GroupId:D}/about";
 
         public string DisplayName => Name;
-        public string AccessibleName => IsActive ? $"{Name}, active group" : $"{Name}, not active";
+        public string AccessibleName => (IsActive ? $"{Name}, active group" : $"{Name}, not active") + (StatusText.Length > 0 ? $", {StatusText.ToLowerInvariant()}" : string.Empty);
 
         public AsyncRelayCommand OpenChatCommand { get; }
         public RelayCommand InfoCommand { get; }
@@ -520,13 +555,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner = owner;
             AgentId = agentId;
             _name = name;
-            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName));
+            InstantMessageCommand = new RelayCommand(() => _owner.OpenDirectMessage(AgentId, FormattedName), () => _owner.RlvAllowsConversation(AgentId));
             ProfileCommand = new RelayCommand(() => _owner.RequestResidentProfile(AgentId, Name));
             OfferTeleportCommand = new AsyncRelayCommand(() => _owner.OfferTeleportToAsync(AgentId, Name));
             PayCommand = new RelayCommand(() => _owner.RequestPayAsync(AgentId, Name));
         }
 
         public Guid AgentId { get; }
+
+        /// <summary>When this list first showed them (LLRecentPeople arrival time).</summary>
+        public DateTimeOffset FirstSeen { get; } = DateTimeOffset.UtcNow;
 
         /// <summary>The resident's legacy First Last name, possibly still empty while it resolves.</summary>
         public string LegacyName => _name;
@@ -555,14 +593,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string FormattedName => Name.Length == 0
             ? "Resolving name…"
-            : _owner.FormatResidentName(Name, _username, _displayName);
+            : _owner.RlvNameFor(AgentId, _owner.FormatResidentName(AgentId, Name, _username, _displayName));
         public string DisplayName => FormattedName;
-        public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : Name.Trim()[..1].ToUpperInvariant();
+        public string UnlabelledName => _owner.FormatResidentName(Name, _username, _displayName);
+        public IBrush? LabelBrush => _owner.LabelBrushFor(AgentId);
+        public bool HasLabelBrush => LabelBrush is not null;
+        public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : _owner.RlvNameFor(AgentId, Name).Trim()[..1].ToUpperInvariant();
         public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
 
+        /// <summary>The profile picture; none while <c>@shownames</c> hides who this is.</summary>
         public Bitmap? AvatarImage
         {
-            get => _avatarImage;
+            get => _owner.RlvHidesName(AgentId) ? null : _avatarImage;
             private set
             {
                 if (SetProperty(ref _avatarImage, value))
@@ -579,7 +621,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public async Task EnsureAvatarImageAsync(SecondLifeClient client, CancellationToken token)
         {
-            if (AvatarImage is not null || _avatarLoading || _avatarImageAttempted)
+            if (_avatarImage is not null || _avatarLoading || _avatarImageAttempted)
             {
                 return;
             }
@@ -589,6 +631,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
+                _owner.NoteAccountDate(profile);
                 if (profile.SlImageId != Guid.Empty)
                 {
                     AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
@@ -631,7 +674,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The neighbouring region name, or an empty string when the avatar is in the current region.</summary>
         public string RegionName
         {
-            get => _regionName;
+            get => _regionName.Length == 0 ? _regionName : _owner.RlvLocationText(_regionName);
             private set
             {
                 if (SetProperty(ref _regionName, value))
@@ -669,18 +712,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get
             {
-                if (DistanceText.Length == 0)
-                {
-                    return RegionName;
-                }
-
-                return RegionName.Length == 0 ? DistanceText : $"{DistanceText} · {RegionName}";
+                return string.Join(" · ", new[] { DistanceText, RegionName, _owner.AccountAgeText(AgentId) }.Where(static part => part.Length > 0));
             }
         }
 
+        public void RefreshAccountAge()
+        {
+            OnPropertyChanged(nameof(DistanceAndRegionText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+
+        /// <summary>Whether the resident is a friend, as far as the user may know who it is.</summary>
         public bool IsFriend
         {
-            get => _isFriend;
+            get => _isFriend && _owner.RlvHidesName(AgentId) == false;
             set
             {
                 if (SetProperty(ref _isFriend, value))
@@ -700,7 +745,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var friend = IsFriend ? ", friend" : string.Empty;
                 var distance = Distance is { } d ? $", {d:0} meters away" : string.Empty;
                 var region = RegionName.Length == 0 ? string.Empty : $", in {RegionName}";
-                return $"{name}{friend}{distance}{region}{VoiceAccessibleText}";
+                var age = _owner.AccountAgeText(AgentId);
+                return $"{name}{friend}{distance}{region}{(age.Length == 0 ? age : $", account {age} old")}{VoiceAccessibleText}";
             }
         }
 
@@ -763,11 +809,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(AccessibleName));
         }
 
+        public void RefreshRegionName()
+        {
+            OnPropertyChanged(nameof(RegionName));
+            OnPropertyChanged(nameof(DistanceAndRegionText));
+            OnPropertyChanged(nameof(AccessibleName));
+        }
+
         public void RefreshNameFormat()
         {
             OnPropertyChanged(nameof(FormattedName));
             OnPropertyChanged(nameof(DisplayName));
             OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(LabelBrush));
+            OnPropertyChanged(nameof(HasLabelBrush));
+            OnPropertyChanged(nameof(Initial));
+            OnPropertyChanged(nameof(IsFriend));
+            OnPropertyChanged(nameof(AvatarImage));
+            OnPropertyChanged(nameof(HasAvatarImage));
+            OnPropertyChanged(nameof(HasNoAvatarImage));
+            OnPropertyChanged(nameof(AvatarImageAlt));
         }
 
         public void Update(
@@ -922,7 +983,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string OwnerName
         {
-            get => _ownerName;
+            get => _isGroupOwned || _ownerName.Length == 0 ? _ownerName : _owner?.RlvNameFor(OwnerId, _ownerName) ?? _ownerName;
             private set
             {
                 if (SetProperty(ref _ownerName, value))
@@ -1122,6 +1183,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 OnPropertyChanged(nameof(AccessibleName));
             }
+        }
+
+        public void RefreshOwnerName()
+        {
+            OnPropertyChanged(nameof(OwnerName));
+            OnPropertyChanged(nameof(OwnerText));
+            OnPropertyChanged(nameof(OwnerLinkText));
+            OnPropertyChanged(nameof(AccessibleName));
         }
 
         public void UpdateOwnerName(string ownerName)

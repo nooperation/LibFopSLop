@@ -11,8 +11,9 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumCacheEntries = 256;
         private const int MaximumSourceBytes = 8 * 1024 * 1024;
         private readonly Lock _gate = new();
-        private readonly Dictionary<Guid, Task<SecondLifeAnimation?>> _cache = [];
-        private readonly Queue<Guid> _order = new();
+        private readonly Dictionary<Guid, CacheEntry> _cache = [];
+        private readonly Dictionary<Guid, Failure> _failures = [];
+        private long _accessSequence;
 
         /// <summary>Diagnostics: decoded animations currently retained by the session cache.</summary>
         public int CachedEntryCount
@@ -34,8 +35,9 @@ namespace LibFopSLop.Avalonia.Services
                 lock (_gate)
                 {
                     long bytes = 0;
-                    foreach (var task in _cache.Values)
+                    foreach (var entry in _cache.Values)
                     {
+                        var task = entry.Load;
                         if (task.IsCompletedSuccessfully == true && task.Result is { } animation)
                         {
                             bytes += animation.EstimateMemoryBytes();
@@ -54,8 +56,18 @@ namespace LibFopSLop.Avalonia.Services
             {
                 var count = _cache.Count;
                 _cache.Clear();
-                _order.Clear();
+                _failures.Clear();
                 return count;
+            }
+        }
+
+        /// <summary>Puts an animation in that is on no server, for <see cref="ViewModels.MainViewModel.TryAnimationAsync"/>.</summary>
+        internal void Install(Guid animationId, SecondLifeAnimation animation)
+        {
+            lock (_gate)
+            {
+                _cache[animationId] = new CacheEntry(Task.FromResult<SecondLifeAnimation?>(animation)) { LastAccess = ++_accessSequence };
+                TrimCompletedEntries();
             }
         }
 
@@ -70,57 +82,102 @@ namespace LibFopSLop.Avalonia.Services
             Task<SecondLifeAnimation?> task;
             lock (_gate)
             {
-                if (_cache.TryGetValue(animationId, out var existing) == false)
+                if (_cache.TryGetValue(animationId, out var entry) == false)
                 {
-                    existing = DownloadAndDecodeAsync(client, animationId);
-                    _cache[animationId] = existing;
-                    _order.Enqueue(animationId);
-                    while (_order.Count > MaximumCacheEntries)
+                    if (_failures.TryGetValue(animationId, out var failure) == true
+                        && Environment.TickCount64 < failure.RetryAtMilliseconds)
                     {
-                        if (_cache.Remove(_order.Dequeue(), out var removed) == true)
-                        {
-                            _ = removed.ContinueWith(
-                                completed => _ = completed.Exception,
-                                CancellationToken.None,
-                                TaskContinuationOptions.OnlyOnFaulted,
-                                TaskScheduler.Default);
-                        }
+                        return Task.FromResult<SecondLifeAnimation?>(null);
                     }
-                }
 
-                // A failed download or decode must not stick as a permanently-null entry: the avatar
-                // would keep that animation missing for the whole session (a bento tail or face part
-                // frozen in its bind pose) even though the next animation-state update would have
-                // retried it. Evict failed tasks so the next request fetches again.
-                if (existing.IsCompleted == false)
-                {
-                    _ = existing.ContinueWith(
-                        completed =>
-                        {
-                            if (completed.Status == TaskStatus.RanToCompletion && completed.Result is not null)
-                            {
-                                return;
-                            }
-
-                            lock (_gate)
-                            {
-                                if (_cache.TryGetValue(animationId, out var current) == true
-                                    && ReferenceEquals(current, completed) == true)
-                                {
-                                    _cache.Remove(animationId);
-                                }
-                            }
-                        },
+                    entry = new CacheEntry(DownloadAndDecodeAsync(client, animationId));
+                    _cache[animationId] = entry;
+                    TrimCompletedEntries();
+                    _ = entry.Load.ContinueWith(
+                        completed => Complete(animationId, completed),
                         CancellationToken.None,
                         TaskContinuationOptions.ExecuteSynchronously,
                         TaskScheduler.Default);
                 }
 
-                task = existing;
+                entry.LastAccess = ++_accessSequence;
+                task = entry.Load;
             }
 
             return task.WaitAsync(cancellationToken);
         }
+
+        /// <summary>
+        /// A failed download or decode must not stick as a permanently-null entry: the avatar would keep that animation
+        /// missing for the whole session (a bento tail or face part frozen in its bind pose) even though the next
+        /// animation-state update would have retried it. The entry goes, and a later request fetches again; each further
+        /// failure waits longer, because an animation whose asset is gone is asked for on every state update.
+        /// </summary>
+        private void Complete(Guid animationId, Task<SecondLifeAnimation?> completed)
+        {
+            lock (_gate)
+            {
+                if (completed.Status == TaskStatus.RanToCompletion && completed.Result is not null)
+                {
+                    _failures.Remove(animationId);
+                    return;
+                }
+
+                if (_cache.TryGetValue(animationId, out var current) == true
+                    && ReferenceEquals(current.Load, completed) == true)
+                {
+                    _cache.Remove(animationId);
+                }
+
+                if (_failures.Count >= MaximumCacheEntries)
+                {
+                    _failures.Clear();
+                }
+
+                var count = _failures.TryGetValue(animationId, out var earlier) == true ? earlier.Count + 1 : 1;
+                _failures[animationId] = new Failure(count, Environment.TickCount64 + (long)RetryDelay(count).TotalMilliseconds);
+            }
+        }
+
+        /// <summary>The wait after the given number of failures in a row: 2 s, doubling up to five minutes.</summary>
+        internal static TimeSpan RetryDelay(int failures)
+        {
+            return TimeSpan.FromSeconds(Math.Min(300, 2 * Math.Pow(2, Math.Clamp(failures - 1, 0, 10))));
+        }
+
+        /// <summary>Removes the least recently used finished entries past the limit; the caller holds the lock.</summary>
+        private void TrimCompletedEntries()
+        {
+            while (_cache.Count > MaximumCacheEntries)
+            {
+                var oldest = Guid.Empty;
+                var oldestAccess = long.MaxValue;
+                foreach (var pair in _cache)
+                {
+                    if (pair.Value.Load.IsCompleted == true && pair.Value.LastAccess < oldestAccess)
+                    {
+                        oldest = pair.Key;
+                        oldestAccess = pair.Value.LastAccess;
+                    }
+                }
+
+                if (oldestAccess == long.MaxValue)
+                {
+                    return;
+                }
+
+                _cache.Remove(oldest);
+            }
+        }
+
+        private sealed class CacheEntry(Task<SecondLifeAnimation?> load)
+        {
+            public Task<SecondLifeAnimation?> Load { get; } = load;
+
+            public long LastAccess { get; set; }
+        }
+
+        private readonly record struct Failure(int Count, long RetryAtMilliseconds);
 
         private static async Task<SecondLifeAnimation?> DownloadAndDecodeAsync(SecondLifeClient client, Guid animationId)
         {

@@ -26,6 +26,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string SourceText => Source == InventorySource.Library ? "Library" : string.Empty;
 
         public string AccessibleName => Source == InventorySource.Library ? $"{Name}, {KindText}, Library" : $"{Name}, {KindText}";
+
+        public override string ToString() => AccessibleName;
     }
 
     /// <summary>LLSettingsType (llinventorysettings.h:43-50): the item flags' low byte.</summary>

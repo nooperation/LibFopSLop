@@ -21,12 +21,17 @@
   <Window.KeyBindings>
     <KeyBinding Gesture="F8" Command="{Binding FocusComposerCommand}" />
     <KeyBinding Gesture="Ctrl+U" Command="{Binding NextUnreadCommand}" />
+    <KeyBinding Gesture="Ctrl+Tab" Command="{Binding NextChatCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+Tab" Command="{Binding PreviousChatCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+C" Command="{Binding CopyTranscriptCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+T" Command="{Binding ReopenChatCommand}" />
     <KeyBinding Gesture="Ctrl+D" Command="{Binding DisconnectCommand}" />
     <KeyBinding Gesture="Ctrl+," Command="{Binding ShowPreferencesCommand}" />
     <!-- Official menu_viewer.xml aliases: Ctrl+P preferences, Ctrl+Q exit. -->
     <KeyBinding Gesture="Ctrl+P" Command="{Binding ShowPreferencesCommand}" />
     <KeyBinding Gesture="Ctrl+Q" Command="{Binding ExitCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding ShowSnapshotCommand}" />
+    <KeyBinding Gesture="Ctrl+OemTilde" Command="{Binding SnapshotToDiskCommand}" />
     <KeyBinding Gesture="Ctrl+I" Command="{Binding ShowInventoryCommand}" />
     <KeyBinding Gesture="Ctrl+M" Command="{Binding ShowMapCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+P" Command="{Binding ShowSelfProfileCommand}" />
@@ -42,7 +47,7 @@
       <!-- Runs the frame thread priority policy on the composition thread (Services/FrameThreadPolicy.cs). -->
       <controls:RenderThreadPriorityHook />
     </Panel>
-    <Menu DockPanel.Dock="Top" IsVisible="{Binding UiControlsVisible}" AutomationProperties.Name="Main menu">
+    <Menu x:Name="MainMenu" DockPanel.Dock="Top" IsVisible="{Binding UiControlsVisible}" AutomationProperties.Name="Main menu">
       <MenuItem Header="_File">
         <MenuItem Header="_Disconnect" Command="{Binding DisconnectCommand}" InputGesture="Ctrl+D" />
         <MenuItem Header="_Simulate disconnect (test)" Command="{Binding SimulateDisconnectCommand}"
@@ -50,26 +55,77 @@
         <MenuItem Header="_Upload asset…" Command="{Binding ShowUploadCommand}" />
         <MenuItem Header="Upload _multiple files…" Click="OnBulkUploadFilesClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Upload _folder…" Click="OnBulkUploadFolderClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Upload an animat_ion…" Click="OnAnimationFileClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Upload mate_rials…" Click="OnMaterialFileClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem x:Name="ModelUploadMenuItem" Header="Upload mesh mo_del…" Click="OnModelUploadClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Tr_y a model…" Click="OnLocalModelsClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Shows a model file in the place of an object before you upload it. Only you see it." />
+        <MenuItem Header="_Build objects from a file…" Click="OnBuildFromFileClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Save the inventory lis_t to a file…" Click="OnSaveInventoryListMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Save my _friends list to a file…" Click="OnSaveFriendListMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Save se_ttings to a file…" Click="OnExportSettingsClick" />
+        <MenuItem Header="_Load settings from a file…" Click="OnImportSettingsClick" />
+        <MenuItem Header="Fil_m…" Click="OnFilmMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Records the world view to a video file." />
         <MenuItem Header="_Snapshot…" Command="{Binding ShowSnapshotCommand}" InputGesture="Ctrl+Shift+S" />
+        <MenuItem Header="Snapshot to dis_k" Command="{Binding SnapshotToDiskCommand}" InputGesture="Ctrl+OemTilde"
+                  ToolTip.Tip="Saves a picture at once, with the last choices of the snapshot window." />
         <Separator />
         <MenuItem Header="E_xit" Command="{Binding ExitCommand}" InputGesture="Ctrl+Q" />
       </MenuItem>
       <MenuItem Header="_View">
         <MenuItem Header="Focus _message box" Command="{Binding FocusComposerCommand}" InputGesture="F8" />
+        <MenuItem Header="_Quick switcher…" Click="OnQuickSwitchMenuClick" InputGesture="Ctrl+K" />
         <MenuItem Header="_Next unread conversation" Command="{Binding NextUnreadCommand}" InputGesture="Ctrl+U" />
+        <MenuItem Header="Next _chat" Command="{Binding NextChatCommand}" InputGesture="Ctrl+Tab" />
+        <MenuItem Header="P_revious chat" Command="{Binding PreviousChatCommand}" InputGesture="Ctrl+Shift+Tab" />
+        <MenuItem Header="Mark _all as read" Command="{Binding MarkAllReadCommand}" />
         <MenuItem Header="_Inventory browser" Command="{Binding ShowInventoryCommand}" InputGesture="Ctrl+I" />
-        <MenuItem Header="Nearby _objects" Command="{Binding ShowObjectsCommand}" />
+        <MenuItem Header="Find _objects…" Command="{Binding ShowObjectsCommand}" />
         <MenuItem Header="A_ttachments" Command="{Binding ShowAttachmentsCommand}" />
         <MenuItem Header="_Map" Command="{Binding ShowMapCommand}" InputGesture="Ctrl+M" />
         <MenuItem Header="My _profile" Command="{Binding ShowSelfProfileCommand}" InputGesture="Ctrl+Shift+P" />
         <MenuItem Header="Display _name…" Click="OnDisplayNameMenuClick" IsEnabled="{Binding IsConnected}" />
-        <MenuItem Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
+        <MenuItem x:Name="FindInTranscriptMenu" Header="Find in _transcript" Command="{Binding ShowTranscriptFindCommand}" InputGesture="Ctrl+F" />
+        <MenuItem Header="_Kept messages…" Click="OnKeptMessagesMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="N_otes…" Click="OnNotesMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Copy this chat" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
+        <MenuItem Header="Save this chat…" Click="OnSaveChatMenuClick" />
+        <MenuItem Header="Search saved c_hat…" Click="OnChatLogSearchMenuClick" />
+        <MenuItem Header="_What is this ID?…" Click="OnIdLookupMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
+        <MenuItem Header="Hidden o_bjects…" Click="OnHiddenObjectsMenuClick" />
+        <MenuItem x:Name="ShownPeopleMenu" Header="People in the world vie_w" SubmenuOpened="OnShownPeopleOpened" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Draws fewer people, for a picture or for a slow computer. Until you sign out; the nearby list keeps everybody.">
+          <MenuItem Header="_Everybody" ToggleType="Radio" GroupName="people" Tag="Everybody" Click="OnShownPeopleClick" />
+          <MenuItem Header="Only _friends" ToggleType="Radio" GroupName="people" Tag="Friends" Click="OnShownPeopleClick" />
+          <MenuItem Header="_Nobody but me" ToggleType="Radio" GroupName="people" Tag="Nobody" Click="OnShownPeopleClick" />
+        </MenuItem>
+        <MenuItem Header="Nearby so_unds…" Click="OnNearbySoundsMenuClick" />
         <MenuItem Header="Mute _list" Command="{Binding ShowMutesCommand}" />
         <MenuItem Header="Script _debug" Command="{Binding ShowScriptDebugCommand}" />
         <MenuItem Header="{Binding Notifications.MenuTitle}" Click="OnNotificationsMenuClick" />
         <MenuItem Header="B_eacons…" Command="{Binding ShowBeaconsCommand}" InputGesture="Ctrl+Alt+Shift+N" />
         <MenuItem Header="Set _window size…" Click="OnWindowSizeMenuClick" />
+        <MenuItem Header="Chats and buttons at the left" ToggleType="CheckBox" IsChecked="{Binding ShowsChatsPanel, Mode=TwoWay}"
+                  ToolTip.Tip="Hides the panel to leave more room. Unread messages are still counted at the bottom, and Ctrl+K finds every chat." />
+        <MenuItem Header="Map and people at the right" ToggleType="CheckBox" IsChecked="{Binding ShowsPeoplePanel, Mode=TwoWay}"
+                  ToolTip.Tip="Hides the panel to leave more room." />
+        <MenuItem Header="Less _motion" ToggleType="CheckBox" IsChecked="{Binding WorldLessMotion, Mode=TwoWay}"
+                  ToolTip.Tip="Holds the scenery still: no particles, moving textures, waves, drifting clouds, spinning objects or wind. People and vehicles still move." />
+        <MenuItem x:Name="PictureGuidesMenu" Header="Lines for p_ictures" SubmenuOpened="OnPictureGuidesOpened"
+                  ToolTip.Tip="Lines over the world view that help to compose a picture. They are not in the snapshot.">
+          <MenuItem Header="_None" ToggleType="Radio" GroupName="guides" Tag="0" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Thirds" ToggleType="Radio" GroupName="guides" Tag="1" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Golden ratio" ToggleType="Radio" GroupName="guides" Tag="2" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Diagonals" ToggleType="Radio" GroupName="guides" Tag="3" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Centre" ToggleType="Radio" GroupName="guides" Tag="4" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Square picture" ToggleType="Radio" GroupName="guides" Tag="5" Click="OnPictureGuideClick" />
+          <MenuItem Header="_Upright picture (4:5)" ToggleType="Radio" GroupName="guides" Tag="6" Click="OnPictureGuideClick" />
+        </MenuItem>
+        <MenuItem Header="Camera _controls…" Click="OnCameraControlsClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Camera pa_th…" Click="OnCameraPathMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Lets the camera travel through places you choose, for films and tours." />
         <MenuItem Header="HUD-only _world view"
                   ToggleType="CheckBox"
                   IsChecked="{Binding WorldHudOnly, Mode=TwoWay}"
@@ -81,9 +137,20 @@
         <MenuItem x:Name="GraphicsPresetsMenu" Header="_Graphics presets" SubmenuOpened="OnGraphicsPresetsMenuOpened">
           <MenuItem Header="(loading)" />
         </MenuItem>
+        <MenuItem Header="How the viewer r_uns">
+          <MenuItem Header="_Performance…" Command="{Binding ShowPerformanceCommand}" />
+          <MenuItem Header="_Heavy objects…" Click="OnHeavyObjectsMenuClick" IsEnabled="{Binding IsConnected}"
+                    ToolTip.Tip="Shows which objects around you take the most graphics memory, to hide them on your screen." />
+          <MenuItem Header="_Lag meter…" Command="{Binding ShowLagMeterCommand}" />
+          <MenuItem Header="_Statistics…" Command="{Binding ShowStatisticsCommand}" />
+          <MenuItem Header="Lag h_istory…" Click="OnLagHistoryMenuClick" />
+        </MenuItem>
         <MenuItem Header="_Debug settings…" Click="OnDebugSettingsMenuClick" />
+        <MenuItem Header="_RLV restrictions…" Click="OnRlvWindowMenuClick" />
         <Separator />
+        <MenuItem Header="Chat in its o_wn window" Click="OnChatWindowMenuClick" />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
+        <MenuItem Header="Reopen the last closed chat" Command="{Binding ReopenChatCommand}" InputGesture="Ctrl+Shift+T" />
         <Separator />
         <MenuItem Header="P_references" Command="{Binding ShowPreferencesCommand}" InputGesture="Ctrl+," />
       </MenuItem>
@@ -94,9 +161,49 @@
           </MenuItem>
           <MenuItem x:Name="DetachAllMenuItem" Header="_Detach all" Click="OnDetachAllClick" />
         </MenuItem>
+        <MenuItem Header="_Outfits…" Click="OnOutfitsMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem x:Name="FavoriteWearMenu" Header="_Favourites to wear" SubmenuOpened="OnFavoriteWearMenuOpened" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Clothes and attachments with a star in your inventory. One click puts them on, another takes them off.">
+          <MenuItem Header="(loading)" IsEnabled="False" />
+        </MenuItem>
+        <MenuItem Header="Wear an outfit by _chance" Click="OnRandomOutfitMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Puts on one of your saved outfits, a favourite if you have marked some." />
+        <MenuItem Header="_Undo change of outfit" Click="OnUndoOutfitMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Wears again what you had on before you last changed. Goes back up to ten changes, until you sign out." />
+        <MenuItem x:Name="AnimationOverriderMenuItem" Header="_Animation overrider…" Click="OnAnimationOverriderMenuClick"
+                  IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="_Gestures…" Click="OnGesturesMenuClick" InputGesture="Ctrl+G" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="E_xperiences…" Command="{Binding ShowExperiencesCommand}" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="_Playing animations…" Click="OnPlayingAnimationsMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Hold sti_ll" ToggleType="CheckBox" IsChecked="{Binding HoldsStill, Mode=TwoWay}" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="A still pose with the arms away from the body, to fit what you wear. Others see it too." />
+        <MenuItem Header="_Restart everyone's animations" Click="OnRestartAnimationsMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Starts the looping animations of all avatars at the same moment, so that couples and dancers move in step. Only on your screen." />
+        <MenuItem Header="Pos_e an avatar…" Click="OnPoseMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Holds an avatar in any pose on your screen, to fit what you wear or to take a picture." />
+        <MenuItem Header="_Turn to the nearest person" Click="OnTurnToNearestMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Turn to a co_mpass direction" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Turns you exactly. /face 135 in the chat box takes any number of degrees.">
+          <MenuItem Header="_North" Tag="0" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="North_east" Tag="45" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="_East" Tag="90" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="South_east" Tag="135" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="_South" Tag="180" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="South_west" Tag="225" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="_West" Tag="270" Click="OnTurnToHeadingClick" />
+          <MenuItem Header="North_west" Tag="315" Click="OnTurnToHeadingClick" />
+        </MenuItem>
+        <MenuItem Header="_Sit where I last sat" Click="OnSitAgainMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Touch the last object a_gain" Click="OnTouchAgainMenuClick" InputGesture="Alt+Shift+T" IsEnabled="{Binding IsConnected}" />
+        <MenuItem x:Name="RecentScriptMenusMenu" Header="Recent script men_us" SubmenuOpened="OnRecentScriptMenusOpened" IsEnabled="{Binding IsConnected}"
+                  AutomationProperties.HelpText="Opens a menu again that a script showed you, also when you closed it or it was answered.">
+          <MenuItem Header="(none yet)" IsEnabled="False" />
+        </MenuItem>
         <MenuItem Header="H_ide all controls" Click="OnHideAllControlsClick" InputGesture="Ctrl+Shift+U"
                   AutomationProperties.Name="Hide all controls"
                   AutomationProperties.HelpText="Leaves only the world view. Press Ctrl+Shift+U to bring the controls back." />
+        <MenuItem Header="A_way from keyboard" Click="OnAwayMenuClick" IsEnabled="{Binding IsConnected}"
+                  AutomationProperties.HelpText="Shows you as away until you next press a key or move the mouse." />
         <MenuItem x:Name="DoNotDisturbMenuItem" Header="Do _Not Disturb"
                   ToggleType="CheckBox"
                   IsChecked="{Binding DoNotDisturbChecked, Mode=TwoWay}"
@@ -110,15 +217,49 @@
       </MenuItem>
       <MenuItem Header="_World">
         <MenuItem Header="Teleport _home" Command="{Binding HomeCommand}" InputGesture="Ctrl+Shift+H" />
+        <MenuItem Header="Teleport _back" Command="{Binding TeleportBackCommand}"
+                  ToolTip.Tip="Return to the spot your last teleport left from" />
+        <MenuItem Header="Teleport h_istory…" Command="{Binding ShowTeleportHistoryCommand}" />
         <MenuItem Header="_Set home to here" Command="{Binding SetHomeCommand}" />
+        <MenuItem x:Name="FavoritePlacesMenu" Header="_Favourite places" SubmenuOpened="OnFavoritePlacesMenuOpened"
+                  IsEnabled="{Binding IsConnected}">
+          <MenuItem Header="(loading)" />
+        </MenuItem>
+        <MenuItem Header="_Copy a link to this place" Click="OnCopyMyLocationMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Add this place to my pic_ks…" Click="OnAddPickHereMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="C_lose all script windows" Click="OnCloseScriptDialogsClick"
+                  ToolTip.Tip="Closes every menu and question of scripts without an answer" />
         <MenuItem Header="Release _keys" Command="{Binding ReleaseKeysCommand}"
                   ToolTip.Tip="Ask scripts that took your movement keys to release them" />
         <Separator />
         <MenuItem Header="About _land…" Click="OnRegionClick" />
         <MenuItem Header="_Region details…" Click="OnRegionDetailsMenuClick" />
+        <MenuItem Header="Region _watch…" Click="OnRegionWatchMenuClick" />
+        <MenuItem Header="Path_finding" IsEnabled="{Binding IsConnected}">
+          <MenuItem Header="_Objects…" Click="OnPathfindingObjectsMenuClick" />
+          <MenuItem Header="_Characters…" Click="OnPathfindingCharactersMenuClick" />
+        </MenuItem>
+        <MenuItem x:Name="EnvironmentMenu" Header="_Environment" SubmenuOpened="OnEnvironmentMenuOpened">
+          <MenuItem Header="_Use the shared environment" ToggleType="Radio" GroupName="environment" Tag="0" Click="OnEnvironmentClick" InputGesture="Ctrl+Shift+X" />
+          <MenuItem Header="_Sunrise" ToggleType="Radio" GroupName="environment" Tag="1" Click="OnEnvironmentClick" InputGesture="Ctrl+Shift+O" />
+          <MenuItem Header="_Midday" ToggleType="Radio" GroupName="environment" Tag="2" Click="OnEnvironmentClick" InputGesture="Ctrl+Shift+Y" />
+          <MenuItem Header="Su_nset" ToggleType="Radio" GroupName="environment" Tag="3" Click="OnEnvironmentClick" InputGesture="Ctrl+Shift+N" />
+          <MenuItem Header="Mi_dnight" ToggleType="Radio" GroupName="environment" Tag="4" Click="OnEnvironmentClick" InputGesture="Ctrl+Shift+Z" />
+          <Separator />
+          <MenuItem Header="My _environments…" Command="{Binding ShowMyEnvironmentsCommand}" IsEnabled="{Binding IsConnected}" />
+          <MenuItem Header="_Personal lighting…" Command="{Binding ShowPersonalLightingCommand}" IsEnabled="{Binding IsConnected}" />
+          <MenuItem Header="Pause _clouds" ToggleType="CheckBox" IsChecked="{Binding WorldPauseClouds, Mode=TwoWay}" />
+        </MenuItem>
+        <MenuItem Header="Recent _people…" Click="OnRecentPeopleMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Who was _here…" Click="OnVisitorsMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="My stat_ions…" Click="OnStationsMenuClick" />
+        <MenuItem Header="Recen_t songs…" Click="OnSongHistoryMenuClick" />
+        <MenuItem Header="Pa_yments…" Click="OnMoneyLogMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="_My land…" Click="OnLandHoldingsMenuClick" IsEnabled="{Binding IsConnected}" />
         <Separator />
         <MenuItem Header="Set _default permissions…" Click="OnDefaultPermissionsMenuClick" />
         <MenuItem Header="Use selection for _grid" Click="OnUseSelectionForGridClick" InputGesture="Shift+G" />
+        <MenuItem Header="_New objects…" Click="OnNewObjectsMenuClick" />
         <MenuItem Header="Grid _options…" Click="OnGridOptionsMenuClick" InputGesture="Ctrl+Shift+B" />
         <MenuItem Header="Select _elements" SubmenuOpened="OnSelectElementsMenuOpened">
           <MenuItem x:Name="SelectNextPartMenuItem" Header="Select _next part or face" Tag="Next"
@@ -133,6 +274,8 @@
       </MenuItem>
       <MenuItem Header="_Help">
         <MenuItem Header="Keyboard _shortcuts" Command="{Binding ShowShortcutsCommand}" InputGesture="F1" />
+        <MenuItem Header="Change ke_ys…" Click="OnChangeKeysMenuClick" />
+        <MenuItem Header="_Grid status…" Click="OnGridStatusMenuClick" />
         <Separator />
         <!-- Crash reports (CrashReporter): scrubbed text files made to be pasted into a bug report. -->
         <MenuItem Header="_Copy last crash report" Click="OnCopyCrashReportClick" />
@@ -201,10 +344,17 @@
                   AutomationProperties.Name="Play parcel music"
                   AutomationProperties.HelpText="{Binding ParcelMusicText}" />
           <Button Classes="compact" Content="■" Click="OnStopParcelMusicClick"
-                  IsEnabled="{Binding HasParcelMusic}"
-                  ToolTip.Tip="Stop parcel music"
-                  AutomationProperties.Name="Stop parcel music" />
-          <TextBlock Text="♪" Classes="muted" VerticalAlignment="Center" Margin="2,0,0,0" ToolTip.Tip="Music" />
+                  IsEnabled="{Binding IsMusicOn}"
+                  ToolTip.Tip="Stop the music"
+                  AutomationProperties.Name="Stop the music" />
+          <Button Classes="compact" Content="♪" Click="OnStationsMenuClick"
+                  ToolTip.Tip="My stations"
+                  AutomationProperties.Name="My stations" />
+          <TextBlock Text="{Binding MusicTitle}" IsVisible="{Binding HasMusicTitle}"
+                     MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                     Cursor="Hand" Tapped="OnMusicTitleTapped"
+                     ToolTip.Tip="{Binding MusicTitle, StringFormat='{}{0}&#10;Click for the songs before'}"
+                     AutomationProperties.Name="{Binding MusicTitle, StringFormat='Now playing {0}'}" />
           <Slider x:Name="ParcelVolumeSlider"
                   Width="72"
                   ToolTip.Tip="Music volume"
@@ -263,6 +413,27 @@
           <ToggleButton Classes="compact" Content="Mute" IsChecked="{Binding MuteAllAudio}"
                         AutomationProperties.Name="Mute all sound"
                         AutomationProperties.HelpText="The official status bar mute: silences every sound until turned off." />
+          <Button x:Name="VolumeLevelsButton" Classes="compact" Content="Levels"
+                  AutomationProperties.Name="Volume levels"
+                  AutomationProperties.HelpText="The volume of music, voice, sounds in the world, wind and alerts, each with its own mute.">
+            <Button.Flyout>
+              <Flyout Placement="BottomEdgeAlignedRight" Closed="OnVolumeLevelsClosed" Opened="OnVolumeLevelsOpened">
+                <ItemsControl ItemsSource="{Binding VolumeLevels}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:VolumeLevel">
+                      <Grid ColumnDefinitions="140,150,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}"
+                                VerticalAlignment="Center" AutomationProperties.Name="{Binding Label}" />
+                        <ToggleButton Grid.Column="2" Classes="compact" Content="Mute" IsChecked="{Binding IsMuted}"
+                                      VerticalAlignment="Center" AutomationProperties.Name="{Binding MuteName}" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
       </controls:ToolbarRowPanel>
     </Border>
@@ -273,14 +444,22 @@
             BorderBrush="{DynamicResource ViewerPanelBorder}"
             BorderThickness="0,1,0,1"
             Padding="10,6">
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBlock Text="You are disconnected. The transcript remains open so you can read the last messages."
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <TextBlock Text="{Binding ReconnectText}"
                    VerticalAlignment="Center"
                    TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite" />
-        <Button Grid.Column="1" Classes="compact" Content="Sign in again"
+        <Button Grid.Column="1" Classes="compact" Content="Stop trying"
+                IsVisible="{Binding IsReconnecting}"
+                Click="OnStopReconnectingClick"
+                AutomationProperties.Name="Stop trying to sign in again" />
+        <Button Grid.Column="2" Classes="compact" Content="Reconnect now"
+                IsVisible="{Binding CanReconnect}"
+                Click="OnReconnectClick"
+                AutomationProperties.Name="Reconnect now" />
+        <Button Grid.Column="3" Classes="compact" Content="Sign-in form"
                 Click="OnSignInAgainClick"
-                AutomationProperties.Name="Sign in again" />
+                AutomationProperties.Name="Show the sign-in form" />
       </Grid>
     </Border>
 
@@ -336,6 +515,11 @@
                      TextTrimming="CharacterEllipsis"
                      MaxWidth="220"
                      VerticalAlignment="Center" />
+          <TextBlock Text="{Binding GridTime}"
+                     VerticalAlignment="Center"
+                     ToolTip.Tip="{Binding GridDate}"
+                     AutomationProperties.AutomationId="GridTime"
+                     AutomationProperties.HelpText="{Binding GridDate}" />
         </StackPanel>
       </Grid>
     </Border>
@@ -353,56 +537,80 @@
       </Panel>
 
       <Grid x:Name="MainColumns" IsVisible="{Binding ShowMain}" ColumnDefinitions="270,5,*,5,280">
-        <Border Grid.Column="0" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding UiControlsVisible}">
+        <Border Grid.Column="0" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding ChatsPanelVisible}">
           <DockPanel Margin="8">
-            <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
-              <TextBlock Text="Chats" Classes="heading" AutomationProperties.HeadingLevel="2" />
-              <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
-            </StackPanel>
+            <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Chats" Classes="heading" AutomationProperties.HeadingLevel="2" />
+                <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+              </StackPanel>
+              <Button Grid.Column="1" Classes="compact" Content="New…" Click="OnNewConversationClick"
+                      VerticalAlignment="Top"
+                      ToolTip.Tip="Message one person, or start a conversation with several"
+                      AutomationProperties.Name="Start a new conversation" />
+            </Grid>
             <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
-              <TextBlock Text="People and world" Classes="subheading" />
-              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                <Button Classes="compact" Content="Friends" Click="OnFriendsClick" Margin="0,0,4,4"
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="People and world" Classes="subheading" VerticalAlignment="Center" />
+                <Button Grid.Column="1" x:Name="ChooseSideButtons" Classes="compact" Content="⋯" Click="OnSideButtonsClick" Padding="6,0" MinHeight="22"
+                        ToolTip.Tip="Choose these buttons" AutomationProperties.Name="Choose these buttons" />
+              </Grid>
+              <UniformGrid x:Name="SideButtonGrid" Columns="2">
+                <Button Tag="friends" Classes="compact" Content="Friends" Click="OnFriendsClick" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Open friends" />
-                <Button Grid.Column="1" Classes="compact" Content="Groups" Click="OnGroupsClick" Margin="0,0,0,4"
+                <Button Tag="groups" Classes="compact" Content="Groups" Click="OnGroupsClick" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Open groups" />
-                <Button Grid.Row="1" Classes="compact" Content="Inventory"
-                        Command="{Binding ShowInventoryCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="1" Grid.Column="1" Classes="compact" Content="Map"
-                        Command="{Binding ShowMapCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="2" Classes="compact" Content="Objects"
-                        Command="{Binding ShowObjectsCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="2" Grid.Column="1" Classes="compact" Content="My profile"
-                        Command="{Binding ShowSelfProfileCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="3" Classes="compact" Content="Preferences"
-                        Command="{Binding ShowPreferencesCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="3" Grid.Column="1" Classes="compact" Content="Attachments"
-                        Command="{Binding ShowAttachmentsCommand}" Margin="0,0,0,4" />
-                <Button Grid.Row="4" Classes="compact" Content="Mute list"
-                        Command="{Binding ShowMutesCommand}" Margin="0,0,4,4" />
-                <Button Grid.Row="4" Grid.Column="1" Classes="compact" Content="Conversation log"
-                        Command="{Binding ShowConversationLogCommand}" Margin="0,0,0,4"
+                <Button Tag="inventory" Classes="compact" Content="Inventory"
+                        Command="{Binding ShowInventoryCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="map" Classes="compact" Content="Map"
+                        Command="{Binding ShowMapCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="objects" Classes="compact" Content="Objects"
+                        Command="{Binding ShowObjectsCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="profile" Classes="compact" Content="My profile"
+                        Command="{Binding ShowSelfProfileCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="preferences" Classes="compact" Content="Preferences"
+                        Command="{Binding ShowPreferencesCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="attachments" Classes="compact" Content="Attachments"
+                        Command="{Binding ShowAttachmentsCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="mutes" Classes="compact" Content="Mute list"
+                        Command="{Binding ShowMutesCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
+                <Button Tag="chat-log" Classes="compact" Content="Chat log"
+                        Command="{Binding ShowConversationLogCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Open conversation log" />
-                <Button Grid.Row="5" Classes="compact" Content="Teleport history"
-                        Command="{Binding ShowTeleportHistoryCommand}" Margin="0,0,4,4"
+                <Button Tag="teleports" Classes="compact" Content="Teleports"
+                        Command="{Binding ShowTeleportHistoryCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         AutomationProperties.Name="Open teleport history" />
-                <Button Grid.Row="5" Grid.Column="1" Classes="compact" Content="Landmark here"
-                        Command="{Binding CreateLandmarkCommand}" Margin="0,0,0,4"
+                <Button Tag="landmark" Classes="compact" Content="Landmark"
+                        Command="{Binding CreateLandmarkCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         ToolTip.Tip="Create a landmark for this location in the Landmarks folder"
                         AutomationProperties.Name="Create landmark here" />
-                <Button Grid.Row="6" Classes="compact" Content="Bumps"
-                        Command="{Binding ShowBumpsCommand}" Margin="0,0,4,4"
+                <Button Tag="bumps" Classes="compact" Content="Bumps"
+                        Command="{Binding ShowBumpsCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         ToolTip.Tip="Bumps, pushes and hits from other residents this session"
                         AutomationProperties.Name="Open bumps, pushes and hits" />
-                <Button Grid.Row="6" Grid.Column="1" Classes="compact" Content="Script info"
-                        Command="{Binding ShowScriptInfoCommand}" Margin="4,0,0,4"
+                <Button Tag="script-info" Classes="compact" Content="Script info"
+                        Command="{Binding ShowScriptInfoCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         ToolTip.Tip="Script memory and URLs on this parcel and in your attachments"
                         AutomationProperties.Name="Open script info" />
-                <Button Grid.Row="7" Classes="compact" Content="Display exceptions"
-                        Command="{Binding ShowAvatarRenderSettingsCommand}" Margin="0,0,4,4"
+                <Button Tag="exceptions" Classes="compact" Content="Exceptions"
+                        Command="{Binding ShowAvatarRenderSettingsCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         ToolTip.Tip="Residents you always or never show in full detail"
                         AutomationProperties.Name="Open avatar display exceptions" />
-              </Grid>
+                <Button Tag="outfits" Classes="compact" Content="Outfits" Click="OnOutfitsMenuClick" IsEnabled="{Binding IsConnected}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="gestures" Classes="compact" Content="Gestures" Click="OnGesturesMenuClick" IsEnabled="{Binding IsConnected}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="snapshot" Classes="compact" Content="Snapshot" Command="{Binding ShowSnapshotCommand}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="search" Classes="compact" Content="Search" Command="{Binding ShowSearchCommand}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="notifications" Classes="compact" Content="Notifications" Click="OnNotificationsMenuClick"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="notes" Classes="compact" Content="Notes" Click="OnNotesMenuClick" IsEnabled="{Binding IsConnected}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+                <Button Tag="camera" Classes="compact" Content="Camera" Click="OnCameraControlsClick" IsEnabled="{Binding IsConnected}"
+                        Margin="0,0,4,4" HorizontalAlignment="Stretch" IsVisible="False" />
+              </UniformGrid>
             </StackPanel>
             <ListBox ItemsSource="{Binding Conversations}"
                      SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
@@ -421,7 +629,8 @@
               </ListBox.Styles>
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:ConversationViewModel">
-                  <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2" Classes.mentionFlash="{Binding HasUnreadMention}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2" Classes.mentionFlash="{Binding HasUnreadMention}"
+                        views:PersonCardTip.AgentId="{Binding PersonId}" views:PersonCardTip.PersonName="{Binding ShownTitle}">
                     <Border Width="30"
                             Height="30"
                             CornerRadius="15"
@@ -445,7 +654,7 @@
                       </Grid>
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="1">
-                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding ShownTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <Border Grid.Column="2"
@@ -464,7 +673,7 @@
           </DockPanel>
         </Border>
 
-        <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding UiControlsVisible}" />
+        <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding ChatsPanelVisible}" />
 
         <TabControl Grid.Column="2"
                     x:Name="CenterTabs"
@@ -479,9 +688,9 @@
                       Padding="8,4"
                       Margin="0,0,0,4"
                       CornerRadius="6">
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
                   <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding SelectedConversation.Title}" FontWeight="SemiBold"
+                    <TextBlock Text="{Binding SelectedConversation.ShownTitle}" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
                                FontSize="11" VerticalAlignment="Center" />
@@ -496,7 +705,12 @@
                           IsVisible="{Binding SelectedConversation.IsGroupChat}"
                           Click="OnChatGroupInfoClick"
                           AutomationProperties.Name="Open group info for this group chat" />
-                  <Button Grid.Column="3" Classes="compact" Content="Voice call"
+                  <Button Grid.Column="3" Classes="compact" Content="Add people…"
+                          IsVisible="{Binding SelectedConversation.CanAddPeople}"
+                          Click="OnChatAddPeopleClick"
+                          AutomationProperties.Name="Add people to this conversation"
+                          AutomationProperties.HelpText="Invites others to a conference. From an instant message it starts a new conversation with everyone." />
+                  <Button Grid.Column="4" Classes="compact" Content="Voice call"
                           IsVisible="{Binding SelectedConversation.CanVoiceCall}"
                           IsEnabled="{Binding CanStartVoiceCall}"
                           Click="OnChatVoiceCallClick"
@@ -505,13 +719,19 @@
                 </Grid>
               </Border>
 
-              <Border Grid.Row="1"
-                      Classes="panel"
+              <StackPanel Grid.Row="1">
+              <Border Classes="panel"
                       IsVisible="{Binding IsTranscriptFindVisible}"
                       Padding="8"
                       Margin="0,0,0,4"
                       CornerRadius="8">
-                <Grid ColumnDefinitions="*,Auto">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <ComboBox Grid.Column="2" Margin="8,0,0,0" IsVisible="{Binding SelectedConversation.IsNearby}"
+                            SelectedIndex="{Binding NearbyChatShows, Mode=TwoWay}" AutomationProperties.Name="Whose lines are shown">
+                    <ComboBoxItem Content="Everyone" />
+                    <ComboBoxItem Content="People" />
+                    <ComboBoxItem Content="Objects" />
+                  </ComboBox>
                   <TextBox x:Name="TranscriptFindBox"
                            Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
                            PlaceholderText="Find in chat (Escape clears)"
@@ -524,6 +744,11 @@
                           AutomationProperties.Name="Clear transcript filter" />
                 </Grid>
               </Border>
+              <DockPanel IsVisible="{Binding SelectedConversation.HidesSenders}" Margin="10,2,4,4">
+                <Button DockPanel.Dock="Right" Classes="compact" Content="Show everything" Click="OnShowAllSendersClick" />
+                <TextBlock Text="{Binding SelectedConversation.HiddenSendersText}" Classes="muted" VerticalAlignment="Center" />
+              </DockPanel>
+              </StackPanel>
 
               <Border Grid.Row="2"
                       Classes="panel"
@@ -531,8 +756,12 @@
                       Padding="8"
                       Margin="0,0,0,4">
                 <StackPanel Spacing="4">
-                  <TextBlock Text="Participants" FontWeight="SemiBold" />
-                  <ListBox ItemsSource="{Binding SelectedConversation.Participants}"
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="Participants" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="1" Text="{Binding SelectedConversation.ParticipantSearch, Mode=TwoWay}" PlaceholderText="Find a name" AutomationProperties.Name="Find a participant" />
+                    <CheckBox Grid.Column="2" Content="Last speakers first" IsChecked="{Binding ShowsSpeakersFirst, Mode=TwoWay}" />
+                  </Grid>
+                  <ListBox ItemsSource="{Binding SelectedConversation.ShownParticipants}"
                            MaxHeight="180"
                            Classes="roster condensed"
                            ContextRequested="OnChatParticipantsContextRequested"
@@ -547,6 +776,7 @@
                       <DataTemplate x:DataType="vm:ChatParticipantViewModel">
                         <TextBlock Text="{Binding DisplayName}"
                                    TextTrimming="CharacterEllipsis"
+                                   views:PersonCardTip.AgentId="{Binding AgentId}" views:PersonCardTip.PersonName="{Binding Name}"
                                    AutomationProperties.Name="{Binding AccessibleName}" />
                       </DataTemplate>
                     </ListBox.ItemTemplate>
@@ -555,42 +785,16 @@
               </Border>
 
               <Grid Grid.Row="3" Background="{DynamicResource ViewerChatBackground}">
-                <ScrollViewer x:Name="TranscriptScroller"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled"
-                              AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}">
-                  <SelectableTextBlock x:Name="ChatTranscript"
-                                       TextWrapping="Wrap"
-                                       Padding="16,10"
-                                       Focusable="True"
-                                       IsTabStop="True"
-                                       Tapped="OnChatTranscriptTapped"
-                                       PointerMoved="OnChatTranscriptPointerMoved"
-                                       PointerExited="OnChatTranscriptPointerExited"
-                                       ContextRequested="OnChatTranscriptContextRequested"
-                                       AutomationProperties.Name="{Binding SelectedConversation.TranscriptName}"
-                                       AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
-                </ScrollViewer>
-                <TextBlock Text="{Binding SelectedConversation.EmptyState}"
-                           IsVisible="{Binding SelectedConversation.IsEmpty}"
-                           Classes="muted"
-                           TextWrapping="Wrap"
-                           Margin="16"
-                           VerticalAlignment="Center"
-                           AutomationProperties.Name="Empty transcript" />
-                <TextBlock Text="{Binding SelectedConversation.TypingText}"
-                           IsVisible="{Binding SelectedConversation.HasTyping}"
-                           Classes="muted"
-                           AutomationProperties.LiveSetting="Polite"
-                           Margin="16,4"
-                           VerticalAlignment="Bottom"
-                           FontStyle="Italic" />
+                <views:ChatTranscriptView x:Name="Transcript" />
               </Grid>
 
               <Border Grid.Row="4" Classes="panel" Padding="6" CornerRadius="0,0,8,8">
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
                   <TextBox x:Name="Composer"
+                           FontSize="{Binding ChatFontSize}"
                            Text="{Binding InputText, Mode=TwoWay}"
+                           IsEnabled="{Binding SelectedConversation.CanType, FallbackValue=True}"
+                           PlaceholderText="{Binding SelectedConversation.InputHint, FallbackValue=''}"
                            AcceptsReturn="True"
                            TextWrapping="Wrap"
                            ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -602,6 +806,19 @@
                            AutomationProperties.HelpText="Type a message and press Enter to send. Ctrl+Enter starts a new line (up to five lines visible). Start with /number to speak on a chat channel; emoji shortcodes such as :smile: are expanded."
                            KeyDown="OnComposerKeyDown" />
                   <Button Grid.Column="1"
+                          x:Name="TranslateDraftButton"
+                          Content="文A"
+                          MinWidth="38"
+                          VerticalAlignment="Stretch"
+                          IsVisible="{Binding CanTranslateChat}"
+                          ToolTip.Tip="Translate what I wrote"
+                          AutomationProperties.Name="Translate what I wrote"
+                          AutomationProperties.HelpText="Choose a language. The translation replaces the message in the box and is not sent yet.">
+                    <Button.Flyout>
+                      <MenuFlyout Placement="TopEdgeAlignedRight" Opening="OnTranslateDraftMenuOpening" />
+                    </Button.Flyout>
+                  </Button>
+                  <Button Grid.Column="2"
                           Content="😊"
                           FontSize="16"
                           MinWidth="38"
@@ -610,7 +827,7 @@
                           ToolTip.Tip="Emoji"
                           AutomationProperties.Name="Emoji picker"
                           AutomationProperties.HelpText="Opens the emoji picker; the chosen emoji is inserted at the cursor." />
-                  <Button Grid.Column="2"
+                  <Button Grid.Column="3"
                           Content="Send"
                           Command="{Binding SendCommand}"
                           IsDefault="True"
@@ -636,21 +853,36 @@
                                       AutoQuality="{Binding WorldQualityAuto}"
                                       VolumeLodFactor="{Binding WorldVolumeLodBias}"
                                       DrawDistance="{Binding WorldDrawDistance}"
-                                      MaximumFrameRate="{Binding WorldMaximumFrameRate}"
+                                      MaximumFrameRate="{Binding CurrentWorldFrameRateCap}"
+                                      IsInBackground="{Binding IsInBackground}"
                                       RenderResolutionScale="{Binding WorldRenderScale}"
                                       RenderResolutionDivisor="{Binding RlvRenderResolutionDivisor}"
                                       DynamicRenderResolution="{Binding WorldDynamicRenderResolution}"
                                       ShowNameTags="{Binding WorldShowNameTags}"
                                       NameTagPermit="{Binding WorldNameTagPermit}"
+                                      ClickPermit="{Binding WorldClickPermit}"
+                                      ClickPassThrough="{Binding WorldClickPassThrough}"
                                       HoverTextFilter="{Binding WorldHoverTextFilter}"
                                       HideSelfAvatar="{Binding WorldHideSelf}"
                                       HideSelfHead="{Binding WorldHideSelfHead}"
+                                      ShowBodyInMouselook="{Binding ShowBodyInMouselook}"
+                                      HudSize="{Binding WorldHudSize}"
+                                      ParticleLimit="{Binding WorldParticleLimit}"
+                                      HidePlants="{Binding WorldHidePlants}"
+                                      LessMotion="{Binding WorldLessMotion}"
+                                      FloatingTextDistance="{Binding FloatingTextDistance}"
+                                      RlvEffects="{Binding WorldRlvEffects}"
+                                      RlvOverlayImage="{Binding WorldRlvOverlayImage}"
+                                      WorldTextureOverride="{Binding WorldTextureOverride}"
                                       BuyClickActionsBlocked="{Binding RlvBlocksBuying}"
                                       BriefNameTags="{Binding WorldBriefNameTags}"
+                                      ShowNameTagDistance="{Binding WorldNameTagDistance}"
                                       DoubleClickAction="{Binding WorldDoubleClickAction}"
                                       AvatarImpostors="{Binding WorldAvatarImpostors}"
                                       Tonemap="{Binding WorldTonemap}"
                                       AntiAliasingMode="{Binding WorldAntiAliasing}"
+                                      ColorVisionMode="{Binding ColorVisionMode}"
+                                      ColorVisionStrength="{Binding ColorVisionStrength}"
                                       DepthOfField="{Binding WorldDepthOfField}"
                                       ScreenSpaceReflections="{Binding WorldScreenSpaceReflections}"
                                       CasSharpness="{Binding WorldCasSharpness}"
@@ -658,6 +890,7 @@
                                       PerformanceTuning="{Binding WorldPerformanceTuning}"
                                       TuningExemptAvatars="{Binding WorldTuningExemptAvatars}"
                                       HiddenAvatars="{Binding HiddenAvatars}"
+                                      ParticleBlockedOwners="{Binding ParticleBlockedOwners}"
                                       HiddenObjects="{Binding DerenderedObjects}"
                                       NameTagDirectory="{Binding NameTagDirectory}"
                                       BanLines="{Binding RenderBanLines}"
@@ -667,6 +900,8 @@
                                       ShowHiddenSelection="{Binding WorldShowHiddenSelection}"
                                       SelectOwnedOnly="{Binding WorldSelectOwnedOnly}"
                                       SelectMovableOnly="{Binding WorldSelectMovableOnly}"
+                                      SelectCopyableOnly="{Binding WorldSelectCopyableOnly}"
+                                      SelectLockedOnly="{Binding WorldSelectLockedOnly}"
                                       SelectInvisibleObjects="{Binding WorldSelectInvisibleObjects}"
                                       SelectReflectionProbes="{Binding WorldSelectReflectionProbes}"
                                       RectangleSelectInclusive="{Binding WorldRectangleSelectInclusive}"
@@ -689,6 +924,7 @@
                                       GridDrawSize="{Binding GridDrawSize}"
                                       GridOpacity="{Binding GridOpacity}"
                                       GridSubUnit="{Binding GridSubUnit}"
+                                      StretchBothSides="{Binding StretchBothSides}"
                                       GridMode="{Binding GridMode, Mode=TwoWay}"
                                       ChatBubbleDirectory="{Binding ChatBubbleDirectory}"
                                       ScriptErrorIcons="{Binding ScriptErrorIcons}"
@@ -698,6 +934,18 @@
                                       VerticalAlignment="Stretch"
                                       AutomationProperties.Name="Current region 3D view"
                                       AutomationProperties.HelpText="W/S moves, A/D turns, E jumps, and left-click selects a prim. Alt-drag focuses and zooms; Ctrl+Alt-drag or Ctrl-drag orbits the clicked point; Ctrl+Alt+Shift-drag pans. Right-click opens the object or ground menu, middle-drag pans, the wheel zooms, and Escape returns to avatar follow." />
+              <controls:PictureGuides Guide="{Binding PictureGuide}" AutomationProperties.AccessibilityView="Raw" />
+              <Button x:Name="FilmBadge"
+                      IsVisible="False"
+                      Click="OnFilmBadgeClick"
+                      Classes="compact"
+                      Foreground="White"
+                      Background="#CCB3261E"
+                      Margin="10,8"
+                      HorizontalAlignment="Right"
+                      VerticalAlignment="Top"
+                      ToolTip.Tip="Stops filming. This button is not in the film."
+                      AutomationProperties.Name="Stop filming" />
               <TextBlock Text="HUD-only view: the world is not loaded. View, HUD-only world view switches back."
                          IsVisible="{Binding WorldHudOnly}"
                          Foreground="#99DDE7F0"
@@ -837,15 +1085,25 @@
                                FontSize="11"
                                FontWeight="SemiBold"
                                Margin="0,0,0,2" />
-                    <ComboBox SelectedIndex="{Binding CameraPresetIndex, Mode=TwoWay}"
+                    <ComboBox ItemsSource="{Binding CameraViewNames}"
+                              SelectedIndex="{Binding CameraPresetIndex, Mode=TwoWay}"
                               HorizontalAlignment="Stretch"
-                              Margin="0,0,0,6"
+                              Margin="0,0,0,4"
                               AutomationProperties.Name="Camera view"
                               ToolTip.Tip="Rear view follows behind your avatar; Front view looks back at you from the front; Side view looks over your shoulder. Changing views resets the orbit and zoom.">
-                      <ComboBoxItem Content="Rear view" />
-                      <ComboBoxItem Content="Front view" />
-                      <ComboBoxItem Content="Side view" />
                     </ComboBox>
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="4" Margin="0,0,0,6">
+                      <Button Classes="compact" Content="Save this view…" Click="OnSaveCameraViewClick" HorizontalAlignment="Stretch"
+                              ToolTip.Tip="Turn and zoom the camera to where you want it, then save it. It follows you from there."
+                              AutomationProperties.Name="Save this camera view" />
+                      <Button Grid.Column="1" Classes="compact" Content="Delete view" Click="OnDeleteCameraViewClick" HorizontalAlignment="Stretch"
+                              IsEnabled="{Binding IsOwnCameraView}"
+                              AutomationProperties.Name="Delete the chosen camera view" />
+                    </Grid>
+                    <Button Classes="compact" Content="Camera controls" Click="OnCameraControlsClick"
+                            HorizontalAlignment="Stretch" Margin="0,0,0,6"
+                            ToolTip.Tip="Buttons to turn, move and zoom the camera"
+                            AutomationProperties.Name="Open camera controls" />
                     <TextBlock Foreground="#9FB3C8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,2"
                                Text="{Binding HoverHeight, StringFormat='Hover height {0:0.00} m'}" />
                     <Slider x:Name="HoverHeightSlider" Minimum="-3" Maximum="3" SmallChange="0.01" LargeChange="0.1"
@@ -915,6 +1173,14 @@
                               Click="OnGridOptionsMenuClick" AutomationProperties.Name="Grid options"
                               ToolTip.Tip="Grid units, extents, sub-unit snapping and opacity (Ctrl+Shift+B)" />
                     </Grid>
+                    <CheckBox Content="Stretch both sides"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding StretchBothSides, Mode=TwoWay}"
+                              ToolTip.Tip="A stretch holds the middle of the selection instead of the other side." />
+                    <CheckBox Content="Stretch textures"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding StretchTextures, Mode=TwoWay}"
+                              ToolTip.Tip="Textures grow and shrink with an object. When off, they keep their size and repeat more or less often." />
                     <CheckBox Content="Edit linked parts"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding EditLinkedParts, ElementName=WorldViewport, Mode=TwoWay}"
@@ -935,6 +1201,16 @@
                               IsChecked="{Binding WorldSelectMovableOnly, Mode=TwoWay}"
                               AutomationProperties.Name="Select only movable objects"
                               ToolTip.Tip="Build clicks and the selection rectangle skip objects you cannot move (SelectMovableOnly)." />
+                    <CheckBox Content="Select only copyable objects"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldSelectCopyableOnly, Mode=TwoWay}"
+                              AutomationProperties.Name="Select only copyable objects"
+                              ToolTip.Tip="Build clicks and the selection rectangle skip objects you cannot copy." />
+                    <CheckBox Content="Select only locked objects"
+                              Foreground="#DDE7F0"
+                              IsChecked="{Binding WorldSelectLockedOnly, Mode=TwoWay}"
+                              AutomationProperties.Name="Select only locked objects"
+                              ToolTip.Tip="Build clicks and the selection rectangle skip objects you can move." />
                     <CheckBox Content="Select invisible objects"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding WorldSelectInvisibleObjects, Mode=TwoWay}"
@@ -961,6 +1237,12 @@
                               IsChecked="{Binding WorldShowHiddenSelection, Mode=TwoWay}"
                               AutomationProperties.Name="Show hidden selection"
                               ToolTip.Tip="Shows the selection silhouette through walls and other occluders with the official additive hidden-selection pass (RenderHiddenSelections)." />
+                    <TextBlock Text="Detail of selected meshes" Foreground="#DDE7F0" />
+                    <ComboBox ItemsSource="{Binding SelectionDetailLevels}"
+                              SelectedIndex="{Binding SelectionDetailIndex, Mode=TwoWay}"
+                              MinWidth="160"
+                              AutomationProperties.Name="Detail of selected meshes"
+                              ToolTip.Tip="Shows the meshes you have selected at one level of detail whatever their distance, to see how they look from far away, like the official Selection level of detail. Until you sign out." />
                     <CheckBox Content="Pause clouds"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding WorldPauseClouds, Mode=TwoWay}"
@@ -1194,6 +1476,53 @@
                           AutomationProperties.Name="Close media controls" />
                 </Grid>
               </Border>
+              <!-- What was just said, above the chat bar; clicks go through it to the world. The transcript is what a screen reader reads. -->
+              <ItemsControl x:Name="WorldChatLineView"
+                            ItemsSource="{Binding WorldChatLines}"
+                            IsVisible="{Binding UiControlsVisible}"
+                            IsHitTestVisible="False"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Bottom"
+                            MaxWidth="520"
+                            Margin="10,8,10,64"
+                            AutomationProperties.AccessibilityView="Raw">
+                <ItemsControl.Styles>
+                  <Style Selector="TextBlock.worldChatSender">
+                    <Setter Property="Foreground" Value="#C5D3DE" />
+                    <Setter Property="FontWeight" Value="SemiBold" />
+                  </Style>
+                  <Style Selector="TextBlock.worldChatSender.message">
+                    <Setter Property="Foreground" Value="#9BE0A8" />
+                  </Style>
+                  <Style Selector="TextBlock.worldChatSender.problem">
+                    <Setter Property="Foreground" Value="#FFB4A8" />
+                  </Style>
+                </ItemsControl.Styles>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:WorldChatLine">
+                    <Border Background="#B31F2933" CornerRadius="4" Padding="8,3" Margin="0,2,0,0" HorizontalAlignment="Left" Opacity="{Binding Opacity}">
+                      <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Text="{Binding Sender}"
+                                   IsVisible="{Binding HasSender}"
+                                   Margin="0,0,6,0"
+                                   Classes="worldChatSender"
+                                   Classes.message="{Binding IsMessage}"
+                                   Classes.problem="{Binding IsProblem}"
+                                   FontSize="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).WorldChatFontSize}"
+                                   MaxWidth="200"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1"
+                                   views:LinkText.Text="{Binding Text}"
+                                   Foreground="White"
+                                   FontSize="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).WorldChatFontSize}"
+                                   MaxLines="5"
+                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="Wrap" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
               <!-- Nearby chat bar docked to the bottom of the 3D view. Hidden until Enter opens it;
                    it keeps its own draft so the main Chat composer's draft is untouched, and a send
                    folds it away again. -->
@@ -1206,30 +1535,45 @@
                       Padding="8,6"
                       CornerRadius="8"
                       AutomationProperties.Name="Nearby chat bar">
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
-                  <TextBlock Text="Nearby chat"
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                  <TextBlock Text="{Binding WorldChatLabel}"
                              Classes="muted"
+                             Classes.accent="{Binding IsWorldChatPrivate}"
+                             MaxWidth="180"
+                             TextTrimming="CharacterEllipsis"
                              FontSize="11"
                              VerticalAlignment="Center"
                              Margin="2,0,0,0" />
                   <TextBox x:Name="WorldChatComposer"
                            Grid.Column="1"
                            Text="{Binding WorldChatText, Mode=TwoWay}"
-                           PlaceholderText="Message nearby chat"
+                           PlaceholderText="{Binding WorldChatHint}"
                            AcceptsReturn="False"
-                           FontSize="12"
+                           FontSize="{Binding WorldChatFontSize}"
                            KeyDown="OnWorldChatKeyDown"
                            AutomationProperties.AutomationId="WorldChatComposer"
-                           AutomationProperties.Name="Nearby chat message"
-                           AutomationProperties.HelpText="Type a message and press Enter to send nearby chat. Escape returns focus to the 3D view." />
-                  <Button Grid.Column="2"
+                           AutomationProperties.Name="{Binding WorldChatHint}"
+                           AutomationProperties.HelpText="Type a message and press Enter to send it. Escape returns focus to the 3D view." />
+                  <Button x:Name="TranslateWorldChatButton"
+                          Grid.Column="2"
+                          Classes="compact"
+                          Content="文A"
+                          IsVisible="{Binding CanTranslateChat}"
+                          ToolTip.Tip="Translate what I wrote"
+                          AutomationProperties.Name="Translate my nearby chat"
+                          AutomationProperties.HelpText="Choose a language. The translation replaces the message in the box and is not sent yet.">
+                    <Button.Flyout>
+                      <MenuFlyout Placement="TopEdgeAlignedRight" Opening="OnTranslateDraftMenuOpening" />
+                    </Button.Flyout>
+                  </Button>
+                  <Button Grid.Column="3"
                           Classes="compact"
                           Content="😊"
                           Click="OnWorldChatEmojiClick"
                           ToolTip.Tip="Emoji"
                           AutomationProperties.Name="Nearby chat emoji picker"
                           AutomationProperties.HelpText="Opens the emoji picker; the chosen emoji is inserted at the cursor." />
-                  <Button Grid.Column="3"
+                  <Button Grid.Column="4"
                           Classes="compact"
                           Content="Send"
                           IsEnabled="{Binding CanSendWorldChat}"
@@ -1242,13 +1586,61 @@
           </TabItem>
         </TabControl>
 
-        <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding UiControlsVisible}" />
+        <!-- Floats over the view: taking room would resize the 3D surface at both ends of every teleport. -->
+        <Border Grid.Column="2"
+                IsVisible="{Binding IsTeleporting}"
+                Classes="panel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="12,62,12,0"
+                Padding="12,8"
+                CornerRadius="6">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+            <ProgressBar IsIndeterminate="{Binding IsTeleporting}" MinWidth="70" Width="70" VerticalAlignment="Center"
+                         AutomationProperties.AccessibilityView="Raw" />
+            <TextBlock Grid.Column="1" Text="{Binding TeleportText}"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"
+                       AutomationProperties.LiveSetting="Polite" />
+            <Button Grid.Column="2" Classes="compact" Content="Cancel teleport"
+                    IsVisible="{Binding CanCancelTeleport}"
+                    Click="OnCancelTeleportClick"
+                    AutomationProperties.Name="Cancel teleport" />
+          </Grid>
+        </Border>
 
-        <Border Grid.Column="4" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding UiControlsVisible}">
+        <Border Grid.Column="2"
+                IsVisible="{Binding IsTeleportRetryShown}"
+                Classes="panel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="12,62,12,0"
+                Padding="12,8"
+                CornerRadius="6">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
+            <TextBlock Text="{Binding TeleportRetryText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="1" Classes="compact" Content="Keep trying"
+                    IsVisible="{Binding !IsRetryingTeleport}"
+                    Click="OnKeepTryingTeleportClick"
+                    ToolTip.Tip="Tries again every 30 seconds for up to half an hour" />
+            <Button Grid.Column="2" Classes="compact" Content="{Binding TeleportRetryDismissText}"
+                    Click="OnStopTeleportRetryClick" />
+          </Grid>
+        </Border>
+
+        <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding PeoplePanelVisible}" />
+
+        <Border Grid.Column="4" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding PeoplePanelVisible}">
           <DockPanel Margin="8">
             <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
-              <TextBlock Text="Nearby people" Classes="heading" AutomationProperties.HeadingLevel="2" />
               <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Nearby people" Classes="heading" VerticalAlignment="Center" AutomationProperties.HeadingLevel="2" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding NearbySortNames}" SelectedIndex="{Binding NearbySort, Mode=TwoWay}"
+                          FontSize="12" MinHeight="26" Padding="8,2" VerticalAlignment="Center"
+                          ToolTip.Tip="Order of the list"
+                          AutomationProperties.Name="Order of nearby people" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto,Auto">
                 <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
                          PlaceholderText="Filter nearby people"
                          AutomationProperties.Name="Filter nearby people"
@@ -1260,6 +1652,9 @@
                         IsVisible="{Binding HasNearbyFilter}"
                         Margin="6,0,0,0"
                         AutomationProperties.Name="Clear nearby people filter" />
+                <Button Grid.Column="2" Classes="compact" Content="Copy" Click="OnCopyNearbyClick" Margin="6,0,0,0"
+                        ToolTip.Tip="Copies the people shown, with distance and region. A spreadsheet takes them as columns."
+                        AutomationProperties.Name="Copy the list of nearby people" />
               </Grid>
               <TextBlock Text="{Binding NearbyFilterStatus}"
                          Classes="muted"
@@ -1294,6 +1689,7 @@
                                       Dots="{Binding MapDots}"
                                       Labels="{Binding MapLabels}"
                                       Markers="{Binding MapOverlays.Markers}"
+                                      RegionLayers="{Binding LocalMapLayers}"
                                       ShowDots="True"
                                       ShowLabels="True"
                                       IsInteractive="True"
@@ -1301,7 +1697,7 @@
                                       Panned="OnLocalMapPanned"
                                       RegionDoubleTapped="OnLocalMapDoubleTapped"
                                       AutomationProperties.Name="Local map showing you and nearby avatars"
-                                      AutomationProperties.HelpText="Drag to pan the nearby map. Use the zoom buttons to see a smaller area in more detail. Double-click a point to teleport there within the region." />
+                                      AutomationProperties.HelpText="Drag to pan the nearby map. Use the zoom buttons to see a smaller area in more detail. Right-click for what it shows. Double-click a point to teleport there within the region." />
                 <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
                             Margin="6" Spacing="4">
                   <Button Classes="compact" Content="+"
@@ -1429,7 +1825,8 @@
                      AutomationProperties.HelpText="People currently tracked in this region and connected nearby regions, nearest first. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:RadarAvatarViewModel">
-                  <Grid ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="{Binding AccessibleName}">
+                  <Grid ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="{Binding AccessibleName}" Background="Transparent"
+                        views:PersonCardTip.AgentId="{Binding AgentId}" views:PersonCardTip.PersonName="{Binding FormattedName}">
                     <Border Width="38"
                             Height="38"
                             CornerRadius="19"
@@ -1454,8 +1851,12 @@
                       </Grid>
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                      <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="12" />
+                      <Grid ColumnDefinitions="Auto,*">
+                        <Ellipse Width="9" Height="9" Margin="0,0,5,0" VerticalAlignment="Center" Fill="{Binding LabelBrush}"
+                                 IsVisible="{Binding HasLabelBrush}" AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                      <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <!-- The speaker indicator (LLOutputMonitorCtrl): grey in voice, green while speaking, red when muted by you. -->
                     <Ellipse Grid.Column="2" Width="12" Height="12" Margin="6,0,2,0" VerticalAlignment="Center"

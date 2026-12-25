@@ -6,10 +6,9 @@ namespace LibFopSLop.Client
     internal sealed partial class ClientSession
     {
         private readonly QuietReplyAccumulator<Guid, SimAvatarPickerName> _legacyPickerSearches;
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DisplayNameCacheEntry> _displayNameCache = new();
         private static readonly TimeSpan s_legacyDisplayNameLifetime = TimeSpan.FromMinutes(20);
 
-        private sealed record DisplayNameCacheEntry(AvatarDisplayName Name, TimeSpan ExpiresAt);
+        internal AvatarDisplayName? FindDisplayName(Guid agentId) => _nameCache.FindDisplayName(agentId, evenOld: true);
 
         public async Task<IReadOnlyList<SimAvatarPickerName>> SearchResidentsLegacyAsync(string query, CancellationToken token)
         {
@@ -42,16 +41,16 @@ namespace LibFopSLop.Client
         }
         public async Task<AvatarDisplayName> GetResidentNameAsync(Guid agentId, CancellationToken token)
         {
-            if (_displayNameCache.TryGetValue(agentId, out var cached) == true && cached.ExpiresAt > Now)
+            if (_nameCache.FindDisplayName(agentId) is { } cached)
             {
-                return cached.Name;
+                return cached;
             }
 
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
             var result = await _services.CapabilitiesHttp!.GetDisplayNameWithLifetimeAsync(context.Grants, agentId, stop.Token)
                 .ConfigureAwait(false);
-            _displayNameCache[agentId] = new DisplayNameCacheEntry(result.Name, Now + result.CacheLifetime);
+            _nameCache.Add(result.Name, result.CacheLifetime);
             return result.Name;
         }
 
@@ -62,9 +61,9 @@ namespace LibFopSLop.Client
             var missing = new List<Guid>();
             foreach (var id in unique)
             {
-                if (_displayNameCache.TryGetValue(id, out var cached) == true && cached.ExpiresAt > Now)
+                if (_nameCache.FindDisplayName(id) is { } cached)
                 {
-                    namesById[id] = cached.Name;
+                    namesById[id] = cached;
                 }
                 else
                 {
@@ -81,25 +80,35 @@ namespace LibFopSLop.Client
                 foreach (var name in lookup.Names)
                 {
                     namesById[name.AgentId] = name;
-                    _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(name, Now + lookup.CacheLifetime);
+                    _nameCache.Add(name, lookup.CacheLifetime);
                 }
 
                 if (lookup.BadIds.Count > 0)
                 {
                     // bad_ids fall back to UUIDNameRequest, like LLAvatarNameCache (llavatarnamecache.cpp:250-301).
-                    var legacy = await ResolveAgentNamesAsync(lookup.BadIds, stop.Token).ConfigureAwait(false);
+                    IReadOnlyList<CachedAgentName> legacy;
+                    try
+                    {
+                        legacy = await ResolveAgentNamesAsync(lookup.BadIds, stop.Token).ConfigureAwait(false);
+                    }
+                    catch (RegionException) when (namesById.Count > 0)
+                    {
+                        legacy = [];
+                    }
+
                     foreach (var name in legacy)
                     {
                         var displayName = new AvatarDisplayName(name.AgentId, (name.FirstName + "." + name.LastName).ToLowerInvariant(), name.FullName, null);
                         namesById[name.AgentId] = displayName;
-                        _displayNameCache[name.AgentId] = new DisplayNameCacheEntry(displayName, Now + s_legacyDisplayNameLifetime);
+                        _nameCache.Add(displayName, s_legacyDisplayNameLifetime);
                     }
                 }
             }
 
-            return unique.Select(id => namesById.TryGetValue(id, out var name)
-                ? name
-                : throw new GridException(GridErrorCode.InvalidCapabilityResponse)).ToArray();
+            // Ids without a name are left out, so that one of them does not cost the names of all others
+            return namesById.Count > 0
+                ? [.. unique.Where(namesById.ContainsKey).Select(id => namesById[id])]
+                : throw new GridException(GridErrorCode.InvalidCapabilityResponse);
         }
 
         public async Task<ResidentSearchResult> SearchResidentsAsync(string query, CancellationToken token)

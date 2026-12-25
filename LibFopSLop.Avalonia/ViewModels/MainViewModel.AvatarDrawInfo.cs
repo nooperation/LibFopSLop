@@ -1,3 +1,5 @@
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
 using System.Diagnostics;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
@@ -19,28 +21,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// debug mask). While on, <see cref="AvatarDrawInfo"/> is rescanned at most once a second when the scene
         /// changed; while off nothing is computed.
         /// </summary>
-        /// <summary>
-        /// Camera view preset index (Rear, Front, Side; the official camera floater's preset list). Persisted; a change
-        /// resets the orbit and zoom.
-        /// </summary>
-        public int CameraPresetIndex
-        {
-            get => (int)RenderCamera.Preset;
-            set
-            {
-                var preset = (WorldCameraPreset)Math.Clamp(value, 0, 2);
-                if (RenderCamera.Preset == preset)
-                {
-                    return;
-                }
-
-                RenderCamera.Preset = preset;
-                _settings.CameraPreset = (int)preset;
-                _settings.Save();
-                OnPropertyChanged();
-                DiagnosticsHub.Record("camera", "Camera preset changed.", new { preset = preset.ToString() });
-            }
-        }
 
         public bool ShowAvatarDrawInfo
         {

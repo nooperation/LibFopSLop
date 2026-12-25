@@ -28,6 +28,8 @@ namespace LibFopSLop.Client
             private TimeSpan? _lastGroundJumpInput;
             private AvatarJumpPhase _jumpPhase;
 
+            public static bool EndsAnimation(Guid animationId) => s_motionStopTimes.ContainsKey(animationId);
+
             public void ObserveJumpAnimations(SimAnimation[] animations)
             {
                 UpdateJumpPhase(animations);

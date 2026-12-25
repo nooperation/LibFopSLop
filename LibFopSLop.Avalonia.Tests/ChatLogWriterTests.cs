@@ -214,7 +214,7 @@ public sealed class ChatLogWriterTests
             ChatLogService.BuildLogPath(folder, "   ", new DateTime(2026, 1, 2)));
     }
     [Fact]
-    public void RecentHistoryReadsWholeLinesFromTheNewestLog()
+    public void RecentHistoryReadsWholeLinesOfEveryDay()
     {
         var folder = CreateFolder();
         try
@@ -224,15 +224,14 @@ public sealed class ChatLogWriterTests
             File.WriteAllText(
                 Path.Combine(folder, "2026-12-18 - Nearby.log"),
                 "2026-12-18 09:30:01 Ann: hello\r\nnot a log line\n2026-12-18 09:30:05 [09:30] Bob: hi there\n");
-            var settings = new ViewerSettings { LogChat = true, ChatLogDirectory = folder };
 
-            var lines = ChatLogService.ReadRecentHistory(settings, "Nearby");
+            var lines = ChatLogService.ReadTranscript(folder, title => ChatLogService.IsSameTitle(title, "Nearby"));
 
-            Assert.Equal(2, lines.Count);
-            Assert.Equal(new DateTime(2026, 12, 18, 9, 30, 1), lines[0].Timestamp);
-            Assert.Equal("Ann: hello", lines[0].Text);
-            Assert.Equal("[09:30] Bob: hi there", lines[1].Text);
-            Assert.Empty(ChatLogService.ReadRecentHistory(new ViewerSettings { LogChat = false, ChatLogDirectory = folder }, "Nearby"));
+            Assert.Equal(3, lines.Count);
+            Assert.Equal("Old: day", lines[0].Text);
+            Assert.Equal(new DateTime(2026, 12, 18, 9, 30, 1), lines[1].Timestamp);
+            Assert.Equal("Ann: hello", lines[1].Text);
+            Assert.Equal("[09:30] Bob: hi there", lines[2].Text);
         }
         finally
         {

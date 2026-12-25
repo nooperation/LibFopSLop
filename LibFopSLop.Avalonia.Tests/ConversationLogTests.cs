@@ -80,4 +80,13 @@ public sealed class ConversationLogTests
         Assert.Equal(ConversationLog.DirectSessionId(agent, other), ConversationLog.DirectSessionId(other, agent));
         Assert.Equal(agent, ConversationLog.DirectSessionId(agent, agent));
     }
+
+    [Theory]
+    [InlineData("Luskwood", "Luskwood", true)]
+    [InlineData("Fans - Luskwood", "Luskwood", false)]
+    [InlineData("a_b", "a/b", true)]
+    public void ALogBelongsToItsWholeTitle(string fileTitle, string title, bool expected)
+    {
+        Assert.Equal(expected, ChatLogService.IsSameTitle(fileTitle, title));
+    }
 }

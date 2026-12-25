@@ -18,7 +18,7 @@
       <Grid ColumnDefinitions="*,Auto,Auto">
         <TextBox x:Name="SearchBox"
                  Text="{Binding SearchText, Mode=TwoWay}"
-                 PlaceholderText="Region name"
+                 PlaceholderText="Region, the beginning of its name, or an address"
                  KeyDown="OnSearchKeyDown"
                  AutomationProperties.Name="Region name to find" />
         <Button Grid.Column="1" Content="Find" Command="{Binding FindCommand}" Margin="8,0,0,0" MinWidth="80" />
@@ -36,6 +36,10 @@
         <Button Classes="compact" Content="↑" Command="{Binding PanUpCommand}" MinWidth="34" AutomationProperties.Name="Pan up" />
         <Button Classes="compact" Content="↓" Command="{Binding PanDownCommand}" MinWidth="34" AutomationProperties.Name="Pan down" />
         <Button Classes="compact" Content="→" Command="{Binding PanRightCommand}" MinWidth="34" AutomationProperties.Name="Pan right" />
+        <Button Classes="compact" Content="Home" Command="{Binding HomeCommand}" Margin="8,0,0,0" ToolTip.Tip="Teleports home" AutomationProperties.Name="Teleport home" />
+        <Button x:Name="FriendsButton" Classes="compact" Content="Friends ▾" Click="OnFriendsClick" AutomationProperties.Name="Show a friend on the map" />
+        <Button Classes="compact" Content="Landmark…" Click="OnLandmarkClick" AutomationProperties.Name="Show a landmark on the map" />
+        <Button Classes="compact" Content="Show selection" Command="{Binding ShowSelectionCommand}" />
       </StackPanel>
       <WrapPanel Orientation="Horizontal" Margin="0,2,0,0">
         <TextBlock Text="Layers" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -43,6 +47,10 @@
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show infohubs"
                   AutomationProperties.HelpText="Shows infohub markers on the map." />
+        <CheckBox Content="Places I have been" IsChecked="{Binding ShowVisited, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show places I have been"
+                  AutomationProperties.HelpText="Marks the places of your teleport history." />
         <CheckBox Content="Land for sale" IsChecked="{Binding ShowLandForSale, Mode=TwoWay}"
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show land for sale"
@@ -51,6 +59,9 @@
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show estimated resident dots"
                   AutomationProperties.HelpText="Shows anonymous green estimate dots at zoom 3 or closer for regions you are not connected to. Connected nearby regions always show live named dots instead." />
+        <CheckBox Content="Grid coordinates" IsChecked="{Binding ShowCoordinates, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.HelpText="Shows the grid coordinates under the names of the regions. The search takes them too, as 997,1002." />
         <TextBlock Text="Events" Classes="muted" VerticalAlignment="Center" Margin="0,0,10,0" />
         <CheckBox Content="General" IsChecked="{Binding ShowGeneralEvents, Mode=TwoWay}"
                   Margin="0,0,10,0"
@@ -90,6 +101,7 @@
                  AutomationProperties.Name="Destination Z" />
         <Button Content="Teleport" Command="{Binding TeleportCommand}" MinWidth="100"
                 AutomationProperties.Name="Teleport to selected region" />
+        <Button Content="Copy the address" Click="OnCopyAddressClick" Margin="8,0,0,0" ToolTip.Tip="The link to the chosen point, for giving on" />
         <Button Content="Stop tracking" Command="{Binding StopTrackingCommand}" Margin="8,0,0,0"
                 ToolTip.Tip="{Binding TrackingText}" AutomationProperties.Name="Stop tracking" />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" Margin="8,0,0,0" MinWidth="90" />
@@ -113,6 +125,7 @@
                               TargetMarkerY="{Binding TargetMarkerY}"
                               ShowDots="True"
                               ShowLabels="True"
+                              ShowCoordinates="{Binding ShowCoordinates}"
                               IsInteractive="True"
                               RegionClicked="OnRegionClicked"
                               RegionDoubleTapped="OnRegionDoubleTapped"
@@ -122,6 +135,20 @@
 
       <Border Grid.Column="1" Classes="panel" Margin="10,0,0,0">
         <DockPanel Margin="6">
+          <DockPanel DockPanel.Dock="Top" IsVisible="{Binding HasFoundRegions}" Margin="0,0,0,8">
+            <DockPanel DockPanel.Dock="Top" Margin="2,2,2,6">
+              <Button DockPanel.Dock="Right" Classes="compact" Content="×" Command="{Binding ClearFoundCommand}" AutomationProperties.Name="Close the regions found" />
+              <TextBlock Text="Regions found" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </DockPanel>
+            <ListBox x:Name="FoundList" ItemsSource="{Binding FoundRegions}" SelectedItem="{Binding SelectedFound, Mode=TwoWay}" Classes="roster" MaxHeight="240"
+                     AutomationProperties.Name="Regions found">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:MapRegionRow">
+                  <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding AccessibleName}" AutomationProperties.Name="{Binding AccessibleName}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
           <TextBlock DockPanel.Dock="Top"
                      Text="Regions in view"
                      FontWeight="SemiBold"

@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
@@ -8,6 +9,40 @@ namespace LibFopSLop.Avalonia.Tests
     public sealed class SettingsEditorFieldsTests
     {
         private static readonly LlsdXml.Map Empty = new(new Dictionary<string, LlsdXml.Value>());
+
+        [Theory]
+        [InlineData("1.25", 1.25)]
+        [InlineData(" 99999 ", 0)]
+        [InlineData("-99999", 0)]
+        public void TypedNumbersMoveTheSliderInsideItsRange(string text, double expected)
+        {
+            var changes = new List<float>();
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { });
+            var row = set.Tabs.SelectMany(static tab => tab.Fields).First(static field => field.Minimum <= 1.25 && field.Maximum >= 2);
+
+            Assert.True(row.TrySetText(text));
+
+            var wanted = expected != 0 ? expected : text.Contains('-') ? row.Minimum : row.Maximum;
+            Assert.Equal(wanted, row.Value, 5);
+            Assert.True(changes.Count <= 1);
+        }
+
+        [Fact]
+        public void AnUnchangedOrUnreadableNumberKeepsEveryDigitOfTheValue()
+        {
+            var changes = new List<float>();
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { });
+            var row = set.Tabs.SelectMany(static tab => tab.Fields).First(static field => field.Minimum <= 1.25 && field.Maximum >= 2);
+            row.Load(1.23456f);
+
+            Assert.True(row.TrySetText(row.ValueText));
+            Assert.False(row.TrySetText("much"));
+            Assert.False(row.TrySetText("NaN"));
+            Assert.False(row.TrySetText(string.Empty));
+
+            Assert.Equal(1.23456, row.Value, 4);
+            Assert.Empty(changes);
+        }
 
         [Fact]
         public void EveryFieldReadsItsDefaultFromAnEmptyFrameInsideItsRange()
@@ -23,6 +58,25 @@ namespace LibFopSLop.Avalonia.Tests
                     Assert.True(MathF.Abs(WorldSettingsEditorFields.Get(kind, written, field.Id) - expected) < 0.02f * MathF.Max(1f, MathF.Abs(expected)), field.Id);
                 }
             }
+        }
+
+        [Fact]
+        public void TheThreePartsOfAColourMakeOneSwatch()
+        {
+            var changes = new List<(string Id, float Value)>();
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (id, value) => changes.Add((id, value)), (_, _) => { });
+            set.Load(Empty);
+            var tab = set.Tabs[0];
+
+            Assert.Equal(["Ambient", "Blue horizon", "Blue density"], tab.Colors.Select(color => color.Label));
+            Assert.DoesNotContain(tab.Fields, field => field.Label.Contains("Ambient", StringComparison.Ordinal));
+            Assert.Equal(["Sun and moon"], set.Tabs.Single(entry => entry.Header == WorldSettingsEditorFields.SunMoonTab).Colors.Select(color => color.Label));
+            Assert.Empty(changes);
+
+            tab.Colors[1].SetColor(new(1f, 0.5f, 0f));
+
+            Assert.Equal([("blue_horizon.0", 1f), ("blue_horizon.1", 0.5f), ("blue_horizon.2", 0f)], changes);
+            Assert.Equal("#FF8000", tab.Colors[1].Hex);
         }
 
         [Fact]

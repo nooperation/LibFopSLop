@@ -22,6 +22,24 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.InRange(first, -3f, 3f);
         }
 
+        [Theory]
+        [InlineData(WorldPrimitiveShape.Tree)]
+        [InlineData(WorldPrimitiveShape.Grass)]
+        [InlineData(WorldPrimitiveShape.Box)]
+        public void HiddenPlantsAreLeftOutAndNothingElseIs(WorldPrimitiveShape shape)
+        {
+            var id = Guid.NewGuid();
+            var scene = new WorldScene();
+            scene.AddOrUpdate(new WorldSceneObject(
+                id, 1, 0, new Vector3(5f, 0f, 0f), Quaternion.Identity, new Vector3(4f, 4f, 4f), shape, Vector4.One));
+
+            var shown = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64);
+            var hidden = WorldMeshBuilder.Build(scene.Capture(), Vector3.Zero, 64, hidePlants: true);
+
+            Assert.Contains(shown.Vertices, vertex => vertex.ObjectId == id);
+            Assert.Equal(shape == WorldPrimitiveShape.Box, hidden.Vertices.Any(vertex => vertex.ObjectId == id));
+        }
+
         [Fact]
         public void SpeciesNoisePerturbsTheTrunkRing()
         {

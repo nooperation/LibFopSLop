@@ -163,6 +163,55 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task StoppingAGestureEndsItsStepsAndItsAnimations()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.TryExpectAsync(MessageId.AgentAnimation, TimeSpan.FromMilliseconds(150), token);
+                using var events = client.Subscribe<GestureFinishedEvent>();
+                await using var reader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                var animation = Guid.NewGuid();
+                var gesture = CreateGesture(new GestureAnimationStep("dance", animation));
+                Assert.False(client.Gestures.Stop(gesture.ItemId));
+
+                // The steps are done at once, but the gesture plays until its animation ends (mWaitingAtEnd).
+                var playback = client.Gestures.PlayAsync(gesture, cancellationToken: token);
+                var start = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(animation, new Guid(start.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(1, start.Body[49]);
+                await Task.Delay(100, token);
+                Assert.False(playback.IsCompleted);
+                Assert.True(client.Gestures.IsPlaying(gesture.ItemId));
+
+                Assert.True(client.Gestures.Stop(gesture.ItemId));
+                var stop = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(animation, new Guid(stop.Body.AsSpan(33, 16), bigEndian: true));
+                Assert.Equal(0, stop.Body[49]);
+                await playback.WaitAsync(TimeSpan.FromSeconds(5), token);
+                Assert.False(client.Gestures.IsPlaying(gesture.ItemId));
+                Assert.Null((await ExpectEventAsync<GestureFinishedEvent>(reader, _ => true)).ErrorCode);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public void EveryBuiltInGestureAnimationHasAnId()
+        {
+            var offered = LibFopSLop.Client.Animations.BuiltInAnimations.ForGestures;
+            Assert.Equal(69, offered.Count);
+            Assert.Equal(69, offered.Select(entry => entry.Id).Distinct().Count());
+            Assert.Contains(offered, entry => entry.Label == "Wave");
+        }
+
+        [Fact]
         public async Task KeyTriggeredGestureWaitsForTheKeyRelease()
         {
             using var deadline = Watchdog();

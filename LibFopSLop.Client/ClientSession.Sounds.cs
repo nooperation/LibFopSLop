@@ -83,7 +83,7 @@ namespace LibFopSLop.Client
             }
 
             var maximum = MaturityValue(_login?.AgentAccessMax);
-            var preferred = MaturityValue(_login?.AgentRegionAccess);
+            var preferred = PreferredMaturityValue;
             return access switch
             {
                 21 => maximum >= 21 && preferred >= 21,

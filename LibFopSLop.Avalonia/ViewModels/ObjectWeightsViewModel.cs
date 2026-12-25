@@ -202,6 +202,18 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal static (int Rezzed, int Total) LandCapacity(int simWideTotalPrims, int simWideMaxPrims, uint regionMaxTasks) =>
             (simWideTotalPrims, regionMaxTasks > 0 ? (int)Math.Min(simWideMaxPrims, regionMaxTasks) : simWideMaxPrims);
 
+        /// <summary>How much more the land you are on takes, for the end of a sentence; empty when that is not known.</summary>
+        internal static string DescribeRoom(int simWideTotalPrims, int simWideMaxPrims, uint regionMaxTasks)
+        {
+            var (rezzed, total) = LandCapacity(simWideTotalPrims, simWideMaxPrims, regionMaxTasks);
+            if (total <= 0)
+            {
+                return string.Empty;
+            }
+
+            return total > rezzed ? $"; this land has room for {total - rezzed:N0} more" : "; this land is full";
+        }
+
         private void ShowNothingSelected()
         {
             RenderInfo = null;

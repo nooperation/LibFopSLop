@@ -139,6 +139,14 @@ namespace LibFopSLop.Tests
                 Assert.Equal(43u, (await sitting).ParentLocalId);
                 // Seated, the location is the seat composed with the seat-relative offset, not the approach end point.
                 Assert.Equal(new Vector3(120, 130, 25.5f), client.Avatar.Location!.Position);
+
+                // A script that moves its sitter sends the new seat-relative position as a terse update.
+                grid.Simulator.Send(MessageId.ImprovedTerseObjectUpdate, 110,
+                    ObjectTerse(42, new Vector3(1, 0, 1.5f), Quaternion.Identity, footPlane: Vector4.Zero));
+                while (client.Avatar.Location!.Position != new Vector3(121, 130, 26.5f))
+                {
+                    await Task.Delay(5, deadline.Token);
+                }
             }
             finally
             {

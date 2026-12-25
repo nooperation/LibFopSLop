@@ -133,6 +133,8 @@ namespace LibFopSLop.Client
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && linked.IsCancellationRequested == false)
             {
+                // The next caller asks again instead of waiting for this answer
+                _regionHandles.TryRemove(KeyValuePair.Create(regionId, request));
                 throw new RegionException("RegionHandleTimeout");
             }
         }

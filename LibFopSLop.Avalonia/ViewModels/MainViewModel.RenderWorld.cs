@@ -2805,6 +2805,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
+                if (RlvEnvironmentLocked)
+                {
+                    // RlvActions::canChangeEnvironment; the box goes back to what it was
+                    RlvPermits(RlvViewerFeature.Environment);
+                    Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(WorldEnvironmentTime)));
+                    return;
+                }
+
                 _settings.WorldEnvironmentTime = time;
                 _settings.Save();
                 _lastEnvironmentPosition = double.NaN;
@@ -2992,6 +3000,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.WorldMaximumFrameRate = rate;
                 _settings.Save();
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(CurrentWorldFrameRateCap));
                 OnPropertyChanged(nameof(WorldMaximumFrameRateIndex));
             }
         }
@@ -3098,6 +3107,35 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.WorldAntiAliasing = next;
                 _settings.Save();
                 OnPropertyChanged();
+            }
+        }
+
+        public Models.ColorVisionMode ColorVisionMode
+        {
+            get => _settings.ColorVisionMode;
+            set
+            {
+                if (_settings.ColorVisionMode != value)
+                {
+                    _settings.ColorVisionMode = value;
+                    _settings.Save();
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public int ColorVisionStrength
+        {
+            get => _settings.ColorVisionStrength;
+            set
+            {
+                var next = Math.Clamp(value, 0, 100);
+                if (_settings.ColorVisionStrength != next)
+                {
+                    _settings.ColorVisionStrength = next;
+                    _settings.Save();
+                    OnPropertyChanged();
+                }
             }
         }
 
@@ -3256,6 +3294,23 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _settings.WorldBriefNameTags = value;
+                _settings.Save();
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>The metres to everyone else in their name tags. This client's addition.</summary>
+        public bool WorldNameTagDistance
+        {
+            get => _settings.WorldNameTagDistance;
+            set
+            {
+                if (_settings.WorldNameTagDistance == value)
+                {
+                    return;
+                }
+
+                _settings.WorldNameTagDistance = value;
                 _settings.Save();
                 OnPropertyChanged();
             }
@@ -3564,6 +3619,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// RenderHighlightSelections (default on, session-only): draw selection silhouettes and the
         /// in-progress rectangle highlight.
         /// </summary>
+        public int PictureGuide
+        {
+            get => _settings.PictureGuide;
+            set
+            {
+                if (_settings.PictureGuide != value)
+                {
+                    _settings.PictureGuide = value;
+                    _settings.Save();
+                    OnPropertyChanged();
+                }
+            }
+        }
+
         public bool WorldShowSelectionOutlines
         {
             get => _showSelectionOutlines;
@@ -3614,6 +3683,53 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.GridSubUnit = value;
                 _settings.Save();
                 OnPropertyChanged();
+            }
+        }
+
+        public bool StretchTextures
+        {
+            get => _settings.StretchTextures;
+            set
+            {
+                if (_settings.StretchTextures != value)
+                {
+                    _settings.StretchTextures = value;
+                    _settings.Save();
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public bool StretchBothSides
+        {
+            get => _settings.StretchBothSides;
+            set
+            {
+                if (_settings.StretchBothSides != value)
+                {
+                    _settings.StretchBothSides = value;
+                    _settings.Save();
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        /// <summary>Who spoke last comes first among the participants of every group chat.</summary>
+        public bool ShowsSpeakersFirst
+        {
+            get => _settings.ShowsSpeakersFirst;
+            set
+            {
+                if (_settings.ShowsSpeakersFirst != value)
+                {
+                    _settings.ShowsSpeakersFirst = value;
+                    _settings.Save();
+                    OnPropertyChanged();
+                    foreach (var conversation in Conversations)
+                    {
+                        conversation.ShowsSpeakersFirst = value;
+                    }
+                }
             }
         }
 
@@ -3721,7 +3837,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             long RenderModeRevision,
             bool Colorize,
             float AreaLimit,
-            WorldAvatarComplexityMode ComplexityMode);
+            WorldAvatarComplexityMode ComplexityMode,
+            float? SilhouetteDistance = null,
+            long SilhouetteTick = 0);
 
         private static readonly JellyScanKey InvalidJellyScanKey = new(
             -1, -1, -1, 0, -1, false, -1f, WorldAvatarComplexityMode.LimitByComplexity);
@@ -3730,23 +3848,63 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _avatarRenderModeRevision;
 
         private static readonly HashSet<Guid> s_noHiddenAvatars = [];
-        private IReadOnlySet<Guid> _hiddenAvatars = s_noHiddenAvatars;
+        private HiddenAvatarSet _hiddenAvatars = HiddenAvatarSet.Empty;
 
         /// <summary>
         /// Residents blocked through the grid mute list. The renderer hides their avatars entirely, the
         /// official AOA_INVISIBLE path (LLVOAvatar::getOverallAppearance, llvoavatar.cpp:12094-12097).
-        /// Bound to the viewport; names and attachments disappear with the avatar.
+        /// Bound to the viewport; names and attachments disappear with the avatar. <see cref="ShownPeople"/> hides more.
         /// </summary>
         public IReadOnlySet<Guid> HiddenAvatars => _hiddenAvatars;
 
+        /// <summary>
+        /// Owners whose particle sources stay off: block list entries that cover particles. The official viewer stops the
+        /// particles of every blocked owner (llviewerpartsim.cpp:738-746 passes no flag), which leaves its own
+        /// "Block particles" choice without effect; here the choice counts.
+        /// </summary>
+        public IReadOnlySet<Guid> ParticleBlockedOwners { get; private set; } = s_noHiddenAvatars;
+
+        /// <summary>The ids of the entries that cover particles.</summary>
+        internal static HashSet<Guid> CollectParticleBlockedOwners(IEnumerable<ObjectMuteEntry> entries)
+        {
+            var ids = new HashSet<Guid>();
+            foreach (var entry in entries)
+            {
+                if (entry.Type is ObjectMuteType.Agent or ObjectMuteType.Group
+                    && entry.Id != Guid.Empty
+                    && (entry.Flags & ObjectMuteFlags.DontMuteParticles) == 0)
+                {
+                    ids.Add(entry.Id);
+                }
+            }
+
+            return ids;
+        }
+
+        private void RefreshParticleBlockedOwners()
+        {
+            var ids = _session.Client?.Chat is { } chat
+                ? CollectParticleBlockedOwners(chat.ServerMutes.Concat(chat.AppliedServerMutes))
+                : [];
+            if (ids.SetEquals(ParticleBlockedOwners) == false)
+            {
+                ParticleBlockedOwners = ids;
+                OnPropertyChanged(nameof(ParticleBlockedOwners));
+            }
+        }
+
+        /// <summary>The block list gained, lost or changed an entry.</summary>
+        public event EventHandler? BlockListChanged;
+
         internal void HandleMuteListEntryUpdated(ObjectMuteEntry entry)
         {
+            RefreshParticleBlockedOwners();
+            BlockListChanged?.Invoke(this, EventArgs.Empty);
             if (entry.Type == ObjectMuteType.Agent && entry.Id != Guid.Empty)
             {
-                if (_hiddenAvatars.Contains(entry.Id) == false)
+                if (_hiddenAvatars.Blocked.Contains(entry.Id) == false)
                 {
-                    var next = new HashSet<Guid>(_hiddenAvatars) { entry.Id };
-                    _hiddenAvatars = next;
+                    _hiddenAvatars = HideAvatars(_hiddenAvatars.Blocked.Append(entry.Id));
                     RefreshNameTagDirectory();
                     InvalidateJellyScan();
                     OnPropertyChanged(nameof(HiddenAvatars));
@@ -3755,11 +3913,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            RefreshHiddenAvatars();
+            RefreshHiddenAvatarSet();
         }
 
         /// <summary>Rebuilds the hidden set from the grid mute list plus mutes applied this session.</summary>
         internal void RefreshHiddenAvatars()
+        {
+            RefreshHiddenAvatarSet();
+            BlockListChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void RefreshHiddenAvatarSet()
         {
             var ids = new HashSet<Guid>();
             if (_session.Client?.Chat is { } chat)
@@ -3775,10 +3939,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var changed = ids.Count != _hiddenAvatars.Count || ids.Except(_hiddenAvatars).Any();
-            _hiddenAvatars = ids.Count == 0 ? s_noHiddenAvatars : ids;
-            if (changed)
+            RefreshParticleBlockedOwners();
+            var next = HideAvatars(ids);
+            if (next.Equals(_hiddenAvatars) == false)
             {
+                _hiddenAvatars = next;
                 RefreshNameTagDirectory();
                 InvalidateJellyScan();
             }
@@ -3989,7 +4154,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            var silhouetteDistance = RlvSilhouetteDistance;
             if (limit == 0
+                && silhouetteDistance is null
                 && hasNeverRender == false
                 && complexityMode != WorldAvatarComplexityMode.OnlyShowFriends)
             {
@@ -4007,7 +4174,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 modeRevision,
                 colorize,
                 areaLimit,
-                complexityMode);
+                complexityMode,
+                silhouetteDistance,
+                silhouetteDistance is null ? 0 : Environment.TickCount64 / 500);
             if (key == _jellyScanKey)
             {
                 return;
@@ -4018,6 +4187,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var wornByAvatar = WorldAvatarComplexityEstimator.CollectWornByAvatar(snapshot);
             var selfId = SelfId;
             var hidden = HiddenAvatars;
+            var ownPosition = RenderCamera.Capture().Position;
             var colors = new Dictionary<Guid, Vector4>();
             foreach (var avatar in snapshot.Objects)
             {
@@ -4029,6 +4199,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (hidden.Contains(avatar.Id))
                 {
                     // isInMuteList() outranks every visual-mute setting in getOverallAppearance.
+                    continue;
+                }
+
+                if (silhouetteDistance is { } silhouettesFrom
+                    && Vector3.Distance(avatar.Position, ownPosition) > silhouettesFrom)
+                {
+                    // LLVOAvatar::getOverallAppearance: a silhouette outranks Always Render
+                    colors[avatar.Id] = s_silhouetteColor;
                     continue;
                 }
 
@@ -4067,8 +4245,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private static readonly List<WorldSceneObject> s_noWornObjects = [];
+        private static readonly Vector4 s_silhouetteColor = new(0f, 0f, 0f, 1f);
 
-        private float EffectiveWorldDrawDistance => WorldDrawDistance > 0
+        internal float EffectiveWorldDrawDistance => WorldDrawDistance > 0
             ? WorldDrawDistance : WorldViewport.SelectQualityDrawDistance(WorldQualityLevel);
 
         private async Task UpdateSimulatorDrawDistanceAsync()
@@ -5023,6 +5202,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     hasAlpha)
                 {
                     Retain = true,
+                    Revision = ++_compositionRevision,
                 });
                 // A local composite goes through the same avatar passes as a server bake: body,
                 // head and eyes alpha-tested at 0.2, hair and skirt in the transparent sequence.
@@ -5058,6 +5238,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : 0,
             });
         }
+
+        private long _compositionRevision;
 
         private void RebuildSelfGeometryLocked(Guid avatarId, byte[] visualParameters)
         {
@@ -6065,6 +6247,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _avatarSkeletonPoses.Remove(avatarId);
             _avatarBlinks.Remove(avatarId);
             _avatarLipSync.Remove(avatarId);
+            _avatarExpressions.Remove(avatarId);
             foreach (var key in _avatarConstraintStates.Keys.ToArray())
             {
                 if (key.AvatarId == avatarId)
@@ -6185,6 +6368,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             // LLVOAvatar::remapMotionID: the new walk/run cycles, and female variants for female shapes.
             var female = IsAvatarFemaleForMotions(avatarId);
             _avatarAnimationRemapFemale[avatarId] = female;
+            ObserveExpressionSignalsLocked(avatarId, signals);
+            signals = WithoutOthersLocked(avatarId, signals);
             var animationIds = new List<Guid>();
             if (AnimationsClient.NeedsBaseAnimation(signals) == true)
             {
@@ -6192,6 +6377,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             foreach (var signal in signals)
             {
+                if (SecondLifeExpression.ParameterOf(signal.Id) is not null)
+                {
+                    // Built into the viewer: there is no asset to ask for
+                    continue;
+                }
+
                 var remapped = SecondLifeMotionRemap.Remap(signal.Id, female);
                 if (remapped != Guid.Empty && animationIds.Contains(remapped) == false)
                 {
@@ -6268,6 +6459,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                     .ToArray();
                 if (ordered.Length > 0)
                 {
+                    foreach (var entry in ordered)
+                    {
+                        if (entry.Animation.ExpressionParameter is { } face
+                            && previous?.Animations.Any(previousEntry => previousEntry.Id == entry.Id) != true)
+                        {
+                            StartExpressionLocked(avatarId, face);
+                        }
+                    }
+
                     _avatarAnimationPlaybacks[avatarId] = new AvatarAnimationPlayback(ordered);
                     PruneAvatarConstraintStates(avatarId, ordered, previous);
                     _avatarAnimationNextAttempt.Remove(avatarId);
@@ -6680,7 +6880,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 for (var objectIndex = 0; objectIndex < objects.Count; objectIndex++)
                 {
                     var candidate = objects[objectIndex];
-                    if (candidate.Shape != WorldPrimitiveShape.Avatar)
+                    if (candidate.Shape != WorldPrimitiveShape.Avatar || _poseHolds.ContainsKey(candidate.Id))
                     {
                         continue;
                     }
@@ -7058,6 +7258,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 avatarSamplesAllocated += GC.GetAllocatedBytesForCurrentThread() - sampleAllocStart;
+                var hold = PoseHoldOf(avatar.Id);
 
                 // LLEditingMotion also requests a relaxed right hand (HAND_POSE_RELAXED_R) while a
                 // POINTAT hint is active, with its own Hand Pose Priority (lleditingmotion.cpp).
@@ -7109,7 +7310,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                             handPoseParameters,
                             handPoseOptions,
                             GetAvatarWearableWeights(avatar.Id),
-                            BlendHandPoseWeights(handPoseBlend.From, handPoseBlend.To, progress));
+                            WithExpression(avatar.Id, BlendHandPoseWeights(handPoseBlend.From, handPoseBlend.To, progress)));
                         if (handPoseGeometry is not null)
                         {
                             _avatarAppearanceGeometry[avatar.Id] = handPoseGeometry;
@@ -7142,8 +7343,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                         || Math.Abs(lipAah - lipState.AppliedAah) >= 0.1f
                         || (lipOoh == 0f && lipAah == 0f && (lipState.AppliedOoh != 0f || lipState.AppliedAah != 0f)));
                 var lipActive = lipOoh > 0f || lipAah > 0f || (lipState is not null && (lipState.AppliedOoh > 0f || lipState.AppliedAah > 0f));
+                var expression = UpdateExpressionLocked(avatar.Id, now);
                 if (updatesMorphGeometry
-                    && ((blinkChanged
+                    && (expression is not null
+                        || (blinkChanged
                             && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f))
                         || (lipChanged && lipActive))
                     && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var blinkParameters)
@@ -7164,12 +7367,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                                     0f,
                                     1f))
                             : MergeHandPoseWeights(null, _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose));
+                        if (expression is not null)
+                        {
+                            SetAppliedExpression(avatar.Id, expression);
+                        }
+
                         var blinkGeometry = TryBuildAvatarGeometry(
                             avatar.Id,
                             blinkParameters,
                             blinkOptions,
                             GetAvatarWearableWeights(avatar.Id),
-                            MergeLipSyncWeights(MergeBlinkWeights(blinkHandWeights, blinkLeft, blinkRight), lipOoh, lipAah));
+                            MergeLipSyncWeights(MergeBlinkWeights(WithExpression(avatar.Id, blinkHandWeights), blinkLeft, blinkRight), lipOoh, lipAah));
                         if (blinkGeometry is not null)
                         {
                             _avatarAppearanceGeometry[avatar.Id] = blinkGeometry;
@@ -7200,6 +7408,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     SetAvatarBlendedSample(avatar.Id, blended);
                 }
+
+                // The animations go on underneath, in their own buffer, for the moment the avatar is let go
+                blended = hold?.Sample ?? blended;
 
                 var wearableWeights = GetAvatarWearableWeights(avatar.Id);
                 SecondLifeJointOverrides jointOverrides;
@@ -7264,7 +7475,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     // LLKeyframeMotion::applyConstraints runs the .anm joint constraints on the posed
                     // skeleton before the editing/look-at motions override their own joints.
-                    if (ApplyAvatarConstraints(
+                    if (hold is null && ApplyAvatarConstraints(
                         avatar,
                         skeleton,
                         parameters,
@@ -7283,7 +7494,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     // An incoming (or locally applied) POINTAT hint poses the left arm like
                     // LLEditingMotion, including its 0.1 s target lag and 0.5 s ease-out.
-                    if (ApplyAvatarPointAtPose(
+                    if (hold is null && ApplyAvatarPointAtPose(
                         avatar,
                         skeleton,
                         pose,
@@ -7305,7 +7516,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                     // A received (or injected) LOOK_AT row turns the head, neck and torso like
                     // LLHeadRotMotion, composing with the point-at arm overrides in one rebuild.
-                    if (ApplyAvatarLookAtPose(
+                    if (hold is null && ApplyAvatarLookAtPose(
                         avatar,
                         skeleton,
                         pose,
@@ -7443,7 +7654,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         avatar.Id,
                         parameters,
                         options!,
-                        MergeHandPoseWeights(lodPhysics, _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose)),
+                        WithExpression(avatar.Id, MergeHandPoseWeights(lodPhysics, _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose))),
                         wearableWeights,
                         lodPreviousGeometry);
                     _avatarGeometryRequestTimestamps[avatar.Id] = now;
@@ -7514,9 +7725,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     avatar.Id,
                     parameters,
                     options!,
-                    MergeHandPoseWeights(
+                    WithExpression(avatar.Id, MergeHandPoseWeights(
                         physicsOverrides,
-                        _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose)),
+                        _avatarHandPoses.GetValueOrDefault(avatar.Id, DefaultHandPose))),
                     // The wearable weights dictionary is replaced wholesale when the composition
                     // changes and the background builder only reads it while the request is current.
                     wearableWeights,
@@ -9310,6 +9521,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                 targets.Add(candidate);
             }
 
+            var textures = TexturesOf(targets);
+            var forgotten = RestartTextures(client, targets, textures, alsoFromDisk: false);
+
+            // Rebuild the body and its morphs from the still-cached appearance on the next animation tick.
+            lock (_avatarStateLock)
+            {
+                _avatarPhysicsGeometryPending.Add(avatarId);
+            }
+            DiagnosticsHub.Record("avatar-reload", "Avatar textures restarted.", new
+            {
+                avatarId,
+                objects = targets.Count,
+                textures = textures.Count,
+                forgotten,
+            });
+        }
+
+        private static HashSet<Guid> TexturesOf(IReadOnlyList<WorldSceneObject> targets)
+        {
             var textures = new HashSet<Guid>();
             foreach (var worldObject in targets)
             {
@@ -9324,35 +9554,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            var forgotten = 0;
-            foreach (var textureId in textures)
-            {
-                if (RenderScene.ForgetTexture(textureId) == true)
-                {
-                    forgotten++;
-                }
-
-                _worldTextureAssets.Forget(textureId);
-            }
-
-            // Re-queue now for a prompt reload; the missing-texture sweep would also catch these.
-            foreach (var worldObject in targets)
-            {
-                QueueRenderAssets(client, worldObject);
-            }
-
-            // Rebuild the body and its morphs from the still-cached appearance on the next animation tick.
-            lock (_avatarStateLock)
-            {
-                _avatarPhysicsGeometryPending.Add(avatarId);
-            }
-            DiagnosticsHub.Record("avatar-reload", "Avatar textures restarted.", new
-            {
-                avatarId,
-                objects = targets.Count,
-                textures = textures.Count,
-                forgotten,
-            });
+            return textures;
 
             void AddTexture(Guid textureId)
             {
@@ -9361,6 +9563,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                     textures.Add(textureId);
                 }
             }
+        }
+
+        /// <summary>Drops the textures of these objects and asks for them again.</summary>
+        /// <returns>How many of them were in the scene.</returns>
+        private int RestartTextures(SecondLifeClient client, IReadOnlyList<WorldSceneObject> targets, IReadOnlyCollection<Guid> textures, bool alsoFromDisk)
+        {
+            var forgotten = 0;
+            foreach (var textureId in textures)
+            {
+                if (RenderScene.ForgetTexture(textureId) == true)
+                {
+                    forgotten++;
+                }
+
+                _worldTextureAssets.Forget(textureId, alsoFromDisk);
+            }
+
+            // Re-queue now for a prompt reload; the missing-texture sweep would also catch these.
+            foreach (var worldObject in targets)
+            {
+                QueueRenderAssets(client, worldObject);
+            }
+
+            return forgotten;
         }
 
         /// <summary>Diagnostics: loads (or returns the cached) .anm asset for inspection via GET /animation.</summary>
@@ -10305,11 +10531,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             var totalSteps = objects.Count;
             // HUD-only World view: only worn HUD prims are drawn, so world objects add no mesh LOD or texture demand.
             var hudOnly = _settings.WorldHudOnly;
+            var hidden = DerenderedObjects;
             while (_renderObjectLodScanCursor < totalSteps)
             {
                 var stepStarted = Stopwatch.GetTimestamp();
                 var worldObject = objects[_renderObjectLodScanCursor];
-                if (hudOnly == true && WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == false)
+                if ((hidden.Count > 0 && hidden.Contains(worldObject.Id))
+                    || (hudOnly == true && WorldAttachmentHierarchy.IsHudAttachment(worldObject, objectsByLocalId) == false))
                 {
                     _renderObjectLodScanCursor++;
                     continue;
@@ -10629,6 +10857,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyDictionary<uint, WorldSceneObject>? objectsByLocalId = null,
             Vector3? precomputedPosition = null)
         {
+            if (ChosenMeshLod(worldObject.Id) is { } chosen)
+            {
+                return chosen;
+            }
+
             Vector3 position;
             WorldSceneObject? ownerAvatar;
             if (scene is not null)
@@ -12524,6 +12757,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
 
             var sculpt = worldObject.ExtraParams?.Sculpt;
+            // A model file tried on the object
+            var localModel = _localModels.IsEmpty ? null : _localModels.GetValueOrDefault(worldObject.Id);
             // llvograss.cpp updateSpecies reads the State byte; trees read mData[0].
             var variant = WorldFoliageSpecies.SpeciesByte(shape, worldObject.AttachmentState ?? 0, worldObject.GenericData.Span);
             var currentRegionHandle = RenderFrameRegion(_session.Client?.Avatar.Location?.RegionHandle ?? worldObject.RegionHandle);
@@ -12533,7 +12768,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _sceneLocalIds.Map(worldObject.RegionHandle, worldObject.ParentLocalId, currentRegionHandle),
                 position,
                 rotation,
-                scale,
+                localModel?.Size ?? scale,
                 shape,
                 color)
             {
@@ -12549,16 +12784,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 AppearanceLoaded = shape != WorldPrimitiveShape.Avatar || IsAvatarAppearanceClouded(worldObject.Id) == false,
                 Parameters = ToRenderParameters(worldObject.Shape),
                 Variant = variant,
-                GeometryAssetId = sculpt?.TextureId ?? Guid.Empty,
-                GeometryType = sculpt?.SculptType ?? 0,
-                SculptType = sculpt?.SculptType ?? 0,
+                GeometryAssetId = localModel?.MeshId ?? sculpt?.TextureId ?? Guid.Empty,
+                GeometryType = localModel is not null ? MeshSculptType : sculpt?.SculptType ?? 0,
+                SculptType = localModel is not null ? MeshSculptType : sculpt?.SculptType ?? 0,
                 // Grass uses the official species texture instead of its texture entry; the face is
                 // alpha-blended and double-sided (LLVOGrass::getGeometry). Unknown shapes keep the
                 // decoded texture entries.
                 FaceMaterials = WorldFoliageSpecies.FaceMaterial(shape, variant) is { } foliageMaterial
                     ? new[] { foliageMaterial }
                     : DecodeFaceMaterials(worldObject, color, materialOverride),
-                Particles = worldObject.ParticleSystem is { } particleSystem ? ToRenderParticles(particleSystem) : null,
+                Particles = ShownParticles(worldObject) is { } particleSystem ? ToRenderParticles(particleSystem) : null,
                 Light = worldObject.ExtraParams?.Light is { } light ? ToRenderLight(light) : null,
                 Flexible = worldObject.ExtraParams?.Flexible is { } flexible ? ToRenderFlexible(flexible) : null,
                 ReflectionProbe = worldObject.ExtraParams?.ReflectionProbe is { } probe

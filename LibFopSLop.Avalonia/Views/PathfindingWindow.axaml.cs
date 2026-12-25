@@ -1,13 +1,15 @@
-using System.Globalization;
 using System.Numerics;
-using System.Text;
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
-using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -18,247 +20,236 @@ namespace LibFopSLop.Avalonia.Views
     }
 
     /// <summary>
-    /// Read-only pathfinding list behind menu_object.xml's "Show in Region Objects"
-    /// (Pathfinding.Linksets.Select) and "Show in characters" (Pathfinding.Characters.Select).
-    /// The official floaters fetch RegionObjects/CharacterProperties and select the clicked object's
-    /// row; this window does the same and marks matched rows with '*'. Editing linkset use and
-    /// walkability coefficients is not exposed yet.
+    /// The region's pathfinding linksets or characters. menu_object.xml's "Show in linksets" and "Show in characters" open it with
+    /// the clicked objects chosen.
     /// </summary>
     public partial class PathfindingWindow : Window
     {
+        private const int MaximumBeacons = 128;
         private readonly MainViewModel? _owner;
-        private readonly PathfindingWindowMode _mode;
-        private readonly IReadOnlyList<Guid> _selectedIds = [];
-        private readonly string? _filterName;
-        private bool _busy;
-        private IReadOnlyList<PathfindingLinkset> _linksets = [];
-        private IReadOnlyList<PathfindingCharacter> _characters = [];
+        private readonly PathfindingViewModel? _viewModel;
+        private HashSet<Guid> _chosen = [];
+        private bool _isRestoring;
+        private IReadOnlyList<PathfindingLinksetUse> _shownUses = [];
 
         public PathfindingWindow()
         {
             InitializeComponent();
         }
 
-        public PathfindingWindow(
-            MainViewModel owner,
-            PathfindingWindowMode mode,
-            IReadOnlyList<Guid> selectedIds,
-            string? filterName)
+        public PathfindingWindow(MainViewModel owner, PathfindingWindowMode mode, IReadOnlyList<Guid> selectedIds)
             : this()
         {
             _owner = owner;
-            _mode = mode;
-            _selectedIds = selectedIds;
-            _filterName = filterName;
-            var label = mode == PathfindingWindowMode.Linksets ? "Region Objects" : "Characters";
-            Title = $"Pathfinding — {label}";
-            HeadingText.Text = $"Pathfinding {label}";
-            SubtitleText.Text = string.IsNullOrWhiteSpace(filterName)
-                ? "Rows fetched from the region pathfinding capability; '*' marks the clicked selection."
-                : $"Rows fetched from the region pathfinding capability; '*' marks the clicked selection ({filterName}).";
-            Opened += async (_, _) => await RefreshAsync();
-            Closed += (_, _) => ClearBeacons();
+            Mode = mode;
+            _viewModel = new PathfindingViewModel(owner, mode == PathfindingWindowMode.Characters);
+            _chosen = [.. selectedIds];
+            Title = mode == PathfindingWindowMode.Linksets ? "Pathfinding objects" : "Pathfinding characters";
+            RowsList.ItemTemplate = (IDataTemplate?)RowsList.FindResource(mode == PathfindingWindowMode.Linksets ? "LinksetTemplate" : "CharacterTemplate")
+                ?? (IDataTemplate?)((Border)RowsList.Parent!).Resources[mode == PathfindingWindowMode.Linksets ? "LinksetTemplate" : "CharacterTemplate"];
+            DataContext = _viewModel;
+            _viewModel.RowsChanging += (_, _) => _isRestoring = true;
+            _viewModel.RowsChanged += (_, _) => RestoreSelection();
+            Opened += (_, _) => _ = _viewModel.LoadAsync();
+            Closed += (_, _) => _owner.RequestDebugBeacons([]);
+            UpdateHeaders();
+            ShowChosen();
         }
 
-        private async void OnRefreshClick(object? sender, RoutedEventArgs e)
+        internal PathfindingWindowMode Mode { get; }
+
+        private PathfindingRow[] Selected => RowsList.SelectedItems?.OfType<PathfindingRow>().ToArray() ?? [];
+
+        /// <summary>Chooses these objects in the open window.</summary>
+        public void Choose(IReadOnlyList<Guid> ids)
         {
-            await RefreshAsync();
+            _chosen = [.. ids];
+            RestoreSelection();
+            _ = _viewModel?.LoadAsync();
+            Activate();
         }
 
-        private void OnCloseClick(object? sender, RoutedEventArgs e)
+        private void RestoreSelection()
         {
-            ClearBeacons();
-            Close();
+            _isRestoring = true;
+            RowsList.SelectedItems?.Clear();
+            foreach (var row in _viewModel?.Rows.Where(row => _chosen.Contains(row.Id)) ?? [])
+            {
+                RowsList.SelectedItems?.Add(row);
+            }
+
+            _isRestoring = false;
+            if (Selected is [var first, ..])
+            {
+                RowsList.ScrollIntoView(first);
+            }
+
+            ShowChosen();
         }
 
-        private void OnShowBeaconsChanged(object? sender, RoutedEventArgs e)
+        private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
         {
-            UpdateBeacons();
-        }
-
-        private void ClearBeacons()
-        {
-            _owner?.RequestDebugBeacons([]);
-        }
-
-        /// <summary>
-        /// The official pathfinding floaters draw a debug beacon for every selected scroll-list
-        /// row; this window has no row selection, so it beacons the matched ('*') rows instead.
-        /// </summary>
-        private void UpdateBeacons()
-        {
-            if (_owner is null)
+            if (_isRestoring)
             {
                 return;
             }
 
-            if (ShowBeaconsCheck.IsChecked != true)
+            _chosen = [.. Selected.Select(static row => row.Id)];
+            ShowChosen();
+        }
+
+        /// <summary>The buttons, the edit fields and the beacons for what is chosen now.</summary>
+        private void ShowChosen()
+        {
+            var rows = Selected;
+            LookButton.IsEnabled = rows.Length == 1;
+            TeleportButton.IsEnabled = rows.Length == 1;
+            ProfileButton.IsEnabled = rows is [{ OwnerId: var ownerId }] && ownerId != Guid.Empty;
+            ReturnButton.IsEnabled = rows.Length > 0;
+            DeleteButton.IsEnabled = rows.Length > 0 && rows.All(row => row.OwnerId == _owner?.SelfId);
+            CopyIdButton.IsEnabled = rows.Length > 0;
+            ShowEditFields(rows);
+            ShowBeacons(rows);
+        }
+
+        private void ShowEditFields(PathfindingRow[] rows)
+        {
+            var linksets = rows.Select(static row => row.Linkset).OfType<PathfindingLinkset>().ToArray();
+            EditPanel.IsEnabled = linksets.Length > 0;
+            _shownUses = PathfindingRules.PossibleUses(linksets);
+            UseBox.ItemsSource = _shownUses.Select(PathfindingRules.UseName).ToArray();
+            UseBox.SelectedIndex = linksets.Length == 0 ? -1 : _shownUses.ToList().IndexOf(linksets[0].Use);
+            ABox.Text = Shared(static linkset => linkset.WalkabilityA);
+            BBox.Text = Shared(static linkset => linkset.WalkabilityB);
+            CBox.Text = Shared(static linkset => linkset.WalkabilityC);
+            DBox.Text = Shared(static linkset => linkset.WalkabilityD);
+
+            // An empty box is left as it is in every object; the official floater writes the first one's value into all
+            string Shared(Func<PathfindingLinkset, int> value) => linksets.Length > 0 && linksets.All(linkset => value(linkset) == value(linksets[0]))
+                ? value(linksets[0]).ToString()
+                : string.Empty;
+        }
+
+        private void ShowBeacons(PathfindingRow[] rows)
+        {
+            var color = Mode == PathfindingWindowMode.Linksets ? new Vector4(0.2f, 0.4f, 1f, 1f) : new Vector4(1f, 0.2f, 0.2f, 1f);
+            _owner?.RequestDebugBeacons(BeaconsCheck.IsChecked == true
+                ? [.. rows.Take(MaximumBeacons).Select(row => new WorldDebugBeacon { Position = row.Position, Label = row.Label, Color = color, WidthPixels = 6f })]
+                : []);
+        }
+
+        private void UpdateHeaders()
+        {
+            if (_viewModel is null)
             {
-                ClearBeacons();
                 return;
             }
 
-            var beacons = new List<WorldDebugBeacon>();
-            if (_mode == PathfindingWindowMode.Linksets)
+            foreach (var button in LinksetHeaders.Children.Concat(CharacterHeaders.Children).OfType<Button>())
             {
-                foreach (var linkset in _linksets)
-                {
-                    if (_selectedIds.Contains(linkset.Id))
-                    {
-                        beacons.Add(new WorldDebugBeacon
-                        {
-                            Position = linkset.Position,
-                            Label = DisplayName(linkset.Name),
-                            Color = new Vector4(0.2f, 0.4f, 1f, 1f),
-                            WidthPixels = 6f,
-                        });
-                    }
-                }
+                var text = ((string)button.Content!).TrimEnd(' ', '↓', '↑');
+                var isSorted = SortOf(button) == _viewModel.Sort;
+                button.Content = isSorted ? $"{text} {(_viewModel.IsDescending ? "↓" : "↑")}" : text;
+                AutomationProperties.SetName(button, isSorted ? $"{text}, sorted {(_viewModel.IsDescending ? "downwards" : "upwards")}" : $"Sort by {text}");
+            }
+        }
+
+        private static PathfindingSort SortOf(Control button) => Enum.Parse<PathfindingSort>((string)button.Tag!);
+
+        private void OnHeaderClick(object? sender, RoutedEventArgs e)
+        {
+            _viewModel?.SortBy(SortOf((Control)sender!));
+            UpdateHeaders();
+        }
+
+        private void OnRefreshClick(object? sender, RoutedEventArgs e) => _ = _viewModel?.LoadAsync();
+
+        private void OnRebakeClick(object? sender, RoutedEventArgs e) => _ = _viewModel?.RebakeAsync();
+
+        private void OnBeaconsClick(object? sender, RoutedEventArgs e) => ShowBeacons(Selected);
+
+        private void OnLookClick(object? sender, RoutedEventArgs e) => LookAt(Selected.FirstOrDefault());
+
+        private void OnRowsDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext is PathfindingRow row)
+            {
+                LookAt(row);
+                e.Handled = true;
+            }
+        }
+
+        private void LookAt(PathfindingRow? row)
+        {
+            if (row is not null)
+            {
+                _owner?.ZoomToObject(row.Id, row.Position);
+            }
+        }
+
+        private void OnTeleportClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is { } owner && Selected is [var row])
+            {
+                _ = owner.TeleportToObjectAsync(row.Id, row.Label);
+            }
+        }
+
+        private void OnProfileClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not { } owner || Selected is not [var row])
+            {
+                return;
+            }
+
+            if (row.OwnerIsGroup)
+            {
+                owner.RequestGroupInfo(row.OwnerId, row.Owner);
             }
             else
             {
-                foreach (var character in _characters)
-                {
-                    if (_selectedIds.Contains(character.Id))
-                    {
-                        beacons.Add(new WorldDebugBeacon
-                        {
-                            Position = character.Position,
-                            Label = DisplayName(character.Name),
-                            Color = new Vector4(1f, 0.2f, 0.2f, 1f),
-                            WidthPixels = 6f,
-                        });
-                    }
-                }
+                owner.RequestResidentProfile(row.OwnerId, row.Owner);
             }
-
-            _owner.RequestDebugBeacons(beacons);
         }
 
-        private async Task RefreshAsync()
+        private void OnReturnClick(object? sender, RoutedEventArgs e) => _ = ThenReadAsync(static (owner, ids) => owner.ReturnObjectsAsync(ids));
+
+        private void OnDeleteClick(object? sender, RoutedEventArgs e) => _ = ThenReadAsync(static (owner, ids) => owner.DeleteObjectsAsync(ids));
+
+        private async Task ThenReadAsync(Func<MainViewModel, Guid[], Task> act)
         {
-            if (_owner is null || _busy)
+            if (_owner is { } owner && _viewModel is { } viewModel && Selected is { Length: > 0 } rows)
+            {
+                await act(owner, [.. rows.Select(static row => row.Id)]);
+                await viewModel.LoadAsync();
+            }
+        }
+
+        private async void OnCopyIdClick(object? sender, RoutedEventArgs e)
+        {
+            if (Clipboard is { } clipboard)
+            {
+                await global::Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, string.Join(Environment.NewLine, Selected.Select(static row => row.Id)));
+                _owner?.Announcer.Announce("Copied to the clipboard.", AnnouncementPriority.Polite);
+            }
+        }
+
+        private void OnApplyClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not { } viewModel || UseBox.SelectedIndex is var index && (index < 0 || index >= _shownUses.Count))
             {
                 return;
             }
 
-            _busy = true;
-            StatusText.Text = "Loading…";
-            MatchText.Text = string.Empty;
-            try
-            {
-                var builder = new StringBuilder();
-                var matches = 0;
-                if (_mode == PathfindingWindowMode.Linksets)
-                {
-                    var linksets = await _owner.LoadPathfindingLinksetsAsync(_owner.SessionToken);
-                    _linksets = linksets;
-                    _characters = [];
-                    builder.AppendLine("Use  *  Linkset UUID                          Name  |  LI  |  Phantom/Category  |  A/B/C/D  |  Position  |  Owner");
-                    foreach (var linkset in linksets.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
-                    {
-                        var selected = _selectedIds.Contains(linkset.Id);
-                        if (selected)
-                        {
-                            matches++;
-                        }
-
-                        builder.Append(selected ? "*  " : "   ")
-                            .Append(linkset.Use).Append("  ")
-                            .Append(linkset.Id.ToString("D")).Append("  ")
-                            .Append(DisplayName(linkset.Name)).Append("  |  ")
-                            .Append(linkset.LandImpact).Append("  |  ")
-                            .Append(linkset.Phantom).Append('/').Append(linkset.NavMeshCategory).Append("  |  ")
-                            .Append(linkset.WalkabilityA).Append('/').Append(linkset.WalkabilityB).Append('/')
-                            .Append(linkset.WalkabilityC).Append('/').Append(linkset.WalkabilityD).Append("  |  ")
-                            .Append(Format(linkset.Position)).Append("  |  ")
-                            .Append(linkset.OwnerId == Guid.Empty ? "-" : linkset.OwnerId.ToString("D"))
-                            .AppendLine();
-                    }
-
-                    StatusText.Text = $"{linksets.Count} linkset(s) from RegionObjects.";
-                }
-                else
-                {
-                    var characters = await _owner.LoadPathfindingCharactersAsync(_owner.SessionToken);
-                    _characters = characters;
-                    _linksets = [];
-                    builder.AppendLine("   Character UUID                          Name  |  CPU  |  Horizontal/Length/Radius  |  Position  |  Owner");
-                    foreach (var character in characters.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
-                    {
-                        var selected = _selectedIds.Contains(character.Id);
-                        if (selected)
-                        {
-                            matches++;
-                        }
-
-                        builder.Append(selected ? "*  " : "   ")
-                            .Append(character.Id.ToString("D")).Append("  ")
-                            .Append(DisplayName(character.Name)).Append("  |  ")
-                            .Append(character.CpuTime.ToString("0.000", CultureInfo.InvariantCulture)).Append("  |  ")
-                            .Append(character.Horizontal).Append('/')
-                            .Append(character.Length.ToString("0.###", CultureInfo.InvariantCulture)).Append('/')
-                            .Append(character.Radius.ToString("0.###", CultureInfo.InvariantCulture)).Append("  |  ")
-                            .Append(Format(character.Position)).Append("  |  ")
-                            .Append(character.OwnerId == Guid.Empty ? "-" : character.OwnerId.ToString("D"))
-                            .AppendLine();
-                    }
-
-                    StatusText.Text = $"{characters.Count} character(s) from CharacterProperties.";
-                }
-
-                RowsText.Text = builder.ToString();
-                MatchText.Text = matches == 0
-                    ? "No selected object matched a row."
-                    : $"Matched {matches} selected object{(matches == 1 ? string.Empty : "s")}.";
-                UpdateBeacons();
-                DiagnosticsHub.Record("pathfinding", "Pathfinding window loaded.", new
-                {
-                    mode = _mode.ToString(),
-                    rows = RowsText.Text.Length,
-                    matches,
-                    selected = _selectedIds,
-                });
-            }
-            catch (Exception exception) when (exception is GridException or InvalidOperationException
-                or ObjectException or HttpRequestException)
-            {
-                _linksets = [];
-                _characters = [];
-                ClearBeacons();
-                RowsText.Text = string.Empty;
-                MatchText.Text = string.Empty;
-                StatusText.Text = exception switch
-                {
-                    GridException { Code: GridErrorCode.CapabilityNotGranted } =>
-                        "This region does not grant the pathfinding capability (RetrieveNavMeshSrc).",
-                    _ => exception.Message,
-                };
-                DiagnosticsHub.Record("pathfinding", "Pathfinding window load failed.", new
-                {
-                    mode = _mode.ToString(),
-                    error = exception.Message,
-                });
-            }
-            finally
-            {
-                _busy = false;
-            }
+            _ = viewModel.ApplyAsync(
+                Selected,
+                _shownUses[index],
+                PathfindingRules.ReadWalkability(ABox.Text),
+                PathfindingRules.ReadWalkability(BBox.Text),
+                PathfindingRules.ReadWalkability(CBox.Text),
+                PathfindingRules.ReadWalkability(DBox.Text));
         }
 
-        private static string DisplayName(string name)
-        {
-            return string.IsNullOrWhiteSpace(name) ? "(unnamed)" : name;
-        }
-
-        private static string Format(System.Numerics.Vector3 position)
-        {
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "{0:0.00},{1:0.00},{2:0.00}",
-                position.X,
-                position.Y,
-                position.Z);
-        }
+        private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
     }
 }

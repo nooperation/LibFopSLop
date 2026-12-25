@@ -12,19 +12,30 @@ namespace LibFopSLop.Client
 
         private const int AssetTypeCategory = 8;
 
-        private readonly Dictionary<Guid, (string Name, string[] Path)> _giveToRlvOffers = [];
+        private readonly Dictionary<Guid, (string Name, string[] Path, Guid? FolderId)> _giveToRlvOffers = [];
 
         /// <summary>What to do with one answered give-to-<c>#RLV</c> offer.</summary>
-        internal sealed record GiveToRlvOffer(string OfferedName, string[] Path, Guid? Destination, HashSet<Guid> ExistingFolders);
+        internal sealed record GiveToRlvOffer(string OfferedName, string[] Path, Guid? Destination, HashSet<Guid> ExistingFolders)
+        {
+            /// <summary>A resident's offer: the folder is delivered already and nothing is reported to scripts.</summary>
+            public Guid? DeliveredFolderId { get; init; }
+        }
 
         /// <summary>
         /// The folder name and its path parts when an object offer is a give-to-<c>#RLV</c> folder. Object offers
-        /// read <c>'name'  ( slurl )</c>, and the name must be <c>#RLV/~...</c> with two to four parts.
+        /// read <c>'name'  ( slurl )</c>, a resident's is the bare name; the name must be <c>#RLV/~...</c> with two to
+        /// four parts.
         /// </summary>
         internal static bool TryParseGiveToRlvOffer(InventoryOfferEvent offer, out string name, out string[] path)
         {
             name = string.Empty;
             path = [];
+            if (offer.Source == InventoryOfferSource.Resident && offer.AssetType == AssetTypeCategory
+                && offer.Text.StartsWith(GiveToRlvPrefix, StringComparison.Ordinal))
+            {
+                return TryParsePath(offer.Text, out name, out path);
+            }
+
             if (offer.Source != InventoryOfferSource.Object || offer.AssetType != AssetTypeCategory
                 || offer.Text.Length < 2 || offer.Text[0] != '\''
                 || string.CompareOrdinal(offer.Text, 1, GiveToRlvPrefix, 0, GiveToRlvPrefix.Length) != 0)
@@ -43,7 +54,12 @@ namespace LibFopSLop.Client
                 return false;
             }
 
-            name = offer.Text[1..end];
+            return TryParsePath(offer.Text[1..end], out name, out path);
+        }
+
+        private static bool TryParsePath(string text, out string name, out string[] path)
+        {
+            name = text;
             path = name.Split('/');
             return path.Length >= 2 && path.Length <= GiveToRlvMaximumDepth && path.All(part => part.Length != 0);
         }
@@ -69,7 +85,7 @@ namespace LibFopSLop.Client
                                 _giveToRlvOffers.Clear();
                             }
 
-                            _giveToRlvOffers[offer.TransactionId] = (name, path);
+                            _giveToRlvOffers[offer.TransactionId] = (name, path, offer.Source == InventoryOfferSource.Resident ? offer.ItemId : null);
                         }
                     }
 
@@ -93,7 +109,7 @@ namespace LibFopSLop.Client
         /// </summary>
         internal async Task<GiveToRlvOffer?> PrepareOfferResponseAsync(ClientSession session, Guid transactionId, Guid? destination, CancellationToken token)
         {
-            (string Name, string[] Path) offer;
+            (string Name, string[] Path, Guid? FolderId) offer;
             lock (_gate)
             {
                 if (_giveToRlvOffers.Remove(transactionId, out offer) == false)
@@ -105,6 +121,13 @@ namespace LibFopSLop.Client
             if (Enabled == false)
             {
                 return null;
+            }
+
+            if (offer.FolderId is { } deliveredId)
+            {
+                return destination is null || Service.Settings.ForbidGiveToRlv == true
+                    ? null
+                    : new GiveToRlvOffer(offer.Name, offer.Path, destination, []) { DeliveredFolderId = deliveredId };
             }
 
             // Give-to-#RLV forbidden: the folder goes where any offer goes and the object hears accepted_in_inv
@@ -175,6 +198,11 @@ namespace LibFopSLop.Client
             var parent = offer.Destination!.Value;
 
             InventoryFolder? delivered = null;
+            if (offer.DeliveredFolderId is { } deliveredId)
+            {
+                delivered = (await session.FetchInventoryFolderAsync(deliveredId, InventorySource.Personal, token).ConfigureAwait(false)).Folder;
+            }
+
             for (var attempt = 0; attempt < 30 && delivered is null; attempt++)
             {
                 if (attempt != 0)
@@ -222,6 +250,11 @@ namespace LibFopSLop.Client
             }
 
             ForgetSharedTree();
+            if (offer.DeliveredFolderId is not null)
+            {
+                return;
+            }
+
             await Service.ReportInventoryOffer("accepted_in_rlv", string.Join("/", offer.Path.Skip(1)), token).ConfigureAwait(false);
         }
 

@@ -181,6 +181,49 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>A folder holding a favourite somewhere below it (mHasFavorites); the root never does.</summary>
         public bool HasFavorites => _hasFavorites;
 
+        /// <summary>The folders above a found item, from the top.</summary>
+        public string FolderPathText
+        {
+            get
+            {
+                var names = new List<string>();
+                for (var folder = ParentFolder; folder is not null; folder = folder.ParentFolder)
+                {
+                    names.Insert(0, folder.Name);
+                }
+
+                return string.Join(" › ", names);
+            }
+        }
+
+        /// <summary>A folder with those above it, without "My Inventory" itself.</summary>
+        public string PathText => ParentFolder is { ParentFolder: not null } above ? $"{above.PathText} › {Name}" : Name;
+
+        /// <summary>When the item came into the inventory, in local time.</summary>
+        public string CreatedText => Item?.CreatedAt is { } seconds
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("g", System.Globalization.CultureInfo.CurrentCulture)
+            : string.Empty;
+
+        /// <summary>Why a search that reads the items found this one, such as the line with the phrase.</summary>
+        public string SearchNote
+        {
+            get => _searchNote;
+            set
+            {
+                if (SetProperty(ref _searchNote, value))
+                {
+                    OnPropertyChanged(nameof(HasSearchNote));
+                    OnPropertyChanged(nameof(SearchAccessibleName));
+                }
+            }
+        }
+
+        private string _searchNote = string.Empty;
+
+        public bool HasSearchNote => SearchNote.Length > 0;
+
+        public string SearchAccessibleName => $"{AccessibleName}, in {FolderPathText}, {CreatedText}{(HasSearchNote ? $", {SearchNote}" : string.Empty)}";
+
         /// <summary>True inside the Trash folder or for the Trash itself.</summary>
         public bool IsInTrash
         {
@@ -196,6 +239,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 return false;
             }
+        }
+
+        /// <summary>A folder the user keeps from being moved or deleted.</summary>
+        public bool IsProtected => IsFolder && Owner?.IsProtectedFolder(this) == true;
+
+        internal void NotifyProtectionChanged()
+        {
+            OnPropertyChanged(nameof(IsProtected));
+            OnPropertyChanged(nameof(AccessibleName));
         }
 
         /// <summary>
@@ -540,7 +592,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string AccessibleName => Kind switch
         {
-            InventoryNodeKind.Folder => $"{Name}, folder, {RecursiveFolderCount} subfolders, {RecursiveItemCount} items",
+            InventoryNodeKind.Folder => $"{Name}, folder, {RecursiveFolderCount} subfolders, {RecursiveItemCount} items{(IsProtected ? ", protected" : string.Empty)}",
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => Name,
             _ => $"{Name}, {KindText}{(IsWorn == true ? $", {WornText}" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };
@@ -776,11 +828,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             int pageSize,
             bool reset)
         {
+            var visible = InventoryPaging.NextVisibleCount(ItemNodes.Count, int.MaxValue, pageSize);
             if (reset == true)
             {
+                // A folder read again keeps as many rows as were shown, and the same row objects for what did not change.
+                visible = Math.Max(ItemNodes.Count, pageSize);
                 AllItems.Clear();
                 AllLinks.Clear();
-                ItemNodes.Clear();
                 _itemPage = 0;
             }
 
@@ -788,7 +842,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AllLinks.AddRange(links);
             IsLoaded = true;
             RefreshFavoriteState();
-            AppendItemPage(pageSize);
+            ShowItemRows(visible);
             NotifyCountsChanged();
         }
 
@@ -799,8 +853,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public void AppendItemPage(int pageSize)
         {
+            ShowItemRows(InventoryPaging.NextVisibleCount(ItemNodes.Count, int.MaxValue, pageSize));
+        }
+
+        private void ShowItemRows(int count)
+        {
             var sources = SortedItemRowSources();
-            var take = InventoryPaging.NextVisibleCount(ItemNodes.Count, sources.Count, pageSize);
+            var take = Math.Min(count, sources.Count);
             Dictionary<(Guid, Guid), InventoryTreeNodeViewModel>? shown = null;
             if (ItemNodes.Count > 0)
             {
@@ -816,7 +875,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var source = sources[index];
                 var key = (source.Item.Id, source.Link?.Id ?? Guid.Empty);
-                if (shown is null || shown.Remove(key, out var node) == false)
+                if (shown is null || shown.Remove(key, out var node) == false || node.Item != source.Item)
                 {
                     node = source.Link is { } link
                         ? ItemNode(Owner, source.Item, Source, isLink: true, link.Id, this, link.IsFolderLink, link.ParentId)
@@ -864,20 +923,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RebuildChildren()
         {
-            Children.Clear();
-            foreach (var folder in Subfolders)
-            {
-                Children.Add(folder);
-            }
-
-            foreach (var item in ItemNodes)
-            {
-                Children.Add(item);
-            }
-
+            var rows = new List<InventoryTreeNodeViewModel>(Subfolders.Count + ItemNodes.Count + 1);
+            rows.AddRange(Subfolders);
+            rows.AddRange(ItemNodes);
             if (HasMoreItems == true)
             {
-                Children.Add(LoadMoreNode(Owner, this));
+                rows.Add(LoadMoreNode(Owner, this));
             }
 
             // TreeView only draws an expander when ItemsSource has a child. An unloaded folder with
@@ -885,8 +936,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             // folder is loaded. This makes every folder expandable from the first view.
             if (IsLoaded == false && Subfolders.Count == 0 && ItemNodes.Count == 0 && HasMoreItems == false)
             {
-                Children.Add(PlaceholderNode(Owner, this));
+                rows.Add(PlaceholderNode(Owner, this));
             }
+
+            CollectionSync.Apply(Children, rows);
 
             OnPropertyChanged(nameof(HasMoreItems));
         }
@@ -901,6 +954,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 OnPropertyChanged(nameof(SecondaryText));
                 OnPropertyChanged(nameof(AccessibleName));
             }
+        }
+
+        /// <summary>Puts the folder rows back in order after one was renamed.</summary>
+        internal void ResortSubfolders()
+        {
+            Subfolders.Sort(CompareSubfolders);
+            RebuildChildren();
         }
 
         public void ApplyRename(string name)
@@ -942,9 +1002,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             InventoryItem? item,
             string wornDetail = "",
             Guid attachmentObjectId = default,
-            AttachmentPoint? attachmentPoint = null)
+            AttachmentPoint? attachmentPoint = null,
+            OutfitLayer? layer = null)
         {
             LinkId = linkId;
+            Layer = layer;
             ItemId = itemId;
             Name = name;
             KindText = kindText;
@@ -955,6 +1017,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public Guid LinkId { get; }
+
+        /// <summary>Where clothing lies among that of its kind; null for anything else.</summary>
+        public OutfitLayer? Layer { get; }
         public Guid ItemId { get; }
         public Guid AttachmentObjectId { get; }
         public AttachmentPoint? AttachmentPoint { get; }

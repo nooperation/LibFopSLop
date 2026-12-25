@@ -171,4 +171,35 @@ public sealed class UiImageCacheTests
         Assert.InRange(Volatile.Read(ref peak), 1, 2);
         Assert.Equal(0, gate.Active);
     }
+
+    [Fact]
+    public async Task AMissingValueIsAskedForAgainAfterTheRetryDelay()
+    {
+        var time = new ManualTime();
+        var cache = new UiImageCache<string, byte[]>(8, 1024, value => value.LongLength, time: time);
+        var calls = 0;
+        Task<byte[]?> Factory(string key)
+        {
+            calls++;
+            return Task.FromResult<byte[]?>(calls == 1 ? null : new byte[3]);
+        }
+
+        Assert.Null(await cache.GetOrAdd("a", Factory));
+        Assert.Null(await cache.GetOrAdd("a", Factory));
+        Assert.Equal(1, calls);
+
+        time.Now += UiImageCache<string, byte[]>.FailureRetryDelay;
+        Assert.NotNull(await cache.GetOrAdd("a", Factory));
+        time.Now += TimeSpan.FromHours(1);
+        Assert.NotNull(await cache.GetOrAdd("a", Factory));
+        Assert.Equal(2, calls);
+        Assert.Equal(3L, cache.RetainedBytes);
+    }
+
+    private sealed class ManualTime : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
 }

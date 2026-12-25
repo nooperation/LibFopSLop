@@ -23,6 +23,9 @@ namespace LibFopSLop.Avalonia.Services
 
         public event EventHandler? PlaybackStopped;
 
+        /// <summary>The playing stream names another song, or stopped. Raised on the UI thread.</summary>
+        public event Action? MusicTitleChanged;
+
         /// <summary>The parcel music connection that is playing, or null.</summary>
         public GuardedMusicStream? MusicStream => _musicStream;
 
@@ -133,6 +136,8 @@ namespace LibFopSLop.Avalonia.Services
                 };
                 _streamReader = reader;
                 _musicStream = stream;
+                stream.TitleChanged += () => Dispatcher.UIThread.Post(() => MusicTitleChanged?.Invoke());
+                MusicTitleChanged?.Invoke();
                 _output = player;
                 player.Play();
                 return true;
@@ -158,8 +163,13 @@ namespace LibFopSLop.Avalonia.Services
             _musicOpening = null;
             opening?.Cancel();
             // Ends the connection first, so a reader waiting for audio returns.
-            _musicStream?.Dispose();
-            _musicStream = null;
+            if (_musicStream is not null)
+            {
+                _musicStream.Dispose();
+                _musicStream = null;
+                MusicTitleChanged?.Invoke();
+            }
+
             var device = _device;
             _device = null;
             _clip = null;

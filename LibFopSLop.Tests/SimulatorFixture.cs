@@ -105,6 +105,10 @@ namespace LibFopSLop.Tests
             return Interlocked.Read(ref _timestamp);
         }
 
+        private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
+
+        public override DateTimeOffset GetUtcNow() => _start + TimeSpan.FromTicks(GetTimestamp());
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var registration = new TimerRegistration(this, callback, state);

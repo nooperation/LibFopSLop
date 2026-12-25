@@ -67,8 +67,36 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The levels under the master volume, for the status bar's Levels button.</summary>
+        public IReadOnlyList<VolumeLevel> VolumeLevels => _volumeLevels ??=
+        [
+            new VolumeLevel("Buttons and alerts", () => _settings.AudioLevelUi, value => _settings.AudioLevelUi = value,
+                () => _settings.MuteUi, value => _settings.MuteUi = value),
+            new VolumeLevel("Wind and water", () => _settings.AudioLevelAmbient, value => _settings.AudioLevelAmbient = value,
+                () => _settings.MuteAmbient, value => _settings.MuteAmbient = value),
+            new VolumeLevel("Sounds in the world", () => _settings.AudioLevelSfx, value => _settings.AudioLevelSfx = value,
+                () => _settings.MuteSounds, value => _settings.MuteSounds = value),
+            new VolumeLevel("Music", () => _settings.AudioLevelMusic, value => MusicVolumePercent = value * 100d,
+                () => _settings.MuteMusic, value => _settings.MuteMusic = value),
+            new VolumeLevel("Voice", () => _settings.AudioLevelVoice, value => _settings.AudioLevelVoice = value,
+                () => _settings.MuteVoice, value => _settings.MuteVoice = value),
+        ];
+
+        private IReadOnlyList<VolumeLevel>? _volumeLevels;
+
+        /// <summary>Keeps the levels when the user is done with them, rather than at every step of a slider.</summary>
+        public void SaveVolumeLevels()
+        {
+            _settings.Save();
+        }
+
         private void NotifySoundPreferences()
         {
+            foreach (var level in _volumeLevels ?? [])
+            {
+                level.Notify();
+            }
+
             OnPropertyChanged(nameof(MasterVolumePercent));
             OnPropertyChanged(nameof(MuteAllAudio));
             OnPropertyChanged(nameof(MusicVolumePercent));

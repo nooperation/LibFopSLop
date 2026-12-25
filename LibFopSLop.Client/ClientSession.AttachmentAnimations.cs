@@ -106,6 +106,10 @@ namespace LibFopSLop.Client
                 if (updated.LocalId != 0 && updated.ParentId != 0 && (_attachmentObjects.Count < MaxTrackedObjects || _attachmentObjects.ContainsKey(updated.LocalId)))
                 {
                     _attachmentObjects[updated.LocalId] = (updated, packet.Sequence);
+                    if (updated.ItemId != Guid.Empty && updated.ParentId == _avatarLocalId)
+                    {
+                        OnOwnAttachmentArrived(updated, login);
+                    }
                 }
             }
         }

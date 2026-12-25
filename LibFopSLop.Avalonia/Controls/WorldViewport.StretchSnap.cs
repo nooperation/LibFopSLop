@@ -73,7 +73,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 var (axis, sign) = WorldManipulatorMath.FaceAxisAndSign(face);
                 partLocal = WorldBuildGrid.UnitAxis(axis) * sign;
-                scaleCenter = center + Vector3.Transform(-partLocal * half, rotation);
+                scaleCenter = _stretchesBothSides ? center : center + Vector3.Transform(-partLocal * half, rotation);
                 partPoint = center + Vector3.Transform(partLocal * half, rotation);
                 var direction = Vector3.Transform(partLocal, rotation);
                 guide1 = WorldStretchSnap.FaceGuideDirection(direction, at, up, rotation);
@@ -96,6 +96,12 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             scaleDirection /= _stretchStartDistance;
+            var limits = WorldStretchSnap.PartLimits(partLocal, half);
+            if (_stretchesBothSides)
+            {
+                limits = (limits.Min * 0.5f, limits.Max * 0.5f);
+            }
+
             _stretchGuides = WorldStretchSnap.Complete(
                 scaleCenter,
                 scaleDirection,
@@ -105,7 +111,7 @@ namespace LibFopSLop.Avalonia.Controls
                 snap2,
                 unit1,
                 unit2,
-                WorldStretchSnap.PartLimits(partLocal, half));
+                limits);
             var width = (float)Bounds.Width;
             var pixelMeterRatio = ManipulatorPixelMeterRatio((float)Bounds.Height);
             var distance = Vector3.Distance(partPoint, eye);
@@ -188,7 +194,7 @@ namespace LibFopSLop.Avalonia.Controls
             var subdivisions = StretchSubdivisions(guides.ScaleCenter + guides.ScaleDirection * along, guides.Unit1, guides.TickPixelSpacing1);
             _stretchSnappedDistance = WorldStretchSnap.SnapFaceDistance(along, guides.Unit1, subdivisions, guides.MinScale, guides.MaxScale);
             _stretchSnapRegime = 3;
-            return _stretchSnappedDistance - _stretchStartDistance;
+            return (_stretchSnappedDistance - _stretchStartDistance) * (_stretchesBothSides ? 2f : 1f);
         }
 
         /// <summary>dragCorner's two snap regimes: the snapped scale factor, or null for a free drag.</summary>
@@ -230,7 +236,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <summary>The current distance of the dragged face or corner from the scale centre.</summary>
         private float StretchCurrentDistance() => _manipulatorFaceDrag
-            ? _stretchStartDistance + _manipulatorFaceDeltaMeters
+            ? _stretchStartDistance + _manipulatorFaceDeltaMeters * (_stretchesBothSides ? 0.5f : 1f)
             : _manipulatorScaleDiagonalMeters * _manipulatorScaleFactor;
 
         /// <summary>LLManipScale::renderSnapGuides (llmanipscale.cpp:1547-1866) in the stretch batch.</summary>

@@ -148,7 +148,9 @@ namespace LibFopSLop.Tests
                     7,
                     LegacyCategoryRow(s_legacyChild, s_legacyFolder, -1, "Child"),
                     LegacyItemRow(s_legacyItem, s_legacyFolder, "Root item")
-                    + LegacyLinkRow(s_legacyLink, s_legacyFolder, s_legacyLinkTarget, "Link")));
+                    + LegacyLinkRow(s_legacyLink, s_legacyFolder, s_legacyLinkTarget, "Link")
+                    // The service sends a link's target along, filed under its own folder
+                    + LegacyItemRow(s_legacyLinkTarget, s_legacyRoot, "Target")));
             };
             var login = LegacyLogin(s_legacyRoot, new LoginInventoryFolder(s_legacyFolder, s_legacyRoot, "Folder", -1, 5), new LoginInventoryFolder(s_legacyChild, s_legacyFolder, "Child", -1, 3));
             await using var client = grid.CreateClient(enableDisplayNames: false, login: login);
@@ -165,6 +167,7 @@ namespace LibFopSLop.Tests
                 Assert.Equal((s_legacyItem, s_legacyFolder, "Root item", 6, 6), (item.Id, item.ParentId, item.Name, item.AssetType, item.InventoryType));
                 var link = Assert.Single(contents.Links);
                 Assert.Equal((s_legacyLink, s_legacyFolder, s_legacyLinkTarget, false), (link.Id, link.ParentId, link.TargetId, link.IsFolderLink));
+                Assert.Equal(("Target", s_legacyRoot), (link.Item?.Name, link.Item?.ParentId));
             }
             finally
             {

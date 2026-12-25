@@ -1,0 +1,86 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.AnimationOverriderWindow"
+        Title="Animation overrider"
+        Width="760"
+        Height="640"
+        MinWidth="620"
+        MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Animation overrider">
+  <DockPanel Margin="18">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+      <TextBlock Text="Animation overrider" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Classes="muted" TextWrapping="Wrap"
+                 Text="Plays your own stands, walks and sits instead of the built-in ones. Everyone sees them. Turn off an animation overrider that you wear, or the two will compete." />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <CheckBox x:Name="EnabledBox" Content="Use my animations" IsCheckedChanged="OnEnabledChanged"
+                  AutomationProperties.Name="Use my animations" />
+        <Button x:Name="PreviousButton" Content="Previous" Click="OnPreviousClick"
+                AutomationProperties.HelpText="Plays the previous animation for what you are doing now." />
+        <Button x:Name="NextButton" Content="Next" Click="OnNextClick"
+                AutomationProperties.HelpText="Plays the next animation for what you are doing now." />
+      </StackPanel>
+      <TextBlock x:Name="PlayingText" TextWrapping="Wrap" AutomationProperties.Name="What plays now" />
+      <WrapPanel>
+        <ComboBox x:Name="SetBox" MinWidth="220" Margin="0,0,8,6" SelectionChanged="OnSetSelected"
+                  AutomationProperties.Name="Animation set" />
+        <Button Content="New…" Margin="0,0,8,6" Click="OnNewSetClick" AutomationProperties.Name="New animation set" />
+        <Button x:Name="RenameButton" Content="Rename…" Margin="0,0,8,6" Click="OnRenameSetClick" AutomationProperties.Name="Rename animation set" />
+        <Button x:Name="DeleteButton" Content="Delete" Margin="0,0,8,6" Click="OnDeleteSetClick" AutomationProperties.Name="Delete animation set" />
+        <Button x:Name="ImportButton" Content="Import…" Margin="0,0,8,6" Click="OnImportClick" AutomationProperties.Name="Import animation set"
+                AutomationProperties.HelpText="Reads a set from an overrider notecard, or from the folder in which another viewer keeps its sets." />
+      </WrapPanel>
+      <WrapPanel x:Name="OptionPanel">
+        <CheckBox x:Name="SitsBox" Content="Replace sits on objects" Margin="0,0,16,0" IsCheckedChanged="OnOptionChanged"
+                  AutomationProperties.Name="Replace sits on objects" />
+        <CheckBox x:Name="YieldBox" Content="Unless the seat animates me" Margin="0,0,16,0" IsCheckedChanged="OnOptionChanged"
+                  AutomationProperties.Name="Unless the seat animates me" />
+        <CheckBox x:Name="MouselookBox" Content="No stands in mouselook" IsCheckedChanged="OnOptionChanged"
+                  AutomationProperties.Name="No stands in mouselook" />
+      </WrapPanel>
+    </StackPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" VerticalAlignment="Bottom" />
+      <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Animation overrider status" />
+    </DockPanel>
+    <Grid x:Name="SetPanel" ColumnDefinitions="220,*" ColumnSpacing="12">
+      <ListBox x:Name="StateList" Classes="roster" SelectionChanged="OnStateSelected" AutomationProperties.Name="What the avatar does">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:OverrideStateRow">
+            <TextBlock Text="{Binding Text}" AutomationProperties.Name="{Binding Text}" />
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <DockPanel Grid.Column="1">
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <TextBlock Text="Next one after" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <NumericUpDown x:Name="CycleBox" Minimum="0" Maximum="86400" Increment="5" FormatString="0.#" Width="130" ValueChanged="OnCycleChanged"
+                         AutomationProperties.Name="Seconds until the next animation"
+                         AutomationProperties.HelpText="0 stays with the same animation." />
+          <TextBlock Text="seconds (0: never)" VerticalAlignment="Center" Margin="8,0,16,0" />
+          <CheckBox x:Name="RandomBox" Content="In random order" IsCheckedChanged="OnRandomChanged" AutomationProperties.Name="In random order" />
+        </WrapPanel>
+        <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+          <Button x:Name="AddButton" Content="Add…" Margin="0,0,8,0" Click="OnAddClick" AutomationProperties.Name="Add animations" />
+          <Button x:Name="RemoveButton" Content="Remove" Margin="0,0,8,0" Click="OnRemoveClick" AutomationProperties.Name="Remove animation" />
+          <Button x:Name="UpButton" Content="Up" Margin="0,0,8,0" Click="OnUpClick" AutomationProperties.Name="Move animation up" />
+          <Button x:Name="DownButton" Content="Down" Margin="0,0,8,0" Click="OnDownClick" AutomationProperties.Name="Move animation down" />
+          <Button x:Name="PickButton" Content="Use this one" Click="OnPickClick" AutomationProperties.Name="Use this animation" />
+        </WrapPanel>
+        <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" DoubleTapped="OnStepDoubleTapped"
+                 AutomationProperties.Name="Animations">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="views:OverrideStepRow">
+              <TextBlock Text="{Binding Text}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis"
+                         AutomationProperties.Name="{Binding Text}" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

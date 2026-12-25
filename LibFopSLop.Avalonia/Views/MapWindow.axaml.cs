@@ -9,6 +9,7 @@ namespace LibFopSLop.Avalonia.Views
     public partial class MapWindow : Window
     {
         private readonly MapViewModel? _viewModel;
+        private readonly MainViewModel? _owner;
 
         public MapWindow()
         {
@@ -18,8 +19,10 @@ namespace LibFopSLop.Avalonia.Views
         public MapWindow(MainViewModel owner, LandmarkTarget? landmark = null)
             : this()
         {
+            _owner = owner;
             _viewModel = new MapViewModel(owner);
             DataContext = _viewModel;
+            StartPlaces();
             Closed += (_, _) => _viewModel.Dispose();
             Opened += async (_, _) =>
             {

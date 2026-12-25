@@ -76,6 +76,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 PlayUiSoundEvent(_settings.ChatAlertSound, "chatAlert");
             }
 
+            RequestAttention("alert text");
             DiagnosticsHub.Record("chat-alert", "Chat alert text found.", new { found, quiet });
         }
 
@@ -87,6 +88,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             AddMessageTo(_nearbyConversation, "Diagnostics", Guid.Empty, text, ChatMessageKind.Nearby, markUnread: true, isOwn: false);
         }
+
+        /// <summary>Diagnostics: nearby chat as if it had been heard, on this computer only. Nothing is sent.</summary>
+        internal void InjectNearbyChat(NearbyChatEvent chat) => HandleNearbyChat(chat);
 
         private bool IsDoNotDisturbOn()
         {

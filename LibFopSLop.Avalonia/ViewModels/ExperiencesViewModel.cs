@@ -16,6 +16,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Maturity { get; } = maturity;
         public bool HasMaturity => Maturity.Length > 0;
         public string AccessibleName => Maturity.Length == 0 ? Name : $"{Name}, {Maturity}";
+
+        public override string ToString() => AccessibleName;
     }
 
     /// <summary>One Experience log row (<c>LLPanelExperienceLog</c>): time, experience, event, object, parcel, repeat count.</summary>
@@ -36,6 +38,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             OwnerId = ownerId;
             _time = time;
         }
+
+        public override string ToString() => Summary;
 
         public Guid ExperienceId { get; }
         public int Permission { get; }

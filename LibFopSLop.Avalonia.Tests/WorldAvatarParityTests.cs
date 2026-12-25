@@ -72,7 +72,9 @@ public sealed class WorldAvatarParityTests
         Assert.Equal(fresh.WorldMatrices.Length, rest.WorldMatrices.Length);
         var pelvis = SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mPelvis");
         Assert.Equal(fresh.WorldMatrices[pelvis], rest.WorldMatrices[pelvis]);
+        // The avatar stands at its pelvis (llavatarappearance.cpp:878), as animations take for granted
+        Assert.Equal(Vector3.Zero, rest.WorldPositions[pelvis]);
         // The rest pose is not identity: an unposed rigged mesh must not be left in bind space.
-        Assert.NotEqual(Matrix4x4.Identity, rest.WorldMatrices[pelvis]);
+        Assert.NotEqual(Matrix4x4.Identity, rest.WorldMatrices[SecondLifeAvatarGeometryBuilder.Skeleton.IndexOf("mHead")]);
     }
 }

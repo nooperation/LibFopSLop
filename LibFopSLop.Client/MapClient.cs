@@ -43,6 +43,9 @@ namespace LibFopSLop.Client
 
     public sealed class MapClient
     {
+        /// <summary>A shorter text is looked up as a whole name.</summary>
+        public const int ShortestRegionSearch = 3;
+
         private readonly SecondLifeClient _client;
 
         internal MapClient(SecondLifeClient client)
@@ -183,8 +186,24 @@ namespace LibFopSLop.Client
 
         /// <summary>Latest coarse map-avatar picture; it excludes you and your tracked target, and is empty until the first update.</summary>
         public CoarseLocations CoarseLocations => _client.GetConnectedSession().CoarseLocations;
+        /// <summary>
+        /// The regions whose names begin with <paramref name="start"/>, by name. Like the viewer, a text of one or two characters
+        /// asks for that very name only (LLFloaterWorldMap::onLocationCommit, llfloaterworldmap.cpp:1424). Empty when there is none.
+        /// </summary>
+        public Task<IReadOnlyList<MapRegion>> FindRegionsAsync(string start, CancellationToken cancellationToken = default)
+        {
+            start = CheckRegionName(start);
+            return _client.GetConnectedSession().FindMapRegionsAsync(start, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+        }
+
         /// <summary>Resolves one plain-text region name through ordinary viewer map requests. Missing or unmatched responses are unconfirmed, not an invented not-found result.</summary>
         public Task<MapRegion> GetRegionAsync(string name, CancellationToken cancellationToken = default)
+        {
+            name = CheckRegionName(name);
+            return _client.GetConnectedSession().GetMapRegionAsync(name, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+        }
+
+        private static string CheckRegionName(string name)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             name = name.Trim();
@@ -203,7 +222,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Region names must contain valid Unicode.", nameof(name));
             }
 
-            return _client.GetConnectedSession().GetMapRegionAsync(name, () => _client.Subscribe<MapRegionsEvent>(), cancellationToken);
+            return name;
         }
     }
 }

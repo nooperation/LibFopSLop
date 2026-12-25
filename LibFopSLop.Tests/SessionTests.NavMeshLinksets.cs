@@ -117,6 +117,47 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AConcaveLinksetIsNotMadeAVolume()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var id = new Guid("11111111-2222-3333-4444-555555555555");
+            var puts = 0;
+            grid.RegionObjectsHandler = (_, _) => Task.FromResult(GridFixture.Ok($"""
+                <llsd><map><key>{id:D}</key><map>
+                <key>name</key><string>Concave</string>
+                <key>position</key><array><real>10</real><real>20</real><real>30</real></array>
+                <key>landimpact</key><integer>1</integer>
+                <key>modifiable</key><boolean>true</boolean>
+                <key>can_be_volume</key><boolean>false</boolean>
+                <key>phantom</key><boolean>false</boolean>
+                <key>navmesh_category</key><integer>0</integer>
+                <key>A</key><integer>50</integer><key>B</key><integer>50</integer>
+                <key>C</key><integer>50</integer><key>D</key><integer>50</integer>
+                </map></map></llsd>
+                """));
+            grid.ObjectNavMeshPropertiesHandler = (_, _) =>
+            {
+                puts++;
+                return Task.FromResult(GridFixture.Ok("<llsd><map/></llsd>"));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Features.SetPathfindingLinksetsAsync([new PathfindingLinksetUpdate(id, PathfindingLinksetUse.ExclusionVolume)], token);
+                Assert.Equal(0, puts);
+                await client.Features.SetPathfindingLinksetsAsync([new PathfindingLinksetUpdate(id, PathfindingLinksetUse.DynamicPhantom)], token);
+                Assert.Equal(1, puts);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task RegionObjectsTreatsAnUndefinedAnswerAsNoLinksets()
         {
             using var deadline = Watchdog();

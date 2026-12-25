@@ -66,8 +66,8 @@ namespace LibFopSLop.Rlv.Tests
         [Fact]
         public async Task SetEnvAndSetDebugForceAreRefusedWhileAnotherObjectHoldsTheLock()
         {
-            _actionCallbacks.Setup(e => e.SetEnvAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-            _actionCallbacks.Setup(e => e.SetDebugAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+            _actionCallbacks.Setup(e => e.SetEnvAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(Task.FromResult(true));
+            _actionCallbacks.Setup(e => e.SetDebugAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(Task.FromResult(true));
             await Send("@setenv=n,setdebug=n", _other);
 
             Assert.False(await _rlv.ProcessMessage("@setenv_daytime:0.5=force", _sender.Id, _sender.Name));

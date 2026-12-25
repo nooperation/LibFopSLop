@@ -508,6 +508,12 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        public void SetDiskCacheLimit(long bytes) => _diskCache?.SetLimit(bytes);
+
+        public long MeasureDiskCache() => _diskCache?.Measure() ?? 0;
+
+        public long ClearDiskCache() => _diskCache?.Clear() ?? 0;
+
         internal WorldTextureAssetService(DecodedTextureDiskCache? diskCache = null)
         {
             _diskCache = diskCache;
@@ -989,10 +995,16 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>
         /// Drops a completed texture from the in-memory cache so the next request downloads/decodes it
         /// again (LLVOAvatar::reloadAvatar's restart_texture_fetch). An in-flight download keeps running
-        /// for its existing callers; the disk cache may still satisfy the fresh request.
+        /// for its existing callers; the disk cache may still satisfy the fresh request unless
+        /// <paramref name="alsoFromDisk"/> is set.
         /// </summary>
-        public bool Forget(Guid assetId)
+        public bool Forget(Guid assetId, bool alsoFromDisk = false)
         {
+            if (alsoFromDisk)
+            {
+                _diskCache?.Remove(assetId);
+            }
+
             lock (_gate)
             {
                 var forgotten = false;

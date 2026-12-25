@@ -24,17 +24,39 @@
                  AutomationProperties.LiveSetting="Assertive"
                  AutomationProperties.Name="Mute list error" />
     </StackPanel>
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,0,0,8">
+      <TextBox Text="{Binding Filter}" PlaceholderText="Filter by name" AutomationProperties.Name="Filter by name" />
+      <ComboBox Grid.Column="1" SelectedIndex="{Binding SortIndex}" AutomationProperties.Name="Sort order">
+        <ComboBoxItem Content="Sort by name" />
+        <ComboBoxItem Content="Sort by kind" />
+      </ComboBox>
+    </Grid>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
       <Button DockPanel.Dock="Right" Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="90"
               VerticalAlignment="Bottom" Margin="8,0,0,0" />
       <WrapPanel HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8">
         <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+        <Button Content="Save to a file…" Command="{Binding SaveCommand}" />
+        <Button Content="Add from a file…" Command="{Binding LoadFileCommand}"
+                ToolTip.Tip="Add the entries of a saved mute list. Nothing is taken off the list." />
         <Button Content="Mute resident…" Command="{Binding AddCommand}" />
         <Button Content="Block object by name…" Command="{Binding BlockObjectByNameCommand}"
                 ToolTip.Tip="Block chat and sounds from objects with this exact name" />
+        <Button Content="Profile" Command="{Binding OpenProfileCommand}" />
         <Button Content="Unmute selected" Command="{Binding RemoveCommand}" />
       </WrapPanel>
     </DockPanel>
+    <StackPanel DockPanel.Dock="Bottom" Spacing="2" Margin="0,8,0,0" IsVisible="{Binding HasSelectedResident}">
+      <WrapPanel ItemSpacing="14" AutomationProperties.Name="What is blocked">
+        <TextBlock Text="Block:" VerticalAlignment="Center" />
+        <CheckBox Content="Text" IsChecked="{Binding BlocksText}" />
+        <CheckBox Content="Voice" IsChecked="{Binding BlocksVoice}" />
+        <CheckBox Content="Particles" IsChecked="{Binding BlocksParticles}" />
+        <CheckBox Content="Object sounds" IsChecked="{Binding BlocksObjectSounds}" />
+      </WrapPanel>
+      <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
+                 Text="The avatar of a resident on this list is never drawn. Clearing the last box unmutes the resident." />
+    </StackPanel>
     <ListBox ItemsSource="{Binding Entries}"
              SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
              Classes="roster"
@@ -45,7 +67,7 @@
           <StackPanel Spacing="1">
             <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
                        AutomationProperties.Name="{Binding AccessibleName}" />
-            <TextBlock Text="{Binding TypeText}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding Details}" Classes="muted" FontSize="12" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

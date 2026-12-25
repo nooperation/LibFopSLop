@@ -439,10 +439,22 @@ namespace LibFopSLop.Avalonia.Services
         private readonly object _gate = new();
         private readonly Dictionary<TKey, Entry> _entries = [];
         private readonly Func<TValue, long> _measure;
+        private readonly TimeProvider _time;
         private long _accessSequence;
         private long _retainedBytes;
 
-        public UiImageCache(int maximumCount, long maximumBytes, Func<TValue, long> measure, string name = "uiImages")
+        /// <summary>
+        /// How long a key whose factory returned nothing keeps that answer: a stalled connection or a teleport must not
+        /// leave a picture blank for the session, and a redraw must not ask again on every frame.
+        /// </summary>
+        internal static readonly TimeSpan FailureRetryDelay = TimeSpan.FromSeconds(15);
+
+        public UiImageCache(
+            int maximumCount,
+            long maximumBytes,
+            Func<TValue, long> measure,
+            string name = "uiImages",
+            TimeProvider? time = null)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(maximumCount, 1);
             ArgumentOutOfRangeException.ThrowIfLessThan(maximumBytes, 0L);
@@ -451,6 +463,7 @@ namespace LibFopSLop.Avalonia.Services
             MaximumBytes = maximumBytes;
             _measure = measure;
             Name = name;
+            _time = time ?? TimeProvider.System;
         }
 
         public string Name { get; }
@@ -551,7 +564,17 @@ namespace LibFopSLop.Avalonia.Services
             var created = false;
             lock (_gate)
             {
-                if (_entries.TryGetValue(key, out var existing) == false)
+                if (_entries.TryGetValue(key, out var existing) == true
+                    && existing.RetryAt is { } retryAt
+                    && _time.GetUtcNow() >= retryAt)
+                {
+                    // Nothing came the last time: ask again.
+                    _entries.Remove(key);
+                    _retainedBytes -= existing.Bytes;
+                    existing = null;
+                }
+
+                if (existing is null)
                 {
                     existing = new Entry();
                     _entries[key] = existing;
@@ -614,6 +637,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     entry.Bytes = bytes;
                     entry.Measured = true;
+                    entry.RetryAt = value is null ? _time.GetUtcNow() + FailureRetryDelay : null;
                     _retainedBytes += bytes;
                 }
             }
@@ -664,6 +688,9 @@ namespace LibFopSLop.Avalonia.Services
             public long Bytes { get; set; }
 
             public bool Measured { get; set; }
+
+            /// <summary>When a key whose factory returned nothing may be asked for again; null for a value.</summary>
+            public DateTimeOffset? RetryAt { get; set; }
         }
     }
 }

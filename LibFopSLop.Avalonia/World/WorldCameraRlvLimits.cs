@@ -1,3 +1,5 @@
+using LibFopSLop.Rlv;
+
 namespace LibFopSLop.Avalonia.World
 {
     /// <summary>
@@ -11,6 +13,14 @@ namespace LibFopSLop.Avalonia.World
         float? FieldOfViewMax,
         bool FocusLocked)
     {
-        public bool IsEmpty => DistanceMin is null && DistanceMax is null && FieldOfViewMin is null && FieldOfViewMax is null && FocusLocked == false;
+        /// <summary>Distances from the default camera position (<c>@setcam_origindistmin/max</c>).</summary>
+        public float? OriginDistanceMin { get; init; }
+
+        public float? OriginDistanceMax { get; init; }
+
+        /// <summary>The view preset's offsets as scripts set them.</summary>
+        public RlvCameraOffsets Offsets { get; init; }
+
+        public bool IsEmpty => OriginDistanceMin is null && OriginDistanceMax is null && Offsets.IsEmpty && DistanceMin is null && DistanceMax is null && FieldOfViewMin is null && FieldOfViewMax is null && FocusLocked == false;
     }
 }

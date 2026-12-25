@@ -11,11 +11,12 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public PickEditorWindow(string name, string description)
+        public PickEditorWindow(MainViewModel owner, string name, string description, Guid pictureId)
             : this()
         {
             NameBox.Text = name;
             DescriptionBox.Text = description;
+            Picture.Attach(owner, pictureId);
         }
 
         private void OnSaveClick(object? sender, RoutedEventArgs e)
@@ -27,7 +28,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            Close(new PickEditResult(name, DescriptionBox.Text ?? string.Empty));
+            Close(new PickEditResult(name, DescriptionBox.Text ?? string.Empty, Picture.PictureId));
         }
 
         private void OnCancelClick(object? sender, RoutedEventArgs e)

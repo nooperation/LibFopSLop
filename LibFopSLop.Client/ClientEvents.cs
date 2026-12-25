@@ -119,8 +119,11 @@ namespace LibFopSLop.Client
 
     public sealed class ConnectionException : Exception
     {
-        internal ConnectionException(ConnectionStage stage, string code)
-            : base($"{stage}: {code}")
+        /// <param name="stage">How far the connection got.</param>
+        /// <param name="code">What went wrong.</param>
+        /// <param name="cause">The grid's refusal, with its reason and text, when it was one.</param>
+        internal ConnectionException(ConnectionStage stage, string code, LibFopSLop.Protocol.Http.GridException? cause = null)
+            : base($"{stage}: {code}", cause)
         {
             Stage = stage;
             Code = code;

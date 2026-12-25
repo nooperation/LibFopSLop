@@ -57,6 +57,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
     public sealed record WorldDropPlan(WorldDropAcceptance Acceptance, IReadOnlyList<WorldDropStep> Steps)
     {
+        /// <summary>The drop would be fine but for an RLV restriction.</summary>
+        public bool HeldByRlv { get; init; }
+
         public static readonly WorldDropPlan Refused = new(WorldDropAcceptance.No, Array.Empty<WorldDropStep>());
 
         /// <summary>LLToolDragAndDrop::dragOrDrop3D (lltooldraganddrop.cpp:893-912): every row accepts, and the target
@@ -83,7 +86,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyList<InventoryTreeNodeViewModel> rows,
             WorldDropTargetKind target,
             WorldDropObject? targetObject,
-            WorldDropModifiers modifiers)
+            WorldDropModifiers modifiers,
+            Func<WorldDropStep, bool>? allowedByRlv = null)
         {
             if (rows.Count == 0 || target == WorldDropTargetKind.None)
             {
@@ -92,14 +96,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var steps = new List<WorldDropStep>(rows.Count);
             var acceptance = WorldDropAcceptance.YesMulti;
+            var held = false;
             foreach (var row in rows)
             {
                 var (action, accept) = Resolve(row, target, targetObject, modifiers);
+                if (accept >= WorldDropAcceptance.YesCopySingle && allowedByRlv?.Invoke(new WorldDropStep(row, action, accept)) == false)
+                {
+                    accept = WorldDropAcceptance.NoLocked;
+                    held = true;
+                }
+
                 acceptance = (WorldDropAcceptance)Math.Min((int)acceptance, (int)accept);
                 steps.Add(new WorldDropStep(row, action, accept));
             }
 
-            return new WorldDropPlan(acceptance, steps);
+            return new WorldDropPlan(acceptance, steps) { HeldByRlv = held };
         }
 
         private static (WorldDropAction Action, WorldDropAcceptance Acceptance) Resolve(
@@ -157,9 +168,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     };
                 case WorldDropTargetKind.Avatar:
                     // dad3dGiveInventory / dad3dGiveInventoryObject (3120-3179): own inventory, transferable, not worn.
-                    // The library's offer also needs copy (no-copy gifts are a move the official viewer confirms first).
-                    if (library || row.IsInTrash || worn
-                        || Allows(item.OwnerMask, PermTransfer) == false || Allows(item.OwnerMask, PermCopy) == false)
+                    // One that cannot be copied leaves the inventory; that is asked before it goes.
+                    if (library || row.IsInTrash || worn || Allows(item.OwnerMask, PermTransfer) == false)
                     {
                         return (WorldDropAction.None, no);
                     }

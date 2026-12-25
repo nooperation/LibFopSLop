@@ -1,3 +1,4 @@
+using System.Numerics;
 using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
@@ -30,6 +31,43 @@ namespace LibFopSLop.Tests
             }
             finally
             {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task TheNextRegionIsToldTheReportedViewportAndFieldOfView()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await client.Agent.SetFieldOfViewAsync(1.25f, token);
+                await client.Agent.SetViewportSizeAsync(768, 1024, token);
+
+                var pending = client.Teleport.ToRegionAsync(NeighborHandle, new Vector3(10, 20, 30), Vector3.UnitY, token);
+                await grid.Simulator.ExpectAsync(MessageId.TeleportLocationRequest, token);
+                grid.Simulator.Send(MessageId.CrossedRegion, 106, CrossedRegionBody(GridFixture.Seed.AbsoluteUri, NeighborHandle, new Vector3(10, 20, 30)), PacketFlags.Reliable);
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                var reply = await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.AgentMovementComplete, 102, MovementBody(GridFixture.Agent, NeighborHandle));
+                grid.Neighbor.Ack(103, reply.Sequence);
+                await pending.WaitAsync(token);
+
+                var size = await grid.Neighbor.ExpectAsync(MessageId.AgentHeightWidth, token);
+                Assert.Equal(768, BitConverter.ToUInt16(size.Body, 40));
+                Assert.Equal(1024, BitConverter.ToUInt16(size.Body, 42));
+                var fov = await grid.Neighbor.ExpectAsync(MessageId.AgentFOV, token);
+                Assert.Equal(1.25f, BitConverter.ToSingle(fov.Body, 40), 5);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
                 grid.Simulator.ClosePeer();
             }
         }

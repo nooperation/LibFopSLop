@@ -16,9 +16,34 @@
       <TextBlock x:Name="DescriptionText" Classes="muted" TextWrapping="Wrap" />
     </StackPanel>
 
+    <WrapPanel x:Name="ZoomRow" DockPanel.Dock="Top" IsVisible="False" Margin="0,0,0,8">
+      <Button Classes="compact" Content="Fit" Tag="fit" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="Show all of it (0, or a double click)"
+              AutomationProperties.Name="Show all of the picture" />
+      <Button Classes="compact" Content="100%" Tag="full" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="One pixel of the picture is one of the screen (1)"
+              AutomationProperties.Name="Zoom to 100%" />
+      <Button Classes="compact" Content="−" Tag="out" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="Smaller (- or the mouse wheel)"
+              AutomationProperties.Name="Zoom out" />
+      <Button Classes="compact" Content="+" Tag="in" Click="OnZoomClick" Margin="0,0,10,0" ToolTip.Tip="Larger (+ or the mouse wheel)"
+              AutomationProperties.Name="Zoom in" />
+      <TextBlock x:Name="ZoomText" VerticalAlignment="Center" MinWidth="100" Margin="0,0,10,0" />
+      <TextBlock Text="Proportions" VerticalAlignment="Center" Margin="0,0,6,0" />
+      <ComboBox x:Name="ProportionsBox" MinWidth="100" Margin="0,0,14,0" AutomationProperties.Name="Proportions, width to height"
+                ToolTip.Tip="Textures are stored square or in powers of two; pick what the picture was before" />
+      <TextBlock Text="Behind it" VerticalAlignment="Center" Margin="0,0,6,0" />
+      <ComboBox x:Name="BehindBox" MinWidth="150" AutomationProperties.Name="Behind the transparent parts">
+        <ComboBoxItem Content="The window" />
+        <ComboBoxItem Content="Checks" />
+        <ComboBoxItem Content="White" />
+        <ComboBoxItem Content="Black" />
+        <ComboBoxItem Content="Ignore transparency" />
+      </ComboBox>
+    </WrapPanel>
+
     <StackPanel DockPanel.Dock="Bottom" Spacing="5" Margin="0,10,0,0">
       <TextBlock x:Name="DimensionsText" FontWeight="SemiBold" />
-      <TextBlock x:Name="MetadataText" Classes="muted" TextWrapping="Wrap" />
+      <ScrollViewer MaxHeight="260">
+        <TextBlock x:Name="MetadataText" Classes="muted" TextWrapping="Wrap" Margin="0,0,16,0" />
+      </ScrollViewer>
       <WrapPanel x:Name="UploaderPanel" IsVisible="False" VerticalAlignment="Center">
         <TextBlock x:Name="UploaderPrefix" Classes="muted" />
         <TextBlock x:Name="UploaderLink"
@@ -29,7 +54,11 @@
                    AutomationProperties.HelpText="Click to open this resident's profile. Right-click for resident actions." />
         <TextBlock x:Name="UploadDateText" Classes="muted" />
       </WrapPanel>
+      <TextBlock x:Name="SaveStatus" Classes="muted" TextWrapping="Wrap" IsVisible="{Binding #SaveStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                 AutomationProperties.LiveSetting="Polite" />
       <StackPanel x:Name="ActionRow" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+        <Button x:Name="SaveButton" Content="Save as…" Click="OnSaveClick" IsVisible="False" AutomationProperties.Name="Save the picture as a file" />
+        <Button x:Name="CopyPictureButton" Content="Copy picture" Click="OnCopyPictureClick" IsVisible="False" />
         <Button x:Name="CopyItemButton" Content="Copy item UUID" Click="OnCopyItemIdClick"
                 IsVisible="False" AutomationProperties.Name="Copy item UUID" />
         <Button x:Name="CopyAssetButton" Content="Copy asset UUID" Click="OnCopyAssetIdClick"
@@ -41,12 +70,11 @@
 
     <Border Classes="panel" ClipToBounds="True" Padding="6">
       <Panel>
-        <Image x:Name="ImageView"
-               Stretch="Uniform"
-               HorizontalAlignment="Center"
-               VerticalAlignment="Center"
-               IsVisible="False"
-               AutomationProperties.Name="Enlarged picture" />
+        <ScrollViewer x:Name="PictureScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" IsVisible="False">
+          <Border x:Name="PictureFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Image x:Name="ImageView" Stretch="Fill" AutomationProperties.Name="Enlarged picture" />
+          </Border>
+        </ScrollViewer>
         <StackPanel x:Name="LoadingPanel"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"

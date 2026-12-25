@@ -279,7 +279,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task SignalCustomizeAnimationAsync(LibFopSLop.Client.SecondLifeClient client, bool start)
+        private async Task SignalCustomizeAnimationAsync(LibFopSLop.Client.SecondLifeClient client, bool start, bool turnsBack = true)
         {
             try
             {
@@ -290,6 +290,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 else
                 {
                     await client.Animations.StopAsync(LibFopSLop.Client.AnimationsClient.CustomizeAnimationId, _sessionLifetime.Token);
+                    if (turnsBack == false)
+                    {
+                        return;
+                    }
+
                     await client.Animations.StartAsync(LibFopSLop.Client.AnimationsClient.CustomizeDoneAnimationId, _sessionLifetime.Token);
                 }
             }
@@ -304,7 +309,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _customizingAppearance = false;
             RenderScene.AppearanceHints.Clear();
             CustomizeCameraRequested?.Invoke(this, null);
-            if (_session.Client is { } animationClient)
+            if (_session.Client is { } animationClient && _holdsStill == false)
             {
                 _ = SignalCustomizeAnimationAsync(animationClient, start: false);
             }

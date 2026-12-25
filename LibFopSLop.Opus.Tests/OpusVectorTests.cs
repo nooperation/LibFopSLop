@@ -10,7 +10,7 @@ namespace LibFopSLop.Opus.Tests;
 /// </summary>
 public sealed class OpusVectorTests
 {
-    private static string VectorDirectory =>
+    internal static string VectorDirectory =>
         Environment.GetEnvironmentVariable("LIBFOPSLOP_OPUS_VECTORS") ?? @"D:\libs\opus-testvectors\opus_newvectors";
 
     public static TheoryData<string, int> Vectors()
@@ -25,16 +25,11 @@ public sealed class OpusVectorTests
         return data;
     }
 
-    [Theory]
+    [VectorTheory]
     [MemberData(nameof(Vectors))]
     public void TestVectorMatchesReference(string name, int channels)
     {
         var bitPath = Path.Combine(VectorDirectory, $"testvector{name}.bit");
-        if (!File.Exists(bitPath))
-        {
-            return;
-        }
-
         var output = DecodeVector(File.ReadAllBytes(bitPath), 48000, channels, out var rangeMismatches);
         Assert.Equal(0, rangeMismatches);
         var reference = File.ReadAllBytes(Path.Combine(VectorDirectory, $"testvector{name}.dec"));
@@ -53,7 +48,7 @@ public sealed class OpusVectorTests
     /// every 4th packet is dropped and recovered from the next packet's FEC, every 9th is concealed, and every result must have
     /// the expected duration and finite, bounded samples.
     /// </summary>
-    [Theory]
+    [VectorTheory]
     [InlineData("02")]
     [InlineData("03")]
     [InlineData("05")]
@@ -62,11 +57,6 @@ public sealed class OpusVectorTests
     public void PacketLossConcealmentAndFecStayInStep(string name)
     {
         var bitPath = Path.Combine(VectorDirectory, $"testvector{name}.bit");
-        if (!File.Exists(bitPath))
-        {
-            return;
-        }
-
         var bitstream = File.ReadAllBytes(bitPath);
         var packets = new List<byte[]>();
         for (var position = 0; position + 8 <= bitstream.Length;)

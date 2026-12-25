@@ -11,6 +11,9 @@ namespace LibFopSLop.Client
 
     public sealed record OutfitChangeResult(InventoryContents CurrentOutfit, bool LinksChanged, OutfitInitializationStage? BakeStage, int SimulatorRequestsQueued = 0);
 
+    /// <summary><see cref="Missing"/> names what could not be put on again because it is gone or in the Trash.</summary>
+    public sealed record OutfitUndoResult(OutfitChangeResult Outfit, IReadOnlyList<string> Missing);
+
     internal sealed record OutfitEntry(Guid TargetId, string Name, string Description, int AssetType, int? LayerType)
     {
         internal const int FolderLink = 25;
@@ -113,6 +116,10 @@ namespace LibFopSLop.Client
             return Normalize(retained.Concat(additions));
         }
 
+        /// <summary>An earlier outfit instead of the current one; a body part that is no longer there leaves the present one on.</summary>
+        internal static IReadOnlyList<OutfitEntry> Restore(IReadOnlyList<OutfitEntry> current, IReadOnlyList<OutfitEntry> before)
+            => Normalize(current.Where(entry => entry.AssetType == InventoryAis.BodyPart).Concat(before));
+
         /// <summary>Drops the item entries whose target is in the set; the base-outfit folder link stays.</summary>
         internal static IReadOnlyList<OutfitEntry> RemoveItems(IReadOnlyList<OutfitEntry> current, IReadOnlyCollection<Guid> itemIds)
         {
@@ -163,7 +170,7 @@ namespace LibFopSLop.Client
             return normalized.Where(candidate => candidate.AssetType != InventoryAis.Clothing || candidate.LayerType != type).Concat(reordered).ToArray();
         }
 
-        private static int LayerOrder(string description, int type)
+        internal static int LayerOrder(string description, int type)
         {
             if (description.StartsWith('@')
                 && int.TryParse(description.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var order)

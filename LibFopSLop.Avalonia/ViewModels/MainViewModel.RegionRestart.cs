@@ -79,8 +79,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal void ShowRegionRestart(string regionName, int seconds, int? minutes = null)
         {
             seconds = Math.Max(0, seconds);
+            regionName = RlvLocationText(regionName);
             var warning = new RegionRestartWarning(regionName, seconds, DateTimeOffset.UtcNow.AddSeconds(seconds), _renderRegionHandle);
             RegionRestart = warning;
+            PlanRestartEscape(warning);
             var notice = minutes is { } wholeMinutes
                 ? $"The region \"{regionName}\" will restart in {wholeMinutes} minutes. If you stay in this region you will be logged out."
                 : $"The region \"{regionName}\" will restart in {seconds} seconds. If you stay in this region you will be logged out.";
@@ -101,6 +103,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             RegionRestart = null;
+            EndRestartEscape();
             DiagnosticsHub.Record("region-restart", "Region restart warning closed.", new { reason });
         }
 

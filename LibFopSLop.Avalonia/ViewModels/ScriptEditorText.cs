@@ -12,6 +12,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Help { get; init; } = string.Empty;
 
         public bool HasHelp => Help.Length > 0;
+
+        public override string ToString() => HasHelp ? $"{Text}. {Help}" : Text;
     }
 
     /// <summary>
@@ -165,7 +167,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// select the next match. Returns the new text, whether it replaced, and the next match (-1 for none).
         /// </summary>
         public static (string Text, bool Replaced, int Next) ReplaceNext(
-            string text, string search, string replacement, int selectionStart, int selectionLength, bool caseInsensitive, bool wrap = true)
+            string text, string search, string replacement, int selectionStart, int selectionLength, bool caseInsensitive, bool wrap = true,
+            IReadOnlyList<(int Start, int End)>? kept = null)
         {
             if (search.Length == 0)
             {
@@ -176,7 +179,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             var replaced = false;
             var caret = selectionStart + selectionLength;
             if (selectionLength == search.Length && selectionStart >= 0 && selectionStart + selectionLength <= text.Length
-                && string.Compare(text, selectionStart, search, 0, search.Length, comparison) == 0)
+                && string.Compare(text, selectionStart, search, 0, search.Length, comparison) == 0
+                && Touches(kept, selectionStart, search.Length) == false)
             {
                 text = string.Concat(text.AsSpan(0, selectionStart), replacement, text.AsSpan(selectionStart + selectionLength));
                 replaced = true;
@@ -190,7 +194,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// LLTextEditor::replaceTextAll (lltexteditor.cpp:442-452): from the start of the document, replace each match
         /// without wrapping, so text inserted by a replacement is never searched again. Returns the text and the count.
         /// </summary>
-        public static (string Text, int Count) ReplaceAll(string text, string search, string replacement, bool caseInsensitive)
+        public static (string Text, int Count) ReplaceAll(string text, string search, string replacement, bool caseInsensitive, IReadOnlyList<(int Start, int End)>? kept = null)
         {
             if (search.Length == 0)
             {
@@ -204,6 +208,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             int found;
             while ((found = text.IndexOf(search, position, comparison)) >= 0)
             {
+                if (Touches(kept, found, search.Length))
+                {
+                    builder.Append(text, position, found + 1 - position);
+                    position = found + 1;
+                    continue;
+                }
+
                 builder.Append(text, position, found - position).Append(replacement);
                 position = found + search.Length;
                 count++;
@@ -217,6 +228,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             builder.Append(text, position, text.Length - position);
             return (builder.ToString(), count);
         }
+
+        private static bool Touches(IReadOnlyList<(int Start, int End)>? kept, int start, int length)
+            => kept?.Any(range => start < range.End && start + length > range.Start) == true;
 
         /// <summary>
         /// loadScriptFromFile (llpreviewscript.cpp:1373-1401) reads text-mode lines and joins them with \n, which keeps

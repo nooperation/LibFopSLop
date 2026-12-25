@@ -82,6 +82,12 @@ namespace LibFopSLop.Client
                 await ScanAsync(token).ConfigureAwait(false);
                 known = _entries!.TryGetValue(key, out entry);
             }
+            catch (Exception exception) when (IsStorageFailure(exception))
+            {
+                // The folder cannot be created or listed (it is gone, or not ours): a miss, so the asset is downloaded.
+                _report(new AssetCacheDiagnosticEvent("scan", exception.Message));
+                return null;
+            }
             finally
             {
                 _diskGate.Release();
@@ -277,6 +283,30 @@ namespace LibFopSLop.Client
                         _report(new AssetCacheDiagnosticEvent("cleanup", exception.Message));
                     }
                 }
+                _diskGate.Release();
+            }
+        }
+
+        /// <summary>Deletes one asset, so that the next request downloads it.</summary>
+        public async Task RemoveAsync(ViewerAssetType type, Guid id, CancellationToken token)
+        {
+            var key = GridHttp.ViewerAssetTypeName(type) + "-" + id.ToString("N") + ".asset";
+            await _diskGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                File.Delete(Path.Combine(_directory, key));
+                RemoveEntry(key);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Nothing was kept yet
+            }
+            catch (Exception exception) when (IsStorageFailure(exception))
+            {
+                _report(new AssetCacheDiagnosticEvent("remove", exception.Message));
+            }
+            finally
+            {
                 _diskGate.Release();
             }
         }

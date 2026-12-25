@@ -106,7 +106,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     case InventoryCreateKind.Material:
-                        item = await client.Inventory.CreateMaterialAsync(folder.Id, name, cancellationToken: token).ConfigureAwait(true);
+                        item = await client.Inventory.CreateMaterialAsync(folder.Id, name, cancellationToken: token,
+                            nextOwnerMask: _owner.GetPermissionDefaults(PermissionDefaultsCategory.Materials).NextOwnerMask).ConfigureAwait(true);
                         await _owner.ApplyCreatedItemDefaultsAsync(client, item, PermissionDefaultsCategory.Materials).ConfigureAwait(true);
                         break;
                     case InventoryCreateKind.Sky or InventoryCreateKind.Water or InventoryCreateKind.DayCycle:
@@ -165,6 +166,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             return targets.All(node => node.ParentFolder == parent
                 && node.Source == InventorySource.Personal
+                && IsKeptInPlace(node) == false
                 && (node.IsFolder == false || node.IsFolderLink || IsProtectedFolderType(node.PreferredType) == false));
         }
 
@@ -230,6 +232,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             folder is { IsFolder: true, IsFolderLink: false, Source: InventorySource.Personal, IsRoot: false, IsInTrash: false, IsTrash: false }
             && folder.ParentFolder is not null
             && folder.PreferredType != SavedOutfitFolderType
+            && IsKeptInPlace(folder) == false
             && IsProtectedFolderType(folder.PreferredType) == false
             && IsInMyOutfits(folder) == false;
 

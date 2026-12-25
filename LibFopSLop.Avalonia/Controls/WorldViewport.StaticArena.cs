@@ -662,7 +662,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private bool PrepareLayerMerge(OpenGlApi api, List<WorldDrawBatch> members, uint page)
         {
-            if (DebugUvChecker == true)
+            if (DebugUvChecker == true || _worldOverrideHandle != 0)
             {
                 return false;
             }

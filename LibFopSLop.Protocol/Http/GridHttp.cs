@@ -28,7 +28,7 @@ namespace LibFopSLop.Protocol.Http
         public GridHttp() : this(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
-            UseProxy = false,
+            Proxy = NetworkProxy.Grid,
             UseCookies = false,
             ActivityHeadersPropagator = null,
             MaxConnectionsPerServer = MaxConnectionsPerServer,
@@ -66,12 +66,19 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Requests a UDP circuit using a precomputed, password-equivalent credential.</summary>
-        public async Task<LoginData> LoginAsync(string username, LoginCredential credential, string start, CancellationToken ct)
+        public Task<LoginData> LoginAsync(string username, LoginCredential credential, string start, CancellationToken ct)
+        {
+            return LoginAsync(username, credential, start, LoginAnswers.None, ct);
+        }
+
+        /// <summary>Requests a UDP circuit with answers to what the grid asked at an earlier attempt.</summary>
+        public async Task<LoginData> LoginAsync(string username, LoginCredential credential, string start, LoginAnswers answers, CancellationToken ct)
         {
             ArgumentNullException.ThrowIfNull(credential);
+            ArgumentNullException.ThrowIfNull(answers);
             ct.ThrowIfCancellationRequested();
 
-            var request = GridLoginXml.CreateRequest(username, credential, start);
+            var request = GridLoginXml.CreateRequest(username, credential, start, answers);
             var (response, _) = await PostXmlAsync(s_loginEndpoint, "text/xml", request, GridErrorCode.InvalidLoginResponse, ct).ConfigureAwait(false);
             var login = GridLoginXml.ReadResponse(response);
 

@@ -112,6 +112,8 @@ namespace LibFopSLop.Client
         /// <summary>True when the handshake reported this agent as an estate manager.</summary>
         public bool IsEstateManager { get; private set; }
         public bool HandshakeReceived { get; private set; }
+        /// <summary>True when the handshake reply offered stored objects, so the simulator will not describe those twice.</summary>
+        public bool OfferedObjectCache { get; private set; }
 
         /// <summary>The child region's capability grants once its EstablishAgentCommunication seed is fetched.</summary>
         public RegionCapabilities? Capabilities { get; private set; }
@@ -338,7 +340,8 @@ namespace LibFopSLop.Client
                     IsEstateManager = handshake.IsEstateManager;
                     WaterHeight = handshake.WaterHeight;
                     RegionHandshake = handshake;
-                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, _hasObjectCache?.Invoke(RegionHandle, handshake.CacheId) == true), true, true);
+                    OfferedObjectCache = _hasObjectCache?.Invoke(RegionHandle, handshake.CacheId) == true;
+                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, OfferedObjectCache), true, true);
                     _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
                     if (ClientTraceSwitches.Packets)
                     {

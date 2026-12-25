@@ -1,0 +1,33 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.InventorySaveWindow"
+        x:DataType="vm:InventorySaveViewModel"
+        Title="Save inventory on this computer"
+        Width="520"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Save inventory on this computer">
+  <StackPanel Margin="18" Spacing="10">
+    <TextBlock Text="{Binding Heading}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Classes="muted" TextWrapping="Wrap"
+               Text="The folder and everything below it become files in a new folder. Only what you may copy is saved, and textures only with full permissions." />
+    <StackPanel Spacing="2" IsEnabled="{Binding CanChoose}">
+      <CheckBox Content="Scripts" IsChecked="{Binding Scripts}" />
+      <CheckBox Content="Notecards" IsChecked="{Binding Notecards}" />
+      <CheckBox Content="Textures and snapshots" IsChecked="{Binding Textures}" />
+      <CheckBox Content="Landmarks, as links to the map" IsChecked="{Binding Landmarks}" />
+      <CheckBox Content="Sounds and animations I made" IsChecked="{Binding Sounds}" />
+    </StackPanel>
+    <ProgressBar Minimum="0" Maximum="100" Value="{Binding Progress}" IsVisible="{Binding IsSaving}" AutomationProperties.Name="Progress" />
+    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Status" />
+    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+      <Button Content="Open the folder" Click="OnOpenFolderClick" IsVisible="{Binding HasSaved}" />
+      <Button Content="Choose where and save…" Command="{Binding SaveCommand}" />
+      <Button Content="Stop" Command="{Binding StopCommand}" />
+      <Button Content="Close" Click="OnCloseClick" IsCancel="True" MinWidth="90" />
+    </StackPanel>
+  </StackPanel>
+</Window>

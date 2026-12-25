@@ -68,7 +68,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ConversationKind.Group => (ConversationLogType.Group, conversation.TargetId, conversation.TargetId),
                 _ => (ConversationLogType.AdHoc, conversation.TargetId, Guid.Empty),
             };
-            if (_conversationLog.Touch(type, sessionId, participantId, conversation.Title, conversation.Title, UnixNow) == true)
+            if (_conversationLog.Touch(type, sessionId, participantId, conversation.Title, LogNameOf(conversation), UnixNow) == true)
             {
                 QueueConversationLogSave();
             }
@@ -123,7 +123,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             switch (entry.Type)
             {
                 case ConversationLogType.Direct:
-                    OpenDirectMessage(entry.ParticipantId, entry.Name);
+                    OpenDirectMessage(entry.ParticipantId, entry.Name, isKnown: true);
                     break;
                 case ConversationLogType.Group:
                     await OpenGroupChatByIdAsync(entry.ParticipantId, entry.Name).ConfigureAwait(true);
@@ -140,16 +140,57 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        /// <summary>The tail of the row's newest transcript (LOG_RECALL_SIZE), oldest line first; read on the thread pool.</summary>
+        /// <summary>The title of the conversation's transcript: the account name for a resident, else the title it has.</summary>
+        private string LogNameOf(ConversationViewModel conversation)
+        {
+            if (conversation.Kind != ConversationKind.Direct)
+            {
+                return conversation.Title;
+            }
+
+            if (conversation.LogName is null && IsConnected && _session.Client?.Names.FindCachedAgentName(conversation.TargetId) is { FullName.Length: > 0 } known)
+            {
+                conversation.LogName = ChatLogNames.ForAccount(known.FullName);
+            }
+
+            return conversation.LogName ?? ChatLogNames.ForTitle(conversation.Title);
+        }
+
+        /// <summary>The same for somebody without an open chat. <paramref name="accountName"/> is the name a message came with.</summary>
+        private string LogNameOf(Guid agentId, string accountName, string title)
+        {
+            var known = _session.Client?.Names.FindCachedAgentName(agentId)?.FullName;
+            var name = string.IsNullOrWhiteSpace(known) ? accountName : known;
+            return string.IsNullOrWhiteSpace(name) ? ChatLogNames.ForTitle(title) : ChatLogNames.ForAccount(name);
+        }
+
+        /// <summary>Asks for the account name, which <see cref="LogNameOf"/> then finds in the cache.</summary>
+        private async Task ResolveLogNameAsync(Guid agentId)
+        {
+            if (_session.Client is { } client && IsConnected && client.Names.FindCachedAgentName(agentId) is null)
+            {
+                await AccountNameAsync(client, agentId, string.Empty).ConfigureAwait(true);
+            }
+        }
+
+        /// <summary>The last lines of the row's transcripts (LOG_RECALL_SIZE), oldest first, with a line for each day; read on the thread pool.</summary>
         public Task<string> ReadLoggedTranscriptAsync(ConversationLogEntry entry)
         {
+            var folder = _settings.ResolvedChatLogDirectory;
             var history = entry.HistoryFileName;
+            var isDirect = entry.Type == ConversationLogType.Direct;
+            var account = isDirect && IsConnected ? _session.Client?.Names.FindCachedAgentName(entry.ParticipantId)?.FullName : null;
+            account ??= ChatLogNames.ForTitle(history);
             return Task.Run(() =>
             {
-                var lines = ChatLogService.ReadRecentHistory(_settings, history);
+                var lines = ChatLogService.ReadTranscript(
+                    folder,
+                    title => isDirect ? ChatLogNames.IsOf(title, account) : ChatLogService.IsSameTitle(title, history));
                 return lines.Count == 0
                     ? "No transcript is saved for this conversation."
-                    : string.Join(Environment.NewLine, lines.Select(line => line.Text));
+                    : string.Join(
+                        Environment.NewLine,
+                        lines.GroupBy(line => line.Timestamp.Date).SelectMany(day => day.Select(line => line.Text).Prepend($"— {day.Key:D} —")));
             });
         }
 

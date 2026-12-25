@@ -57,7 +57,8 @@ public sealed class WorldViewportSelectionTests
 
         // Extend adds the other family and keeps the focus on the newly clicked root.
         Assert.True(viewport.SelectObject(rootB.Id, extend: true));
-        Assert.Equal(new[] { rootA.Id, rootB.Id }.Order().ToArray(), viewport.SelectedRootIds);
+        // The last selected comes first: it becomes the root when they are linked.
+        Assert.Equal([rootB.Id, rootA.Id], viewport.SelectedRootIds);
         Assert.Equal(2, viewport.SelectedRootCount);
         Assert.Equal(rootB.Id, viewport.SelectedObjectId);
 
@@ -113,8 +114,15 @@ public sealed class WorldViewportSelectionTests
 
         // Shift-click adds another individual part.
         Assert.True(viewport.SelectObject(sibling.Id, extend: true));
-        Assert.Equal(new[] { child.Id, sibling.Id }.Order().ToArray(), viewport.SelectedRootIds);
+        Assert.Equal([sibling.Id, child.Id], viewport.SelectedRootIds);
         Assert.Equal(new[] { child.Id, sibling.Id }.Order().ToArray(), viewport.SelectionFamilyIds.Order().ToArray());
+
+        // Taken out and added again, a part is the last selected one.
+        Assert.True(viewport.SelectObject(child.Id, extend: true));
+        Assert.True(viewport.SelectObject(child.Id, extend: true));
+        Assert.Equal([child.Id, sibling.Id], viewport.SelectedRootIds);
+        Assert.True(viewport.SelectObject(sibling.Id, extend: true));
+        Assert.True(viewport.SelectObject(sibling.Id, extend: true));
 
         // Toggling the tool clears the selection so the root/part topology can never mix.
         viewport.EditLinkedParts = false;
@@ -208,7 +216,7 @@ public sealed class WorldViewportSelectionTests
 
         // Include adds the next unselected part instead of replacing the selection.
         Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.IncludeNext));
-        Assert.Equal(new[] { root.Id, sibling.Id }.Order().ToArray(), viewport.SelectedRootIds);
+        Assert.Equal([root.Id, sibling.Id], viewport.SelectedRootIds);
         Assert.True(viewport.SelectNextPart(WorldSelectNextPartMode.IncludeNext));
         Assert.Equal(3, viewport.SelectedRootCount);
 
@@ -246,6 +254,16 @@ public sealed class WorldViewportSelectionTests
         // isPermanentEnforced: navmesh-permanent objects are immovable only outside the agent's region.
         Assert.False(viewport.PassesSelectionFilters(navmeshNeighbour));
         Assert.True(viewport.PassesSelectionFilters(navmeshHere));
+
+        viewport.SelectMovableOnly = false;
+        viewport.SelectLockedOnly = true;
+        Assert.True(viewport.PassesSelectionFilters(mineLocked));
+        Assert.False(viewport.PassesSelectionFilters(mineMovable));
+
+        viewport.SelectLockedOnly = false;
+        viewport.SelectCopyableOnly = true;
+        Assert.False(viewport.PassesSelectionFilters(mineMovable));
+        Assert.True(viewport.PassesSelectionFilters(mineMovable with { Flags = mineMovable.Flags | ObjectFlags.CanCopy }));
     }
 
     [Fact]

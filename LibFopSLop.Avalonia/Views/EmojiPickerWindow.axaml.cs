@@ -18,6 +18,8 @@ namespace LibFopSLop.Avalonia.Views
         public bool HasHeader => Header is not null;
 
         public bool HasCells => Cells.Count > 0;
+
+        public override string ToString() => Header ?? "Emoji";
     }
 
     public sealed class EmojiGroupTab(EmojiGroup group, string label) : ObservableObject

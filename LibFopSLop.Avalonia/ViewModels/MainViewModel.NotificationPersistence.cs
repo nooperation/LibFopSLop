@@ -75,6 +75,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             Notifications.AddRestored(restored);
             _notificationStorePath = path;
+            AddHeldViewerProblems();
             DiagnosticsHub.Record("notification-store", "Open notifications restored.", new { restored = restored.Count, path });
             // Rewrite once: rows that arrived during login were not saved while the store was suspended.
             ScheduleNotificationSave();

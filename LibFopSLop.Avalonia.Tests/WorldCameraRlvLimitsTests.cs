@@ -1,5 +1,6 @@
 using System.Numerics;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Rlv;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -39,6 +40,47 @@ public sealed class WorldCameraRlvLimitsTests
         camera.SetRlvLimits(new WorldCameraRlvLimits(10f, null, null, null, false));
 
         Assert.Equal(10f, EyeDistance(camera), 3);
+    }
+
+    [Fact]
+    public void OriginDistance_IsMeasuredFromTheDefaultView()
+    {
+        var camera = NewCamera();
+        var home = camera.CapturePose().Eye;
+        camera.SetRlvLimits(new WorldCameraRlvLimits(null, null, null, null, false) { OriginDistanceMax = 1f });
+        Assert.Equal(home, camera.CapturePose().Eye);
+
+        camera.Zoom(-40f);
+        Assert.Equal(1f, Vector3.Distance(camera.CapturePose().Eye, home), 3);
+    }
+
+    [Fact]
+    public void ScriptedOffsets_ReplaceThePresetsAndGoAgain()
+    {
+        var camera = NewCamera();
+        var home = camera.CapturePose();
+        var offsets = new RlvCameraOffsets(new Vector3(-6f, 0f, 1f), null, new Vector3(0f, 0f, 1f));
+        camera.SetRlvLimits(new WorldCameraRlvLimits(null, null, null, null, false) { Offsets = offsets });
+        Settle(camera);
+        var pose = camera.CapturePose();
+        Assert.True(Vector3.Distance(Avatar + new Vector3(-6f, 0f, 2f), pose.Eye) < 0.01f, pose.Eye.ToString());
+        Assert.True(Vector3.Distance(Avatar + Vector3.UnitZ, pose.Focus) < 0.01f, pose.Focus.ToString());
+
+        camera.SetRlvLimits(new WorldCameraRlvLimits(null, null, null, null, false) { Offsets = offsets with { EyeScale = 0.5f } });
+        Settle(camera);
+        Assert.True(Vector3.Distance(Avatar + new Vector3(-3f, 0f, 1.5f), camera.CapturePose().Eye) < 0.01f);
+
+        camera.SetRlvLimits(default);
+        Settle(camera);
+        Assert.True(Vector3.Distance(home.Eye, camera.CapturePose().Eye) < 0.01f);
+    }
+
+    private static void Settle(WorldCamera camera)
+    {
+        for (var frame = 0; frame < 400; frame++)
+        {
+            camera.Advance(0.02f);
+        }
     }
 
     [Fact]

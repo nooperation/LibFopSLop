@@ -20,6 +20,8 @@
               AutomationProperties.HelpText="Blocks this resident so their chat and offers stop." />
       <Button x:Name="DeclineButton" Content="Decline" IsCancel="True" Click="OnDeclineClick" MinWidth="100"
               AutomationProperties.Name="Decline" />
+      <Button x:Name="OpenButton" Content="Accept and open" IsVisible="False" Click="OnOpenClick" MinWidth="100"
+              AutomationProperties.Name="Accept and open" />
       <Button x:Name="AcceptButton" Content="Accept" Click="OnAcceptClick" MinWidth="100"
               AutomationProperties.Name="Accept" />
     </StackPanel>

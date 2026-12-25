@@ -29,6 +29,13 @@ namespace LibFopSLop.Avalonia.Scripting
                     continue;
                 }
 
+                if (luau == false && c == '#' && DirectiveLength(text, cur) is > 0 and var directive)
+                {
+                    spans.Add(new SyntaxSpan(cur, directive, SyntaxColor.ControlFlow));
+                    cur += directive;
+                    continue;
+                }
+
                 // Words start after anything that is not a word character or a dot (llkeywords.cpp:752-756).
                 var prev = cur > 0 ? text[cur - 1] : '\0';
                 if (char.IsLetterOrDigit(prev) == false && prev != '_' && prev != '.' && IsWordChar(c))
@@ -47,7 +54,12 @@ namespace LibFopSLop.Avalonia.Scripting
                     }
 
                     var word = text.AsSpan(start, cur - start);
-                    if (keywords.TryGet(word, out var keyword))
+                    if (luau == false && word is "switch" or "case" or "break")
+                    {
+                        // What the preprocessor adds (ScriptExtensions)
+                        spans.Add(new SyntaxSpan(start, word.Length, SyntaxColor.ControlFlow));
+                    }
+                    else if (keywords.TryGet(word, out var keyword))
                     {
                         spans.Add(new SyntaxSpan(start, word.Length, keyword.Color));
                     }
@@ -124,6 +136,32 @@ namespace LibFopSLop.Avalonia.Scripting
             // A namespaced word: the member under the caret.
             var dot = word.LastIndexOf('.');
             return dot >= 0 && keywords.TryGet(word[(dot + 1)..], out var member) ? member : null;
+        }
+
+        /// <summary>The length of a preprocessor directive ("#include") that starts a line at <paramref name="hash"/>, or 0.</summary>
+        internal static int DirectiveLength(string text, int hash)
+        {
+            for (var before = hash - 1; before >= 0 && text[before] != '\n'; before--)
+            {
+                if (char.IsWhiteSpace(text[before]) == false)
+                {
+                    return 0;
+                }
+            }
+
+            var end = hash + 1;
+            while (end < text.Length && text[end] is ' ' or '\t')
+            {
+                end++;
+            }
+
+            var start = end;
+            while (end < text.Length && char.IsAsciiLetter(text[end]))
+            {
+                end++;
+            }
+
+            return end > start ? end - hash : 0;
         }
 
         private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';

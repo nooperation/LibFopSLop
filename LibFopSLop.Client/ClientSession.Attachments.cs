@@ -330,6 +330,11 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             var login = _login ?? throw new InvalidOperationException("Detaching requires a ready session.");
+            if (FindAttachedLocalId(itemId) is null)
+            {
+                NoteAttachmentUnwanted(itemId);
+            }
+
             await SendRawAsync(
                 MessageId.DetachAttachmentIntoInv,
                 SimMessages.DetachInventoryAttachment(login.Agent, itemId),

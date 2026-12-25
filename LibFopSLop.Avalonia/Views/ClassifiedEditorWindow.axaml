@@ -1,0 +1,64 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:http="using:LibFopSLop.Protocol.Http"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.ClassifiedEditorWindow"
+        Title="Classified ad"
+        Width="600"
+        Height="640"
+        MinWidth="460"
+        MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Classified ad editor">
+  <DockPanel Margin="20">
+    <TextBlock x:Name="HeadingText" DockPanel.Dock="Top" Text="Classified ad" FontSize="22" FontWeight="SemiBold"
+               Margin="0,0,0,12" AutomationProperties.HeadingLevel="1" />
+    <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,12,0,0">
+      <TextBlock x:Name="ProblemText" Classes="error" TextWrapping="Wrap" IsVisible="False"
+                 AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="What is missing" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="90" />
+        <Button x:Name="SaveButton" Content="Save" IsDefault="True" Click="OnSaveClick" MinWidth="110" />
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer>
+      <StackPanel Spacing="8" Margin="0,0,12,0">
+        <TextBlock Text="Name" FontWeight="SemiBold" />
+        <TextBox x:Name="NameBox" AutomationProperties.Name="Ad name" />
+        <TextBlock Text="Description" FontWeight="SemiBold" />
+        <TextBox x:Name="DescriptionBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="110" MaxHeight="220"
+                 AutomationProperties.Name="Ad description" />
+        <TextBlock Text="Picture" FontWeight="SemiBold" />
+        <views:PictureChooser x:Name="Picture" />
+        <WrapPanel>
+          <StackPanel Spacing="4" Margin="0,0,16,0">
+            <TextBlock Text="Category" FontWeight="SemiBold" />
+            <ComboBox x:Name="CategoryBox" MinWidth="190" AutomationProperties.Name="Ad category">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="http:LoginClassifiedCategory">
+                  <TextBlock Text="{Binding Name}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+          </StackPanel>
+          <StackPanel Spacing="4" Margin="0,0,16,0">
+            <TextBlock Text="Content" FontWeight="SemiBold" />
+            <ComboBox x:Name="ContentBox" MinWidth="130" AutomationProperties.Name="Ad content rating">
+              <ComboBoxItem Content="General" />
+              <ComboBoxItem Content="Moderate" />
+            </ComboBox>
+          </StackPanel>
+          <StackPanel x:Name="PricePanel" Spacing="4">
+            <TextBlock Text="Price in L$" FontWeight="SemiBold" />
+            <NumericUpDown x:Name="PriceBox" MinWidth="140" Increment="10" FormatString="0" AutomationProperties.Name="Price in L$"
+                           AutomationProperties.HelpText="At least 50. Ads that cost more are listed first." />
+          </StackPanel>
+        </WrapPanel>
+        <CheckBox x:Name="RenewBox" Content="Renew every week (paid again each time)" />
+        <TextBlock x:Name="PlaceText" TextWrapping="Wrap" />
+        <CheckBox x:Name="HereBox" Content="Lead to where I am standing instead" />
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

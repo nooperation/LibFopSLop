@@ -83,6 +83,21 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>True for messages loaded from persisted or session history rather than received live.</summary>
         public bool IsHistory { get; }
+
+        /// <summary>Whether an object said it. A line read from a chat log has only its text, where the viewer wrote "Name (object): …".</summary>
+        public bool IsFromObject => SenderKind == ChatSenderKind.Object || (IsHistory && SenderLabel.Length == 0 && IsLoggedFromObject(DisplayText));
+
+        private static bool IsLoggedFromObject(string line)
+        {
+            var mark = line.IndexOf(" (object", StringComparison.Ordinal);
+            if (mark < 0 || (line.AsSpan(mark).StartsWith(" (object)") == false && line.AsSpan(mark).StartsWith(" (object alert)") == false))
+            {
+                return false;
+            }
+
+            // After the first colon it is what somebody said; the time in front has colons without a space
+            return line.AsSpan(0, mark).Contains(": ", StringComparison.Ordinal) == false;
+        }
         public string? ContextName { get; }
 
         /// <summary>The timestamp fragment shown before the sender, or empty when timestamps are off.</summary>
@@ -94,8 +109,11 @@ namespace LibFopSLop.Avalonia.Models
         /// <summary>The verb and punctuation after the sender label, for example " whispers:".</summary>
         public string SenderSuffix { get; }
 
-        /// <summary>The message body without sender metadata; selectable in the transcript.</summary>
-        public string MessageText => Text;
+        /// <summary>"/me waves": shown as "Alex waves", leaning.</summary>
+        public bool IsEmote => IsEmoteLine(Kind, SenderKind, Text);
+
+        /// <summary>The message body without sender metadata; selectable in the transcript. That of an emote starts right after the name.</summary>
+        public string MessageText => IsEmote ? Emote.Body(Text) : Text;
 
         private IReadOnlyList<SlUrlMatch>? _links;
 
@@ -103,7 +121,7 @@ namespace LibFopSLop.Avalonia.Models
         /// The links in the message body, found on first use the way chat history finds them (untrusted text,
         /// llchathistory.cpp:1190; <see cref="SlUrlMatcher"/>).
         /// </summary>
-        public IReadOnlyList<SlUrlMatch> Links => _links ??= SlUrlMatcher.FindAll(Text);
+        public IReadOnlyList<SlUrlMatch> Links => _links ??= SlUrlMatcher.FindAll(MessageText);
 
         /// <summary>The resident whose profile should open for this row, or empty for system messages.</summary>
         public Guid ProfileAgentId => SenderKind == ChatSenderKind.Object ? OwnerId : SenderId;
@@ -117,6 +135,98 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>The single line shown in the transcript.</summary>
         public string DisplayText { get; }
+
+        /// <summary>What a translation service made of the message, or empty.</summary>
+        public string Translation { get; private init; } = string.Empty;
+
+        /// <summary>The same row with a translation, in brackets after the text (translateSuccess, llviewermessage.cpp:2326).</summary>
+        public ChatMessage WithTranslation(string translation)
+        {
+            var suffix = $" ({translation})";
+            return new ChatMessage(
+                Timestamp,
+                SenderId,
+                OwnerId,
+                SenderKind,
+                SenderName,
+                SenderLabel,
+                Text,
+                Kind,
+                IsOwn,
+                IsHistory,
+                ContextName,
+                TimestampText,
+                ContextPrefix,
+                SenderSuffix,
+                Plain(DisplayText, RepeatsText) + suffix + RepeatsText,
+                Plain(AccessibleText, SpokenRepeats(Repeats)) + $". Translation: {translation}" + SpokenRepeats(Repeats),
+                Plain(CopyText, RepeatsText) + suffix + RepeatsText)
+            {
+                Translation = translation,
+                Repeats = Repeats,
+            };
+
+            // Each of these ends with the message, an earlier translation and the count
+            string Plain(string text, string count)
+            {
+                text = text[..^count.Length];
+                return Translation.Length == 0 ? text : text[..(text.LastIndexOf(MessageText, StringComparison.Ordinal) + MessageText.Length)];
+            }
+        }
+
+        /// <summary>How often an object said this in a row; the line stands for all of them.</summary>
+        public int Repeats { get; private init; } = 1;
+
+        /// <summary>What the transcript shows after a line that stands for several, or nothing.</summary>
+        public string RepeatsText => RepeatsTextOf(Repeats);
+
+        private static string RepeatsTextOf(int repeats) => repeats > 1 ? $" (×{repeats})" : string.Empty;
+
+        private static string SpokenRepeats(int repeats) => repeats > 1 ? $" Said {repeats} times." : string.Empty;
+
+        /// <summary>
+        /// This line of an object as one with <paramref name="earlier"/>, when that is the same said by the same object on the same day, else null.
+        /// The time is that of the last. Lines of residents are never put together: what a person says twice they say twice.
+        /// </summary>
+        public ChatMessage? TryJoin(ChatMessage earlier)
+        {
+            if (SenderKind != ChatSenderKind.Object
+                || earlier.SenderKind != SenderKind
+                || earlier.Kind != Kind
+                || earlier.SenderId != SenderId
+                || earlier.IsHistory != IsHistory
+                || earlier.Translation.Length > 0
+                || earlier.Timestamp.ToLocalTime().Date != Timestamp.ToLocalTime().Date
+                || string.Equals(earlier.SenderName, SenderName, StringComparison.Ordinal) == false
+                || string.Equals(earlier.Text, Text, StringComparison.Ordinal) == false)
+            {
+                return null;
+            }
+
+            var repeats = earlier.Repeats + 1;
+            var suffix = RepeatsTextOf(repeats);
+            return new ChatMessage(
+                Timestamp,
+                SenderId,
+                OwnerId,
+                SenderKind,
+                SenderName,
+                SenderLabel,
+                Text,
+                Kind,
+                IsOwn,
+                IsHistory,
+                ContextName,
+                TimestampText,
+                ContextPrefix,
+                SenderSuffix,
+                DisplayText + suffix,
+                AccessibleText + SpokenRepeats(repeats),
+                CopyText + suffix)
+            {
+                Repeats = repeats,
+            };
+        }
 
         /// <summary>A spoken form that avoids punctuation-only cues and names the message kind.</summary>
         public string AccessibleText { get; }
@@ -135,7 +245,8 @@ namespace LibFopSLop.Avalonia.Models
             string? contextName = null,
             ChatSenderKind senderKind = ChatSenderKind.Agent,
             Guid ownerId = default,
-            bool isHistory = false)
+            bool isHistory = false,
+            bool isModerator = false)
         {
             var cleanText = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd();
             if (senderKind == ChatSenderKind.Agent
@@ -158,14 +269,17 @@ namespace LibFopSLop.Avalonia.Models
                 ChatMessageKind.Notice when senderKind == ChatSenderKind.System => "Notice",
                 _ => displaySender,
             };
-            var senderSuffix = BuildSenderSuffix(kind, senderKind);
+            var isEmote = IsEmoteLine(kind, senderKind, cleanText);
+            var senderSuffix = isEmote ? senderKind == ChatSenderKind.Object ? " (object)" : string.Empty : BuildSenderSuffix(kind, senderKind);
             var contextPrefix = BuildContextPrefix(kind, contextName);
             var timestampText = settings.ShowTimestamps ? $"[{FormatTimestamp(timestamp, settings)}] " : "";
-            var messagePrefix = $"{timestampText}{contextPrefix}{senderLabel}{senderSuffix} ";
-            var display = $"{messagePrefix}{cleanText}";
-            var accessible = settings.ShowTimestamps
-                ? $"At {FormatSpokenTime(timestamp, settings)}, {SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}"
-                : $"{SpokenPrefix(kind, senderLabel, senderKind, contextName)}{cleanText}";
+            var messagePrefix = $"{timestampText}{contextPrefix}{senderLabel}{senderSuffix}";
+            var display = isEmote ? $"{messagePrefix}{Emote.Body(cleanText)}" : $"{messagePrefix} {cleanText}";
+            var spokenSender = isModerator ? $"moderator {senderLabel}" : senderLabel;
+            var spoken = isEmote
+                ? $"{SpokenEmotePrefix(kind, senderKind, contextName)}{spokenSender}{Emote.Body(cleanText)}"
+                : $"{SpokenPrefix(kind, spokenSender, senderKind, contextName)}{cleanText}";
+            var accessible = settings.ShowTimestamps ? $"At {FormatSpokenTime(timestamp, settings)}, {spoken}" : spoken;
             if (isHistory == true)
             {
                 accessible = "Historic message. " + accessible;
@@ -185,7 +299,8 @@ namespace LibFopSLop.Avalonia.Models
                 contextName,
                 timestampText,
                 contextPrefix,
-                senderSuffix,
+                // Only on screen: the log and copied lines keep the plain name
+                isModerator && isEmote == false ? $" (moderator){senderSuffix}" : senderSuffix,
                 display,
                 accessible,
                 display);
@@ -226,6 +341,35 @@ namespace LibFopSLop.Avalonia.Models
                 ChatMessageKind.Conference => $"[{Fallback(contextName, "Conference")}] ",
                 ChatMessageKind.Presence => $"{Fallback(contextName, "Update")}: ",
                 _ => string.Empty,
+            };
+        }
+
+        /// <summary>
+        /// Lines of residents and objects (<c>llviewermessage.cpp:2469</c>, <c>llimprocessing.cpp:1077</c>), not the notices, alerts
+        /// and reports with a word of their own before the text.
+        /// </summary>
+        private static bool IsEmoteLine(ChatMessageKind kind, ChatSenderKind senderKind, string text)
+        {
+            return senderKind != ChatSenderKind.System
+                && Emote.Is(text)
+                && (kind is ChatMessageKind.Nearby
+                    or ChatMessageKind.Whisper
+                    or ChatMessageKind.Shout
+                    or ChatMessageKind.Direct
+                    or ChatMessageKind.Group
+                    or ChatMessageKind.Conference
+                    // The instant message of an object
+                    || (kind == ChatMessageKind.Notice && senderKind == ChatSenderKind.Object));
+        }
+
+        private static string SpokenEmotePrefix(ChatMessageKind kind, ChatSenderKind senderKind, string? contextName)
+        {
+            return kind switch
+            {
+                ChatMessageKind.Direct => "instant message: ",
+                ChatMessageKind.Group => $"in group {Fallback(contextName, "Group")}: ",
+                ChatMessageKind.Conference => $"in conference {Fallback(contextName, "Conference")}: ",
+                _ => senderKind == ChatSenderKind.Object ? "object " : string.Empty,
             };
         }
 

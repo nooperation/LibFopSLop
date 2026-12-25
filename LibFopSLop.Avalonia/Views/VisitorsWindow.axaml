@@ -1,0 +1,43 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.VisitorsWindow"
+        Title="Who was here"
+        Width="520"
+        Height="560"
+        MinWidth="400"
+        MinHeight="280"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Who was here">
+  <DockPanel Margin="14">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <ComboBox x:Name="RegionBox" DockPanel.Dock="Right" SelectedIndex="0" Margin="8,0,0,0" SelectionChanged="OnFilterChanged" AutomationProperties.Name="Which regions">
+        <ComboBoxItem Content="This region" />
+        <ComboBoxItem Content="Everywhere I was" />
+      </ComboBox>
+      <TextBox x:Name="FilterBox" PlaceholderText="Find a name" TextChanged="OnFilterTextChanged" AutomationProperties.Name="Find a visitor" />
+    </DockPanel>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Off" />
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8" Margin="0,8,0,0">
+      <Button x:Name="MessageButton" Content="Send IM" Click="OnMessageClick" IsEnabled="False" />
+      <Button x:Name="ProfileButton" Content="Profile" Click="OnProfileClick" IsEnabled="False" />
+      <Button x:Name="SaveButton" Content="Save as a table…" Click="OnSaveClick" />
+      <Button x:Name="ClearButton" Content="Forget all" Click="OnClearClick" ToolTip.Tip="Empties the list. It is only kept until you sign out." />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </WrapPanel>
+    <ListBox x:Name="VisitorList" Classes="roster" DoubleTapped="OnProfileClick" ContextRequested="OnListContextRequested"
+             AutomationProperties.Name="Visitors"
+             AutomationProperties.HelpText="Right-click a person for more actions.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:VisitorRow">
+          <StackPanel>
+            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.Name="{Binding AccessibleName}" />
+            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

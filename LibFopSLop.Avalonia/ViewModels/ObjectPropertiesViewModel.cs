@@ -47,6 +47,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             ViewCreatorCommand = new RelayCommand(ViewCreator, () => CanViewCreator);
         }
 
+        public event EventHandler? DetailsChanged;
+
+        public ObjectProperties? Properties => _properties;
+        public bool IsRootInWorld => _snapshot is { ParentLocalId: 0 };
         public string DisplayName => string.IsNullOrWhiteSpace(NameText) ? _name : NameText;
         public string ObjectIdText => _objectId.ToString("D");
         public string ItemIdText => _properties?.ItemId is { } item && item != Guid.Empty ? item.ToString("D") : "Not reported";
@@ -70,16 +74,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string OwnerText => IsGroupOwned
             ? "Group-owned"
             : _properties?.OwnerId is { } id && id != Guid.Empty
-                ? string.IsNullOrWhiteSpace(_ownerName) ? id.ToString("D") : _ownerName
+                ? _owner.RlvNameFor(id, string.IsNullOrWhiteSpace(_ownerName) ? id.ToString("D") : _ownerName)
                 : "Not reported";
         public string CreatorText => _properties?.CreatorId is { } id && id != Guid.Empty
-            ? string.IsNullOrWhiteSpace(_creatorName) ? id.ToString("D") : _creatorName
+            ? _owner.RlvCreatorName(id, _properties.OwnerId, string.IsNullOrWhiteSpace(_creatorName) ? id.ToString("D") : _creatorName)
             : "Not reported";
         public string OwnerIdText => _properties?.OwnerId is { } id && id != Guid.Empty ? id.ToString("D") : "Not reported";
         public string CreatorIdText => _properties?.CreatorId is { } id && id != Guid.Empty ? id.ToString("D") : "Not reported";
-        public string GroupText => _properties?.GroupId is { } group && group != Guid.Empty
-            ? group.ToString("D")
-            : _snapshot?.Flags.HasFlag(ObjectFlags.GroupOwned) == true ? "Group-owned" : "Not reported";
         public string KindText => _snapshot is not { } snapshot ? "Object" :
             snapshot.Pcode == 47 ? "Avatar" :
             snapshot.LinksetPrimCount is { } prims ? $"Primitive linkset ({prims} prim{(prims == 1 ? string.Empty : "s")})" :
@@ -207,7 +208,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _ => "Not for sale",
             };
         public string CreatedText => _properties is { CreationDate: > 0 } created
-            ? DateTimeOffset.FromUnixTimeSeconds((long)created.CreationDate).LocalDateTime.ToString("g")
+            ? MainViewModel.FormatCreationDate(created.CreationDate)
             : "Not reported";
         public string PermissionsText => _properties is { } properties
             ? $"You: {DescribeMask(properties.OwnerMask)}. Everyone: {DescribeMask(properties.EveryoneMask)}. Next owner: {DescribeMask(properties.NextOwnerMask)}."
@@ -562,6 +563,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void NotifyDetailsChanged()
         {
+            DetailsChanged?.Invoke(this, EventArgs.Empty);
             OnPropertyChanged(nameof(DisplayName));
             OnPropertyChanged(nameof(NameText));
             OnPropertyChanged(nameof(DescriptionText));
@@ -573,7 +575,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(CreatorText));
             OnPropertyChanged(nameof(OwnerIdText));
             OnPropertyChanged(nameof(CreatorIdText));
-            OnPropertyChanged(nameof(GroupText));
             OnPropertyChanged(nameof(KindText));
             OnPropertyChanged(nameof(RegionText));
             OnPropertyChanged(nameof(PositionText));

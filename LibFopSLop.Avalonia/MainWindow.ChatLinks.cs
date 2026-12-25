@@ -72,6 +72,44 @@ public partial class MainWindow : ILinkHost
         }
     }
 
+    /// <summary>
+    /// A link from a web browser (LLAppViewer::handleURL). Before the sign-in a place becomes the place to start at, once;
+    /// anything else needs the sign-in first.
+    /// </summary>
+    internal async Task<string> OpenOutsideLinkAsync(string link)
+    {
+        if (_viewModel is not { } viewModel || OutsideLinks.IsLink(link) == false)
+        {
+            return "refused";
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+        string result;
+        if (viewModel.IsConnected)
+        {
+            result = await OpenChatLinkTextAsync(link, confirm: null);
+        }
+        else if (SlUrl.Parse(link) is { Type: SlUrlType.Location } place && viewModel.ShowLogin)
+        {
+            viewModel.Login.StartOnceAt(place.LocationString);
+            viewModel.Announcer.Announce($"You will start at {place.LocationString} when you sign in.", AnnouncementPriority.Assertive);
+            result = "start location";
+        }
+        else
+        {
+            viewModel.Announcer.Announce("Sign in first, then open the link again.", AnnouncementPriority.Assertive);
+            result = "not signed in";
+        }
+
+        DiagnosticsHub.Record("outside-link", "Link from another program.", new { link, result });
+        return result;
+    }
+
     /// <summary>The diagnostics <c>chatLinks menu</c>: the headers of the first link's context menu.</summary>
     internal IReadOnlyList<string> DescribeChatLinkMenu(string text)
     {
@@ -229,6 +267,32 @@ public partial class MainWindow : ILinkHost
                 break;
             case "search":
                 return DispatchSearchLink(viewModel, Part(0), Part(1));
+            case "classified":
+                // LLClassifiedHandler (llpanelprofileclassifieds.cpp:76-163)
+                if (IdAt(0) != Guid.Empty && Part(1) == "about")
+                {
+                    await ClassifiedWindow.ShowAsync(viewModel, this, IdAt(0), fromSearch: false);
+                    return "classified";
+                }
+
+                if (path.Count == 1 && Part(0) == "create")
+                {
+                    ShowProfile(viewModel, viewModel.SelfId, viewModel.SelfName).ShowClassifieds();
+                    return "classified";
+                }
+
+                break;
+            case "pick":
+                // LLPickHandler (llpanelprofilepicks.cpp:62-140); picks are kept in the user's own profile
+                if (path.Count == 1 && Part(0) == "create")
+                {
+                    await viewModel.AddPickAsync(viewModel.PickPlaceHere());
+                    return "pick";
+                }
+
+                break;
+            case "event":
+                return await DispatchEventLinkAsync(viewModel, match, Part(0), Part(1), Part(2));
             case "openfloater":
                 if (trusted == false && path.Count == 1 && BlockedClickedFloaters.Contains(path[0]) == true)
                 {
@@ -592,6 +656,30 @@ public partial class MainWindow : ILinkHost
         return "inventory";
     }
 
+    // LLEventHandler (lleventnotifier.cpp:41-91): secondlife:///app/event/<number>/details, and .../notify/enable or disable.
+    private async Task<string> DispatchEventLinkAsync(MainViewModel viewModel, SlUrlMatch match, string number, string verb, string choice)
+    {
+        if (uint.TryParse(number, out var eventId) == false || eventId == 0 || verb is not ("details" or "notify") || (verb == "notify" && choice.Length == 0))
+        {
+            viewModel.NotifyChatLinkUnsupported(match.Url);
+            return "unsupported";
+        }
+
+        OnSearchRequested(this, EventArgs.Empty);
+        if (_searchWindow?.DataContext is not SearchViewModel search)
+        {
+            return "ignored";
+        }
+
+        await search.ShowEventAsync(eventId);
+        if (verb == "notify" && search.ShowReminderAction && viewModel.EventReminders.Contains(eventId) != (choice == "enable"))
+        {
+            await search.ToggleReminderAsync();
+        }
+
+        return "event";
+    }
+
     // LLSearchHandler (llfloatersearch.cpp): secondlife:///app/search/<category>/<term>.
     private string DispatchSearchLink(MainViewModel viewModel, string category, string term)
     {
@@ -719,12 +807,12 @@ public partial class MainWindow : ILinkHost
     }
 
     /// <summary>The per-kind link menus (menu_url_*.xml, handlers in llui/llurlaction.cpp).</summary>
-    private ContextMenu BuildChatLinkMenu(SlUrlMatch match, string label, LinkSafetyReport safety, bool trusted = false)
+    internal ContextMenu BuildChatLinkMenu(SlUrlMatch match, string label, LinkSafetyReport safety, bool trusted = false)
     {
         var menu = new ContextMenu();
-        void Add(string header, Func<Task> action)
+        void Add(string header, Func<Task> action, bool enabled = true)
         {
-            var item = new MenuItem { Header = header };
+            var item = new MenuItem { Header = header, IsEnabled = enabled };
             item.Click += async (_, _) => await action();
             menu.Items.Add(item);
         }
@@ -758,7 +846,7 @@ public partial class MainWindow : ILinkHost
                 {
                     _viewModel?.OpenDirectMessage(match.Id, StripAgentVerbLabel(label));
                     return Task.CompletedTask;
-                });
+                }, _viewModel?.RlvAllowsConversation(match.Id) != false);
                 if (_viewModel is { } owner)
                 {
                     Add("Add Friend...", () => RequestPrompts.OfferFriendshipAsync(owner, this, match.Id, StripAgentVerbLabel(label)));
@@ -890,138 +978,5 @@ public partial class MainWindow : ILinkHost
 
     private Task CopyTextAsync(string text) => CopyToClipboardAsync(text, "Copied to the clipboard.");
 
-    private ChatTranscriptLink? FindTranscriptLink(int index)
-    {
-        var span = FindTranscriptSpan(index);
-        if (span?.Links is not { Count: > 0 } links)
-        {
-            return null;
-        }
-
-        var target = index + _transcriptTrimmedChars;
-        foreach (var link in links)
-        {
-            if (target >= link.Start && target < link.End)
-            {
-                return link;
-            }
-        }
-
-        return null;
-    }
-
-    // The hover shows the true address in large letters (LinkBadges.CreateHover); agent /about and /inspect links underline
-    // only under the pointer (LLUrlEntryAgent::underlineOnHoverOnly, llurlentry.cpp:745-750).
-    private void SetHoveredTranscriptLink(ChatTranscriptLink? link)
-    {
-        if (ReferenceEquals(_hoveredTranscriptLink, link) == true)
-        {
-            return;
-        }
-
-        if (_hoveredTranscriptLink is { Match.Underline: SlUrlUnderline.OnHover } previous)
-        {
-            foreach (var run in previous.Runs)
-            {
-                run.TextDecorations = null;
-            }
-        }
-
-        _hoveredTranscriptLink = link;
-        if (link is { Match.Underline: SlUrlUnderline.OnHover })
-        {
-            foreach (var run in link.Runs)
-            {
-                run.TextDecorations = TextDecorations.Underline;
-            }
-        }
-
-        // Closed first: an open tip keeps the content it was opened with.
-        ToolTip.SetIsOpen(ChatTranscript, false);
-        ToolTip.SetTip(ChatTranscript, link is null ? null : LinkBadges.CreateHover(link.Match, link.Safety));
-        ToolTip.SetIsOpen(ChatTranscript, link is not null);
-    }
-
-    private void OnChatLinkLabelsChanged(object? sender, EventArgs e)
-    {
-        LinkLabelsChanged?.Invoke(this, EventArgs.Empty);
-        if (_transcriptHasLookupLinks == false || _transcriptLinkRefreshPosted == true)
-        {
-            return;
-        }
-
-        _transcriptLinkRefreshPosted = true;
-        Dispatcher.UIThread.Post(() =>
-        {
-            _transcriptLinkRefreshPosted = false;
-            var offset = TranscriptScroller.Offset;
-            var atEnd = TranscriptScroller.Offset.Y >= TranscriptScroller.ScrollBarMaximum.Y - 2;
-            RenderTranscript(_viewModel?.SelectedConversation);
-            if (atEnd == true)
-            {
-                TranscriptScroller.ScrollToEnd();
-            }
-            else
-            {
-                TranscriptScroller.Offset = offset;
-            }
-        }, DispatcherPriority.Background);
-    }
-
-    /// <summary>
-    /// Diagnostics: hovers the last transcript link whose address holds <paramref name="url"/> (empty ends the hover) and
-    /// reports whether its tip opened.
-    /// </summary>
-    internal bool HoverTranscriptLink(string url)
-    {
-        var link = url.Length == 0
-            ? null
-            : _transcriptSpans.SelectMany(span => span.Links ?? []).LastOrDefault(candidate => candidate.Match.Url.Contains(url, StringComparison.OrdinalIgnoreCase));
-        SetHoveredTranscriptLink(link);
-        return ToolTip.GetIsOpen(ChatTranscript);
-    }
-
-    /// <summary>The transcript text drawn as an alert highlight, for diagnostics.</summary>
-    internal IReadOnlyList<string> DescribeAlertHighlights()
-    {
-        var background = GetTranscriptBrushes().AlertBackground;
-        return (ChatTranscript.Inlines ?? []).OfType<Run>()
-            .Where(run => ReferenceEquals(run.Background, background) == true)
-            .Select(run => run.Text ?? string.Empty)
-            .ToArray();
-    }
-
-    /// <summary>The links of the selected conversation's last rows, for the diagnostics <c>chatLinks</c> snapshot.</summary>
-    internal object DescribeTranscriptLinks(int rows)
-    {
-        var conversation = _viewModel?.SelectedConversation;
-        if (conversation is null || _viewModel is not { } viewModel)
-        {
-            return new { rows = Array.Empty<object>() };
-        }
-
-        var messages = conversation.DisplayMessages;
-        var selected = messages.Skip(Math.Max(0, messages.Count - Math.Clamp(rows, 1, 200)))
-            .Where(message => message.Links.Count > 0)
-            .Select(message => new
-            {
-                text = message.MessageText,
-                links = message.Links.Select(link => new
-                {
-                    kind = link.Kind.ToString(),
-                    start = link.Start,
-                    length = link.Length,
-                    url = link.Url,
-                    label = SlUrlMatcher.ResolveLabel(link, viewModel.ChatLinkNames),
-                    query = link.Query,
-                    tooltip = link.Tooltip,
-                    isLink = link.IsLink,
-                    underline = link.Underline.ToString(),
-                    id = link.Id,
-                }).ToArray(),
-            })
-            .ToArray();
-        var rendered = _transcriptSpans.Sum(span => span.Links?.Count ?? 0);
-        return new { rows = selected, renderedLinks = rendered };
-    }
+    private void OnChatLinkLabelsChanged(object? sender, EventArgs e) => LinkLabelsChanged?.Invoke(this, EventArgs.Empty);
 }

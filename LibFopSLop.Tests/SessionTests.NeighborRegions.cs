@@ -63,6 +63,35 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task AnAnnouncementOfTheAgentsOwnRegionOpensNoSecondCircuit()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var here = client.Regions.Current!.Handle;
+                using var announced = client.Subscribe<NeighborRegionAnnouncedEvent>();
+                await using var announcedReader = announced.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // Another endpoint, so a circuit opened by mistake would be seen
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(here, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 9001)));
+                grid.Simulator.Send(MessageId.EnableSimulator, 106, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var first = await ExpectEventAsync<NeighborRegionAnnouncedEvent>(announcedReader, _ => true);
+                Assert.Equal(NeighborHandle, first.RegionHandle);
+                await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                Assert.Equal([NeighborHandle], client.Regions.Neighbors);
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ConfirmEnableSimulatorAndDisableSimulatorCloseTheLink()
         {
             using var deadline = Watchdog();

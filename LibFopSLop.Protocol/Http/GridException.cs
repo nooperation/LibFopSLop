@@ -31,6 +31,8 @@ namespace LibFopSLop.Protocol.Http
         ObjectPhysicsRequestRejected,
         ObjectCostRequestRejected,
         ObjectMediaRejected,
+        /// <summary>The SOCKS proxy could not be used; <see cref="GridException.ServerMessage"/> says why.</summary>
+        ProxyFailure,
     }
 
     /// <summary>
@@ -53,6 +55,13 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>The server's untrusted error text or <c>message</c> field from a failed request, when supplied.</summary>
         public string? ServerMessage { get; init; }
 
+        /// <summary>The <c>reason</c> of a refused login: <c>key</c> for a wrong name or password, <c>presence</c> while the
+        /// grid still thinks the avatar is there. The text for the user is <see cref="ServerMessage"/>.</summary>
+        public string? LoginReason { get; init; }
+
+        /// <summary>The <c>mfa_hash</c> of a login that answered the multi-factor challenge but failed for another reason.</summary>
+        public string? MultifactorHash { get; init; }
+
         /// <summary>The server's untrusted <c>label</c> field from a failed inventory upload, when supplied.</summary>
         public string? ServerLabel { get; init; }
 
@@ -66,8 +75,8 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.HttpFailure => "The grid returned an unsuccessful HTTP status.",
                 GridErrorCode.RedirectNotSupported => "Grid HTTP redirects are not supported.",
                 GridErrorCode.LoginRejected => "The grid rejected the login.",
-                GridErrorCode.MfaRequired => "The grid requires multifactor authentication; this client does not support it.",
-                GridErrorCode.TermsRequired => "The grid requires acceptance of its terms; this client cannot accept them.",
+                GridErrorCode.MfaRequired => "The grid asks for the code of an authenticator app.",
+                GridErrorCode.TermsRequired => "The grid requires acceptance of its terms.",
                 GridErrorCode.CriticalMessageRequired => "The grid requires acknowledgment of a critical message.",
                 GridErrorCode.UpdateRequired => "The grid requires a viewer update.",
                 GridErrorCode.LoginContinuationNotSupported => "The grid requested an unsupported login continuation.",
@@ -87,6 +96,7 @@ namespace LibFopSLop.Protocol.Http
                 GridErrorCode.ObjectCostRequestRejected => "The simulator rejected the object cost query.",
                 GridErrorCode.ResidentSearchRejected => "The resident search service rejected the query.",
                 GridErrorCode.ObjectMediaRejected => "The region media service rejected the request.",
+                GridErrorCode.ProxyFailure => "The proxy could not be used.",
                 _ => "The grid request failed.",
             };
         }

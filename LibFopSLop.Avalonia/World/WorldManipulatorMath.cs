@@ -452,8 +452,8 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>
         /// One-sided face stretch: adjust the prim's local scale axis nearest the face direction and
-        /// shift it by half the size delta so the opposite face stays fixed (LLManipScale default
-        /// "Stretch Both Sides" off). Rotation is unchanged.
+        /// shift it by half the size delta so the opposite face stays fixed, unless both sides are to move
+        /// (LLManipScale "Stretch Both Sides"). Rotation is unchanged.
         /// </summary>
         public static void ScaleAboutFace(
             Vector3 worldAxis,
@@ -461,6 +461,7 @@ namespace LibFopSLop.Avalonia.World
             Quaternion rotation,
             Vector3 scale,
             float deltaMeters,
+            bool bothSides,
             out Vector3 scaledPosition,
             out Vector3 scaledScale)
         {
@@ -468,7 +469,7 @@ namespace LibFopSLop.Avalonia.World
             var axisDirection = worldAxis.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(worldAxis)
                 : AxisZ;
-            scaledPosition = position + axisDirection * (deltaMeters * 0.5f);
+            scaledPosition = bothSides ? position : position + axisDirection * (deltaMeters * 0.5f);
             scaledScale = axis switch
             {
                 0 => scale with { X = scale.X + deltaMeters },

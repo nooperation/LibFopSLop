@@ -17,6 +17,16 @@ namespace LibFopSLop.Avalonia.Input
         public const Key StopKey = Key.Space;
 
         /// <summary>
+        /// A key that writes something, alone or with Shift. Space stays "stop moving": the official starts a line
+        /// with it too, but no line begins with a space.
+        /// </summary>
+        public static bool StartsChatLine(Key key, KeyModifiers modifiers)
+        {
+            return (modifiers & ~KeyModifiers.Shift) == 0
+                && key is (>= Key.A and <= Key.Z) or (>= Key.D0 and <= Key.D9) or (>= Key.OemSemicolon and <= Key.OemTilde) or (>= Key.OemOpenBrackets and <= Key.OemQuotes) or Key.OemBackslash;
+        }
+
+        /// <summary>
         /// Maps movement keys to the avatar's held controls; other keys return null. Mouselook uses the
         /// official first-person bindings, where A/D and Left/Right strafe instead of turning.
         /// </summary>

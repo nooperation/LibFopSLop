@@ -76,10 +76,22 @@ namespace LibFopSLop.Client
             return GetConnectedSession().ResolveGroupNamesAsync(groupIds, cancellationToken);
         }
 
-        /// <summary>The cached agent name, or null when this session never resolved that id.</summary>
+        /// <summary>The cached agent name, or null when it is not known. Names from earlier sessions count for a week.</summary>
         public CachedAgentName? FindCachedAgentName(Guid agentId)
         {
             return GetConnectedSession().FindAgentName(agentId);
+        }
+
+        /// <summary>The state of the name cache, for diagnostics.</summary>
+        public NameCacheState DescribeCache(Guid agentId = default) => GetConnectedSession().DescribeNameCache(agentId);
+
+        /// <summary>
+        /// The display name last heard of, perhaps in an earlier session, or null. It may have changed since: good to show
+        /// until <see cref="GetManyAsync"/> has answered.
+        /// </summary>
+        public AvatarDisplayName? FindLastDisplayName(Guid agentId)
+        {
+            return GetConnectedSession().FindDisplayName(agentId);
         }
 
         /// <summary>The cached group name, or null when this session never resolved that id.</summary>

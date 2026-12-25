@@ -20,6 +20,8 @@ namespace LibFopSLop.Tests
             var noticeSender = Guid.NewGuid();
             var noticeTransaction = Guid.NewGuid();
             var noticeGroup = Guid.NewGuid();
+            var invitedGroup = Guid.NewGuid();
+            var giftTransaction = Guid.NewGuid();
             var bucket = new byte[17];
             bucket[0] = 2;
             assetId.TryWriteBytes(bucket.AsSpan(1), bigEndian: true, out _);
@@ -30,6 +32,9 @@ namespace LibFopSLop.Tests
                 {OfflineRow(offerSender, "Offer Sender", "Take this", 4, offerTransaction, 1_700_000_003, bucket)}
                 {OfflineRow(noticeSender, "Notice Sender", "Subject|Body", 32, noticeTransaction, 1_700_000_004,
                     System.Text.Encoding.UTF8.GetBytes("7|7|Card"), noticeGroup)}
+                {OfflineRow(giftTransaction, "New Friend", "Hello", 38, Guid.Empty, 1_700_000_007, null, assetId)}
+                {OfflineRow(directSender, "Inviter", "Join us", 3, Guid.Empty, 1_700_000_005, new byte[20], invitedGroup)}
+                {OfflineRow(directSender, "Giver", "Object's gift", 9, Guid.Empty, 1_700_000_006, [10], giftTransaction)}
                 </array></llsd>
                 """;
             var simulator = new SimulatorFixture();
@@ -57,6 +62,8 @@ namespace LibFopSLop.Tests
             using var friendship = client.Subscribe<FriendshipOfferEvent>();
             using var offers = client.Subscribe<InventoryOfferEvent>();
             using var notices = client.Subscribe<GroupNoticeEvent>();
+            using var invitations = client.Subscribe<GroupInvitationEvent>();
+            await using var invitationReader = invitations.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var noticeReader = notices.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var messageReader = messages.ReadAllAsync(token).GetAsyncEnumerator(token);
             await using var friendshipReader = friendship.ReadAllAsync(token).GetAsyncEnumerator(token);
@@ -74,7 +81,7 @@ namespace LibFopSLop.Tests
                 await connecting.WaitAsync(token);
 
                 var rows = await client.Chat.FetchOfflineMessagesAsync(token);
-                Assert.Equal(4, rows.Count);
+                Assert.Equal(7, rows.Count);
 
                 // Each row is converted to an ImprovedInstantMessage-shaped packet and handled by the same
                 // offer/text pipeline as live traffic (llimprocessing.cpp:1680-1708).
@@ -86,9 +93,21 @@ namespace LibFopSLop.Tests
                 Assert.Equal((friendTransaction, "Be my friend", true), (friend.TransactionId, friend.Text, friend.IsOffline));
                 Assert.Equal(GridFixture.RegionHandle, friend.SourceRegionHandle);
 
+                // The grid stores a friendship offer without a transaction id
+                var newFriend = await ExpectEventAsync<FriendshipOfferEvent>(friendshipReader, _ => true);
+                Assert.Equal((giftTransaction, giftTransaction, true), (newFriend.SenderId, newFriend.TransactionId, newFriend.IsOffline));
+
                 var offer = await ExpectEventAsync<InventoryOfferEvent>(offerReader, item => item.SenderId == offerSender);
                 Assert.Equal((offerTransaction, InventoryOfferSource.Resident, 2, assetId, "Take this"),
                     (offer.TransactionId, offer.Source, offer.AssetType, offer.ItemId, offer.Text));
+
+                // An object's gift without a transaction id is answered by its asset_id (llimprocessing.cpp:943)
+                var gift = await ExpectEventAsync<InventoryOfferEvent>(offerReader, item => item.Source == InventoryOfferSource.Object);
+                Assert.Equal((giftTransaction, 10), (gift.TransactionId, gift.AssetType));
+
+                // The grid stores an invitation without the group mark: the resident is the sender, the group is in asset_id
+                var invitation = await ExpectEventAsync<GroupInvitationEvent>(invitationReader, _ => true);
+                Assert.Equal((invitedGroup, invitedGroup, "Inviter", true), (invitation.GroupId, invitation.PendingId, invitation.SenderName, invitation.IsOffline));
 
                 // An offline group notice row names its group in asset_id (processNewMessage's aux_id) with a text
                 // bucket "asset_type|wearable_type|item_name" (llimprocessing.cpp:685-705, 1697-1714).

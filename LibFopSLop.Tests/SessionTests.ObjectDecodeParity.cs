@@ -117,6 +117,24 @@ namespace LibFopSLop.Tests
             Assert.Equal((byte)3, grass.AttachmentState);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AnUpdateWithoutGenericDataClearsTheCountOfParts(bool compressed)
+        {
+            var region = GridFixture.RegionHandle;
+            var controller = CreatePublishingController(_ => { });
+            controller.Observe(new Packet(MessageId.ObjectUpdate, 1, ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None, genericData: [2]), 0, []), region);
+            Assert.True(controller.TryGetObserved(s_objectId, out var linked));
+            Assert.Equal(2, linked.LinksetPrimCount);
+
+            controller.Observe(compressed
+                ? new Packet(MessageId.ObjectUpdateCompressed, 2, CompressedObject(60, 0, s_objectId, 0, x: 3f), 0, [])
+                : new Packet(MessageId.ObjectUpdate, 2, ObjectFull(60, s_objectId, new Vector3(1, 2, 3), ObjectFlags.None), 0, []), region);
+            Assert.True(controller.TryGetObserved(s_objectId, out var alone));
+            Assert.Null(alone.LinksetPrimCount);
+        }
+
         [Fact]
         public void CompressedScratchpadIsSizeThenBinaryBlock()
         {

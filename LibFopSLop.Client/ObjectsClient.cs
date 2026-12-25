@@ -178,8 +178,25 @@ namespace LibFopSLop.Client
 
     public sealed record ObjectPermissionChange(ObjectPermissionField Field, ObjectPermissionBits Mask, bool Enabled)
     {
-        /// <summary>HeaderData.Override, matching the viewer's god permissive and lock paths.</summary>
+        /// <summary>HeaderData.Override, which the viewer only sets for a god.</summary>
         public bool Override { get; init; }
+
+        /// <summary>
+        /// True when only a god may make this change. An owner may take the right to move and modify from themselves and give
+        /// it back: that is the Locked box (LLPanelObject::onCommitLock, llpanelobject.cpp:1937-1947).
+        /// </summary>
+        internal bool RequiresOverride => Field switch
+        {
+            ObjectPermissionField.Base => true,
+            ObjectPermissionField.Owner => (Mask & ~(ObjectPermissionBits.Move | ObjectPermissionBits.Modify)) != ObjectPermissionBits.None,
+            _ => false,
+        };
+
+        /// <summary>The bits of the mask that this object can be given: what its owner has, or for the owner what its base has.</summary>
+        internal uint Grantable(ObjectProperties properties)
+        {
+            return (uint)Mask & (Field == ObjectPermissionField.Owner ? properties.BaseMask : properties.OwnerMask);
+        }
     }
 
     public sealed record ObjectProperties(
@@ -537,6 +554,17 @@ namespace LibFopSLop.Client
             return TryGetObservedById(objectId, out var snapshot) ? snapshot : null;
         }
 
+        /// <summary>
+        /// Puts the children of a linkset root, given by rising local id, in link order. Local ids are that order for objects
+        /// the simulator created linked; for the ones this session linked it is remembered. What others linked since the
+        /// object was rezzed cannot be known.
+        /// </summary>
+        public IReadOnlyList<Guid> SortByLink(Guid rootId, IReadOnlyList<Guid> children)
+        {
+            ArgumentNullException.ThrowIfNull(children);
+            return _client.GetConnectedSessionOrNull() is { } session ? session.Objects.SortByLink(rootId, children) : children;
+        }
+
         /// <summary>Looks up one observed object by id without copying the object table.</summary>
         public bool TryGetObservedById(Guid objectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorldObjectSnapshot? snapshot)
         {
@@ -790,9 +818,9 @@ namespace LibFopSLop.Client
             {
                 throw new ArgumentException("The permission mask is empty or unsupported for this field.", nameof(change));
             }
-            if ((change.Field is ObjectPermissionField.Base or ObjectPermissionField.Owner) && change.Override == false)
+            if (change.RequiresOverride && change.Override == false)
             {
-                throw new ArgumentException("Base and Owner permission rows require Override.", nameof(change));
+                throw new ArgumentException("This change of the Base or Owner permission row requires Override.", nameof(change));
             }
 
             return _client.GetConnectedSession().Objects.SetPermissionsAsync(objectId, change, cancellationToken);
@@ -1296,6 +1324,13 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.GetSurfaceFaceAsync(objectId, face, cancellationToken);
         }
 
+        /// <summary>Reads the texture-entry fields of every face, in face order.</summary>
+        public Task<IReadOnlyList<ObjectSurfaceFace>> GetSurfaceFacesAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.GetSurfaceFacesAsync(objectId, cancellationToken);
+        }
+
         /// <summary>
         /// Replaces every texture-entry field on one face and requires matching TE readback, like the viewer's
         /// sendTEUpdate after llpanelface edits (llviewerobject.cpp:5311-5337).
@@ -1306,6 +1341,18 @@ namespace LibFopSLop.Client
             ArgumentOutOfRangeException.ThrowIfNegative(face);
             ArgumentNullException.ThrowIfNull(value);
             return _client.GetConnectedSession().Objects.SetSurfaceFaceAsync(objectId, face, value, cancellationToken);
+        }
+
+        /// <summary>
+        /// Replaces the whole texture entry: one value for each face the prim has, in order. Requires matching readback.
+        /// </summary>
+        public Task SetSurfaceFacesAsync(Guid objectId, IReadOnlyList<ObjectSurfaceFace> faces, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            ArgumentNullException.ThrowIfNull(faces);
+            ArgumentOutOfRangeException.ThrowIfZero(faces.Count);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(faces.Count, ObjectSurfaceCodec.MaximumFaceCount);
+            return _client.GetConnectedSession().Objects.SetSurfaceFacesAsync(objectId, faces, cancellationToken);
         }
 
         /// <summary>Edits an owned modifiable root's packed viewer volume parameters and requires matching full-state readback.</summary>
@@ -1371,7 +1418,9 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             _client.Rlv.DemandAttachFromWorld(point);
-            return _client.GetConnectedSession().AttachObjectAsync(objectId, point, rotation, addToExisting, cancellationToken);
+            var session = _client.GetConnectedSession();
+            var add = addToExisting || _client.Rlv.ReplacesOnlyUnlocked(session, objectId);
+            return session.AttachObjectAsync(objectId, point, rotation, add, cancellationToken);
         }
 
         /// <summary>Attaches several world roots in one ObjectAttach per region, preserving each root's rotation.</summary>
@@ -1379,7 +1428,9 @@ namespace LibFopSLop.Client
         {
             ArgumentNullException.ThrowIfNull(objectIds);
             _client.Rlv.DemandAttachFromWorld(point);
-            return _client.GetConnectedSession().AttachObjectsAsync(objectIds, point, addToExisting, cancellationToken);
+            var session = _client.GetConnectedSession();
+            var add = addToExisting || objectIds.Count(id => _client.Rlv.ReplacesOnlyUnlocked(session, id)) != 0;
+            return session.AttachObjectsAsync(objectIds, point, add, cancellationToken);
         }
 
         /// <summary>Drops an attachment as a world root at its current position and confirms the parent is cleared.</summary>
@@ -1669,6 +1720,56 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().ClearObjectFlexibleAsync(objectId, cancellationToken);
         }
 
+        /// <summary>The path curve of an ordinary box, cylinder or prism, and the one it has while flexible.</summary>
+        public const byte LinePath = 0x10;
+        public const byte FlexiblePath = 0x80;
+
+        /// <summary>LLVOVolume::canBeFlexible (llvovolume.cpp:3723): only a prim with a straight path, and no sculpt or mesh.</summary>
+        public static bool CanBeFlexible(WorldObjectSnapshot part)
+        {
+            ArgumentNullException.ThrowIfNull(part);
+            return part.Shape?.PathCurve is LinePath or FlexiblePath && part.ExtraParams?.Sculpt is null;
+        }
+
+        /// <summary>
+        /// Switches the flexible path as LLPanelVolume::sendIsFlexible does (llpanelvolume.cpp:884, llvovolume.cpp:3729): the
+        /// parameters, the path curve, and phantom, which a flexible object always is. Null makes the prim stiff again.
+        /// </summary>
+        public async Task<WorldObjectSnapshot> SwitchFlexibleAsync(Guid objectId, ObjectFlexible? flexible, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            var part = FindObserved(objectId) ?? throw new ObjectException("ObjectNotObserved", objectId);
+            if (flexible is null)
+            {
+                part = await ClearFlexibleAsync(objectId, cancellationToken).ConfigureAwait(false);
+            }
+            else if (CanBeFlexible(part))
+            {
+                if (part.ClickAction == ObjectClickAction.Sit)
+                {
+                    await SetClickActionAsync(objectId, ObjectClickAction.Touch, cancellationToken).ConfigureAwait(false);
+                }
+
+                part = await SetFlexibleAsync(objectId, flexible, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                throw new ObjectException("ObjectCannotBeFlexible", objectId);
+            }
+
+            var path = flexible is null ? LinePath : FlexiblePath;
+            if (part.Shape is not { } shape || shape.PathCurve == path)
+            {
+                return part;
+            }
+
+            await _client.GetConnectedSession().Objects.SetShapeParametersAsync(objectId, shape with { PathCurve = path }, cancellationToken).ConfigureAwait(false);
+            // The flags belong to the whole object
+            return part.ParentLocalId == 0
+                ? await SetBehaviorAsync(objectId, new ObjectBehavior(Physics: flexible is null ? null : false, Phantom: flexible is not null), cancellationToken).ConfigureAwait(false)
+                : FindObserved(objectId) ?? part;
+        }
+
         /// <summary>Assigns a sculpt map and sculpt type to a primitive and confirms both by readback.</summary>
         public Task<WorldObjectSnapshot> SetSculptAsync(Guid objectId, ObjectSculpt sculpt, CancellationToken cancellationToken = default)
         {
@@ -1854,6 +1955,18 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SelectAsync(objectIds, cancellationToken);
         }
 
+        /// <summary>
+        /// Asks for the properties of many objects at once, without waiting for them: they arrive in
+        /// <see cref="WorldObjectSnapshot.Properties"/>. The simulator answers for what it is told is selected, so each object is
+        /// selected and deselected again. Do not pass physical objects the user may move, because selecting one stops it.
+        /// </summary>
+        /// <returns>How many were asked for.</returns>
+        public Task<int> RequestPropertiesAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(objectIds);
+            return _client.GetConnectedSession().Objects.RequestPropertiesAsync(objectIds, cancellationToken);
+        }
+
         /// <summary>Deselects the given objects, or the whole explicit selection when ids is null, per region at 254 per packet.</summary>
         public Task DeselectAsync(IReadOnlyList<Guid>? objectIds = null, CancellationToken cancellationToken = default)
         {
@@ -1950,6 +2063,16 @@ namespace LibFopSLop.Client
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
             return _client.GetConnectedSession().GetObjectInventoryAsync(objectId, cancellationToken);
+        }
+
+        /// <summary>
+        /// Asks about the contents of anyone's object, as the buy windows do for an object that is for sale. What the region
+        /// tells is up to it (llviewerobject.cpp:3036-3090).
+        /// </summary>
+        public Task<ObjectInventorySnapshot> GetVisibleInventoryAsync(Guid objectId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
+            return _client.GetConnectedSession().ReadObjectInventoryAsync(objectId, cancellationToken);
         }
 
         /// <summary>Downloads source through its task-inventory identity. Requires owned, modifiable object and owned copy/modify LSL source item.</summary>

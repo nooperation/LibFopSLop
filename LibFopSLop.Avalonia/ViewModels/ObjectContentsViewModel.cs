@@ -7,9 +7,16 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>One row of an object's task inventory in the contents window.</summary>
     public sealed class ObjectContentsItemViewModel
     {
-        public ObjectContentsItemViewModel(ObjectInventoryItem item)
+        public ObjectContentsItemViewModel(ObjectInventoryItem item, Guid selfId)
         {
             var details = item.Details;
+            Details = details;
+            Rights = ObjectContentsRules.RightsOf(details, selfId);
+            Marks = ObjectContentsRules.Marks(Rights);
+            AssetType = details.Item.AssetType;
+            AssetId = details.AssetId;
+            CanOpen = ObjectContentsRules.CanOpen(AssetType, AssetId);
+            CanPlay = ObjectContentsRules.CanPlay(AssetType, AssetId);
             Name = string.IsNullOrWhiteSpace(details.Item.Name) ? "(unnamed)" : details.Item.Name;
             ItemId = details.Item.Id;
             IsScript = details.Item.InventoryType == 10;
@@ -45,8 +52,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string Name { get; }
         public Guid ItemId { get; }
+        public InventoryItemDetails Details { get; }
 
-        /// <summary>An LSL script (inventory type 10): double-click opens it in the in-object script editor.</summary>
+        /// <summary>The permission bits you have on the item.</summary>
+        public uint Rights { get; }
+
+        /// <summary>" (no copy)" and the like, shown after the name.</summary>
+        public string Marks { get; }
+
+        public string DisplayName => Name + Marks;
+
+        public override string ToString() => $"{DisplayName}, {Summary}";
+        public int? AssetType { get; }
+        public Guid? AssetId { get; }
+        public bool CanOpen { get; }
+        public bool CanPlay { get; }
+        public bool IsNotecard => AssetType == 7;
+
+        /// <summary>A script (inventory type 10): double-click opens it in the in-object script editor.</summary>
         public bool IsScript { get; }
 
         public string? Runtime { get; }
@@ -67,7 +90,7 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// the items. Opened by the Open click action and the context menu's Open entry after
     /// LLViewerObject::allowOpen passes.
     /// </summary>
-    public sealed class ObjectContentsViewModel : ObservableObject
+    public sealed partial class ObjectContentsViewModel : ObservableObject
     {
         private readonly MainViewModel _owner;
         private Guid _objectId;
@@ -91,6 +114,44 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid ObjectId => _objectId;
         public string ObjectName => _objectName;
         public ObservableCollection<ObjectContentsItemViewModel> Items { get; } = [];
+
+        private IReadOnlyList<ObjectContentsItemViewModel> _all = [];
+        private string _filter = string.Empty;
+
+        /// <summary>Everything in the object, whatever the filter shows.</summary>
+        public IReadOnlyList<ObjectContentsItemViewModel> All => _all;
+
+        /// <summary>contents_filter (llpanelcontents.cpp:206-267): shows the items whose name, marks or kind have the text.</summary>
+        public string Filter
+        {
+            get => _filter;
+            set
+            {
+                if (SetProperty(ref _filter, value ?? string.Empty))
+                {
+                    ShowFiltered();
+                }
+            }
+        }
+
+        private void ShowFiltered()
+        {
+            var selected = SelectedItem?.ItemId;
+            var text = _filter.Trim();
+            Items.Clear();
+            foreach (var item in _all)
+            {
+                if (text.Length == 0 || item.DisplayName.Contains(text, StringComparison.CurrentCultureIgnoreCase) || item.Kind.Contains(text, StringComparison.CurrentCultureIgnoreCase))
+                {
+                    Items.Add(item);
+                }
+            }
+
+            SelectedItem = Items.FirstOrDefault(item => item.ItemId == selected);
+            Status = _all.Count == 0
+                ? "This object's contents are empty."
+                : text.Length > 0 ? $"{Items.Count} of {_all.Count} items." : _all.Count == 1 ? "1 item." : $"{_all.Count} items.";
+        }
         public AsyncRelayCommand RefreshCommand { get; }
 
         public ObjectContentsItemViewModel? SelectedItem
@@ -127,6 +188,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _isBusy, value))
                 {
                     RefreshCommand.RaiseCanExecuteChanged();
+                    OnPropertyChanged(nameof(CanChange));
                 }
             }
         }
@@ -138,6 +200,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _objectName = objectName;
             OnPropertyChanged(nameof(Title));
             OnPropertyChanged(nameof(ObjectIdText));
+            _all = [];
             Items.Clear();
             SelectedItem = null;
             await LoadAsync().ConfigureAwait(true);
@@ -159,8 +222,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             IsBusy = true;
             ErrorMessage = string.Empty;
             Status = "Loading contents…";
-            Items.Clear();
-            SelectedItem = null;
             try
             {
                 var snapshot = await client.Objects
@@ -171,25 +232,21 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                foreach (var item in snapshot.Items)
-                {
-                    Items.Add(new ObjectContentsItemViewModel(item));
-                }
-
-                Status = Items.Count == 0
-                    ? "This object's contents are empty."
-                    : Items.Count == 1 ? "1 item." : $"{Items.Count} items.";
+                _all = [.. snapshot.Items.Select(item => new ObjectContentsItemViewModel(item, _owner.SelfId))];
+                ShowFiltered();
                 DiagnosticsHub.Record("object", "Object contents read.", new
                 {
                     objectId,
                     serial = snapshot.Serial,
-                    items = Items.Count,
+                    items = _all.Count,
                 });
             }
             catch (Exception exception) when (_owner.SessionToken.IsCancellationRequested == false)
             {
                 if (version == _loadVersion)
                 {
+                    _all = [];
+                    Items.Clear();
                     ErrorMessage = ErrorText.Describe(exception);
                     Status = "Could not read the object's contents.";
                 }

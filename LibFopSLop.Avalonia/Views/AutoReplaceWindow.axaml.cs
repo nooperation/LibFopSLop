@@ -183,21 +183,54 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private void OnSaveEntry(object? sender, RoutedEventArgs e)
+        /// <summary>Enter goes from the keyword to the replacement and then saves the entry, not the whole window.</summary>
+        private void OnEntryKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter || HasPendingEntry == false)
+            {
+                return;
+            }
+
+            e.Handled = true;
+            if (ReferenceEquals(sender, KeywordBox) && string.IsNullOrEmpty(ReplacementBox.Text))
+            {
+                ReplacementBox.Focus();
+            }
+            else
+            {
+                SaveEntry();
+            }
+        }
+
+        /// <summary>Whether the two boxes hold something that the chosen list does not have.</summary>
+        private bool HasPendingEntry
+        {
+            get
+            {
+                var keyword = KeywordBox.Text?.Trim() ?? string.Empty;
+                var replacement = ReplacementBox.Text ?? string.Empty;
+                return (keyword.Length > 0 || replacement.Length > 0)
+                    && (SelectedList is not { } list || list.Replacements.TryGetValue(keyword, out var known) == false || known != replacement);
+            }
+        }
+
+        private void OnSaveEntry(object? sender, RoutedEventArgs e) => SaveEntry();
+
+        private bool SaveEntry()
         {
             var keyword = KeywordBox.Text?.Trim() ?? string.Empty;
             var replacement = ReplacementBox.Text ?? string.Empty;
             if (SelectedList is not { } list)
             {
                 Status("Select or create a list first.");
-                return;
+                return false;
             }
 
             // Official addEntryToList: a keyword is one word (no spaces) and the replacement is not empty.
             if (keyword.Length == 0 || keyword.All(AutoReplaceSettings.IsPartOfWord) == false || replacement.Length == 0)
             {
                 Status("A keyword is a single word of letters, digits or underscores, and needs a replacement.");
-                return;
+                return false;
             }
 
             if (KeywordsBox.SelectedItem is string previous && previous != keyword)
@@ -210,6 +243,7 @@ namespace LibFopSLop.Avalonia.Views
             RefreshLists(index);
             RefreshKeywords(keyword);
             Status($"Saved \"{keyword}\".");
+            return true;
         }
 
         private async void OnImport(object? sender, RoutedEventArgs e)
@@ -275,23 +309,34 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        /// <summary>Save: install the edited lists and the enabled flag (also driven by diagnostics).</summary>
-        public void Commit()
+        /// <summary>
+        /// Save: install the edited lists and the enabled flag (also driven by diagnostics). An entry that was typed but not saved
+        /// yet is taken as well; false when it cannot be, with the reason in the status line.
+        /// </summary>
+        public bool Commit()
         {
             if (_owner is null)
             {
-                return;
+                return true;
+            }
+
+            if (HasPendingEntry && SaveEntry() == false)
+            {
+                return false;
             }
 
             RenameSelected();
             _owner.AutoReplaceEnabled = EnabledBox.IsChecked == true;
             _owner.ApplyAutoReplace(_working);
+            return true;
         }
 
         private void OnSave(object? sender, RoutedEventArgs e)
         {
-            Commit();
-            Close();
+            if (Commit())
+            {
+                Close();
+            }
         }
 
         private void OnCancel(object? sender, RoutedEventArgs e)

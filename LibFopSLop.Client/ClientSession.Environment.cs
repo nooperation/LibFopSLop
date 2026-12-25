@@ -124,6 +124,8 @@ namespace LibFopSLop.Client
         /// </summary>
         private async Task<EnvironmentSettings> ResolveExternalEnvironmentAsync(EnvironmentSettings settings, CancellationToken token)
         {
+            // A neighbour's document can arrive while a crossing has left the agent without a region.
+            await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
             var context = GetRegionContext();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(context.Token, token);
             var fetched = new Dictionary<Guid, LlsdXml.Value?>();

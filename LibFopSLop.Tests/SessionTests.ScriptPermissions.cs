@@ -195,7 +195,8 @@ namespace LibFopSLop.Tests
                 Assert.Equal(64, client.Scripts.PendingPermissions.Count);
                 var expiredId = client.Scripts.PendingPermissions[0].Id;
                 var keepAlive = client.Scripts.PendingPermissions.First(request => request.Id != expiredId);
-                for (var index = 0; index < 2; index++)
+                // 43 steps stay under the half hour, one more passes it
+                for (var index = 0; index < 43; index++)
                 {
                     grid.Clock.Advance(TimeSpan.FromSeconds(41));
                     var ping = await grid.Simulator.ExpectAsync(MessageId.StartPingCheck, token);

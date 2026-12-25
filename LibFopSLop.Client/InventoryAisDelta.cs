@@ -99,6 +99,12 @@ namespace LibFopSLop.Client
                 var delta = InventoryAis.ReadDelta(response.ReadLlsdXml());
                 if (delta.IsEmpty == false)
                 {
+                    if (capability == AgentInventoryCapability)
+                    {
+                        _personalFolders?.Remove(delta.RemovedIds);
+                        _personalFolders?.SetVersions(delta.UpdatedCategoryVersions);
+                    }
+
                     _events.TryWrite(new InventoryAisDeltaEvent(delta));
                 }
             }

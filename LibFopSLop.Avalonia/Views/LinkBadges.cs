@@ -5,6 +5,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Views
@@ -26,6 +27,16 @@ namespace LibFopSLop.Avalonia.Views
         static LinkBadges()
         {
             SelectableTextBlock.CopyingToClipboardEvent.AddClassHandler<SelectableTextBlock>(OnCopying);
+        }
+
+        /// <summary>Puts the badge of a link into a chat line; false when it needs none.</summary>
+        public static bool AddTo(ChatLine line, LinkSafetyReport report)
+        {
+            return line.Add(
+                LinkMarks.For(report),
+                report.HasWarning ? WarningForeground : OfficialForeground,
+                report.HasWarning ? WarningBackground : OfficialBackground,
+                weight: FontWeight.Bold) is not null;
         }
 
         /// <summary>The badge run for a link, or null when it needs none.</summary>

@@ -3,115 +3,115 @@
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ObjectsWindow"
         x:DataType="vm:ObjectsViewModel"
-        Title="Nearby objects"
-        Width="980"
+        Title="Find objects"
+        Width="1000"
         Height="720"
         MinWidth="720"
-        MinHeight="480"
+        MinHeight="420"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
-        AutomationProperties.Name="Nearby objects browser">
-  <DockPanel Margin="16">
-    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
-      <TextBlock Text="Nearby objects" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock Text="Browse root objects in the region. Filter by owner, distance, interaction, scripts, or seats. Right-click an object for Edit, Properties and actions, or double-click it to open the object editor."
-                 Classes="muted" TextWrapping="Wrap" />
-      <Grid ColumnDefinitions="*,Auto">
-        <TextBox Text="{Binding FilterText, Mode=TwoWay}"
-                 PlaceholderText="Filter by object name or description"
-                 AutomationProperties.Name="Filter nearby objects"
-                 AutomationProperties.HelpText="Shows objects whose names or descriptions contain this text." />
-        <Button Grid.Column="1" Content="Refresh" Command="{Binding RefreshCommand}" Margin="8,0,0,0"
-                AutomationProperties.Name="Refresh nearby objects" />
+        AutomationProperties.Name="Find objects">
+  <DockPanel Margin="14">
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,8">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+        <TextBox x:Name="SearchBox" Text="{Binding FilterText, Mode=TwoWay}" PlaceholderText="Find" AutomationProperties.Name="Find" />
+        <TextBlock Grid.Column="1" Text="in" VerticalAlignment="Center" />
+        <ComboBox Grid.Column="2" ItemsSource="{Binding TextOptions}" SelectedItem="{Binding SelectedTextIn, Mode=TwoWay}" Width="230"
+                  AutomationProperties.Name="Find in" />
+        <Button Grid.Column="3" Content="Read again" Command="{Binding RefreshCommand}"
+                ToolTip.Tip="Asks the region again for names, prices and land impact." />
       </Grid>
-      <WrapPanel Orientation="Horizontal">
-        <TextBlock Text="Distance" VerticalAlignment="Center" Margin="0,0,6,6" />
-        <ComboBox ItemsSource="{Binding DistanceOptions}"
-                  SelectedItem="{Binding SelectedDistance, Mode=TwoWay}"
-                  Width="140"
-                  Margin="0,0,14,6"
-                  AutomationProperties.Name="Maximum object distance"
-                  AutomationProperties.HelpText="Only show objects within this distance.">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:ObjectDistanceOption">
-              <TextBlock Text="{Binding Label}" />
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
-        <CheckBox Content="Clickable" IsChecked="{Binding ClickableOnly, Mode=TwoWay}" Margin="0,0,12,6"
-                  AutomationProperties.Name="Show only clickable objects"
-                  AutomationProperties.HelpText="Objects that handle touch or have a click action." />
-        <CheckBox Content="Scripted" IsChecked="{Binding ScriptedOnly, Mode=TwoWay}" Margin="0,0,12,6"
-                  AutomationProperties.Name="Show only scripted objects" />
-        <CheckBox Content="Sittable" IsChecked="{Binding SittableOnly, Mode=TwoWay}" Margin="0,0,12,6"
-                  AutomationProperties.Name="Show only sittable objects" />
-        <TextBlock Text="Owner" VerticalAlignment="Center" Margin="0,0,6,6" />
-        <ComboBox ItemsSource="{Binding OwnerOptions}"
-                  SelectedItem="{Binding SelectedOwner, Mode=TwoWay}"
-                  Width="220"
-                  Margin="0,0,0,6"
-                  AutomationProperties.Name="Object owner filter"
-                  AutomationProperties.HelpText="Show only objects owned by the selected resident.">
-          <ComboBox.ItemTemplate>
-            <DataTemplate x:DataType="vm:ObjectOwnerOption">
-              <TextBlock Text="{Binding Label}" />
-            </DataTemplate>
-          </ComboBox.ItemTemplate>
-        </ComboBox>
+      <WrapPanel ItemSpacing="14" LineSpacing="4">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Within" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding DistanceOptions}" SelectedItem="{Binding SelectedDistance, Mode=TwoWay}" Width="130"
+                    AutomationProperties.Name="Within" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Owner" VerticalAlignment="Center" />
+          <ComboBox ItemsSource="{Binding OwnerOptions}" SelectedItem="{Binding SelectedOwner, Mode=TwoWay}" Width="200"
+                    AutomationProperties.Name="Only of this owner" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <CheckBox Content="For sale" IsChecked="{Binding ForSaleOnly, Mode=TwoWay}" />
+          <TextBlock Text="L$" VerticalAlignment="Center" />
+          <TextBox Text="{Binding LeastPrice, Mode=TwoWay}" Width="70" PlaceholderText="from" AutomationProperties.Name="Lowest price" />
+          <TextBox Text="{Binding MostPrice, Mode=TwoWay}" Width="70" PlaceholderText="to" AutomationProperties.Name="Highest price" />
+        </StackPanel>
       </WrapPanel>
-      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
-      <TextBlock Text="{Binding CountSummary}" Classes="muted" />
+      <WrapPanel ItemSpacing="14">
+        <TextBlock Text="Only" VerticalAlignment="Center" />
+        <CheckBox Content="Clickable" IsChecked="{Binding ClickableOnly, Mode=TwoWay}" />
+        <CheckBox Content="Scripted" IsChecked="{Binding ScriptedOnly, Mode=TwoWay}" />
+        <CheckBox Content="Seats" IsChecked="{Binding SittableOnly, Mode=TwoWay}" ToolTip.Tip="Sits you down when clicked, or has a sit text of its own." />
+        <CheckBox Content="Takes money" IsChecked="{Binding TakesMoneyOnly, Mode=TwoWay}" />
+        <CheckBox Content="I may copy" IsChecked="{Binding CopyableOnly, Mode=TwoWay}" />
+        <CheckBox Content="Physical" IsChecked="{Binding PhysicalOnly, Mode=TwoWay}" />
+        <CheckBox Content="Temporary" IsChecked="{Binding TemporaryOnly, Mode=TwoWay}" />
+        <CheckBox Content="On this parcel" IsChecked="{Binding ThisParcelOnly, Mode=TwoWay}" ToolTip.Tip="The parcel you are on now." />
+      </WrapPanel>
+      <WrapPanel ItemSpacing="14">
+        <TextBlock Text="Also" VerticalAlignment="Center" />
+        <CheckBox Content="Things people wear" IsChecked="{Binding WithWorn, Mode=TwoWay}" />
+        <CheckBox Content="Parts of objects" IsChecked="{Binding WithParts, Mode=TwoWay}" />
+        <CheckBox Content="Mark in the world" IsChecked="{Binding MarkInWorld, Mode=TwoWay}"
+                  ToolTip.Tip="Beacons on the nearest 128 objects of the list, also through walls." />
+      </WrapPanel>
+      <TextBlock AutomationProperties.LiveSetting="Polite" Classes="muted">
+        <Run Text="{Binding CountSummary, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Status, Mode=OneWay}" />
+      </TextBlock>
     </StackPanel>
 
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
-      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="100"
-              AutomationProperties.Name="Close nearby objects browser" />
-    </StackPanel>
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" VerticalAlignment="Bottom" Margin="8,0,0,0" />
+      <WrapPanel ItemSpacing="8" LineSpacing="8">
+        <Button x:Name="ZoomButton" Content="Look at" Click="OnZoomClick" />
+        <Button x:Name="TeleportButton" Content="Teleport" Click="OnTeleportClick" />
+        <Button x:Name="TouchButton" Content="Touch" Click="OnTouchClick" />
+        <Button x:Name="EditButton" Content="Edit" Click="OnEditClick" />
+        <Button x:Name="InspectButton" Content="Details" Click="OnInspectClick" />
+        <Button x:Name="MoreButton" Content="More" Click="OnMoreClick" />
+        <Button x:Name="SaveListButton" Content="Save list…" Click="OnSaveListClick" />
+      </WrapPanel>
+    </DockPanel>
+
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="74,3*,3*,84,82,72,160" ColumnSpacing="8" Margin="8,0,20,2">
+      <Button x:Name="DistanceHeader" Tag="Distance" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button x:Name="NameHeader" Grid.Column="1" Tag="Name" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button x:Name="DescriptionHeader" Grid.Column="2" Tag="Description" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button x:Name="PriceHeader" Grid.Column="3" Tag="Price" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <Button x:Name="LandImpactHeader" Grid.Column="4" Tag="LandImpact" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch"
+              ToolTip.Tip="Land impact" />
+      <Button x:Name="PartsHeader" Grid.Column="5" Tag="Parts" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      <DockPanel Grid.Column="6">
+        <Button x:Name="PeopleButton" DockPanel.Dock="Right" Classes="compact" Content="▾" Click="OnPeopleClick" Margin="2,0,0,0"
+                ToolTip.Tip="Choose whose name is shown" AutomationProperties.Name="Whose name is shown" />
+        <Button x:Name="PersonHeader" Tag="Person" Classes="compact" Click="OnHeaderClick" HorizontalAlignment="Stretch" />
+      </DockPanel>
+    </Grid>
 
     <Border Classes="panel" ClipToBounds="True">
-      <ListBox x:Name="ObjectsList"
-               ItemsSource="{Binding Objects}"
-               Classes="roster"
-               ContextRequested="OnObjectsContextRequested"
-               DoubleTapped="OnObjectsDoubleTapped"
-               AutomationProperties.Name="Nearby objects"
-               AutomationProperties.HelpText="Each compact row shows the object name, distance, and owner. Right-click, press Shift+F10, or double-click for the object editor, properties and actions.">
+      <ListBox x:Name="ObjectsList" ItemsSource="{Binding Objects}" Classes="roster" SelectionMode="Multiple"
+               SelectionChanged="OnSelectionChanged" ContextRequested="OnObjectsContextRequested" DoubleTapped="OnObjectsDoubleTapped"
+               AutomationProperties.Name="Objects found"
+               AutomationProperties.HelpText="Double-click looks at the object. Right-click or Shift+F10 shows what else can be done.">
         <ListBox.Styles>
           <Style Selector="ListBoxItem">
             <Setter Property="Padding" Value="6,1" />
-            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="MinHeight" Value="24" />
           </Style>
         </ListBox.Styles>
         <ListBox.ItemTemplate>
-          <DataTemplate x:DataType="vm:RadarObjectViewModel">
-            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,0,14,0">
-              <TextBlock Text="{Binding DisplayName}"
-                         FontWeight="SemiBold"
-                         TextTrimming="CharacterEllipsis"
-                         VerticalAlignment="Center"
-                         ToolTip.Tip="{Binding Description}"
+          <DataTemplate x:DataType="vm:FoundObjectRow">
+            <Grid ColumnDefinitions="74,3*,3*,84,82,72,160" ColumnSpacing="8" Margin="0,0,12,0" Background="Transparent" ToolTip.Tip="{Binding Hint}">
+              <TextBlock Text="{Binding Distance}" TextAlignment="Right" Classes="muted" />
+              <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"
                          AutomationProperties.Name="{Binding AccessibleName}" />
-              <TextBlock Grid.Column="1" Text="{Binding DistanceText}" Classes="muted" FontSize="12"
-                         VerticalAlignment="Center" />
-              <Button Grid.Column="2"
-                      Classes="compact"
-                      Content="Touch"
-                      Command="{Binding TouchCommand}"
-                      IsVisible="{Binding IsClickable}"
-                      VerticalAlignment="Center"
-                      Padding="8,1"
-                      MinHeight="22"
-                      AutomationProperties.Name="{Binding DisplayName, StringFormat='Touch {0}'}" />
-              <Button Grid.Column="3"
-                      Classes="chatSender"
-                      Command="{Binding OwnerProfileCommand}"
-                      IsEnabled="{Binding HasOwner}"
-                      MaxWidth="190"
-                      VerticalAlignment="Center"
-                      AutomationProperties.Name="Open owner's profile"
-                      AutomationProperties.HelpText="{Binding OwnerText}">
-                <TextBlock Text="{Binding OwnerLinkText}" TextTrimming="CharacterEllipsis" />
-              </Button>
+              <TextBlock Grid.Column="2" Text="{Binding Description}" TextTrimming="CharacterEllipsis" Classes="muted" MaxLines="1" />
+              <TextBlock Grid.Column="3" Text="{Binding Price}" TextAlignment="Right" />
+              <TextBlock Grid.Column="4" Text="{Binding LandImpact}" TextAlignment="Right" />
+              <TextBlock Grid.Column="5" Text="{Binding Parts}" TextAlignment="Right" />
+              <TextBlock Grid.Column="6" Text="{Binding Person}" TextTrimming="CharacterEllipsis" />
             </Grid>
           </DataTemplate>
         </ListBox.ItemTemplate>

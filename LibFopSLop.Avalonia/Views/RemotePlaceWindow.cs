@@ -28,6 +28,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var label = string.Create(CultureInfo.InvariantCulture, $"{regionName} ({position.X:0}, {position.Y:0}, {position.Z:0})");
             LandmarkTarget? target = null;
+            PickPlace? pick = null;
             var viewer = Create(owner, parent, label);
             viewer.Show(parent);
             await viewer.LoadAsync(async () =>
@@ -39,12 +40,13 @@ namespace LibFopSLop.Avalonia.Views
                     .ConfigureAwait(true);
                 var info = await client.Parcels.RequestParcelInfoAsync(parcelId, owner.SessionToken).ConfigureAwait(true);
                 DiagnosticsHub.Record("chat-link", "Place shown.", new { regionName, parcelId, info.Name });
+                pick = PickPlace.From(target, info.Name, info.Description, info.SnapshotId, parcelId);
                 return await BuildResultAsync(owner, client, info, target).ConfigureAwait(true);
             });
 
             if (target is not null)
             {
-                AddPlaceActions(owner, viewer, target);
+                AddPlaceActions(owner, viewer, target, pick);
             }
         }
 
@@ -56,6 +58,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             LandmarkTarget? target = null;
+            PickPlace? pick = null;
             var viewer = Create(owner, parent, label);
             viewer.Show(parent);
             await viewer.LoadAsync(async () =>
@@ -76,12 +79,13 @@ namespace LibFopSLop.Avalonia.Views
                     MarkerLabel = info.Name.Length > 0 ? info.Name : info.SimName,
                 };
                 DiagnosticsHub.Record("chat-link", "Parcel shown.", new { parcelId, info.Name, info.SimName });
+                pick = PickPlace.From(target, info.Name, info.Description, info.SnapshotId, parcelId);
                 return await BuildResultAsync(owner, client, info, target).ConfigureAwait(true);
             });
 
             if (target is not null)
             {
-                AddPlaceActions(owner, viewer, target);
+                AddPlaceActions(owner, viewer, target, pick);
             }
         }
 
@@ -105,7 +109,8 @@ namespace LibFopSLop.Avalonia.Views
                 $"Owner: {ownerName}",
                 $"Area: {info.ActualArea:N0} square meters",
                 $"Traffic: {info.Dwell:N0}",
-                info.SalePrice > 0 ? $"For sale: L${info.SalePrice:N0}" : "Not for sale",
+                // No sale line: the reply keeps the price of a sale that is over (llpanelplaceprofile.cpp:543-546 shows
+                // one only for a parcel it has the full record of).
                 $"SLurl: {SlUrl.MapUrl(target.RegionName, new Vector3(target.LocalX, target.LocalY, target.LocalZ))}");
             Bitmap? snapshot = null;
             string? error = null;
@@ -131,8 +136,13 @@ namespace LibFopSLop.Avalonia.Views
                 MetadataLinks: true);
         }
 
-        private static void AddPlaceActions(MainViewModel owner, ImageViewerWindow viewer, LandmarkTarget target)
+        internal static void AddPlaceActions(MainViewModel owner, ImageViewerWindow viewer, LandmarkTarget target, PickPlace? pick)
         {
+            if (pick is not null)
+            {
+                viewer.AddAction("Add to my picks…", () => owner.AddPickAsync(pick));
+            }
+
             viewer.AddAction("Show on Map", () =>
             {
                 owner.RequestMapFocus(target);

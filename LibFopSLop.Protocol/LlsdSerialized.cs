@@ -47,9 +47,15 @@ namespace LibFopSLop.Protocol
                     return LlsdNotation.TryRead(Encoding.UTF8.GetString(body), out value);
                 }
 
-                if (body[0] == (byte)'<')
+                if (HasHeader(body, "xml"))
                 {
-                    var document = XDocument.Parse(Encoding.UTF8.GetString(body));
+                    // "<? LLSD/XML ?>", as simulators send in AlertInfo, is not a declaration an XML reader accepts
+                    body = body[(body.IndexOf((byte)'>') + 1)..];
+                }
+
+                if (body.TrimStart(" \t\r\n"u8) is [(byte)'<', ..])
+                {
+                    var document = XDocument.Parse(Encoding.UTF8.GetString(body).TrimStart());
                     value = LlsdXml.Read(document);
                     return true;
                 }

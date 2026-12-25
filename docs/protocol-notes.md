@@ -13,8 +13,13 @@ General rules the library follows:
   are confirmed by readback or a peer-observed event. Live checks assert peer-observable outcomes.
 - No redirects on grid HTTP; HTTPS only; bounded responses; strict LLSD (malformed scalars and duplicate keys
   rejected, DTDs refused, nesting limited). Private text (profiles, notes, IMs) is never logged.
-- The library never stores credentials; MFA, terms acceptance, hardware identity, updates and login
-  continuations are not implemented.
+- The library never stores credentials; hardware identity, updates and login continuations are not implemented.
+- **Questions at login** (`lllogininstance.cpp:209-273,310-595`; wiki `User:Brad_Linden/Login_MFA`): reason
+  `mfa_challenge`, `tos` or `critical` with a `message`. Send the same login again with `token` (the code without spaces),
+  `agree_to_tos` or `read_critical`. `mfa_hash` comes back once the code was right, also with a `tos` refusal; sent with later
+  logins it stands for the code for 30 days. Other refusals: `key` (name, password or code wrong), `presence` (still
+  logged in). `LoginAnswers`; the refusal is the inner exception of `ConnectionException`. Tested offline only: no
+  smoke account has multi-factor sign-in, and the grid had no new terms to agree to.
 
 ## Login, startup and readiness
 
@@ -115,6 +120,11 @@ General rules the library follows:
   PhysicalAvatarEventList row (52-byte stop packet). **AvatarAnimation** (High 20) replaces the sender's full
   signaled map (UUID + signed sequence; source rows by index). Self requests complete on matching self state
   (20 s); per-avatar sequence ordering rejects stale snapshots. Built-in hello UUID: `llanimationstates.cpp:95`.
+- **What an avatar does, from its signalled animations:** the simulator signals one built-in locomotion animation at a time
+  (`llanimationstates.cpp:52-166`), also while others play. An animation this client starts is listed next to it with the
+  avatar's own id as its source. `llSetAnimationOverride` puts the script's animation in place of the built-in one, with a
+  null source, so the built-in id is not signalled at all; `AgentAnimation` with a null id clears those overrides until the
+  script sets them again. A ground sit has no parent object, an object sit does. Observed 2026-12-24.
 - **Script permissions:** `ScriptQuestion` (Low 188) → `ScriptAnswerYes` (Low 132) with the selected signed mask;
   denial = 0 (`llviewermessage.cpp:5611-5667,5740-5788`; bits in `llscriptruntimeperms.h:43-69`, TriggerAnimation
   = 16, DebitMoney = 2). Never auto-grant; experience-associated grants are refused (needs the experience
@@ -141,6 +151,7 @@ General rules the library follows:
 
 ## Objects and task inventory
 
+- **Notecard in an object that was never saved** has a null asset id: show an empty page, request nothing (`llpreviewnotecard.cpp:260-269`).
 - **Task script source:** requires copy + modify (`llpreviewscript.cpp:2339-2372`). Transport is LLUDP
   `TransferRequest` (Low 153, channel 2, source 3, 100-byte params: six UUIDs + S32 type, little-endian;
   `lltransfermanager.cpp:948-996`, `llassetstorage.cpp:839-930`, priority 101), not ViewerAsset. Replies:
@@ -180,21 +191,31 @@ General rules the library follows:
 - **Inventory offers:** give = `ImprovedInstantMessage` dialog 4, fresh transaction, 17-byte bucket (asset type
   + item id) (`llgiveinventory.cpp:375-408`). The backend has already copied a resident offer into the
   recipient's inventory before the IM arrives (`llviewermessage.cpp:1715-1719`); the incoming id is that copy.
-  Resident accept/decline sends nothing: decline moves the copy to Trash (`LLDiscardAgentOffer`). Object/group
+  Resident accept/decline sends nothing: decline moves the copy to Trash (`LLDiscardAgentOffer`). For a folder the id
+  names a folder, delivered with its contents. Object/group
   offers use the task-style accept/decline responses.
 - **Folder offers:** same dialog with the folder name as text; the bucket is 17 bytes per entry, the folder first,
   then every descendant folder (all typed 8, the category asset type), then every giveable item by asset type
   (`commitGiveInventoryCategory`, `llgiveinventory.cpp:481-591`). At most 42 entries (`MAX_ITEMS`, line 54).
   Giveable (`LLGiveable`, 68-91; `itemTransferCommonlyAllowed`, `llinventoryfunctions.cpp:2827-2845`): transferable,
   and objects/clothing/body parts only when not worn; no-copy items are given after a confirmation.
+- **No-copy gifts** use the same message; the region takes the item out of the giver's inventory and the viewer drops it at once
+  (`llgiveinventory.cpp:356-359`). Live 2026-12-25: gone from the giver, delivered to the other account; a decline left it in the receiver's Trash.
+- `DirPeopleReply.Online` is false for people who are online, and `MapBlockReply.Agents` is 0 for full regions (both live 2026-12-25). Counts come
+  from map items of type agent locations (`Extra` is the number at the place; the asker is left out, `llworldmapview.cpp:1136`).
+- A directory reply has one row more than the page (100) when there are more (`llpaneldirbrowser.cpp:1130`); the next `QueryStart` is 100 further.
+- `PickDelete` has no answer, and neither has `pickinforequest` for a pick that is gone, so only a timeout confirms it.
+- The region sends no inventory notice for an item another resident gave. The receiver has to fetch it (`InventoryItemRefreshedEvent`).
 
 ## Map and money
 
+- **Region search by the beginning of a name:** the same MapNameRequest answers with every region whose name begins so, in one or more MapBlockReply, and a row with access 255 at the end. The viewer sends the
+  text in lower case, and with `#` behind it below three characters, which asks for that very name (llfloaterworldmap.cpp:1424). `MapClient.FindRegionsAsync`.
 - **MapNameRequest** (Low 408: layer flag 2, estate 0, not godlike, name ≤ 254 UTF-8 bytes) →
   **MapBlockReply** (Low 409: grid X/Y, name, access, flags, water height, agents, map image). Handle = (grid ×
   256) per axis (`llregionhandle.h:34-39`). A same-name lowercase row at 0/0 with access 255 is the "null sim"
   end marker, not a region (`llworldmap.cpp:396-407`; `llfloaterworldmap.cpp:1708-1775`); a null-only reply means
-  not found.
+  not found. Access 254 is a region that is down (`llcommon/indra_constants.h:165`, `llworldmap.h:118`).
 - **MoneyBalanceRequest** (Low 313, null transaction) → **MoneyBalanceReply** (Low 314: success, balance, land
   credit/commitment, description; optional TransactionInfo with type, source/dest, flags, amount)
   (`llstatusbar.cpp:430-452`; `llviewermessage.cpp:4517-4688`). No request id, so freshness is by packet
@@ -203,6 +224,8 @@ General rules the library follows:
     (no notice). A source equal to self gives PaymentSent or PaymentFailure, and anything else gives PaymentReceived.
   - Gift (5001) with the description "Payment" means no reason was typed. A muted payer's reason is dropped
     (`llviewermessage.cpp:4581-4800`).
+
+- A payment can be reported again after the next sign-in, with the balance unchanged. It is the same payment, not a new one with a fee.
 
 ## UDP, movement and chat
 
@@ -228,7 +251,8 @@ General rules the library follows:
   POST LLSD real `hover_height` to `AgentPreferences` on every region start, clamped −3..3
   (`llvoavatarself.cpp:233-255,2818-2836`).
 - **Self position:** identify the self local id by agent UUID in a full update, then take newer terse updates;
-  parented transforms are not region-local. `AgentMovementComplete` anchors the camera until then.
+  parented transforms are not region-local. A terse update while seated is the new seat-relative position (a script moved
+  its sitter). `AgentMovementComplete` anchors the camera until then.
 - **Movement:** control bits in `indra_constants.h`; immediate send on input change plus a follow-up after
   release; 100 ms tick while held, ~1 Hz idle. Jump = `UP_POS | FAST_UP` for 200 ms (< 500 ms auto-fly
   threshold, `llviewerinput.cpp` `FLY_TIME`). Jump completion: stop the built-in animation at duration minus
@@ -245,6 +269,9 @@ General rules the library follows:
   chat is buffered (32) until `RegionEntered`. Muting checks source and owner ids (`llviewermessage.cpp:2410-2419`);
   object IMs check the object id in the session field (`llimprocessing.cpp:454-458`). Live chat works; an old
   "unreliable" verdict was a harness bug (chat receipt disabled).
+- SOCKS 5 (`llproxy.cpp:87-260`): authentication none or password, then UDP ASSOCIATE with address and port 0. The relay is the
+  proxy's own address with the port of the answer; the address in the answer is ignored. Each datagram has a 10-byte header (0, 0,
+  fragment 0, type 1, IPv4, port, network order) in both directions. The relay ends with the TCP connection.
 
 ## Object updates
 
@@ -257,6 +284,8 @@ General rules the library follows:
   LLDataPacker fixed point (8.8 unsigned, 3.5 scale, signed 8.7 offsets), big-endian UUIDs, zero CRC rejected.
   Compressed updates carry the legacy block only with flag `0x8`; special code `0x400` marks an unrepresentable
   non-legacy source.
+- **Generic data** (`Data`, the number of linked parts and tree species): every full and compressed update replaces it, and one without it clears it
+  (`llviewerobject.cpp:1467-1500,1824-1843`). An object keeps a wrong part count after an unlink otherwise.
 - **TextureAnim:** 16 bytes (mode, face (-1 all), size X/Y, start, length, rate; `lltextureanim.cpp`). Full
   updates replace (empty clears); compressed/terse preserve.
 - **Compressed updates** (`llviewerobject.cpp:1723-1740`): hover text only when `FLAGS_TEXT` (0x4), NUL-terminated
@@ -287,7 +316,13 @@ General rules the library follows:
 - **Alerts:** `AlertMessage`/`AgentAlertMessage` (`llviewermessage.cpp:5269-5314`) with structured info; an
   unrelated alert is not an operation reply. AlertInfo `ExtraParams` is `Variable 1` serialized LLSD read with
   `LLSDSerialize::deserialize` (`llsdserialize.cpp:276-400`): a binary/notation/XML header picks the parser, else
-  a leading `<` means XML and anything else notation (`LlsdSerialized`, `SimulatorAlertInfo.Parameters`).
+  a leading `<` means XML and anything else notation (`LlsdSerialized`, `SimulatorAlertInfo.Parameters`). Live regions
+  send the header `<? LLSD/XML ?>`, which an XML reader refuses: cut it off first.
+  A region closed to the resident's content preference answers a teleport with AlertInfo `RegionTPAccessBlocked` and only
+  `_region_access` (13, 21, 42), without the region's name (live, London City 21; `llviewermessage.cpp:5018-5033`). The
+  official code also handles `TeleportEntryAccessBlocked` (`:4952`). Entering on foot, buying and claiming land have
+  `RegionEntryAccessBlocked`, `LandBuyAccessBlocked`, `LandClaimAccessBlocked` (`:4851-4935`). After `UpdateAgentInformation`
+  the same teleport works at once.
   Region restart warnings are AlertInfo `RegionRestartMinutes` (`MINUTES`, `NAME`) or `RegionRestartSeconds`
   (`SECONDS`, `NAME`) (`llviewermessage.cpp:5160-5190`); a cancel is the plain system alert "/Region restart
   cancelled." (`:5366-5371`).
@@ -302,6 +337,7 @@ General rules the library follows:
   modify rights accepted an offset (0, 0, 0.1177) and a −12° local Y rotation, and read both back.
   Sandbox Cordova: a worn cube took uniform corner scale and a non-uniform face scale with the matching
   attachment-relative position in the same root row.
+  A rotation in the same row as a scale is ignored without an error (live, Sandbox Island): send it in a message of its own.
 - **RequestMultipleObjects** (`llviewerregion.cpp:2937-2962`), cache-miss type 0 = full data.
 - **ObjectMaterial** (`llviewerobject.cpp:5279-5292`): legacy physical material; base mask `0x0F`
   (`material_codes.h:42`), keep upper bits. Changing material resets custom density/friction/restitution/gravity
@@ -311,7 +347,7 @@ General rules the library follows:
   density/friction/restitution/gravity. UI ranges: density 1..22587, friction 0..255, restitution 0..1, gravity
   −1..28 (`llpanelvolume.cpp:912-943`). A root with shape `None` was rejected live (the viewer normalizes None to
   convex hull). Reads: `GetObjectPhysicsData` (`object_ids` array, keyed by UUID); EQ `ObjectPhysicsProperties`
-  keyed by local id (signed LLSD for high U32 ids).
+  keyed by local id (signed LLSD for high U32 ids). Linked children report only the shape type, no density or friction (live).
 - **ObjectSaleInfo** (Low 106, roots only: local id, type U8, price S32 clamped 0..S32_MAX;
   `llselectmgr.cpp:5084-5092,5657-5666`). The library rewrites Buy/Touch click actions across the linkset when the
   for-sale state flips (`llpanelpermissions.cpp`).
@@ -355,12 +391,17 @@ General rules the library follows:
   (`indra_constants.h:369-379`). Buy is rejected unless for sale. Full updates read Material and ClickAction
   before Scale (`llviewerobject.cpp:1357-1359`); compressed: UUID, local id, PCode, State, CRC, Material,
   ClickAction (`llviewerobject.cpp:1719,1782-1795`) — State is not Material.
+- **Link order** (measured with `llGetLinkKey`, live feature `link-order`): no message carries it. The prims of an object the simulator creates (rezzed, duplicated) have
+  rising local ids in link order. Linking keeps the local ids, so they say nothing afterwards, and neither does the order of the updates. `ObjectLink` puts the new parts
+  first, in the order of the message and each followed by its own parts, and the older parts after them. When the root is unlinked, the next part is the root and the
+  others keep their order. `LinkOrder` remembers what this session links.
 - **ObjectLink / ObjectDelink** (`llselectmgr.cpp:5185-5236`): reliable and **unencoded**; root first (repeated when
   split across packets). Confirm by parent ids in full updates.
 - **ObjectPermissions** (`llselectmgr.cpp:4863-4887,5677-5689`): Override=false, rows of local id/Field/Set/Mask;
   Field is a bit selector 4/8/16 = group/everyone/next owner (`llpermissionsflags.h:76-81`). Next-owner edits need
   no modify permission; everyone-copy needs owner copy+transfer; next-owner copy and transfer cannot both be
-  cleared (`llpanelpermissions.cpp:752-797`).
+  cleared (`llpanelpermissions.cpp:752-797`). Locking takes move and modify from the owner row (2), also with Override=false
+  (`llpanelobject.cpp:1937-1947`); unlocking gives back what the base mask has. Any other owner or base row change is for gods.
 - **Task inventory:** capability `RequestTaskInventory` `GET ?task_id=<uuid>` (optionally `inventory_serial`;
   `llviewerobject.cpp:3057-3171,3596-3638`) returns `contents`; optional `running`/`faulted`/`script.runtime`
   (`llviewerinventory.cpp:503-520`). Serial wraps at 16 bits.
@@ -409,7 +450,12 @@ General rules the library follows:
 - **Group chat:** session id = group UUID; reliable dialog 15 opens it, then wait for the EQ start reply; text is
   dialog 17 (`llimview.cpp`).
 - **Leave:** separate reply matched by agent + group. Membership removal arrives as EQ `AgentDropGroup`.
-- **Bans:** `GroupAPIv1` with `group_id` in the query (`getGroupBanRequestCoro`, `postGroupBanRequestCoro`).
+- **Ejection:** the ejected account gets no `AgentDropGroup`, only a direct IM "You have been ejected from '<group>' by <name>." (live,
+  2026-12-24). Anyone can send that text, so the library drops the membership after `GroupMemberData` no longer lists the account.
+  A former member gets no answer to `GroupTitlesRequest`.
+- **Bans:** `GroupAPIv1` with `group_id` in the query (`getGroupBanRequestCoro`, `postGroupBanRequestCoro`). A POST is answered with
+  201 and a body that is not LLSD. A ban does not eject: the viewer sends `EjectGroupMemberRequest` as well (`llpanelgrouproles.cpp`, `handleBanMember`).
+- **Everyone role:** `GroupRoleDataReply` counts 0 members for it.
 - **Notices:** send dialog 32 with `subject|message` and an empty bucket (text only). `GroupNoticesListRequest`
   pages have no total/final marker and may contain a null-id placeholder; a requested notice is dialog 37.
 - **Received notices:**
@@ -418,6 +464,11 @@ General rules the library follows:
   - Only offline capability rows use the aux form: `asset_id` is the group id and the bucket is the text
     `asset_type|wearable_type|item_name` (`llimprocessing.cpp:685-733`; `llviewermessage.cpp:2179-2195` passes no
     aux id). Reading the session id as the group broke every group lookup for live notices (fixed 2026-12-18).
+
+- **Land of a group** is a PlacesQuery with the group id as query id and transaction (`llpanelgrouplandmoney.cpp:264,416-460`). The first row has no
+  owner: it holds the land the members give and the land in use.
+- GroupProfileReply counts roles without Everyone (`llgroupmgr.cpp:1127`). Its MemberTitle and member count can differ from the titles list
+  and the roster; those two are right (`llgroupmgr.cpp:1082,2430`). A member can appear on two pages of the roster.
 
 ## Chat sessions and IM
 
@@ -431,7 +482,8 @@ General rules the library follows:
   `ChatterBoxSessionAgentListUpdates` (ENTER/LEAVE, `is_moderator`, `mutes.text`; queue rows until the start/accept
   reply seeds `agent_info`), `ChatterBoxInvitation` (immediate form uses `session_name`; the IM form carries offline
   flag, timestamp and a NUL-terminated session name in the bucket; suppressed under DND; not for group sessions).
-  Only process events for known sessions. Voice-only invitations are not handled yet (`docs/voice-todo.md`).
+  Only process events for known sessions. Moderation (`mute update`, `mute_info.text`, live in Bad Coders): 403 unless a
+  moderator; everybody gets the new `mutes.text`, and the muted one's lines are dropped without an error. Voice-only invitations are not handled yet (`docs/voice-todo.md`).
 - **Do Not Disturb** (`LLAgent::setDoNotDisturb`, `llagent.cpp:1623-1634`): the state on the wire is only the
   `ANIM_AGENT_DO_NOT_DISTURB` (`efcf670c-2d18-8128-973a-034ebc806b67`) AgentAnimation start/stop. The simulator echoes
   it into our own AvatarAnimation set (live, Dore), and other viewers derive the Busy tag line from it. The viewer
@@ -445,6 +497,8 @@ General rules the library follows:
 
 - **Login options:** `inventory-root`, `inventory-skeleton`, `inventory-lib-root`, `inventory-skel-lib`
   (`lllogininstance.cpp`). Skeleton versions are metadata only. COF preferred type is 46 (`FT_CURRENT_OUTFIT`).
+- **Permission masks after a PATCH:** the grid keeps only the bits that can be set (`next_owner_mask` 7fff7fff came back as 00086000), so compare
+  copy, modify, transfer and move only. New items carry 7fffffff.
 - **AIS** (`llaisapi.cpp`): separate inventory/library grants; `category/<id>/children?depth=0`;
   `category/current/links` for the COF; responses hold `_embedded` categories/items/links maps (embedded link
   targets are not direct children). Read folder versions from AIS, never increment locally. Permission masks can be
@@ -456,6 +510,8 @@ General rules the library follows:
   `biasedDimToPowerOfTwo(longest side, 256)` (`llviewertexturelist.cpp:1493,1540-1546`), and existing textures over
   256 px are re-uploaded scaled (`llfloaterchangeitemthumbnail.cpp:720-777`). Reply deltas (`parseMeta`, `llaisapi.cpp:1115-1195`): `_categories_removed`, `_category_items_removed`,
   `_removed_items`, `_broken_links_removed`, `_created_items`, `_created_categories`, `_updated_category_versions`.
+  Deleting an item for good also removes the links to it. A link to a notecard that was never saved (null asset) is refused with 400. Items without an
+  asset id: every object and script, whatever the permissions.
 - **Create folder:** `CreateInventory` with a transaction UUID and a `categories` array. Moves use UDP
   `MoveInventoryItem`/`MoveInventoryFolder`, not AIS patches. `PurgeDescendents` = DELETE
   `category/<trash>/children`. Library folder copy: method `COPY` to `LibraryAPIv3/category/<src>?tid=<uuid>`
@@ -494,6 +550,8 @@ General rules the library follows:
   one. Without it the object is not worn at the next login and a COF edit cannot take it off. Live (Dore, 2026-12-19): removing 10 object links sent 10 `ObjectDetach`
   and the simulator killed every attachment; re-adding them one link at a time re-attached the 6 that were not worn and
   only re-linked the 4 that were.
+- A `DetachAttachmentIntoInv` for an object that was asked for but has not arrived on the avatar is ignored by the region (live, 2026-12-25); the object arrives and stays.
+  The library detaches it on arrival (`ClientSession.AttachmentsUnderWay.cs`).
 - **Saved outfits and the base link:**
   - Save As (`makeNewOutfitLinks`) makes an `FT_OUTFIT` (47) folder under My Outfits (48), links the COF items
     into it and adds a COF folder link to it, the base outfit. Live (Dore, 2026-12-19): 17 COF items gave 17 saved
@@ -571,11 +629,40 @@ General rules the library follows:
   (`llworld.cpp:144-176`, `lleventpoll.cpp:200-207`). The simulator sends no new `EstablishAgentCommunication` for
   it and revokes its root seed (POST → 404), but its `EventQueueGet` URL keeps serving the child. Keep the old
   grants and last ack, and poll it from the reopened neighbour link; that first child request ACKs the transition
-  batch. Do **not** send `done: true` to such a queue: live (Ahern → Dore → Ahern teleports), that left the returning
-  region's new queue silent, so `ParcelProperties` replies never arrived. Send the terminating `done: true` ACK only
-  for a non-adjacent region being abandoned; without any ACK the simulator redelivers the transition batch later
-  (phantom second crossing). A region entered again on the same queue URL resumes from the child poll's ack.
-  `ClientSession.RegionPromotion.cs`, `RememberNeighborSeeds`; live check `parcel-after-teleport`.
+  batch. **Never send `done: true`** (the viewer never does, its loop ends first, `lleventpoll.cpp:200-207`): the
+  simulator ends the agent's queue for good, and an agent back within minutes gets a new queue that delivers nothing:
+  no `ParcelProperties`, neighbours, `TeleportFinish` (every later teleport hangs).
+  Live for adjacent (Ahern → Dore → Ahern) and far regions (Sandbox Island → Dore → Sandbox Island, fixed 2026-12-24).
+  A far region being abandoned gets one last ordinary poll (`done: false`) with the ACK, dropped after 2 s; without
+  any ACK the simulator redelivers the transition batch later (phantom second crossing). A region entered again on the same queue URL resumes from the child poll's ack.
+  `ClientSession.RegionPromotion.cs`, `RememberNeighborSeeds`; live checks `parcel-after-teleport`, `parcel-after-far-teleport`.
+- **A simulator the agent teleported out of keeps it as a child for about 50 s** (50.4 s measured), then sends
+  `DisableSimulator` to the old circuit, if that still answers. If the handshake reply of that visit offered an object
+  cache (flags 5), an agent back before the goodbye gets avatars and attachments but no `ObjectUpdateCached` or update
+  for any other object, in the region and in its neighbours: nothing it answers to the second handshake (flags 5, 6 or
+  7) and no `CloseCircuit` from its side changes that. The viewer never notices, because it keeps the old region with
+  circuit and objects until `process_disable_simulator` (`llworld.cpp:1206-1216`). `ClientSession.DepartedRegions.cs`
+  does the same out of sight: old circuits stay open (limit 100 s), changes are collected, and a return puts the
+  objects and neighbour links back. Live: 13,499 objects of Ahern and three neighbours, back on arrival. Events:
+  `DepartedRegionClosedEvent`; live checks `parcel-after-far-teleport`, `neighbours-after-far-teleport`.
+- A teleport the simulator refuses while another is under way, or announces and never finishes, must not leave the
+  session believing it is moving: the gate clears on refusal, on the caller's cancel and after 45 s
+  (`ClientSession.RemoteTeleport.cs`, `ExpireAnnouncedTeleport`).
+- **A region just left still announces its neighbours, the agent's own region included.** `LLWorld::addRegion` returns
+  the region it has (`llworld.cpp:152-158`). A child circuit opened to it takes over the datagrams of the agent's
+  circuit (one socket, routed by sender), which then starves: no pings answered, later teleports ignored,
+  `HeartbeatTimeout` after 100 s. `OpenNeighborAsync` ignores the agent's own region.
+- **After `TeleportCancel`** the simulator still sends the `TeleportStart`/`TeleportProgress` it had under way, then
+  `TeleportFailed`. `TeleportProgress` messages are names (`sending_dest`, `resolving`, `sending_landmark`; texts in
+  `teleport_strings.xml`); flags seen: 16 location, 8 landmark, `1 << 17` within the region.
+- **A full region** refuses with an alert; `notifications.xml` has `FullRegionTryAgain`, `FullRegionCantEnter` and
+  `NoEnterRegionMaybeFull`. Which one the grid sends today has not been seen (`RemoteTeleportException.IsRegionFull`).
+- **A region just entered can grant too few capabilities.** The first seed answer after a handover from a neighbour can
+  lack `InventoryAPIv3`, `LibraryAPIv3`, `InventoryThumbnailUpload` and `GroupAPIv1` (live, Dore → Ahern, 110 of 114;
+  complete 1.3 s later). The viewer posts a repeated seed a second time and keeps the larger set
+  (`llviewerregion.cpp:3371-3391,405-535`). `CompleteCapabilitiesAsync` asks again after 1, 2, 4… s (six times), only
+  for services this grid granted before, and then runs the outfit check. Without it inventory edits failed for the
+  whole stay.
 - Promotion resets circuit-scoped state: packet sequence tracking (including per-avatar animation sequences), ping
   ids, scene/objects, script prompts, self-appearance gate.
 - Keep announced endpoints per region; reopen adjacent ones on entry even without a repeated `EnableSimulator`; the
@@ -625,8 +712,15 @@ viewer has none of these gaps because its work is queued against the region obje
   reliable `RequestMultipleObjects` (Low 264, cache-miss type + local id) (`processCachedObjectUpdate`). The library
   has no persistent object cache and advertises an empty cache in the handshake, so simulators should not send
   cached updates; the path is offline-tested only. Batches of 255 ids.
+- **Own animations that do not loop** stay signalled to everyone until the viewer sends a stop for them; the region does not end them
+  (`LLAgent::requestStopMotion`, `llagent.cpp:2675`), whoever started them. The time is duration minus ease-out from the asset's header
+  (`llmotioncontroller.cpp:961-979`); face expressions have no asset and take 1.4 s (`llemote.h:38-40`). `ClientSession.AnimationEnds.cs` sends one
+  stop for each start and publishes `OwnAnimationEndedEvent`; the jump code ends its own. The built-in `dance1` does not loop either.
 - **InterestList** capability: `POST {"mode":"default"|"360"}` and `DELETE` to reset; it changes capture mode, it does
-  not stream objects.
+  not stream objects. The mode belongs to one region's capability. Mode `360` brought no further objects in Ahern or London City.
+- **Names of many objects:** `ObjectSelect` followed by `ObjectDeselect` answers with `ObjectProperties` for each (name, owner, creator, price).
+  Blocks of up to 254 ids per region work: 5,038 objects in London City took about 50 s in blocks of 250. Not for objects that are already
+  selected, nor physical ones the user may move, because selecting stops them.
 - **UploadBakedTexture** is in the seed list (`llviewerregion.cpp:3352-3362`) but no current viewer code calls it;
   baking is server-side via the COF version exchange. Not implemented on purpose.
 
@@ -644,6 +738,10 @@ viewer has none of these gaps because its work is queued against the region obje
   the message array, or a map with `messages`; fields `from_agent_id`, `to_agent_id`, `from_agent_name`, `message`,
   `dialog`, `timestamp`, `offline`, `from_group` (int or "Y"/"N"), `transaction-id`, `asset_id`, `region_id`,
   `position` or `local_x/y/z`, `parent_estate_id`, `binary_bucket`, `metadata`. Never auto-accept friendships/offers.
+- Live rows (2026-12-24): `from_group` is false for **every** kind, also notices and invitations. `asset_id` holds the group of a notice or an
+  invitation (`llimprocessing.cpp:870`), the object of an object's message, and the offer id where the transaction id is empty (`:943`). Invitations and
+  friendship offers have an empty transaction id; both are answered by capability with the group or the sender (`llviewermessage.cpp:208-307,584-670`).
+- The rows can arrive before the viewer has finished signing in.
 
 ## Parcels
 
@@ -684,6 +782,11 @@ settings.
   fields per `LLParcel::packMessage(LLSD)`, `llparcel.cpp:510-546`), else Low 198. Each changed field group needs its
   panel power (identity, options, media, landing, find places, sale info, access).
 
+- **ParcelSelectObjects** is answered with **ForceObjectSelect** (Low 205: ResetList, then local ids of the sending region); the viewer outlines those
+  objects without selecting them (`llselectmgr.cpp:6230-6264`). Not seen live, it needs return rights.
+- `OtherCleanTime` is in minutes, 0 for never (`llfloaterland.cpp:1850-1861`); live 180 on a sandbox that "cleans every 3 hours".
+- ParcelObjectOwnersReply has zero rows for somebody without return rights. Later pages carry no parcel and add to the first.
+
 ## Estate
 
 - **EstateOwnerMessage** (Low 260, zero-coded; AgentData with null transaction, MethodData(method, invoice), one
@@ -713,6 +816,9 @@ settings.
   flags 0 mutes everything (`llmutelist.cpp:394-421`). Voice mute is `add(agent, flagVoiceChat)`, stored as `0xD`
   (`llavataractions.cpp:1188-1211`). `isMuted(id, flag)` is false only when that bit is set, so `isMuted(id)` (flags 0)
   is true for any entry: a voice-only mute also hides the avatar (`isInMuteList`, `llvoavatar.cpp:4113-4130`).
+- Automatic unmute (`llmutelist.cpp:596-646`): an instant message to, a payment to or an inventory offer to a muted
+  resident removes the entry (`llfloaterpay.cpp:575-599`, `llgiveinventory.cpp:423,585`). Paying an object unmutes its
+  owner, found with `RequestObjectPropertiesFamily` and the Pay flag (`llselectmgr.cpp:6183`).
 - By-name (legacy) mutes are type 0 with a null id; the cache/server line is `0 <null> Name|` with no flags field.
   Upstream refuses an empty name, a duplicate name (`MuteByNameFailed`, "You already have blocked this name.") and
   any add once the list holds `MuteListLimit` (1000) entries (`llmutelist.cpp:340-397`).
@@ -750,12 +856,15 @@ settings.
   single block (no count).
 - **ObjectOwner** (Low 100: HeaderData override, owner, group), **ObjectGroup** (Low 101), **ObjectIncludeInSearch**
   (Low 424) (`llselectmgr.cpp:2922-2935,4773-4810`; `llpanelpermissions.cpp:1042-1355`). Claim: owner = self, group =
-  active group; release: null/null; deed: null owner + group (needs GP_OBJECT_DEED; live deed readback never came).
+  active group; release: null/null; deed: null owner + group (needs GP_OBJECT_DEED).
+  A group-owned object is reported with a **null owner** and its group (`LLPermissions::fixOwnership`, `llpermissions.cpp:190`), never with the
+  group as owner. Deeding clears the group share.
   Search flag is `FLAGS_INCLUDE_IN_SEARCH` bit 15 in update flags. `ObjectCategory` has no current viewer caller and
   a live probe changed nothing — not sent.
 - **ObjectDuplicate** / **ObjectDuplicateOnRay** (`llselectmgr.cpp:4511-4690`, `lltoolplacer.cpp:470-495`): group,
   offset, `FLAGS_CREATE_SELECTED` (1<<1); ray variant adds start/end, bypass, end-is-intersection, copy centers/
-  rotates, target id. Needs copy permission; not attachments.
+  rotates, target id. Needs copy permission; not attachments. The ray ends at the clicked point on the ground (bypass) and behind the
+  surface of an object. "Rotates" gives the copy the rotation of the target object, whichever face the ray hits.
 - **ObjectExtraParams** (`llviewerobject.cpp:6851-6891`): local id, type, in-use, U32 size, `Variable 1` data. Sizes
   (`llprimitive.cpp:1688-2190`): light 16 (Color4U + radius/cutoff/falloff), flexible 16 (four quantized bytes +
   force vector; tension/drag/gravity/wind as tenths with LOD bits in the top bits), sculpt 17 (UUID + type; types 1–6,
@@ -764,6 +873,15 @@ settings.
 
 ## Uploads
 
+- **Material items**: textures are uploaded first, then `CreateInventoryItem` (type 57, inventory type 26), then `UpdateMaterialAgentInventory`, which is free. The
+  asset is a glTF document with the texture ids as image `uri`s. Only overrides carry `extras` and values nudged off their defaults (`EncodeAsset` has neither);
+  the grid accepts both.
+- **Animations** are `asset_type` `animatn` and `inventory_type` `animation` (llassettype.cpp:90, llinventorytype.cpp:84). Any other name is answered with
+  `Invalid asset type`. A refusal at stage 1 has no `uploader` but `message`, or `error.message` with `state` `error`.
+- **`.bvh` to `.anim`** (llbvhloader.cpp): the viewer converts, the grid only knows `.anim`. Frame 0 is the reference pose and is not played, the last frame only
+  ends the one before; the root must be the pelvis; its position is relative to frame 0 and in inches; at most 60 s. Keys on a straight line are left out.
+- **Pelvis positions** in an animation are relative to standing: the pelvis rests at 0, not at the 1.067 m of `avatar_skeleton.xml` (`llavatarappearance.cpp:878`). That number is only the default that
+  a mesh's joint position is compared with (`:641`, `lljoint.cpp:395`).
 - **NewFileAgentInventory** (`llviewerassetupload.cpp:146-1010`): stage 1 POST `folder_id`, `asset_type`,
   `inventory_type`, `name`, `description`, masks, `expected_upload_cost`; defaults strip non-printable bytes (only
   0x20–0x7F survive, `-fsigned-char`) and use `(No Name)`/`(No Description)`. Stage 2 posts the encoded file to the
@@ -773,8 +891,35 @@ settings.
 - **Fees:** login `account_level_benefits` (`llagentbenefits.cpp`): texture/sound/animation 10 L$, large texture
   (> 1024×1024) 50 L$, attachment limit 38. Compute from the J2K SIZ dimensions; refuse when the balance is short.
   Paid uploads run only on request.
-- **Formats:** callers supply JPEG2000, Ogg Vorbis and viewer animation bytes; mesh upload (`asset_resources`,
-  `llmeshrepository.cpp`) is not implemented.
+- **Mesh models** (`llmeshrepository.cpp` `wholeModelToLLSD`/`packModelIntance`, `llmodel.cpp` `writeModel`): the same
+  capability with `asset_type` mesh, `inventory_type` object and `asset_resources` (`mesh_list`, `instance_list`,
+  `texture_list`, `metric`). Stage 1 is a free quote and sends texture sizes (`texture_info`) with empty texture
+  bytes; the answer has `upload_price` and `data` (weights, price breakdown). Stage 2 posts only the resources, with
+  the textures, to `uploader`, and charges. Code: `ClientSession.ModelUploads.cs`, `Models/MeshAssetWriter.cs`.
+  The upload is sent once: after a lost answer nobody knows whether it was charged.
+- **Mesh asset**: LLSD header with `high_lod`/`medium_lod`/`low_lod`/`lowest_lod`, `physics_convex`, `physics_mesh`
+  offsets, then zlib blocks; positions, UVs and hull points are 16 bit within a stated domain. The simulator unpacks
+  it for the quote, so a quote checks the writer. Live: the base hull counts for the physics weight even when a
+  better shape is given; 128 points weigh 7.84 for two prims, 32 points 1.60, which is why hulls stop at 32.
+- **Rigged meshes**: a `skin` block (first in the file) with `joint_names`, `inverse_bind_matrix`, `bind_shape_matrix` (undoes
+  the unit cube) and, with joint positions, `alt_inverse_bind_matrix` (translation = the joint seen from its parent in the
+  avatar's skeleton), `pelvis_offset`, `lock_scale_if_joint_position`; every level's face carries `Weights`: joint byte and
+  16-bit share, up to four, ended by 0xFF when fewer (`llmodel.cpp:1030-1086`, `:1721-1788`). Matrices are for row vectors
+  and avatar space (x ahead, y left, z up, metres). `ModelRig` turns file skeletons into that:
+  - The avatar's bones are untwisted at rest, so a joint's inverse bind is the inverse of its place, times what the file's
+    rest pose does to the bound shape (`llgltfloader.cpp:1676`). Collision volumes keep their own turn and size.
+  - A COLLADA file in metres, z up, with untwisted bones is made for Second Life; its matrices are taken as they are
+    (`lldaeloader.cpp:1247`), so a deliberate pose in them survives. The official loader takes twisted ones as they are too.
+  - Differences from the official viewer: the side the model looks to is found from left and right joints, all four ways, in
+    both formats (official: a shoulder test for one case of glTF, `llgltfloader.cpp:1747`); weights of unknown bones go to
+    the nearest known bone above instead of being dropped (glTF) or stopping the skin (COLLADA).
+- **MeshUploadFlag** answers `mesh_upload_status`; an empty status or `valid` allows uploads
+  (`llfloatermodelpreview.cpp:2061`). `invalid` still gets quotes. Both smoke accounts are `invalid` (2026-12-24).
+- **Formats:** callers supply JPEG2000, Ogg Vorbis and viewer animation bytes.
+- **Sounds:** the official viewer makes them from `.wav` files of 8 or 16 bits, 1 or 2 channels, 44.1 kHz, at most 30 s
+  (`check_for_invalid_wav_formats`, `llaudio/llvorbisencode.cpp:37`), always mono, libvorbis quality 0.05 (`:169`). `VorbisEncoder`
+  does the same from the Vorbis I specification: blocks of 256 and 2048, floor 1, residue 1, codebooks made for each sound. The
+  region's uploader took its output, and another account played it (2026-12-24).
 
 ## PBR material overrides
 
@@ -785,6 +930,12 @@ settings.
   (Variable 2 including the terminating NUL); `te`/`od` per face; omitted faces lose overrides. Field names `tex`,
   `bc`, `ec`, `mf`, `rf` (`llgltfmaterial.cpp:775-830`). Alpha mode enum OPAQUE 0, **BLEND 1, MASK 2**
   (`llgltfmaterial.h:82-87`) — different from `WorldAlphaMode`.
+- The region writes booleans of this notation as `1`/`0` (live: `'ds':0`). The official reader takes `1 0 t f T F true false TRUE FALSE`, sized strings
+  `s(4)"abcd"`, `l"uri"` and `\xHH` escapes as well (`llsdserialize.cpp:640,711-764`). One unread value loses the whole message, that is, every
+  override of the object.
+- `id` in the message is the local id as a signed number: ids above 2^31 are negative (`llgltfmateriallist.cpp:153`).
+- Live (2026-12-25, own box in Sandbox Island): assign, blank, remove, colour, metallic, roughness, alpha mode and cutoff, emissive, double-sided and clear
+  were all sent back by the region.
 
 ## Legacy avatar properties
 
@@ -794,6 +945,13 @@ settings.
   source of another resident's group list.
 
 ## Inventory notifications
+
+- `InventoryClient.GetSkeleton` is a live list (`LiveInventoryFolders`), as LLInventoryModel's category map is: it starts as the login skeleton and follows folder
+  reads, AIS deltas (`_updated_category_versions`, removals), `BulkUpdateInventory`, removal notices, thumbnail uploads and this client's own moves. An item notice
+  gives no folder version, so the version becomes null (unknown) until the folder is read again. `InventoryFolderListChangedEvent` fires once per change
+  until the list is read again. A read that still names the old parent within 10 s of a move is taken for an earlier answer.
+- An `InventoryThumbnailUpload` for a category is followed by no folder notice; take the picture from the reply.
+- Saved outfits (type 47) can be renamed like ordinary folders (`FT_OUTFIT` is not protected, llfoldertype.cpp:111).
 
 - Still registered (`llinventorymodel.cpp:4112-4141`): `UpdateCreateInventoryItem`, `RemoveInventoryItem`,
   `RemoveInventoryFolder`, `RemoveInventoryObjects`, `SaveAssetIntoInventory`, `BulkUpdateInventory`,
@@ -843,7 +1001,7 @@ settings.
 - **Notecard in task:** `UpdateNotecardTaskInventory` `{task_id, item_id}`; legacy: `AssetUploadRequest` +
   `UpdateTaskInventory` with the upload transaction in the item row.
 - **Agent settings:** `UpdateAgentLanguage` `{language, language_is_public}`; `UpdateAgentInformation`
-  `{access_prefs: {max: "PG"|"M"|"A"}}` (echo is the result); `HomeLocation` `{HomeLocation: {LocationId: 1,
+  `{access_prefs: {max: "PG"|"M"|"A"}}` (echo is the result). `llGetAgentLanguage` returns the language, or nothing when it is not public; `HomeLocation` `{HomeLocation: {LocationId: 1,
   LocationPos, LocationLookAt}}` with string `success` (sandboxes refuse).
 - **Paid uploads are never retried**: a rejected paid upload can still charge the fee.
 - **Experiences** (`llexperiencecache.cpp`, `llfloaterexperiences.cpp`): `FindExperienceByName?page=&page_size=&query=`,
@@ -861,7 +1019,10 @@ settings.
   `{agent_id, items:[{owner_id, item_id}]}`; folders `{folders:[{folder_id, owner_id, sort_order (7 & 1),
   fetch_folders, fetch_items}]}` → flat `categories`/`items` + `version`/`descendents` (no depth); library uses the
   login `inventory-lib-owner`; create `{folder_id, parent_id, type, name}`. Reject 200-with-`error` and `bad_folders`.
-- **GetMetadata:** `{object-id, item-id, fields:["experience"]}` → `{experience}` or absent (`<undef/>` = none).
+  A folder with links also returns the links' targets, each with its own `parent_id`
+  (`llinventorymodelbackgroundfetch.cpp:2002-2010`).
+- **GetMetadata:** `{object-id, item-id, fields:["experience"]}` → `{experience}` or absent (`<undef/>` = none). The official editor sends the
+  experience with every script upload (`llpreviewscript.cpp:2684-2700`), so an upload without it should take it away; not observed, no test account has one.
 - **CopyInventoryFromNotecard:** `notecard-id`, `object-id`, `item-id`, `folder-id`, `callback-id`
   (`llviewerinventory.cpp:1716-1765`).
 - **Never called by the viewer:** `MapLayer`, `IncrementCOFVersion`, `ViewerBenefits`, `StartGroupProposal`,
@@ -871,6 +1032,8 @@ settings.
   (`RegionObjects` GET / `ObjectNavMeshProperties` PUT, terrain linkset, `NavMeshGenerationStatus` +
   `NavMeshStatusUpdate`, `AgentState`, `CharacterProperties`), `SendUserReport[WithScreenshot]` (never file a report
   from a smoke run), `SendPostcard` (manual check only), `DirectDelivery` (marketplace), `InventoryThumbnailUpload`.
+- A concave linkset (`can_be_volume` false) cannot be an exclusion or material volume: the use is left out of the
+  `ObjectNavMeshProperties` PUT (`llpathfindinglinkset.cpp`, `encodeAlteredFields`).
 - **Out of scope:** god tools (`ModifyRegion`, `MapLayerGod`), `SpatialVoiceModerationRequest`, `RetrieveNavMeshSrc`,
   experience authoring. Voice signaling has its own topic below; open voice work is in `docs/voice-todo.md`.
 
@@ -961,6 +1124,8 @@ settings.
 
 ## Gestures, settings and material assets
 
+- **Gestures of the login reply** are named by the item or by a link to it in Current Outfit; follow the link (`llgesturemgr.cpp:255`).
+- **Gesture end:** a gesture whose steps are over still plays until its animations end (`mWaitingAtEnd`, `llgesturemgr.cpp`).
 - **Gesture save:** create the item first (asset type 21, **inventory type 20** — sending 21 for both is rejected),
   then POST `{item_id}` (+ `task_id` in-world) to `UpdateGestureAgentInventory` and upload the bytes
   (`llpreviewgesture.cpp:1092-1137`, `llviewerassetupload.cpp:720-951`). Needs both gesture capabilities, else the
@@ -1015,7 +1180,8 @@ settings.
   `TRANS_GIFT` 5001, `TRANS_OBJECT_SALE` 5000; `llviewermessage.cpp:376-405`); `ObjectBuy` (group, category, rows of
   local id/sale type/price; `llselectmgr.cpp:5773-5790`). The result is a `MoneyBalanceReply` with that type; a
   refusal is `Success=false` with text. Bought objects carry next-owner perms (may be no-modify).
-- **RegionHandleRequest → RegionIDAndHandleReply** (`lllandmark.cpp:210-300`). **MapItemRequest** (flags, estate,
+- **RegionHandleRequest → RegionIDAndHandleReply** (`lllandmark.cpp:210-300`). The grid still gave the handle of a region that
+  is gone; the map block at that handle then came back empty. **MapItemRequest** (flags, estate,
   godlike, item type, handle; `llworldmapmessage.cpp:55-72`); layers (`indra_constants.h:168-177`): telehub 1, PG event
   2, mature event 3, agent locations 6, land for sale 7, classified 8, adult event 9, adult land 10. Only agent
   locations use the handle; the requester is excluded from its own layer.
@@ -1023,10 +1189,13 @@ settings.
 - **Legacy directory** (`DirFindQuery` Low 31, zero-coded; same query id for paging): `DFQ_PEOPLE` 0x1, `DFQ_ONLINE`
   0x2, `DFQ_GROUPS` 0x10, `DFQ_NAME_SORT` 0x80000, `DFQ_INC_NEW_VIEWER` 0x7000000 (`llqueryflags.h`). `DirPlacesQuery`
   sends an **empty** SimName (one zero byte); replies pair `QueryReplies` with `StatusData` rows by index. Events use
-  `DirFindQuery` with `category|text`. `DirLandReply` is UDP-deprecated and unanswered. `DirClassifiedQuery` flags
+  `DirFindQuery` with `date|category|text` (`llpaneldirevents.cpp:158-176`; date `u` = now and later, or days from today;
+  category 0 = all; empty text lists everything). A bare word or `category|text` finds nothing (live 2026-12-24). The rating
+  bits decide what comes back; the reply's flags hold the rating (1 Moderate, 2 Adult, `lleventflags.h`). `DirLandReply` is UDP-deprecated and unanswered. `DirClassifiedQuery` flags
   (`llclassifiedflags.cpp:39-48`): PG 0x04, mature 0x08, adult 0x40 (+0x02 when PG-only).
 - **EventInfoRequest/Reply** (`lleventnotifier.cpp:193-287`; description String16, 24-byte global position);
-  `EventNotificationAdd/RemoveRequest` have no reply.
+  `EventNotificationAdd/RemoveRequest` have no reply; both show in `event_notifications` at the next sign-in (live). The
+  creator in EventInfoReply is an agent id.
 - **Simulator notices:** `LoadURL` (object name/id, owner, owner-is-group, message, URL; mute-checked by the viewer),
   `InitiateDownload` (agent filter; raw terrain: estate `terrain download filename`, then `RequestXfer` with
   `LL_PATH_NONE`; `llfloaterregioninfo.cpp:2115-2127`), `ImageNotInDatabase`.
@@ -1047,7 +1216,8 @@ settings.
 - Zero-coding is applied only when it shortens the datagram.
 - **Agent self-reports** (all Low, unencoded, no reply): `AgentPause`/`AgentResume` (78/79; shared global U32 serial,
   sent to every region; `llworld.cpp:1249-1292`), `AgentFOV` (82; circuit code, GenCounter 0, vertical radians),
-  `AgentHeightWidth` (83; height before width), `VelocityInterpolateOn/Off` (125/126; admin-only, may be dropped).
+  `AgentHeightWidth` (83; height before width; sent again in every region, `llviewermessage.cpp:3034`). Scripts read both with
+  `llGetCameraFOV` and `llGetCameraAspect`; `VelocityInterpolateOn/Off` (125/126; admin-only, may be dropped).
 - **Telehub/economy:** `EconomyData` and `FeatureDisabled` are unsolicited. `TelehubInfo` is solicited by estate
   `telehub` / `info ui` (`llfloatertelehub.cpp`, `sendGodlikeRequest`); body: object id/name, position, full
   four-float quaternion, spawn points (hub-local, rotated by the hub). A null object id = no telehub.
@@ -1102,6 +1272,10 @@ settings.
 - `PickInfoUpdate` (pick, creator, TopPick false, null parcel, name, desc, snapshot, position, SortOrder 0,
   Enabled); `PickDelete` (pick id). The dataserver writes asynchronously: poll until the new name appears. Grid
   normalizes `\r\n` → `\n`; `SimName` may come back empty.
+- Positions of picks and classifieds are metres of the whole grid, in both directions (`PosGlobal`).
+- `ClassifiedInfoUpdate`: category ids start at 1; flags as `pack_classified_flags_request(renew, false, mature, false)`, so 0x08 for
+  Moderate and 0x20 for renewal (`llpanelprofileclassifieds.cpp:1303-1354`). In replies either 0x02 or 0x08 means Moderate.
+  `ExpirationDate` is 0 in `ClassifiedInfoReply` and in the search rows (live, 2026-12-24).
 
 ## IM dialog coverage
 
@@ -1208,6 +1382,8 @@ Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level fact
   `UpdateSettingsAgentInventory` (`llsettingsvo.cpp:271-292`).
 - **Display names:** `SetDisplayNameReply` 409 → re-request the name; unresolved `bad_ids` fall back to
   `UUIDNameRequest` (`llavatarnamecache.cpp:250-301`).
+- **Name lifetimes:** the grid gives display names 2 minutes (`Cache-Control`, 2026-12-24). `NamesClient` leaves out
+  ids without an answer after 20 s and fails only when none was answered (offline test; what the grid does with unknown ids was not tried).
 - **Persistent chat validation** is strict (row counts, types, canonical ids, v1 time tokens, echoes); the live grid's
   list contains a self-participant row that the viewer rejects wholesale.
 - **UpdateAvatarAppearance** (`llappearancemgr.cpp:3899-4014`): skip when the COF version was already received or a

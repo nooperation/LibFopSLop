@@ -488,6 +488,74 @@ public sealed class AppearanceEditorTests
         Assert.True(cache.Seeds >= 3, $"seeds {cache.Seeds}");
     }
 
+    [Fact]
+    public void NumbersGoToAFileAndBack()
+    {
+        var host = new FakeHost();
+        var editor = new AppearanceEditorViewModel(host);
+        editor.SelectType(SecondLifeWearableTypes.Shape);
+        editor.SetParam(33, 1.5f);
+        var text = editor.WriteNumbers()!;
+        Assert.Contains("<linden_genepool version=\"1.0\">", text);
+        Assert.Contains("id=\"33\"", text);
+        Assert.Contains("value=\"1.500\"", text);
+        Assert.DoesNotContain("wearable=\"skin\"", text);
+
+        editor.RevertCommand.Execute(null);
+        Assert.False(editor.IsDirty);
+        Assert.True(editor.LoadNumbers(text) > 50);
+        Assert.Equal(1.5f, host.Previews[^1].Edits[ShapeItem].Parameters[33]);
+        Assert.Equal(1.5f, editor.Sections[0].Params.Single(row => row.Id == 33).Value);
+        // Only what differs from the saved shape is a change
+        Assert.Equal(1.5f, Assert.Single(editor.EditedWearable(ShapeItem)!.Parameters, pair => pair.Key == 33).Value);
+        editor.SetParam(33, 0.25f);
+        Assert.False(editor.IsDirty);
+    }
+
+    [Fact]
+    public void AFileCanChangeTheSexAndIsKeptWithinTheSliders()
+    {
+        var editor = new AppearanceEditorViewModel(new FakeHost());
+        editor.SelectType(SecondLifeWearableTypes.Shape);
+        // As the official viewer writes it, with the other wearables along
+        Assert.Equal(2, editor.LoadNumbers("""
+            <?xml version="1.0" encoding="US-ASCII" standalone="yes"?>
+            <linden_genepool version="1.0">
+            	<archetype name="???">
+            		<!-- wearable: shape -->
+            		<param id="80" name="male" display="Male" value="1.000" u8="255" type="unknown" wearable="shape" group="0"/>
+            		<param id="33" name="Height" display="Height" value="99.000" u8="255" type="param_skeleton" wearable="shape" group="0"/>
+            		<param id="111" name="Pigment" display="Pigment" value="0.500" u8="127" type="param_color" wearable="skin" group="0"/>
+            		<param id="x" value="1"/>
+            	</archetype>
+            </linden_genepool>
+            """));
+        Assert.True(editor.IsMale);
+        Assert.Equal(SecondLifeAvatarGeometryBuilder.Definition.ParametersById[33].MaxWeight, editor.Sections[0].Params.Single(row => row.Id == 33).Value);
+    }
+
+    [Theory]
+    [InlineData("nonsense")]
+    [InlineData("<linden_genepool><archetype><param id=\"111\" value=\"1\"/></archetype></linden_genepool>")]
+    [InlineData("<!DOCTYPE a [<!ENTITY b \"c\">]><a>&b;</a>")]
+    public void OtherFilesAreRefused(string text)
+    {
+        var editor = new AppearanceEditorViewModel(new FakeHost());
+        editor.SelectType(SecondLifeWearableTypes.Shape);
+        Assert.Throws<InvalidDataException>(() => editor.LoadNumbers(text));
+        Assert.False(editor.IsDirty);
+    }
+
+    [Fact]
+    public void NumbersOfAProtectedThingStayWhereTheyAre()
+    {
+        var editor = new AppearanceEditorViewModel(new FakeHost());
+        Assert.True(editor.SelectItem(ShirtItem));
+        Assert.False(editor.CanSaveNumbers);
+        Assert.Null(editor.WriteNumbers());
+        Assert.False(editor.CanLoadNumbers);
+    }
+
     private sealed class FakeHost : IAppearanceEditorHost
     {
         private readonly List<SecondLifeWornWearable> _worn;

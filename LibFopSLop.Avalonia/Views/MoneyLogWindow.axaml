@@ -1,0 +1,48 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.MoneyLogWindow"
+        Title="Payments"
+        Width="560"
+        Height="520"
+        MinWidth="420"
+        MinHeight="300"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Payments">
+  <DockPanel Margin="14">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" ColumnSpacing="8" Margin="0,0,0,8">
+      <ComboBox x:Name="RangeBox" MinWidth="140" SelectionChanged="OnRangeChanged" AutomationProperties.Name="Show payments from">
+        <ComboBoxItem Content="Today" />
+        <ComboBoxItem Content="Last 7 days" />
+        <ComboBoxItem Content="Last 30 days" />
+        <ComboBoxItem Content="All" />
+      </ComboBox>
+      <TextBox x:Name="FilterBox" Grid.Column="1" PlaceholderText="Name or reason" TextChanged="OnFilterChanged"
+               AutomationProperties.Name="Filter payments" />
+    </Grid>
+    <TextBlock x:Name="TotalsText" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
+    <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,8,0,0">
+      <TextBlock x:Name="StatusText" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                 AutomationProperties.LiveSetting="Polite" />
+      <Button x:Name="CopyButton" Grid.Column="1" Content="Copy as CSV" Click="OnCopyClick" />
+      <Button x:Name="ClearButton" Grid.Column="2" Content="Clear…" Click="OnClearClick" />
+      <Button Grid.Column="3" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </Grid>
+    <ListBox x:Name="PaymentList" Classes="roster" ContextRequested="OnPaymentContextRequested" AutomationProperties.Name="Payments"
+             AutomationProperties.HelpText="Right-click a payment for more about the person.">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="views:MoneyLogRow">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                         AutomationProperties.Name="{Binding AccessibleName}" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <TextBlock Grid.Column="1" Text="{Binding AmountText}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0" />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

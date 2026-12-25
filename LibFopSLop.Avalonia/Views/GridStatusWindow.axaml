@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        x:Class="LibFopSLop.Avalonia.Views.GridStatusWindow"
+        Title="Grid status"
+        Width="640"
+        Height="560"
+        MinWidth="440"
+        MinHeight="340"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Grid status">
+  <DockPanel Margin="14">
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="Open in browser" Click="OnOpenPageClick"
+              AutomationProperties.HelpText="Opens the chosen entry, or the status page, in your web browser." />
+      <Button Content="Refresh" Click="OnRefreshClick" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+    </StackPanel>
+    <Grid RowDefinitions="3*,2*" RowSpacing="8">
+      <ListBox x:Name="EntryList" Classes="roster" SelectionChanged="OnSelectionChanged" AutomationProperties.Name="Incidents and planned work">
+        <ListBox.ItemTemplate>
+          <DataTemplate x:DataType="views:GridStatusRow">
+            <StackPanel AutomationProperties.Name="{Binding AccessibleName}">
+              <TextBlock Text="{Binding Entry.Title}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <ScrollViewer Grid.Row="1">
+        <SelectableTextBlock x:Name="EntryText" TextWrapping="Wrap" Margin="0,0,16,0" AutomationProperties.Name="What the grid says about it" />
+      </ScrollViewer>
+    </Grid>
+  </DockPanel>
+</Window>

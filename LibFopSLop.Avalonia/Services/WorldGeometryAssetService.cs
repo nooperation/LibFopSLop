@@ -14,6 +14,10 @@ namespace LibFopSLop.Avalonia.Services
         private long _meshWholeDownloads;
         private long _meshRangeFallbacks;
 
+        public long MeasureDiskCache() => _meshBlocks?.Measure() ?? 0;
+
+        public long ClearDiskCache() => _meshBlocks?.Clear() ?? 0;
+
         public WorldGeometryAssetService(MeshBlockDiskCache? meshBlocks = null)
         {
             _meshBlocks = meshBlocks;
@@ -326,6 +330,11 @@ namespace LibFopSLop.Avalonia.Services
             bool prioritize,
             CancellationToken token)
         {
+            if (LocalMeshRegistry.Shared.Find(key.AssetId) is { } local)
+            {
+                return await DecodeAsync(() => SecondLifeAssetMeshDecoder.DecodeMesh(local, key.MeshLod)).ConfigureAwait(false);
+            }
+
             var cached = await client.Inventory
                 .TryGetCachedAssetAsync(ViewerAssetType.Mesh, key.AssetId, token)
                 .ConfigureAwait(false);
@@ -410,7 +419,8 @@ namespace LibFopSLop.Avalonia.Services
 
             var blocks = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             if (_meshBlocks is not null
-                && await _meshBlocks.TryReadAsync(key.AssetId, token).ConfigureAwait(false) is { } existing)
+                // Only this level's blocks; the write keeps the others that are on disk.
+                && await _meshBlocks.TryReadAsync(key.AssetId, key.MeshLod, token).ConfigureAwait(false) is { } existing)
             {
                 foreach (var pair in existing.Blocks)
                 {

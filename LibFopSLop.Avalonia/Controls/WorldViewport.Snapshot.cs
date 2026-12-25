@@ -1,11 +1,17 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Avalonia.OpenGL;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
 {
     /// <summary>What a snapshot renders: the output size and whether UI overlays and HUD attachments are included.</summary>
-    public sealed record WorldSnapshotOptions(int Width, int Height, bool IncludeInterface = false, bool IncludeHud = false);
+    public sealed record WorldSnapshotOptions(int Width, int Height, bool IncludeInterface = false, bool IncludeHud = false, bool HideAvatars = false);
+
+    /// <summary>A 360° picture, and the compass direction of its middle.</summary>
+    public sealed record WorldPanorama(WorldViewportCapture Image, double CompassDegrees);
 
     /// <summary>
     /// File > Snapshot (llfloatersnapshot.cpp, LLViewerWindow::rawSnapshot at llviewerwindow.cpp:5274). The render callback
@@ -33,16 +39,23 @@ namespace LibFopSLop.Avalonia.Controls
         private int _snapshotOutputHeight;
         private bool _snapshotIncludeInterface;
         private bool _snapshotIncludeHud;
+        // 360CaptureHideAvatars, also for flat pictures
+        private bool _snapshotHideAvatars;
+        // The camera of this snapshot frame instead of the live one
+        private (WorldCameraPose Pose, float FieldOfView)? _snapshotCamera;
         private int _maximumSnapshotSize = SnapshotSizeLimit;
 
         /// <summary>The largest side this context can snapshot (the GL texture limit, capped at <see cref="SnapshotSizeLimit"/>).</summary>
         public int MaximumSnapshotSize => _maximumSnapshotSize;
 
-        private sealed class SnapshotRequest(WorldSnapshotOptions options)
+        private sealed class SnapshotRequest(WorldSnapshotOptions options, IReadOnlyList<(WorldCameraPose Pose, float FieldOfView)?> cameras)
         {
             public WorldSnapshotOptions Options { get; } = options;
 
-            public TaskCompletionSource<WorldViewportCapture?> Completion { get; } =
+            /// <summary>One picture each, all of the same moment. Null is the live camera.</summary>
+            public IReadOnlyList<(WorldCameraPose Pose, float FieldOfView)?> Cameras { get; } = cameras;
+
+            public TaskCompletionSource<IReadOnlyList<WorldViewportCapture>?> Completion { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
@@ -56,8 +69,46 @@ namespace LibFopSLop.Avalonia.Controls
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(options);
+            var pictures = await CapturePicturesAsync(new SnapshotRequest(options, [null]), timeout, cancellationToken).ConfigureAwait(false);
+            return pictures?[0];
+        }
+
+        /// <summary>
+        /// Renders everything around the camera into one equirectangular image, twice as wide as high, whose middle is where the
+        /// camera looks (LLFloater360Capture::capture360Images). Must be called on the UI thread.
+        /// </summary>
+        public async Task<WorldPanorama?> CapturePanoramaAsync(int width, TimeSpan timeout, bool hideAvatars = false, CancellationToken cancellationToken = default)
+        {
             EnsureUiThread();
-            var request = new SnapshotRequest(options);
+            if (Camera is not { } camera)
+            {
+                return null;
+            }
+
+            var pose = camera.CapturePose();
+            var direction = pose.Focus - pose.Eye;
+            var heading = MathF.Atan2(direction.Y, direction.X);
+            // Shadows are placed around the focus, so it keeps its distance
+            var distance = Math.Max(direction.Length(), 1f);
+            var side = Math.Min(PanoramaComposer.SidePixels(width), MaximumSnapshotSize);
+            var fieldOfView = PanoramaComposer.FieldOfView(side);
+            var cameras = PanoramaComposer.Sides(heading)
+                .Select(view => ((WorldCameraPose, float)?)(new WorldCameraPose(pose.Eye, pose.Eye + (view.Look * distance)) { Up = view.Up }, fieldOfView))
+                .ToArray();
+            var pictures = await CapturePicturesAsync(new SnapshotRequest(new WorldSnapshotOptions(side, side, HideAvatars: hideAvatars), cameras), timeout, cancellationToken).ConfigureAwait(false);
+            return pictures is null
+                ? null
+                : new WorldPanorama(
+                    await Task.Run(() => PanoramaComposer.Compose(pictures, width), cancellationToken).ConfigureAwait(false),
+                    PanoramaComposer.CompassDegrees(heading));
+        }
+
+        private async Task<IReadOnlyList<WorldViewportCapture>?> CapturePicturesAsync(
+            SnapshotRequest request,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
+        {
+            EnsureUiThread();
             var previous = Interlocked.Exchange(ref _pendingSnapshot, request);
             previous?.Completion.TrySetResult(null);
             RequestNextFrameRendering();
@@ -147,31 +198,44 @@ namespace LibFopSLop.Avalonia.Controls
                     return;
                 }
 
-                _snapshotFrame = true;
-                _snapshotOutputWidth = width;
-                _snapshotOutputHeight = height;
-                _snapshotIncludeInterface = request.Options.IncludeInterface;
-                _snapshotIncludeHud = request.Options.IncludeHud;
-                try
+                void Render((WorldCameraPose Pose, float FieldOfView)? camera)
                 {
-                    OnOpenGlRenderCore(gl, checked((int)framebuffer));
-                }
-                finally
-                {
-                    _snapshotFrame = false;
+                    _snapshotFrame = true;
+                    _snapshotOutputWidth = width;
+                    _snapshotOutputHeight = height;
+                    _snapshotIncludeInterface = request.Options.IncludeInterface;
+                    _snapshotIncludeHud = request.Options.IncludeHud;
+                    _snapshotHideAvatars = request.Options.HideAvatars;
+                    _snapshotCamera = camera;
+                    try
+                    {
+                        OnOpenGlRenderCore(gl, checked((int)framebuffer));
+                    }
+                    finally
+                    {
+                        _snapshotFrame = false;
+                        _snapshotHideAvatars = false;
+                        _snapshotCamera = null;
+                    }
                 }
 
-                api.PixelStorei?.Invoke(OpenGlApi.PackAlignment, 1);
-                api.BindFramebuffer(OpenGlApi.Framebuffer, framebuffer);
-                var pixels = GC.AllocateUninitializedArray<byte>(checked(width * height * 4));
-                var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-                try
+                if (request.Options.HideAvatars)
                 {
-                    api.ReadPixels(0, 0, width, height, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, handle.AddrOfPinnedObject());
+                    // Shadow maps are kept between frames and one or two are redrawn in each: these frames replace all of
+                    // them, so that no shadow of an avatar is left
+                    Array.Clear(_shadowCascadeCaptured);
+                    Array.Fill(_shadowCascadeDirty, true);
+                    for (var frame = 0; frame < _shadowCascadeDirty.Length; frame++)
+                    {
+                        Render(request.Cameras[0]);
+                    }
                 }
-                finally
+
+                var pictures = new List<WorldViewportCapture>(request.Cameras.Count);
+                foreach (var camera in request.Cameras)
                 {
-                    handle.Free();
+                    Render(camera);
+                    pictures.Add(new WorldViewportCapture(width, height, ReadSnapshotPixels(api, framebuffer, width, height)) { Frame = Interlocked.Read(ref _renderedFrames) });
                 }
 
                 if (api.GetError is { } readError && readError() == GlOutOfMemory)
@@ -181,7 +245,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _lastSnapshotMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                request.Completion.TrySetResult(new WorldViewportCapture(width, height, pixels) { Frame = Interlocked.Read(ref _renderedFrames) });
+                request.Completion.TrySetResult(pictures);
             }
             catch (Exception exception)
             {
@@ -189,6 +253,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
             finally
             {
+                if (request.Options.HideAvatars)
+                {
+                    _shadowNeedsDynamicCapture = true;
+                }
+
                 if (framebuffer != 0)
                 {
                     api.DeleteFramebuffers!(1, ref framebuffer);
@@ -203,6 +272,23 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     api.DeleteTextures(1, ref depthTexture);
                 }
+            }
+        }
+
+        private static byte[] ReadSnapshotPixels(OpenGlApi api, uint framebuffer, int width, int height)
+        {
+            api.PixelStorei?.Invoke(OpenGlApi.PackAlignment, 1);
+            api.BindFramebuffer(OpenGlApi.Framebuffer, framebuffer);
+            var pixels = GC.AllocateUninitializedArray<byte>(checked(width * height * 4));
+            var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try
+            {
+                api.ReadPixels!(0, 0, width, height, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, handle.AddrOfPinnedObject());
+                return pixels;
+            }
+            finally
+            {
+                handle.Free();
             }
         }
 

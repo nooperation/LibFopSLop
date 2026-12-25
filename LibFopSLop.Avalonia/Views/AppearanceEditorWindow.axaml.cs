@@ -2,7 +2,9 @@ using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Character;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
@@ -124,6 +126,7 @@ namespace LibFopSLop.Avalonia.Views
                     ActiveColorPicker?.Close(false);
                 }
             };
+            UnsavedChanges.Guard(this, () => viewModel.DescribeUnsaved() is { } names ? $"The changes to {names} are" : null);
             Closed += (_, _) =>
             {
                 ActiveColorPicker?.Close(false);
@@ -257,6 +260,75 @@ namespace LibFopSLop.Avalonia.Views
             {
                 picker.ColorChanged -= Apply;
                 ActiveColorPicker = null;
+            }
+        }
+
+        private static readonly FilePickerFileType s_numbersFile = new("Appearance files") { Patterns = ["*.xml"] };
+
+        private async void OnLoadNumbersClick(object? sender, RoutedEventArgs e)
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Load numbers", FileTypeFilter = [s_numbersFile] });
+            if (files is [var file] && file.TryGetLocalPath() is { } path)
+            {
+                await LoadNumbersAsync(path);
+            }
+        }
+
+        private async void OnSaveNumbersClick(object? sender, RoutedEventArgs e)
+        {
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save numbers",
+                SuggestedFileName = string.Concat((ViewModel?.Name ?? "Shape").Split(Path.GetInvalidFileNameChars())) + ".xml",
+                DefaultExtension = "xml",
+                FileTypeChoices = [s_numbersFile],
+            });
+            if (file?.TryGetLocalPath() is { } path)
+            {
+                await SaveNumbersAsync(path);
+            }
+        }
+
+        public async Task LoadNumbersAsync(string path)
+        {
+            if (ViewModel is not { } editor)
+            {
+                return;
+            }
+
+            try
+            {
+                if (new FileInfo(path).Length > WearableNumbersFile.LargestFile)
+                {
+                    throw new InvalidDataException("This is not an appearance file.");
+                }
+
+                var count = editor.LoadNumbers(await File.ReadAllTextAsync(path));
+                DiagnosticsHub.Record("appearance-numbers", "Loaded.", new { file = Path.GetFileName(path), count });
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                editor.Tell(exception.Message);
+                DiagnosticsHub.Record("appearance-numbers", "Not loaded.", new { file = Path.GetFileName(path), error = exception.Message });
+            }
+        }
+
+        public async Task SaveNumbersAsync(string path)
+        {
+            if (ViewModel is not { } editor || editor.WriteNumbers() is not { } text)
+            {
+                return;
+            }
+
+            try
+            {
+                await File.WriteAllTextAsync(path, text);
+                editor.Tell($"Saved as {Path.GetFileName(path)}.");
+                DiagnosticsHub.Record("appearance-numbers", "Saved.", new { file = Path.GetFileName(path), characters = text.Length });
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                editor.Tell($"The file could not be saved: {exception.Message}");
             }
         }
 

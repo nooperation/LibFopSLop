@@ -9,6 +9,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="LibFopSLop.Client" />
     <InternalsVisibleTo Include="LibFopSLop.Tests" />
+    <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />
   </ItemGroup>
 
 </Project>

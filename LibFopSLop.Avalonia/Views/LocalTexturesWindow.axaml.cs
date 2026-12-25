@@ -70,6 +70,10 @@ namespace LibFopSLop.Avalonia.Views
             UnitList.SelectedItem = rows.FirstOrDefault(row => row.Unit.TrackingId == select) ?? rows.LastOrDefault();
             RemoveButton.IsEnabled = rows.Length > 0;
             UseButton.IsEnabled = rows.Length > 0;
+            if (rows.Length == 0)
+            {
+                StatusText.Text = "No files yet. Choose Add… to pick one or more images.";
+            }
         }
 
         private async void OnAddClick(object? sender, RoutedEventArgs e)

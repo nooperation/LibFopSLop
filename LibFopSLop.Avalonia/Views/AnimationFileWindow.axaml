@@ -1,0 +1,74 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+        x:Class="LibFopSLop.Avalonia.Views.AnimationFileWindow"
+        x:DataType="vm:AnimationFileViewModel"
+        Title="Animation file"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Animation file">
+  <StackPanel Margin="18" Spacing="10">
+    <TextBlock Text="{Binding FileName}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="{Binding Facts}" Classes="muted" TextWrapping="Wrap" AutomationProperties.Name="About the animation" />
+
+    <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+      <TextBlock Text="Name" VerticalAlignment="Center" />
+      <TextBox Grid.Column="1" Text="{Binding Name}" MaxLength="63" AutomationProperties.Name="Name" />
+      <TextBlock Grid.Row="1" Text="Description" VerticalAlignment="Center" />
+      <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Description}" MaxLength="127" AutomationProperties.Name="Description" />
+    </Grid>
+
+    <Grid ColumnDefinitions="110,*,90,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="8">
+      <TextBlock Text="Priority" VerticalAlignment="Center" />
+      <ComboBox Grid.Column="1" ItemsSource="{x:Static vm:AnimationFileViewModel.Priorities}" SelectedIndex="{Binding Priority}" HorizontalAlignment="Stretch"
+                AutomationProperties.Name="Priority" ToolTip.Tip="The animation with the higher priority moves a joint when several play." />
+      <CheckBox Grid.Column="2" Grid.ColumnSpan="2" Content="Loop" IsChecked="{Binding Loop}" />
+
+      <TextBlock Grid.Row="1" Text="Loop from (%)" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding LoopIn}" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" IsEnabled="{Binding Loop}"
+                     AutomationProperties.Name="Loop from (%)" />
+      <TextBlock Grid.Row="1" Grid.Column="2" Text="to (%)" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="1" Grid.Column="3" Value="{Binding LoopOut}" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" IsEnabled="{Binding Loop}"
+                     AutomationProperties.Name="Loop to (%)" />
+
+      <TextBlock Grid.Row="2" Text="Ease in (s)" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding EaseIn}" Minimum="0" Maximum="10" Increment="0.1" FormatString="0.##"
+                     AutomationProperties.Name="Ease in (s)" />
+      <TextBlock Grid.Row="2" Grid.Column="2" Text="Ease out (s)" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="2" Grid.Column="3" Value="{Binding EaseOut}" Minimum="0" Maximum="10" Increment="0.1" FormatString="0.##"
+                     AutomationProperties.Name="Ease out (s)" />
+
+      <TextBlock Grid.Row="3" Text="Hands" VerticalAlignment="Center" />
+      <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static vm:AnimationFileViewModel.HandPoses}" SelectedIndex="{Binding HandPose}" HorizontalAlignment="Stretch"
+                AutomationProperties.Name="Hands" />
+      <TextBlock Grid.Row="3" Grid.Column="2" Text="Face" VerticalAlignment="Center" />
+      <ComboBox Grid.Row="3" Grid.Column="3" ItemsSource="{x:Static vm:AnimationFileViewModel.Emotes}" SelectedIndex="{Binding Emote}" HorizontalAlignment="Stretch"
+                AutomationProperties.Name="Face" />
+
+      <TextBlock Grid.Row="4" Text="Speed (%)" VerticalAlignment="Center" />
+      <NumericUpDown Grid.Row="4" Grid.Column="1" Value="{Binding Speed}" Minimum="{x:Static vm:AnimationFileViewModel.SlowestSpeed}" Maximum="{x:Static vm:AnimationFileViewModel.FastestSpeed}"
+                     Increment="10" FormatString="0" AutomationProperties.Name="Speed (%)" ToolTip.Tip="200 plays it in half the time." />
+      <CheckBox Grid.Row="4" Grid.Column="2" Grid.ColumnSpan="2" Content="Swap left and right" IsChecked="{Binding IsMirrored}" />
+    </Grid>
+
+    <TextBlock Text="Hands and face only show on avatars without a mesh body or head." Classes="muted" FontSize="12" TextWrapping="Wrap" />
+    <CheckBox Content="Leave out my other animations while trying" IsChecked="{Binding Alone}"
+              ToolTip.Tip="An animation overrider, a held weapon or a seat can cover the one you try. Only this viewer leaves them out." />
+    <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" MinHeight="18"
+               AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Animation status" />
+    <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error" TextWrapping="Wrap"
+               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="Animation error" />
+
+    <DockPanel>
+      <Button DockPanel.Dock="Left" Content="{Binding TryText}" Command="{Binding TryCommand}" MinWidth="130" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+        <Button Content="Save a copy…" Command="{Binding SaveCommand}" ToolTip.Tip="Save as an .anim file with these settings" />
+        <Button Content="{Binding UploadText}" Command="{Binding UploadCommand}" />
+        <Button Content="Close" IsCancel="True" Click="OnCloseClick" />
+      </StackPanel>
+    </DockPanel>
+  </StackPanel>
+</Window>

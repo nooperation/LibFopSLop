@@ -230,6 +230,11 @@ the viewer's `emoji_shortcodes` package (https://github.com/secondlife/3p-emoji-
 
 The groups and category names are viewer data under the LGPL-2.1 terms above.
 
+## Built-in animation names
+
+`LibFopSLop.Client/Animations/BuiltInAnimations.cs` is generated from the ids and names in the official viewer's
+`llcharacter/llanimationstates.cpp`. It is viewer data under the LGPL-2.1 terms above.
+
 ## Key binding defaults and control labels
 
 `LibFopSLop.Client/Links/SlKeyBindings.Data.cs` is generated from the official viewer's default key bindings

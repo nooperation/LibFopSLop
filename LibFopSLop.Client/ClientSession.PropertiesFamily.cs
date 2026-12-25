@@ -90,7 +90,7 @@ namespace LibFopSLop.Client
 
             if ((family.RequestFlags & ObjectRequestFlags.Pay) != 0)
             {
-                _ = AutoRemovePayMuteAsync(family.OwnerId);
+                _ = AutoRemoveMuteAsync(family.OwnerId, MuteAutoRemoval.Money);
             }
 
             if (_familyRequests.TryGetValue(family.ObjectId, out var waiting) == true)

@@ -92,7 +92,7 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>Uploads a binary body to a simulator-provided uploader URL.</summary>
-        public async Task<CapabilityResponse> PostBinaryAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType, CancellationToken ct)
+        public async Task<CapabilityResponse> PostBinaryAsync(Uri endpoint, ReadOnlyMemory<byte> body, string contentType, CancellationToken ct, TimeSpan? timeout = null)
         {
             ArgumentNullException.ThrowIfNull(endpoint);
             ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
@@ -107,7 +107,7 @@ namespace LibFopSLop.Protocol.Http
                 Content = new ReadOnlyMemoryContent(body),
             };
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(contentType);
-            var response = await SendAsync(request, null, ct).ConfigureAwait(false);
+            var response = await SendAsync(request, null, ct, timeout: timeout).ConfigureAwait(false);
             return new CapabilityResponse(response.Status, response.MediaType, response.Body)
             {
                 Location = response.Location,
@@ -428,9 +428,12 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>
-        /// Acknowledges one final batch and ends that event queue. The viewer's normal poll acknowledges on its next
-        /// request; a region transition tears the queue down first, so this separate request prevents the simulator
-        /// from redelivering the transition event when the agent enters the region again.
+        /// Acknowledges one final batch of a queue that is being abandoned. The viewer's normal poll acknowledges on its
+        /// next request; a region transition tears the queue down first, so this separate request prevents the simulator
+        /// from redelivering the transition event when the agent enters the region again. It is an ordinary poll the
+        /// caller gives up on: <c>done</c> stays false, as in every request the viewer sends (lleventpoll.cpp:200-207
+        /// leaves the loop before it could post true). The simulator takes true as the end of the agent's queue there
+        /// for good, and an agent that came back within minutes got a new queue that never delivered anything.
         /// </summary>
         public async Task AcknowledgeEventQueueAsync(RegionCapabilities grants, LlsdXml.Value ack, CancellationToken ct)
         {
@@ -441,7 +444,7 @@ namespace LibFopSLop.Protocol.Http
             var body = LlsdXml.Write(new LlsdXml.Map(new Dictionary<string, LlsdXml.Value>
             {
                 ["ack"] = ack,
-                ["done"] = new LlsdXml.Scalar<bool>(true),
+                ["done"] = new LlsdXml.Scalar<bool>(false),
             }));
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {

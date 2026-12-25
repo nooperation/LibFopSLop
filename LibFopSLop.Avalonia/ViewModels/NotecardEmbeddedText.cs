@@ -137,6 +137,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             return builder.ToString();
         }
 
+        /// <summary>Where the intact tokens are. A replacement inside one would take its item out of the notecard.</summary>
+        public static IReadOnlyList<(int Start, int End)> TokenRanges(string display, IReadOnlyList<NotecardEmbeddedRow> rows)
+        {
+            var ranges = new List<(int Start, int End)>();
+            foreach (var token in rows.Select(static row => row.Token).Distinct())
+            {
+                for (var at = display.IndexOf(token, StringComparison.Ordinal); at >= 0; at = display.IndexOf(token, at + token.Length, StringComparison.Ordinal))
+                {
+                    ranges.Add((at, at + token.Length));
+                }
+            }
+
+            return ranges;
+        }
+
         /// <summary>Readable names for LLAssetType's legacy type strings (llassettype.cpp).</summary>
         public static string TypeLabel(string assetType) => assetType switch
         {

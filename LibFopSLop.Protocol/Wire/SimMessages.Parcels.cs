@@ -313,7 +313,7 @@ namespace LibFopSLop.Protocol.Wire
             return body;
         }
 
-        /// <summary>ParcelSetOtherCleanTime (Low 200, Zerocoded): LocalID and OtherCleanTime seconds.</summary>
+        /// <summary>ParcelSetOtherCleanTime (Low 200, Zerocoded): LocalID and OtherCleanTime in minutes.</summary>
         internal static byte[] ParcelSetOtherCleanTime(Guid agent, Guid session, int localId, int otherCleanTime)
         {
             var body = AgentBody(agent, session, sizeof(int) + sizeof(int));
@@ -591,6 +591,29 @@ namespace LibFopSLop.Protocol.Wire
             var writer = new FieldWriter(body.AsSpan(AgentDataSize));
             writer.Int32(localId);
             return body;
+        }
+
+        /// <summary>ForceObjectSelect (Low 205): Header ResetList, then the local ids of the objects to outline.</summary>
+        internal static bool TryReadForceObjectSelect(ReadOnlySpan<byte> body, out bool resetList, out IReadOnlyList<uint> localIds)
+        {
+            localIds = [];
+            var reader = new FieldReader(body);
+            if (reader.TryBool(out resetList) == false || reader.TryBlockCount(out var count) == false)
+            {
+                return false;
+            }
+
+            var ids = new uint[count];
+            for (var index = 0; index < ids.Length; index++)
+            {
+                if (reader.TryUInt32(out ids[index]) == false)
+                {
+                    return false;
+                }
+            }
+
+            localIds = ids;
+            return reader.AtEnd;
         }
 
         internal static bool TryReadParcelObjectOwnersReply(ReadOnlySpan<byte> body, out IReadOnlyList<SimParcelObjectOwner> owners)

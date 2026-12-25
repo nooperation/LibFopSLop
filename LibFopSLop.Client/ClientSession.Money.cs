@@ -179,9 +179,14 @@ namespace LibFopSLop.Client
                 0,
                 SimMessages.GiftTransactionType,
                 description);
-            return await TransferAndAwaitAsync(
-                () => SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token),
-                SimMessages.GiftTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
+            return await TransferAndAwaitAsync(async () =>
+            {
+                await SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token).ConfigureAwait(false);
+                if (destinationIsGroup == false)
+                {
+                    await AutoRemoveMuteAsync(destination, MuteAutoRemoval.Money).ConfigureAwait(false);
+                }
+            }, SimMessages.GiftTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
         }
 
         public async Task<MoneyBalance> PayObjectAsync(Guid objectId, int amount, string description, CancellationToken token)
@@ -203,6 +208,8 @@ namespace LibFopSLop.Client
                 {
                     await SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token).ConfigureAwait(false);
                 }
+
+                await RequestPaidOwnerAsync(objectId, token).ConfigureAwait(false);
             }, SimMessages.PayObjectTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
         }
 
@@ -215,6 +222,30 @@ namespace LibFopSLop.Client
             return await TransferAndAwaitAsync(
                 () => SendRawAsync(MessageId.MoneyTransferRequest, body, true, true, token),
                 SimMessages.UploadChargeTransactionType, amount, "MoneyTransferTimeout", token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Asks who owns a paid object, to unmute them when the answer comes (llfloaterpay.cpp:575-583). Nobody muted, nothing to ask.
+        /// </summary>
+        private async Task RequestPaidOwnerAsync(Guid objectId, CancellationToken token)
+        {
+            if ((_serverMutes.Count == 0 && _appliedMutes.IsEmpty) || Objects.TryGetObserved(objectId, out _) == false)
+            {
+                return;
+            }
+
+            try
+            {
+                await QueueObjectPacketToRegionAsync(
+                    objectId,
+                    MessageId.RequestObjectPropertiesFamily,
+                    SimMessages.RequestObjectPropertiesFamily(_login!.Agent, _login.Session, objectId, ObjectRequestFlags.Pay),
+                    token).ConfigureAwait(false);
+            }
+            catch (ObjectException)
+            {
+                // The payment is sent; only the unmuting is lost
+            }
         }
 
         private void CheckAffordability(int amount)

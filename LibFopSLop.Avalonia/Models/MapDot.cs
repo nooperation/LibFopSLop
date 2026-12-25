@@ -1,13 +1,16 @@
 namespace LibFopSLop.Avalonia.Models
 {
     /// <summary>A point in grid-region coordinates; 1000.5 is the middle of region column 1000.</summary>
+    /// <param name="Rgb">The user's own colour for this person, 0xRRGGBB, instead of that of the kind of dot.</param>
     public sealed record MapDot(
         double RegionX,
         double RegionY,
         string Name,
         bool IsSelf = false,
         bool IsFriend = false,
-        bool IsLandmark = false);
+        bool IsLandmark = false,
+        Guid Id = default,
+        uint? Rgb = null);
 
     /// <summary>A region label drawn on the map.</summary>
     public sealed record MapLabel(double RegionX, double RegionY, string Name);
@@ -19,6 +22,9 @@ namespace LibFopSLop.Avalonia.Models
         GeneralEvent,
         ModerateEvent,
         AdultEvent,
+
+        /// <summary>A place of the teleport history.</summary>
+        Visited,
     }
 
     /// <summary>A map layer marker such as an infohub, land sale, or event.</summary>

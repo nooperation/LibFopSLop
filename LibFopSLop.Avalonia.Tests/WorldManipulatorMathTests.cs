@@ -438,9 +438,22 @@ namespace LibFopSLop.Avalonia.Tests
                 Quaternion.Identity,
                 new Vector3(2, 3, 4),
                 1,
+                bothSides: false,
                 out var position,
                 out var scale);
             Assert.Equal(new Vector3(10.5f, 0, 0), position);
+            Assert.Equal(new Vector3(3, 3, 4), scale);
+
+            WorldManipulatorMath.ScaleAboutFace(
+                Vector3.UnitX,
+                new Vector3(10, 0, 0),
+                Quaternion.Identity,
+                new Vector3(2, 3, 4),
+                1,
+                bothSides: true,
+                out position,
+                out scale);
+            Assert.Equal(new Vector3(10, 0, 0), position);
             Assert.Equal(new Vector3(3, 3, 4), scale);
         }
 

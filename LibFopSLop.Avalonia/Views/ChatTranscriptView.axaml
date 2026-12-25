@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:LibFopSLop.Avalonia.Controls"
+             xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+             x:Class="LibFopSLop.Avalonia.Views.ChatTranscriptView"
+             x:DataType="vm:ConversationViewModel">
+  <Grid>
+    <ScrollViewer x:Name="TranscriptScroller"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled"
+                  ScrollChanged="OnTranscriptScrollChanged"
+                  AutomationProperties.Name="{Binding TranscriptName}"
+                  AutomationProperties.HelpText="Hold Ctrl and turn the mouse wheel to change the text size.">
+      <controls:ChatLines x:Name="ChatTranscript"
+                           SelectionBrush="{DynamicResource ViewerSelectionBackground}"
+                           Padding="16,10"
+                           Focusable="True"
+                           IsTabStop="True"
+                           Tapped="OnChatTranscriptTapped"
+                           PointerMoved="OnChatTranscriptPointerMoved"
+                           PointerExited="OnChatTranscriptPointerExited"
+                           ContextRequested="OnChatTranscriptContextRequested"
+                           AutomationProperties.Name="{Binding TranscriptName}"
+                           AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
+    </ScrollViewer>
+    <Button x:Name="UnseenAboveButton" Content="New messages begin further up ↑" Click="OnUnseenAboveClick"
+            IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8" />
+    <Button x:Name="LinesBelowButton" Click="OnLinesBelowClick"
+            IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,8" />
+    <TextBlock Text="{Binding EmptyState}"
+               IsVisible="{Binding IsEmpty}"
+               Classes="muted"
+               TextWrapping="Wrap"
+               Margin="16"
+               VerticalAlignment="Center"
+               AutomationProperties.Name="Empty transcript" />
+    <TextBlock Text="{Binding TypingText}"
+               IsVisible="{Binding HasTyping}"
+               Classes="muted"
+               AutomationProperties.LiveSetting="Polite"
+               Margin="16,4"
+               VerticalAlignment="Bottom"
+               FontStyle="Italic" />
+  </Grid>
+</UserControl>

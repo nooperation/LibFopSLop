@@ -18,6 +18,12 @@ namespace LibFopSLop.Client
 
         private void InitializeOutfit()
         {
+            if (_regionContext is null && _services.CapabilitiesHttp is not null)
+            {
+                // The region's capabilities are still on their way; their arrival calls this again
+                return;
+            }
+
             if (_supportsServerBake == false
                 || _regionContext is not { } context
                 || context.Grants.Contains(AgentInventoryCapability) == false

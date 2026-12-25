@@ -17,6 +17,15 @@ public sealed class ScriptEditorTextTests
     }
 
     [Fact]
+    public void TheExperienceOfTheScriptIsAlwaysAmongTheChoices()
+    {
+        Guid mine = Guid.NewGuid(), other = Guid.NewGuid(), foreign = Guid.NewGuid();
+        Assert.Equal([mine, other], EditorViewModel.ExperienceChoices([mine, Guid.Empty, other], null));
+        Assert.Equal([other, mine], EditorViewModel.ExperienceChoices([mine, other], other));
+        Assert.Equal([foreign], EditorViewModel.ExperienceChoices([], foreign));
+    }
+
+    [Fact]
     public void FindPreviousSearchesBackwardsAndWraps()
     {
         const string text = "ab ab ab";

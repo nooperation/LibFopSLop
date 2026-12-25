@@ -77,12 +77,16 @@ when it ends, removals first; wearing an item that is still on cancels its queue
 for hosts that pass a line one command at a time). Folder links in a shared folder fold their target's items in
 for force wear and removal (`RlvSharedFolder.FoldedItems`), and a link whose target says "nostrip" is kept.
 The camera restrictions reach the viewer's camera through `WorldCamera.SetRlvLimits` (distance and field-of-view
-limits, the focus lock) and mouselook follows `CameraRestrictions.CanMouselook`.
+limits, the focus lock, scripted offsets) and mouselook follows `CameraRestrictions.CanMouselook`. The drawn effects
+(`@setoverlay`, `@setsphere`) are state in `Service.Effects` (`RlvVisualEffects`), read by
+`WorldViewport.RlvEffects.cs` every frame.
 `@getdebug`/`@setdebug` follow the reference's short list (`RlvDebugSettings`); the viewer answers them and
 applies `RenderResolutionDivisor`. `@setenv`/`@getenv` sky values map onto the personal sky
-(`LibFopSLop.Avalonia/World/RlvSkyCommands.cs`), and `@setenv` closes and locks the environment windows.
+(`LibFopSLop.Avalonia/World/RlvSkyCommands.cs`), `preset`, `daycycle` and
+`asset` load a settings item, and `@setenv` closes and locks the environment windows.
 The user's settings (`RlvSettings`, on `RlvService.Settings`: OOC chat, ellipsis, forbid give-to-`#RLV`, no setenv,
-shared wear, temporary attachments) default to the reference's values and are set from Preferences.
+shared wear, temporary attachments, hiding locked layers and attach points from scripts, typing while redirected,
+clicks through `@touchthis` objects) default to the reference's values and are set from Preferences.
 `@setgroup=force` changes the active group at most
 once a minute (one more for the object holding `@setgroup`), and while `@setgroup` is held an active group that
 changes anyway is put back (`RlvClient.Groups.cs`).
@@ -99,14 +103,14 @@ changes anyway is put back (`RlvClient.Groups.cs`).
 | `Movement.SitOnGroundAsync` | `@sit`, and `@unsit` while seated. |
 | `Movement.SitOnAsync` | `@sit`; `@unsit` or `@standtp` while seated; `@sittp` and `@fartouch` by distance to the object. |
 | `Movement.TeleportWithinRegionAsync` | `@unsit` while seated; `@sittp` and `@tplocal` by 3D distance (1.5 m when no distance is given); 256 m or more on the ground plane counts as a location teleport (`@tploc`). |
-| `Teleport.ToRegionAsync` | `@tploc`; `@unsit` while seated. |
+| `Teleport.ToRegionAsync` | `@tploc`, or in the current region the rules of `Movement.TeleportWithinRegionAsync`; `@unsit` while seated. |
 | `Teleport.ToLandmarkAsync` | `@tplm`; the teleport home (empty id) only when both `@tplm` and `@tploc` are set; `@unsit` while seated. |
 | `Teleport.ToLureAsync` | `@tplure` with its exceptions, by the offer's sender; `@unsit` while seated. A godlike lure is never refused. |
 | `Objects.RequestTouchAsync`, `BeginGrabAsync`, `DragAsync` | `@touchall`, `@touchworld`, `@touchthis`, `@touchme`, `@touchattach*`, `@touchhud`, `@fartouch`, `@interact`, by where the object is (world, own attachment, HUD, someone else's attachment). |
 | `Objects.CreateAsync`, `RezInventoryAsync`, `RezFromNotecardAsync`, `RezTaskInventoryAsync` | `@rez`, `@interact`. |
 | `Objects.AttachAsync` | `@addattach`. |
 | `Objects.DetachAttachment*`, `DropAttachment*` | `@detach`, `@remattach`, locked folders, by the attachment's inventory item. |
-| `Appearance.AddItem(s)Async`, `AttachItemAsync`, `ReplaceItemAsync` | `@addoutfit`, `@addattach`, `@attachthis` and the other folder locks, `@unsharedwear`, `@sharedwear`. |
+| `Appearance.AddItem(s)Async`, `AttachItemAsync`, `ReplaceItemAsync` | `@addoutfit`, `@addattach` (the point asked for, else the one in the item's or its folder's name, else any free one), `@attachthis` and the other folder locks, `@unsharedwear`, `@sharedwear`; with replace also the locks that hold what would come off (a locked attachment on an unknown point is kept instead). |
 | `Appearance.RemoveItem(s)Async`, `TakeOffFolderAsync`, `ApplyFolderAsync(Replace)` | `@remoutfit`, `@remattach`, `@detach`, `@detachthis` and the other folder locks, `@unsharedunwear`, `@sharedunwear`. |
 | `Groups.ActivateAsync` | `@setgroup`. |
 | `Objects.BuyAsync`, `Money.PayObjectAsync` | `@buy`. |
@@ -210,12 +214,20 @@ wearable's flags is its type) and from the scene attachments (point and object i
 - Preferences > Chat: "Let scripts in my objects restrict and control the viewer (RLV)" (`RlvEnabled`, off
   by default) and "Show RLV command lines in nearby chat" (`RlvShowCommands`). Turning RLV off removes every
   restriction.
-- A blocked action shows the exception's message in the transcript, like any failed action.
+- "RLV restrictions…" (beside Debug settings) lists the restrictions, exceptions, locks and limits with the object
+  behind each, and has a console that runs a command as if one of your objects had sent it.
+- A blocked action says why in the transcript (`RlvClient.ActionBlocked`), once per few seconds for a repeated try.
+  Wearing a folder leaves out what is forbidden and keeps on what is locked.
 - Command lines are left out of nearby chat. The local echo shows what was sent (`...`, a shortened emote, the
   quieter volume) and nothing for redirected chat. `/me` lines are chat, not local commands.
-- `@shownames`: residents in nearby chat appear under a neutral stand-in, stable per resident for the
-  session. `@shownametags`: name tags are not drawn. `@showloc`: the region and parcel names read `(Hidden)`.
-  `@showinv`, `@showworldmap`, `@viewnote`, `@viewscript`, `@viewtexture`, `@edit*`: the window does not open
+- `@shownames`: residents appear under a neutral stand-in, stable per resident for the session, wherever the world
+  names them (tags, Nearby, maps, tooltips, owners, chat). Friends list and conversations keep names, and so does
+  someone who gets in touch unless they are nearby with no conversation open. Opening a hidden resident's profile
+  or a new IM from the world is refused. `MainViewModel.RlvNames.cs` holds the rules: `DisplayNameFor` masks,
+  `ResidentNameFor` does not, and nothing sent to the grid may use a stand-in (`UnhiddenName`).
+- `@shownametags`: name tags are not drawn. `@showloc`: region, parcel and position read `(Hidden)`, map labels are
+  gone, and About Land, Region details, a landmark here and a new pick are refused.
+- `@showinv`, `@showworldmap`, `@viewnote`, `@viewscript`, `@viewtexture`, `@edit*`: the window does not open
   and a notice says why.
 - `@showhovertext*`: floating text is filtered per prim (`WorldHoverTextFilter`). Under `@showloc`/`@shownames`,
   region, parcel and nearby residents' names inside object chat, object IMs, system alerts and shown hover text
@@ -223,6 +235,7 @@ wearable's flags is its type) and from the scene attachments (point and object i
   avatar and its worn objects undrawn, `@showselfhead` the head parts and head-point attachments.
 - `@buy` disables the Buy and object Pay entries and drops Buy/Pay click actions (touch cursor instead); `@pay`
   disables Pay on residents; the pay window's message box is locked when the resident may not be sent an IM.
+- `@startim` also covers conferences: everyone asked, at the start or later, must be allowed (`DemandStartConference`).
 - `@startim`/`@startimto`: a new IM conversation is refused at the one place the viewer opens one (profile, lists,
   menus, `/im`); one already open can still be shown. `@shownearby` empties the nearby people list and says why,
   as does the `/who`-style summary; `@showminimap` hides the Nearby panel's local map. `@viewscript` covers
@@ -231,7 +244,7 @@ wearable's flags is its type) and from the scene attachments (point and object i
 - Force sits and stands go through the viewer's own sit/stand flow (`RlvViewerHost`), so the seat state and
   status line follow them; a script's outfit change refreshes the inventory window's worn state.
 - Diagnostics: `GET /rlv` (state, restrictions, what they allow, the last 50 commands), `rlvEnable`
-  (`enabled`), `rlvCommand` (`command`, optional `sender`, `senderName`); events are in category `rlv`.
+  (`enabled`), `rlvWindow`, `rlvCommand` (`command`, optional `sender`, `senderName`); events are in category `rlv`.
 
 ## Verification
 

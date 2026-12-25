@@ -64,14 +64,8 @@ namespace LibFopSLop.Client
             }
 
             ArgumentNullException.ThrowIfNull(name);
-            var entry = await GetConnectedSession().ApplyMuteAsync(new ObjectMuteEntry(id, name, type, flags), cancellationToken).ConfigureAwait(false);
-            if (entry.Type != ObjectMuteType.ByName && (entry.Flags & ObjectMuteFlags.DontMuteTextChat) == 0)
-            {
-                // The local text filter; a mute that exempts text chat (a voice-only mute, say) must not hide chat.
-                _muted.TryAdd(id, 0);
-            }
-
-            return entry;
+            // Not added to the local text filter: that one silences every channel, while the entry says which are blocked.
+            return await GetConnectedSession().ApplyMuteAsync(new ObjectMuteEntry(id, name, type, flags), cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -90,10 +84,6 @@ namespace LibFopSLop.Client
                 if (existing is not null)
                 {
                     await session.RemoveMuteFlagsAsync(existing, ObjectMuteFlags.DontMuteVoiceChat, cancellationToken).ConfigureAwait(false);
-                    if (session.AppliedMutes.All(mute => mute.Id != id) && session.ServerMutes.All(mute => mute.Id != id))
-                    {
-                        _muted.TryRemove(id, out _);
-                    }
                 }
 
                 return session.IsVoiceMuted(id);
@@ -186,10 +176,14 @@ namespace LibFopSLop.Client
             return GetConnectedSession().IsSoundMuted(id);
         }
 
+        /// <summary>
+        /// True when text from this resident or object is hidden: by <see cref="Mute"/>, or by a block list entry that
+        /// covers text chat (<c>LLMuteList::isMuted(id, LLMute::flagTextChat)</c>).
+        /// </summary>
         public bool IsMuted(Guid id)
         {
             _client.ThrowIfDisposed();
-            return ContainsMuted(id);
+            return ContainsMuted(id) || _client.GetConnectedSessionOrNull()?.IsTextMuted(id) == true;
         }
 
         internal bool ContainsMuted(Guid id)
@@ -259,6 +253,18 @@ namespace LibFopSLop.Client
             return QueueChat(text, NearbyChatKind.Normal, recipient, false, offline, cancellationToken);
         }
 
+        /// <summary>
+        /// Sends an automatic answer the way a Do Not Disturb response goes out (IM_DO_NOT_DISTURB_AUTO_RESPONSE), so the
+        /// other viewer shows it without answering it in turn.
+        /// </summary>
+        public Task SendAutoResponseAsync(Guid recipient, string text, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(recipient, Guid.Empty);
+            ArgumentException.ThrowIfNullOrWhiteSpace(text);
+            _client.Rlv.DemandSendInstantMessage(recipient, text);
+            return _client.GetActiveSession().SendAutoResponseAsync(recipient, text, cancellationToken);
+        }
+
         /// <summary>Starts an ad-hoc text conference and waits for its simulator-assigned ID.</summary>
         public Task<Guid> StartConferenceAsync(IEnumerable<Guid> invitees, CancellationToken cancellationToken = default)
         {
@@ -270,6 +276,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("Supply at least one other avatar ID.", nameof(invitees));
             }
 
+            _client.Rlv.DemandStartConference(agents);
             return session.StartConferenceAsync(agents, cancellationToken);
         }
 
@@ -303,7 +310,10 @@ namespace LibFopSLop.Client
         public Task InviteToConferenceAsync(Guid conferenceId, IReadOnlyList<Guid> invitees, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(conferenceId, Guid.Empty);
-            return GetConnectedSession().InviteToConferenceAsync(conferenceId, invitees, cancellationToken);
+            ArgumentNullException.ThrowIfNull(invitees);
+            var session = GetConnectedSession();
+            _client.Rlv.DemandStartConference(invitees);
+            return session.InviteToConferenceAsync(conferenceId, invitees, cancellationToken);
         }
 
         /// <summary>Moderator mute for one speaker's text and/or voice channel.</summary>
@@ -476,14 +486,15 @@ namespace LibFopSLop.Client
 
         /// <summary>Sends the viewer's empty CHAT_TYPE_START/STOP row, suppressing a repeated state.</summary>
         /// <remarks>Under RLV <c>@redirchat</c> no typing start is sent.</remarks>
-        public Task SendTypingAsync(bool typing, CancellationToken cancellationToken = default)
+        /// <param name="animate">False leaves out the typing animation (PlayTypingAnim); others still see the typing state.</param>
+        public Task SendTypingAsync(bool typing, CancellationToken cancellationToken = default, bool animate = true)
         {
             if (typing == true && _client.Rlv.PermitsTypingStart() == false)
             {
                 return Task.CompletedTask;
             }
 
-            return GetConnectedSession().SendTypingAsync(typing, cancellationToken);
+            return GetConnectedSession().SendTypingAsync(typing, animate, cancellationToken);
         }
 
         internal Task QueueChat(string text, NearbyChatKind kind, Guid target, bool conference, CancellationToken cancellationToken)

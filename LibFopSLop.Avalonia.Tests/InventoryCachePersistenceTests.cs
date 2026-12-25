@@ -46,6 +46,60 @@ public sealed class InventoryCachePersistenceTests
     }
 
     [Fact]
+    public async Task ItemsGoneFromAFolderAreForgottenUnlessTheyMoved()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var cache = new InventoryCacheService(directory);
+            await cache.EnsureLoadedAsync(Guid.NewGuid(), CancellationToken.None);
+            var folder = Guid.NewGuid();
+            var other = Guid.NewGuid();
+            var before = Contents(folder, version: 1, "Old");
+            var deleted = Assert.Single(before.Items);
+            var moved = deleted with { Id = Guid.NewGuid(), Name = "Moved" };
+            cache.Store(before with { Items = [deleted, moved] }, InventorySource.Personal);
+            cache.RememberItem(moved with { ParentId = other });
+
+            cache.Store(Contents(folder, version: 2, "New"), InventorySource.Personal);
+
+            Assert.False(cache.TryGetItem(deleted.Id, out _));
+            Assert.True(cache.TryGetItem(moved.Id, out var kept));
+            Assert.Equal(other, kept.ParentId);
+            Assert.Equal(["Moved", "New"], cache.FindItems(InventorySource.Personal, _ => true).Select(item => item.Name).Order());
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task FoldersTheInventoryNoLongerHasAreForgotten()
+    {
+        var directory = NewDirectory();
+        try
+        {
+            var cache = new InventoryCacheService(directory);
+            await cache.EnsureLoadedAsync(Guid.NewGuid(), CancellationToken.None);
+            var folder = Guid.NewGuid();
+            var gone = Guid.NewGuid();
+            cache.Store(Contents(folder, version: 1, "Stays"), InventorySource.Personal);
+            cache.Store(Contents(gone, version: 1, "Goes"), InventorySource.Personal);
+
+            Assert.Equal(1, cache.DropMissingFolders(new HashSet<Guid> { folder }, InventorySource.Personal));
+            Assert.Equal(0, cache.DropMissingFolders(new HashSet<Guid> { folder }, InventorySource.Personal));
+
+            Assert.Equal("Stays", Assert.Single(cache.FindItems(InventorySource.Personal, _ => true)).Name);
+            Assert.False(cache.TryGetCachedFolder(gone, InventorySource.Personal, 1, out _, out _));
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
     public async Task SustainedStoresStillSaveByTheMaximumDelay()
     {
         var directory = NewDirectory();
@@ -55,7 +109,7 @@ public sealed class InventoryCachePersistenceTests
             await cache.EnsureLoadedAsync(Guid.NewGuid(), CancellationToken.None);
             var stores = 0;
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            while (stopwatch.Elapsed < TimeSpan.FromSeconds(2))
+            while (stopwatch.Elapsed < TimeSpan.FromSeconds(2) || (cache.CompletedSaveCount == 0 && stopwatch.Elapsed < TimeSpan.FromSeconds(20)))
             {
                 cache.Store(Contents(Guid.NewGuid(), version: 1, "Streaming"), InventorySource.Personal);
                 stores++;
@@ -63,7 +117,9 @@ public sealed class InventoryCachePersistenceTests
             }
 
             Assert.True(cache.CompletedSaveCount >= 1, "The maximum delay should force a save while stores keep arriving.");
-            Assert.True(cache.CompletedSaveCount < stores / 2, $"{cache.CompletedSaveCount} saves for {stores} stores were not coalesced.");
+            // No save starts sooner than the quiet time after a store, however few stores a busy machine manages
+            var mostSaves = (stopwatch.Elapsed.TotalMilliseconds / 300) + 1;
+            Assert.True(cache.CompletedSaveCount <= mostSaves, $"{cache.CompletedSaveCount} saves for {stores} stores were not coalesced.");
         }
         finally
         {
@@ -209,7 +265,7 @@ public sealed class InventoryCachePersistenceTests
             var bytes = await File.ReadAllBytesAsync(path);
             Assert.Equal((byte)'{', bytes[0]);
             var json = System.Text.Encoding.UTF8.GetString(bytes);
-            Assert.StartsWith("{\"schemaVersion\":2,\"agentId\":", json, StringComparison.Ordinal);
+            Assert.StartsWith("{\"schemaVersion\":3,\"agentId\":", json, StringComparison.Ordinal);
             Assert.Contains("\"libraryFolders\":{}", json, StringComparison.Ordinal);
             Assert.False(File.Exists(path + ".tmp"));
         }
