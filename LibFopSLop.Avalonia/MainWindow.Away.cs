@@ -10,10 +10,14 @@ namespace LibFopSLop.Avalonia;
 /// </summary>
 public sealed partial class MainWindow
 {
+    private static readonly TimeSpan s_sleepPatience = TimeSpan.FromSeconds(1.5);
+
     private DispatcherTimer? _awayWatch;
     private long _wentAway;
     private long? _awaySince;
     private readonly ComputerAwake _computerAwake = new();
+
+    private SleepWatch? _sleepWatch;
 
     internal bool KeepsComputerAwake => _computerAwake.IsKept;
 
@@ -23,12 +27,44 @@ public sealed partial class MainWindow
         _awayWatch.Tick += (_, _) => CheckAway();
         _awayWatch.Start();
         IdleClock.Touched += OnTouched;
+        _sleepWatch = new SleepWatch(this, OnComputerSleeps, OnComputerWakes, OnClockSet);
+        _sleepWatch.Start();
         Closed += (_, _) =>
         {
             _awayWatch.Stop();
             IdleClock.Touched -= OnTouched;
             _computerAwake.Keep(false);
+            _sleepWatch.Dispose();
         };
+    }
+
+    /// <summary>Holds the computer up until the region knows, but not for longer than Windows allows.</summary>
+    internal void OnComputerSleeps()
+    {
+        if (_viewModel?.LeaveForSleep() is not { IsCompleted: false } leaving)
+        {
+            return;
+        }
+
+        var started = Environment.TickCount64;
+        // Whatever goes wrong with it is told where the signing out ends
+        var isDone = Task.WaitAny([leaving], s_sleepPatience) == 0;
+        DiagnosticsHub.Record("sleep", "The computer may sleep.", new { isDone, milliseconds = Environment.TickCount64 - started });
+    }
+
+    internal void OnComputerWakes()
+    {
+        if (_viewModel is { } viewModel)
+        {
+            RunInBackground(viewModel.WakeAsync);
+        }
+    }
+
+    /// <summary>.NET keeps the time zone it found first.</summary>
+    internal void OnClockSet()
+    {
+        TimeZoneInfo.ClearCachedData();
+        _viewModel?.OnClockSet();
     }
 
     internal void CheckAway()

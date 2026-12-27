@@ -65,13 +65,9 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        /// <summary>Writes beside the file first, so that a crash leaves the old one whole.</summary>
         public void Save(string path)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var draft = path + ".new";
-            File.WriteAllText(draft, JsonSerializer.Serialize(_messages));
-            File.Move(draft, path, overwrite: true);
+            OwnFiles.Write(path, JsonSerializer.Serialize(_messages));
         }
     }
 }

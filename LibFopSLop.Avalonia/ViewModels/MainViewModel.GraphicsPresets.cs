@@ -137,6 +137,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ApplyPreferences();
                 _settings.Save();
                 OnPropertyChanged();
+                Login.RefreshWorld();
                 OnPropertyChanged(nameof(WorldDrawDistanceIndex));
                 OnPropertyChanged(nameof(WorldMaximumFrameRateIndex));
                 DiagnosticsHub.Record("world-renderer", value ? "Lite mode on." : "Lite mode off.", new { liteMode = value, values.Count });

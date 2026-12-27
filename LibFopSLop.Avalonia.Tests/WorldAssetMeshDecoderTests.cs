@@ -714,6 +714,23 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void ABlockThatCameWithTheHeaderNeedsNoRequest()
+    {
+        var asset = CreateMeshAsset(includeSkin: true);
+        Assert.True(SecondLifeAssetMeshDecoder.TryReadLayout(asset, out var layout));
+        Assert.NotNull(layout);
+        var medium = layout.Blocks["medium_lod"];
+        var end = layout.HeaderSize + medium.Offset + medium.Size;
+
+        Assert.Equal(
+            asset.AsSpan(layout.HeaderSize + medium.Offset, medium.Size).ToArray(),
+            SecondLifeAssetMeshDecoder.TakeBlock(asset.AsSpan(0, end), layout, "medium_lod"));
+        Assert.Null(SecondLifeAssetMeshDecoder.TakeBlock(asset.AsSpan(0, end - 1), layout, "medium_lod"));
+        Assert.Null(SecondLifeAssetMeshDecoder.TakeBlock(asset.AsSpan(0, end), layout, "high_lod"));
+        Assert.Null(SecondLifeAssetMeshDecoder.TakeBlock(asset, layout, "no_such_block"));
+    }
+
+    [Fact]
     public async Task ABlockCacheReadForOneLodLeavesTheOtherLodBlocksOnDisk()
     {
         var asset = CreateMeshAsset(includeSkin: true);

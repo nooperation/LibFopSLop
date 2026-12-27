@@ -134,6 +134,25 @@ public sealed class PhysicsShapeTests
         Assert.Equal(0, WorldVolumeMeshBuilder.VolumeFaceCount(Object(new WorldPrimitiveParameters(), Vector3.One) with { Shape = WorldPrimitiveShape.Avatar }));
     }
 
+    [Fact]
+    public void OnlyFacesThatExistAskForTextures()
+    {
+        var entry = Enumerable.Repeat(new WorldSurfaceMaterial { Color = Vector4.One }, 45).ToArray();
+        var box = Object(new WorldPrimitiveParameters(), Vector3.One) with { FaceMaterials = entry };
+        Assert.Equal(6, WorldVolumeMeshBuilder.TexturedFaceCount(box));
+        Assert.Equal(7, WorldVolumeMeshBuilder.TexturedFaceCount(box with { Parameters = new WorldPrimitiveParameters { ProfileHollow = 25000 } }));
+        Assert.Equal(1, WorldVolumeMeshBuilder.TexturedFaceCount(box with { GeometryAssetId = Guid.NewGuid(), SculptType = 1 }));
+        Assert.Equal(45, WorldVolumeMeshBuilder.TexturedFaceCount(box with { Shape = WorldPrimitiveShape.Avatar }));
+        Assert.Equal(1, WorldVolumeMeshBuilder.TexturedFaceCount(box with { FaceMaterials = entry[..1] }));
+
+        // LL_SCULPT_MESH_MAX_FACES until the mesh is here, then its own
+        var mesh = box with { GeometryAssetId = Guid.NewGuid(), SculptType = 5 };
+        Assert.Equal(8, WorldVolumeMeshBuilder.TexturedFaceCount(mesh));
+        var shape = new WorldObjectMesh([], [], [], []) { MaterialSlots = [0, 0, 2] };
+        Assert.Equal(3, shape.MaterialSlotCount);
+        Assert.Equal(3, WorldVolumeMeshBuilder.TexturedFaceCount(mesh with { Geometry = shape }));
+    }
+
     private static WorldSceneObject Object(WorldPrimitiveParameters parameters, Vector3 scale) =>
         new(Guid.NewGuid(), 1, 0, Vector3.Zero, Quaternion.Identity, scale, WorldPrimitiveShape.Box, Vector4.One)
         {

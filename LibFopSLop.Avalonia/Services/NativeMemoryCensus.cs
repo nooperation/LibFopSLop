@@ -164,6 +164,148 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
+        private const int MostBlockSizes = 200_000;
+        private const long HistogramNoGcBytes = 32L * 1024 * 1024;
+
+        /// <summary>
+        /// The blocks in use of the largest Win32 heap by size, the sizes that take the most first, with the start of one
+        /// block of each: that tells whose they are. Every other thread that needs the heap waits meanwhile.
+        /// </summary>
+        public static object? CaptureBlocks(int top)
+        {
+            if (OperatingSystem.IsWindows() == false)
+            {
+                return null;
+            }
+
+            var heaps = new nint[256];
+            var count = Math.Min((int)GetProcessHeaps((uint)heaps.Length, heaps), heaps.Length);
+            nint heap = 0;
+            nint smallest = 0;
+            nuint most = 0;
+            var least = nuint.MaxValue;
+            for (var index = 0; index < count; index++)
+            {
+                var summary = new HeapSummaryInfo { Size = (uint)Marshal.SizeOf<HeapSummaryInfo>() };
+                if (HeapSummary(heaps[index], 0, ref summary) == false)
+                {
+                    continue;
+                }
+
+                if (summary.Allocated > most)
+                {
+                    most = summary.Allocated;
+                    heap = heaps[index];
+                }
+
+                if (summary.Allocated < least)
+                {
+                    least = summary.Allocated;
+                    smallest = heaps[index];
+                }
+            }
+
+            if (heap == 0 || heap == smallest)
+            {
+                return null;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            var sizes = new Dictionary<uint, (int Count, nint Example)>(MostBlockSizes);
+            // Compiles all of it: the compiler's other thread may hold a lock and wait for the heap
+            Walk(smallest, sizes);
+            sizes.Clear();
+            // The runtime itself allocates from this heap: a collection while it is locked would wait for this thread for ever
+            var holdsCollections = GC.TryStartNoGCRegion(HistogramNoGcBytes);
+            var ended = false;
+            try
+            {
+                if (holdsCollections == false)
+                {
+                    return null;
+                }
+
+                ended = Walk(heap, sizes);
+            }
+            finally
+            {
+                if (holdsCollections && System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
+                {
+                    GC.EndNoGCRegion();
+                }
+            }
+
+            return new
+            {
+                heap = $"0x{heap:x}",
+                ended,
+                milliseconds = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
+                blocks = sizes.Values.Sum(static row => row.Count),
+                bytes = sizes.Sum(static pair => pair.Key * (long)pair.Value.Count),
+                // Up to 32 bytes, 64, 128 and so on
+                ranges = sizes
+                    .GroupBy(static pair => System.Numerics.BitOperations.RoundUpToPowerOf2(Math.Max(pair.Key, 32u)))
+                    .OrderBy(static range => range.Key)
+                    .Select(static range => new
+                    {
+                        upTo = range.Key,
+                        count = range.Sum(static pair => pair.Value.Count),
+                        total = range.Sum(static pair => pair.Key * (long)pair.Value.Count),
+                    })
+                    .ToArray(),
+                sizes = sizes
+                    .OrderByDescending(static pair => pair.Key * (long)pair.Value.Count)
+                    .Take(Math.Clamp(top, 1, 200))
+                    .Select(static pair => new
+                    {
+                        size = pair.Key,
+                        count = pair.Value.Count,
+                        total = pair.Key * (long)pair.Value.Count,
+                        address = $"0x{pair.Value.Example:x}",
+                        start = ReadStart(pair.Value.Example, pair.Key),
+                    })
+                    .ToArray(),
+            };
+        }
+
+        /// <summary>True when it came to the end of the heap.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        private static bool Walk(nint heap, Dictionary<uint, (int Count, nint Example)> sizes)
+        {
+            if (HeapLock(heap) == false)
+            {
+                return false;
+            }
+
+            try
+            {
+                var entry = default(HeapEntry);
+                while (HeapWalk(heap, ref entry))
+                {
+                    if ((entry.Flags & HeapEntryBusy) == 0 || sizes.Count >= MostBlockSizes)
+                    {
+                        continue;
+                    }
+
+                    sizes.TryGetValue(entry.Bytes, out var row);
+                    sizes[entry.Bytes] = (row.Count + 1, entry.Data);
+                }
+
+                return Marshal.GetLastPInvokeError() == ErrorNoMoreItems;
+            }
+            finally
+            {
+                HeapUnlock(heap);
+            }
+        }
+
+        /// <summary>The block may be free by now, so it is read the way that can fail.</summary>
+        private static string ReadStart(nint block, uint size)
+        {
+            var start = new byte[Math.Min(size, 32)];
+            return ReadProcessMemory(-1, block, start, (nuint)start.Length, out var read) ? Convert.ToHexString(start, 0, (int)read) : string.Empty;
+        }
+
         private struct Allocation
         {
             public uint Type;
@@ -194,6 +336,39 @@ namespace LibFopSLop.Avalonia.Services
             public nuint Reserved;
             public nuint MaxReserve;
         }
+
+        private const ushort HeapEntryBusy = 0x4;
+        private const int ErrorNoMoreItems = 259;
+
+        /// <summary>PROCESS_HEAP_ENTRY; the union at the end is not read.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct HeapEntry
+        {
+            public nint Data;
+            public uint Bytes;
+            public byte Overhead;
+            public byte Region;
+            public ushort Flags;
+            public nint Union0;
+            public nint Union1;
+            public nint Union2;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HeapWalk(nint heap, ref HeapEntry entry);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HeapLock(nint heap);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool HeapUnlock(nint heap);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ReadProcessMemory(nint process, nint address, [Out] byte[] buffer, nuint size, out nuint read);
 
         [DllImport("kernel32.dll")]
         private static extern nuint VirtualQuery(nint address, out MemoryBasicInformation buffer, nuint length);

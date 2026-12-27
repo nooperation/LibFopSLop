@@ -173,6 +173,44 @@ namespace LibFopSLop.Client
             return _scene.TryGetAvatarNameValues(avatarId, out nameValues);
         }
 
+        /// <summary>The avatars around, the agent's own included. <see cref="ObjectController"/> holds none.</summary>
+        internal IReadOnlyList<SceneEntity> ObservedAvatars => _scene.GetAvatars();
+
+        internal SceneEntity? FindAvatar(Guid avatarId)
+        {
+            return _scene.TryGetAvatar(avatarId, out var avatar) ? avatar : null;
+        }
+
+        internal SceneEntity? FindAvatarByLocalId(ulong regionHandle, uint localId)
+        {
+            return _scene.FindAvatarByLocalId(regionHandle, localId);
+        }
+
+        /// <summary>The root of the linkset an avatar sits on; null when it sits on none, or on one not yet known.</summary>
+        internal WorldObjectSnapshot? FindSeat(SceneEntity avatar)
+        {
+            return avatar.ParentLocalId != 0 && Objects.TryGetRootByLocalId(avatar.RegionHandle, avatar.ParentLocalId, out var root) ? root : null;
+        }
+
+        /// <summary>Where an avatar is in its region: a sitting one is where its seat puts it.</summary>
+        internal Vector3? GetAvatarPosition(SceneEntity avatar)
+        {
+            if (avatar.Position is not { } position)
+            {
+                return null;
+            }
+
+            if (avatar.ParentLocalId == 0)
+            {
+                return position;
+            }
+
+            return Objects.TryGetObjectByLocalId(avatar.RegionHandle, avatar.ParentLocalId, out var seat)
+                && Objects.TryGetWorldTransform(seat.Id, out var seatPosition, out var seatRotation)
+                    ? seatPosition + Vector3.Transform(position, seatRotation)
+                    : null;
+        }
+
         internal Vector3 CurrentHeading => _motion.PredictHeading(Now);
 
         internal AvatarLocation? CurrentLocation

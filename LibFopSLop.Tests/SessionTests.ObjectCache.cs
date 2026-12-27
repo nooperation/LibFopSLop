@@ -88,6 +88,43 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task AKillOfAnUnknownObjectKeepsItsRowAndAKillOfARootTakesItsChildren()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var store = new MemoryObjectCacheStore();
+            var region = GridFixture.RegionHandle;
+            var root = new WorldObjectSnapshot(Guid.NewGuid(), region, 81, 0, Vector3.One, Quaternion.Identity, Vector3.One, ObjectFlags.None, null) { Pcode = 9 };
+            var child = root with { Id = Guid.NewGuid(), LocalId = 82, ParentLocalId = 81 };
+            store.Store(region, 81, crc: 1, root);
+            store.Store(region, 82, crc: 2, child);
+            await using var client = grid.CreateClient(enableDisplayNames: false, objectCache: store);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // Simulators do this at sign-in, right before they name the object in a cached update
+                grid.Simulator.Send(MessageId.KillObject, 110, KilledObjectBody(81), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 111, CachedObjects(region, (81u, 1u, 0u), (82u, 2u, 0u)));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == child.Id && item.Change == SceneChange.Added);
+                Assert.Equal(2, client.Objects.ObjectCacheHits);
+                Assert.Equal(0, client.Objects.ObjectCacheMisses);
+
+                grid.Simulator.Send(MessageId.KillObject, 112, KilledObjectBody(81), PacketFlags.None);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == root.Id && item.Change == SceneChange.Removed);
+                Assert.False(store.Contains(region, 81));
+                Assert.False(store.Contains(region, 82));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] CachedObjects(ulong regionHandle, params (uint LocalId, uint Crc, uint Flags)[] rows)
         {
             var body = new byte[11 + (rows.Length * 12)];

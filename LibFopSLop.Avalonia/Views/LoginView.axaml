@@ -62,7 +62,12 @@
                  AutomationProperties.Name="Account password"
                  AutomationProperties.HelpText="Your password is sent only to the Second Life login service and is never stored unless you ask to remember it."
                  AutomationProperties.IsRequiredForForm="True"
-                 KeyDown="OnPasswordKeyDown" />
+                 KeyDown="OnPasswordKeyDown"
+                 KeyUp="OnPasswordKeyUp"
+                 GotFocus="OnPasswordFocusChanged"
+                 LostFocus="OnPasswordFocusChanged" />
+        <TextBlock x:Name="CapsLockText" Classes="muted" Text="Caps Lock is on." IsVisible="False"
+                   AutomationProperties.LiveSetting="Polite" />
 
         <TextBlock Text="Start location" FontWeight="SemiBold" />
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -78,6 +83,18 @@
             </Button.Flyout>
           </Button>
         </Grid>
+
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+          <TextBlock Text="3D world" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <ComboBox x:Name="WorldBox"
+                    Grid.Column="1"
+                    ItemsSource="{Binding WorldOptions}"
+                    SelectedIndex="{Binding WorldIndex}"
+                    HorizontalAlignment="Stretch"
+                    AutomationProperties.Name="3D world"
+                    AutomationProperties.HelpText="How much of the 3D world is loaded. Chat only is for weak computers and for keeping company while doing something else." />
+        </Grid>
+        <TextBlock Classes="muted" Text="{Binding WorldHelp}" IsVisible="{Binding HasWorldHelp}" TextWrapping="Wrap" />
 
         <CheckBox Content="Remember _account name"
                   IsChecked="{Binding RememberAccount}"
@@ -119,6 +136,8 @@
                    Foreground="{DynamicResource ViewerErrorForeground}"
                    AutomationProperties.LiveSetting="Assertive"
                    AutomationProperties.Name="Sign-in error" />
+        <Button x:Name="SavedChatsButton" Classes="compact" Content="Read saved chats…" IsVisible="{Binding HasSavedAccounts}" Click="OnSavedChatsClick"
+                AutomationProperties.HelpText="Shows the chats kept on this computer without signing in." />
         <Button Classes="compact" Content="Grid status…" IsVisible="{Binding HasError}" Click="OnGridStatusClick"
                 AutomationProperties.HelpText="Shows whether the grid has reported trouble." />
 

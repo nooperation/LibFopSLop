@@ -10,7 +10,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private const int MapReadTries = 8;
 
         /// <summary>Null when the region did not answer.</summary>
-        public async Task<FaceMaps?> LoadFaceMapsAsync(ObjectSurfaceFace face)
+        public async Task<FaceMaps?> LoadFaceMapsAsync(Guid objectId, ObjectSurfaceFace face)
         {
             if (_session.Client is not { } client)
             {
@@ -20,7 +20,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var token = _sessionLifetime.Token;
-                var maps = await ReadMapsAsync(client, [face.MaterialId], token).ConfigureAwait(true);
+                var maps = await ReadMapsAsync(client, objectId, [face.MaterialId], token).ConfigureAwait(true);
                 return new FaceMaps(maps.GetValueOrDefault(face.MaterialId), await FacePictureHasAlphaAsync(client, face.TextureId, token).ConfigureAwait(true));
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -56,7 +56,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 changed[index] = FaceMaps.Surface(surfaces[index], material);
                 if (material is not null || surfaces[index].MaterialId != Guid.Empty)
                 {
-                    updates.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, material));
+                    updates.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, material, part.RegionHandle));
                 }
             }
 
@@ -75,7 +75,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await Task.Delay(700, token).ConfigureAwait(true);
                 var now = await client.Objects.GetSurfaceFacesAsync(id, token).ConfigureAwait(true);
-                var stored = await ReadMapsAsync(client, updates.Select(update => now[update.Face].MaterialId), token).ConfigureAwait(true);
+                var stored = await ReadMapsAsync(client, id, updates.Select(update => now[update.Face].MaterialId), token).ConfigureAwait(true);
                 if (updates.All(update => FaceMaps.IsSame(stored.GetValueOrDefault(now[update.Face].MaterialId), update.Material)))
                 {
                     return;

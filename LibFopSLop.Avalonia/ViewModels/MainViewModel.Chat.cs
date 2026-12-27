@@ -49,7 +49,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             EnsureChatBubbleTimer();
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (_chatBubbles.TryGetValue(avatarId, out var state) == false)
             {
                 state = new ChatBubbleState();
@@ -71,7 +71,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (typing)
             {
                 EnsureChatBubbleTimer();
-                var now = DateTimeOffset.UtcNow;
+                var now = TrueTime.UtcNow;
                 if (_chatBubbles.TryGetValue(avatarId, out var state) == false)
                 {
                     state = new ChatBubbleState { UpdatedAt = now };
@@ -106,7 +106,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void PruneChatBubbles()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             _chatBubblePruneIds.Clear();
             var changed = false;
             foreach (var pair in _chatBubbles)
@@ -145,7 +145,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Whether the name tag says "Typing"; the chat bubble shows it when bubbles are on.</summary>
         private bool IsTypingNearby(Guid avatarId) => _settings.WorldUseChatBubbles == false
-            && _chatBubbles.TryGetValue(avatarId, out var state) && state.TypingUntil > DateTimeOffset.UtcNow;
+            && _chatBubbles.TryGetValue(avatarId, out var state) && state.TypingUntil > TrueTime.UtcNow;
 
         private void RefreshTypingTags()
         {
@@ -157,7 +157,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RefreshChatBubbleDirectory()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var entries = new List<KeyValuePair<Guid, WorldAvatarChatBubble>>(_settings.WorldUseChatBubbles ? _chatBubbles.Count : 0);
             foreach (var pair in _chatBubbles)
             {
@@ -364,13 +364,28 @@ namespace LibFopSLop.Avalonia.ViewModels
         private async Task SendCurrentAsync()
         {
             var conversation = SelectedConversation ?? _nearbyConversation;
-            if (await SendLineAsync(conversation, InputText).ConfigureAwait(true))
+            var line = InputText;
+            if (await SendLineAsync(conversation, line).ConfigureAwait(true) == false)
+            {
+                return;
+            }
+
+            // Meanwhile more may have been typed, or another chat with its own text may be selected ("/im name" does that)
+            conversation.UntranslatedDraft = string.Empty;
+            if (ReferenceEquals(conversation, SelectedConversation ?? _nearbyConversation))
             {
                 conversation.Draft = string.Empty;
-                conversation.UntranslatedDraft = string.Empty;
-                InputText = string.Empty;
+                InputText = WithoutSent(InputText, line);
+            }
+            else
+            {
+                conversation.Draft = WithoutSent(conversation.Draft, line);
             }
         }
+
+        /// <summary>What is left in the text box after a line was sent: only what was typed since.</summary>
+        internal static string WithoutSent(string box, string sent) =>
+            box.StartsWith(sent, StringComparison.Ordinal) ? box[sent.Length..].TrimStart() : box;
 
         /// <summary>
         /// Sends a line to a conversation, or runs it as a command or gesture. False when it was not sent and belongs back in
@@ -479,7 +494,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             return true;
         }
 
-        private async Task<bool> SendPartAsync(SecondLifeClient client, ConversationViewModel conversation, string text, int channel, CancellationToken token)
+        private async Task<bool> SendPartAsync(SecondLifeClient client, ConversationViewModel conversation, string text, int channel, CancellationToken token, NearbyChatKind nearbyKind = NearbyChatKind.Normal)
         {
             try
             {
@@ -487,7 +502,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 switch (conversation.Kind)
                 {
                     case ConversationKind.Nearby:
-                        await client.Chat.SendNearbyAsync(text, NearbyChatKind.Normal, channel, token).ConfigureAwait(true);
+                        await client.Chat.SendNearbyAsync(text, nearbyKind, channel, token).ConfigureAwait(true);
                         break;
                     case ConversationKind.Direct:
                         await client.Chat.SendDirectAsync(conversation.TargetId, text, token).ConfigureAwait(true);
@@ -504,7 +519,17 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 // Nearby chat is echoed as the RLV restrictions sent it; redirected chat is not echoed at all
-                var echo = conversation.Kind == ConversationKind.Nearby ? RlvEchoForNearbyChat(text, NearbyChatKind.Normal, channel) : text;
+                var echo = conversation.Kind == ConversationKind.Nearby ? RlvEchoForNearbyChat(text, nearbyKind, channel) : text;
+                if (nearbyKind != NearbyChatKind.Normal && conversation.Kind == ConversationKind.Nearby)
+                {
+                    kind = RlvEchoForNearbyChat(text, nearbyKind).Kind switch
+                    {
+                        NearbyChatKind.Shout => ChatMessageKind.Shout,
+                        NearbyChatKind.Whisper => ChatMessageKind.Whisper,
+                        _ => ChatMessageKind.Nearby,
+                    };
+                }
+
                 if (echo is { Length: > 0 })
                 {
                     AddOwnMessage(conversation, echo, kind);
@@ -526,7 +551,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void AddOwnMessage(ConversationViewModel conversation, string text, ChatMessageKind kind)
         {
             var message = ChatMessage.Create(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 _selfId,
                 SelfName,
                 text,
@@ -538,11 +563,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             conversation.AddMessage(message, markUnread: false, isActive: true);
             ShowOverWorld(conversation, message);
             NoteRecentRecipient(conversation);
-            ChatLogService.Append(_settings, LogNameOf(conversation), message);
+            SaveChatLine(conversation, message);
             TouchConversationLog(conversation);
             if (_settings.SpeakSentMessages == true)
             {
-                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
             }
         }
 
@@ -560,7 +585,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             string? contextName = null)
         {
             var message = ChatMessage.Create(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 senderId,
                 senderName,
                 text,
@@ -592,12 +617,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 updateTitleFromSender,
                 isMissed: markUnread && isOwn == false && isSeen == false,
                 // A translation that is on its way looks for the line it was asked for
-                joinRepeats: _settings.JoinRepeatedChat && (_settings.TranslateChat && _settings.TranslateObjectChat) == false);
+                joinRepeats: _settings.JoinRepeatedChat && (_settings.TranslateChat && _settings.TranslateObjectChat) == false,
+                selfId: _selfId);
             if (isHidden == false)
             {
                 ShowOverWorld(conversation, message);
             }
 
+            var wantsPopup = false;
             if (isQuiet || isHidden)
             {
                 // Shown, and nothing more
@@ -609,20 +636,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     conversation.HasUnreadMention = true;
                 }
+                else if (isSeen == false && markUnread == true)
+                {
+                    conversation.HasMissedMention = true;
+                }
 
                 PlayChatMentionSound(senderKind);
                 RequestAttention("mention");
+                wantsPopup = markUnread;
             }
             else if (isOwn == false && markUnread == true && conversation.IsReadInOwnWindow == false
                 && conversation.Kind == ConversationKind.Direct && kind != ChatMessageKind.System)
             {
                 RequestAttention("instant message");
+                wantsPopup = true;
             }
 
             if (isQuiet == false)
             {
                 // An alert text is found in hidden lines too
-                CheckChatAlert(message);
+                wantsPopup |= CheckChatAlert(message);
                 if (isOwn == false && markUnread && senderId != _selfId && kind != ChatMessageKind.System)
                 {
                     if (conversation.Kind != ConversationKind.Nearby || senderKind == ChatSenderKind.Agent)
@@ -636,7 +669,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            ChatLogService.Append(_settings, LogNameOf(conversation), message);
+            if (wantsPopup)
+            {
+                RequestMessagePopup(conversation, message);
+            }
+
+            SaveChatLine(conversation, message);
             TouchConversationLog(conversation);
             TranslateByItself(conversation, message);
             return message;
@@ -653,6 +691,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_settings.FlashTaskbar == true && IsDoNotDisturbOn() == false)
             {
                 AttentionRequested?.Invoke(this, reason);
+            }
+        }
+
+        /// <summary>A message for a small window of its own: what <see cref="AttentionRequested"/> is about.</summary>
+        public event EventHandler<MessagePopupRequest>? MessagePopupRequested;
+
+        private void RequestMessagePopup(ConversationViewModel conversation, ChatMessage message)
+        {
+            if (_settings.ShowMessagePopups == true && conversation.IsReadInOwnWindow == false && IsDoNotDisturbOn() == false)
+            {
+                MessagePopupRequested?.Invoke(this, new MessagePopupRequest(conversation, message));
             }
         }
 
@@ -894,6 +943,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     .Reverse()
                     .Select(entry => CreatePersistentHistoryMessage(conversation, entry))
                     .ToArray();
+                conversation.NoteOlder(page.NextCursor, page.MayHaveOlder);
                 conversation.PrependHistory(messages);
             }
             catch (Exception)
@@ -909,6 +959,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private async Task LoadNearbyLogHistoryAsync()
         {
+            await DeleteOldChatsAsync().ConfigureAwait(true);
             var conversation = _nearbyConversation;
             if (_settings.LogChat == false || conversation.TryBeginHistoryLoad() == false)
             {
@@ -943,7 +994,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 System.Globalization.DateTimeStyles.AssumeUniversal,
                 out var parsed)
                 ? parsed
-                : DateTimeOffset.Now;
+                : TrueTime.Now;
             var isOwn = entry.FromId == _selfId;
             var name = isOwn ? SelfName : ResidentNameFor(entry.FromId, entry.FromName);
             return ChatMessage.Create(
@@ -1001,7 +1052,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var timestamp = entry.Time > 0
                         ? DateTimeOffset.FromUnixTimeSeconds(entry.Time)
-                        : DateTimeOffset.Now;
+                        : TrueTime.Now;
                     var isOwn = entry.FromId == _selfId;
                     var name = isOwn ? SelfName : ResidentNameFor(entry.FromId, entry.From);
                     return ChatMessage.Create(
@@ -1204,6 +1255,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ownerId = chatObject.OwnerId;
             }
 
+            if (chat.Source == ChatSource.Object && ownerId == _selfId && chat.Kind is NearbyChatKind.Debug or NearbyChatKind.Owner)
+            {
+                _editorLink?.TakeScriptMessage(chat);
+            }
+
             if (HandleScriptDebugChat(chat, ownerId))
             {
                 return;
@@ -1307,7 +1363,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var message = ChatMessage.Create(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 senderId,
                 sender,
                 text,
@@ -1317,7 +1373,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 conversation.Title,
                 senderKind,
                 ownerId);
-            Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+            Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
         }
 
         private void AnnounceSystemMessage(ChatMessage message, bool urgent = false)
@@ -1332,7 +1388,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            Announcer.Announce(message.AccessibleText, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+            Announcer.Announce(message.AccessibleText, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite, message.TextToHear(_settings));
         }
 
         private void HandleInstantMessage(InstantMessageReceivedEvent message)
@@ -1356,6 +1412,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             var isNewConversation = HasConversation(ConversationKind.Direct, message.SenderId) == false;
             var conversation = GetOrCreateDirectConversation(message.SenderId, senderName, select: false);
             PlayNewConversationSound(isNewConversation && message.IsOffline == false, message.Text);
+            if (message.NoticeId is not null)
+            {
+                // The grid put it there under the sender's name, as it does for scripted agents (llimprocessing.cpp:622-627)
+                AddMessageTo(conversation, "Second Life", Guid.Empty, message.Text, ChatMessageKind.System, markUnread: false, isOwn: false);
+                return;
+            }
+
             var sender = message.IsOffline ? $"{senderName} (offline)" : senderName;
             AddMessageTo(
                 conversation,
@@ -1381,21 +1444,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var chatMessage = ChatMessage.Create(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 message.SenderId,
                 sender,
                 message.Text,
                 ChatMessageKind.Direct,
                 false,
                 _settings);
-            Announcer.Announce(chatMessage.AccessibleText, AnnouncementPriority.Polite);
+            Announcer.Announce(chatMessage.AccessibleText, AnnouncementPriority.Polite, chatMessage.TextToHear(_settings));
         }
 
         /// <summary>Whether a group's chat is to leave the resident alone.</summary>
         public bool IsGroupQuiet(Guid groupId)
         {
             return _settings.QuietGroups.Contains(groupId)
-                || (_settings.PausedGroups.TryGetValue(groupId, out var until) && until > DateTimeOffset.UtcNow);
+                || (_settings.PausedGroups.TryGetValue(groupId, out var until) && until > TrueTime.UtcNow);
         }
 
         public static readonly IReadOnlyList<(string Label, TimeSpan Length)> GroupPauses =
@@ -1412,7 +1475,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var until = DateTimeOffset.UtcNow + length;
+            var until = TrueTime.UtcNow + length;
             _settings.QuietGroups.Remove(groupId);
             _settings.PausedGroups[groupId] = until;
             _settings.Save();
@@ -1631,7 +1694,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var nearby = conversation.Kind == ConversationKind.Nearby;
             if (string.IsNullOrEmpty(text) || (nearby && StopsNearbyTyping(text)))
             {
@@ -1697,6 +1760,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        private void ApplyTalkAnimation()
+        {
+            if (_session.Client is { } client)
+            {
+                client.Chat.AnimatesSpeech = _settings.PlayTalkAnimation;
+            }
+        }
+
         private async Task StopTypingAsync()
         {
             if (_typingSent == false || _typingConversation is null)
@@ -1714,7 +1785,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ExpireTyping()
         {
-            if (_typingSent && DateTimeOffset.UtcNow >= _typingStopAt)
+            if (_typingSent && TrueTime.UtcNow >= _typingStopAt)
             {
                 _ = StopTypingAsync();
             }
@@ -1796,7 +1867,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     AddLocalInfo(conversation, "Transcript cleared.");
                     return true;
                 case "close":
-                    CloseChatToReopen(conversation);
+                    CloseOrLeave(conversation);
                     return true;
                 case "next":
                     SelectNextUnread();
@@ -1847,6 +1918,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return true;
                 case "dd":
                     HandleDrawDistanceCommand(argument, conversation);
+                    return true;
+                case "timer":
+                    AddLocalInfo(conversation, HandleTimerCommand(argument));
+                    return true;
+                case "sleeptimer":
+                    AddLocalInfo(conversation, HandleSleepTimerCommand(argument));
                     return true;
                 case "calc":
                     AddLocalInfo(conversation, Arithmetic.Evaluate(argument) is { } result
@@ -1902,7 +1979,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await HandleSearchCommandAsync(argument, conversation).ConfigureAwait(true);
                     return true;
                 case "sit":
-                    await SitGroundAsync().ConfigureAwait(true);
+                    await (argument.Equals("nearest", StringComparison.OrdinalIgnoreCase) ? SitOnNearestSeatAsync() : SitGroundAsync()).ConfigureAwait(true);
                     return true;
                 case "stand":
                     await StandAsync().ConfigureAwait(true);
@@ -2006,7 +2083,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private string GetCommandHelp()
         {
-            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /offer First Last, /key First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /map Region/X/Y/Z, /back, /height metres, /home, /sit, /stand, /fly, /run, /jump, /face north|135. Gestures: /gestures, /gesture name|trigger|number. Status: /pos, /region, /who, /balance, /dd metres, /calc 2+3, /roll 2d6, /note text, /clear, /next, /close, /help. Messages without a slash go to the selected conversation; a word matching an active gesture's trigger plays it.";
+            return "Chat: /say text, /shout text, /whisper text. People: /im First Last [message], /reply text, /profile [name], /addfriend First Last, /offer First Last, /key First Last, /friends, /groups, /search query. Movement: /tp Region/X/Y/Z, /tp home, /map Region/X/Y/Z, /back, /height metres, /home, /sit, /sit nearest, /stand, /fly, /run, /jump, /face north|135. Gestures: /gestures, /gesture name|trigger|number. Status: /pos, /region, /who, /balance, /dd metres, /calc 2+3, /timer 10 tea, /sleeptimer 45, /roll 2d6, /note text, /clear, /next, /close, /help. Messages without a slash go to the selected conversation; a word matching an active gesture's trigger plays it.";
         }
 
         /// <summary>Lists the active gestures with their trigger, key and step count (agent/debug helper).</summary>
@@ -2554,6 +2631,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>The name of who owns an object that spoke. Objects often have the name of somebody else.</summary>
+        internal async Task<string> OwnerNameAsync(Guid ownerId, string objectName)
+        {
+            var unknown = $"the owner of \"{objectName}\"";
+            return _session.Client is { } client
+                ? RlvNameFor(ownerId, await AccountNameAsync(client, ownerId, unknown).ConfigureAwait(true))
+                : unknown;
+        }
+
         public async Task BlockResidentAsync(Guid agentId, string name, bool confirm = true)
         {
             var client = _session.Client;
@@ -2567,7 +2653,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             name = RlvContactName(agentId, name);
             if (confirm == true
                 && ConfirmAsync is not null
-                && !await ConfirmAsync("Block resident", $"Block {name}? You will no longer see their chat or instant messages.").ConfigureAwait(true))
+                && !await ConfirmAsync("Block resident", $"Block {name}? You will no longer see their chat or instant messages, or what their objects say and ask.").ConfigureAwait(true))
             {
                 return;
             }

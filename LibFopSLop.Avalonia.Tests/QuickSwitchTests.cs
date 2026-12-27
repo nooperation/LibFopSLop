@@ -51,6 +51,62 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void AnotherNameFinds_AndSaysSo_ButARealNameComesFirst()
+        {
+            var model = new QuickSwitchViewModel(
+            [
+                new QuickSwitchEntry("Do Not Disturb", "Avatar menu", () => { }, OtherNames: CommandWords.For("Do Not Disturb")),
+                new QuickSwitchEntry("Busy Bee", "Friend", () => { }),
+            ]);
+
+            model.Query = "busy";
+            Assert.Equal(["Busy Bee, Friend", "Do Not Disturb, busy · Avatar menu"], model.Results.Select(entry => entry.AccessibleName));
+            model.Query = "disturb";
+            Assert.Equal(["Do Not Disturb, Avatar menu"], model.Results.Select(entry => entry.AccessibleName));
+            model.Query = "usy"; // only the start of a word counts in another name
+            Assert.Equal(["Busy Bee"], model.Results.Select(entry => entry.Name));
+        }
+
+        [Fact]
+        public void TheSearchElsewhereStandsLast_FromTwoLettersOn()
+        {
+            var many = Enumerable.Range(0, 20).Select(number => new QuickSwitchEntry($"Hat {number}", "Friend", () => { })).ToList();
+            var model = new QuickSwitchViewModel(many, lookElsewhere: typed => new QuickSwitchEntry($"Look for {typed}", "Settings", () => { }));
+
+            Assert.Empty(model.Results);
+            model.Query = "h";
+            Assert.DoesNotContain(model.Results, entry => entry.Kind == "Settings");
+            model.Query = "ha";
+            Assert.Equal(12, model.Results.Count);
+            Assert.Equal("Look for ha", model.Results[^1].Name);
+            model.Query = "zzz";
+            Assert.Equal("Look for zzz", model.Selected?.Name);
+        }
+
+        [Fact]
+        public void EveryOtherNameBelongsToACommandOfTheMenu()
+        {
+            var headers = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(FindMainWindow()), "(?:<MenuItem[^>]*? Header|AutomationProperties.Name)=\"([^\"]*)\"")
+                .Select(match => match.Groups[1].Value.Replace("_", string.Empty, StringComparison.Ordinal).TrimEnd('…'))
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.All(CommandWords.ByCommand.Keys, command => Assert.Contains(command, headers));
+        }
+
+        private static string FindMainWindow()
+        {
+            for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+            {
+                var path = Path.Combine(directory.FullName, "LibFopSLop.Avalonia", "MainWindow.axaml");
+                if (File.Exists(path))
+                {
+                    return path;
+                }
+            }
+
+            throw new FileNotFoundException("MainWindow.axaml");
+        }
+
+        [Fact]
         public void EmptyQuery_ListsBoostedEntriesOnly_AndSelectionWraps()
         {
             var opened = string.Empty;

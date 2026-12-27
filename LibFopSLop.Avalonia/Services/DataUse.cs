@@ -46,7 +46,7 @@ namespace LibFopSLop.Avalonia.Services
         public DataUse(string path, TimeProvider? clock = null, bool listen = true)
         {
             _path = path;
-            _clock = clock ?? TimeProvider.System;
+            _clock = clock ?? TrueTime.Provider;
             _savedAt = _clock.GetTimestamp();
             _days = Read(path);
             _counters = listen ? new SocketCounters(Note) : null;
@@ -122,12 +122,9 @@ namespace LibFopSLop.Avalonia.Services
                     days.Remove(old);
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                var temporary = $"{_path}.{Environment.ProcessId}.tmp";
-                File.WriteAllText(temporary, JsonSerializer.Serialize(days.ToDictionary(
+                OwnFiles.Replace(_path, JsonSerializer.Serialize(days.ToDictionary(
                     static entry => entry.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     static entry => new[] { entry.Value.In, entry.Value.Out })));
-                File.Move(temporary, _path, overwrite: true);
                 _days = days;
                 _unsaved = default;
             }

@@ -776,7 +776,7 @@ namespace LibFopSLop.Avalonia.Controls
                         // Nearby-chat bubble lines sit just below the name tag, like LLVOAvatar's chat
                         // lines under the name text. The line fades in three steps over BUBBLE_CHAT_TIME
                         // as the official color ramp does (new -> normal -> old).
-                        var age = (DateTimeOffset.UtcNow - bubble.UpdatedAt).TotalSeconds;
+                        var age = (TrueTime.UtcNow - bubble.UpdatedAt).TotalSeconds;
                         bubbleFade = age < 8 ? 1f : age < 16 ? 0.78f : 0.55f;
                         var chatColor = new Vector4(0.86f, 0.9f, 1f, 1f);
                         var chatColorKey = (PackColorByte(chatColor.X) << 24)

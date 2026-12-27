@@ -629,6 +629,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             return true;
         }
 
+        /// <summary>Another program saved this item: its text comes in here, unless something is unsaved.</summary>
+        internal void TakeSavedElsewhere(string text)
+        {
+            if (IsBusy || _savedText is null)
+            {
+                return;
+            }
+
+            if (IsDirty)
+            {
+                Status = "Saved from another program. Your unsaved changes are still here; saving them replaces that.";
+                return;
+            }
+
+            _savedText = text;
+            Text = text;
+            RaiseDirtyChanged();
+            Status = "Saved from another program.";
+        }
+
         private void ShowCompileResult(bool compiled, IReadOnlyList<ScriptErrorRow> errors, string preparation)
         {
             Errors.Clear();

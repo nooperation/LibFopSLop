@@ -18,6 +18,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private const int MostBans = 500;
         private const int MostBansAtOnce = 100;
 
+        internal const string NoBanAccess = "Your roles in this group do not let you see or change its ban list.";
+
         private GroupBanRow? _selectedBan;
         private string _bansStatus = string.Empty;
         private bool _bansLoaded;
@@ -53,11 +55,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(CanAddBan));
             LoadBansCommand.RaiseCanExecuteChanged();
             RemoveBanCommand.RaiseCanExecuteChanged();
-            if (CanManageBans == false)
-            {
-                BansStatus = "Your roles in this group do not let you see or change its ban list.";
-            }
+            BansStatus = DescribeBans(CanManageBans, BansStatus, _bansLoaded ? Bans.Count : null);
         }
+
+        /// <summary>The user counts as no member while the group loads, so the refusal is taken back afterwards.</summary>
+        internal static string DescribeBans(bool canManage, string shown, int? count)
+        {
+            if (canManage == false)
+            {
+                return NoBanAccess;
+            }
+
+            if (shown != NoBanAccess)
+            {
+                return shown;
+            }
+
+            return count is { } bans ? CountBans(bans) : string.Empty;
+        }
+
+        private static string CountBans(int count) => $"{count} of at most {MostBans} residents are banned.";
 
         private async Task LoadBansAsync()
         {
@@ -80,7 +97,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _bansLoaded = true;
-                BansStatus = $"{Bans.Count} of at most {MostBans} residents are banned.";
+                BansStatus = CountBans(Bans.Count);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {

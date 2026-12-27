@@ -13,7 +13,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Quick switcher">
   <StackPanel Margin="10" Spacing="6">
-    <TextBox x:Name="QueryBox" Text="{Binding Query}" PlaceholderText="Go to a conversation, person, group or command"
+    <TextBox x:Name="QueryBox" Text="{Binding Query}" PlaceholderText="Go to a conversation, person, group, command or setting"
              AutomationProperties.Name="Go to"
              AutomationProperties.HelpText="Type a few letters, choose with the up and down arrows, and press Enter. Escape closes." />
     <ListBox x:Name="ResultList" ItemsSource="{Binding Results}" SelectedIndex="{Binding SelectedIndex}" MaxHeight="420"

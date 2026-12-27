@@ -82,13 +82,15 @@ namespace LibFopSLop.Avalonia.Services
             return true;
         }
 
+        /// <summary>What has no kind of its own in the list, such as calling cards and meshes.</summary>
+        internal const int OtherKind = 11;
+
         /// <summary>The kinds in the order of the inventory window's type list; 0 is every kind and 1 is folders.</summary>
         public static bool IsOfKind(InventoryItem item, int kind)
         {
             return kind switch
             {
                 0 => true,
-                11 => KindOf(item) == 11,
                 _ => kind == KindOf(item),
             };
         }
@@ -106,7 +108,9 @@ namespace LibFopSLop.Avalonia.Services
                 (1, _) or (null, 1) => 8,
                 (0, _) or (null, 0 or 15) => 9,
                 (3, _) or (null, 3) => 10,
-                _ => 11,
+                (57, _) or (null, 26) => 12,
+                (56, _) or (null, 25) => 13,
+                _ => OtherKind,
             };
         }
     }

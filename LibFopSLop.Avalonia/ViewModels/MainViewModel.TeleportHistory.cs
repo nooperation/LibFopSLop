@@ -78,7 +78,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 CommitTeleportHistoryArrival(unfinished, KnownParcelName(unfinished));
             }
 
-            _pendingHistoryArrival = new PendingHistoryArrival(regionHandle, regionName, DateTimeOffset.UtcNow);
+            _pendingHistoryArrival = new PendingHistoryArrival(regionHandle, regionName, TrueTime.UtcNow);
         }
 
         private string? KnownParcelName(PendingHistoryArrival pending)
@@ -126,7 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             CaptureArrivalPosition(pending);
-            if (_teleportHistoryLoaded == false || DateTimeOffset.UtcNow - pending.Arrived < TeleportHistoryTitleWait)
+            if (_teleportHistoryLoaded == false || TrueTime.UtcNow - pending.Arrived < TeleportHistoryTitleWait)
             {
                 return;
             }
@@ -235,7 +235,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 (double)(regionHandle >> 32) + position.X,
                 (double)(regionHandle & 0xFFFFFFFFUL) + position.Y,
                 position.Z,
-                DateTimeOffset.UtcNow);
+                TrueTime.UtcNow);
             TeleportBackCommand.RaiseCanExecuteChanged();
             DiagnosticsHub.Record("teleport-history", "Teleport origin kept.", new { title, x = position.X, y = position.Y, z = position.Z });
         }
@@ -270,17 +270,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var lines = _teleportHistory.Serialize();
+            var lines = string.Concat(_teleportHistory.Serialize().Select(static line => line + Environment.NewLine));
             var previous = _teleportHistorySave;
             _teleportHistorySave = Task.Run(async () =>
             {
                 await previous.ConfigureAwait(false);
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    var temporary = path + ".tmp";
-                    await File.WriteAllLinesAsync(temporary, lines).ConfigureAwait(false);
-                    File.Move(temporary, path, overwrite: true);
+                    OwnFiles.Write(path, lines);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {

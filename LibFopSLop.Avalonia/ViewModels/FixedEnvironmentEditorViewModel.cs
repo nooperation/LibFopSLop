@@ -25,6 +25,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _status = string.Empty;
         private InventoryItem? _item;
         private InventorySource _source;
+        private ObjectItemTarget? _inObject;
         private bool _busy;
         private bool _dirty;
         private bool _applied;
@@ -33,12 +34,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The session, for the pickers of the window.</summary>
         internal MainViewModel Session => _owner;
 
-        public FixedEnvironmentEditorViewModel(MainViewModel owner, SettingsEditorKind kind, InventoryItem? item = null, InventorySource source = InventorySource.Personal)
+        public FixedEnvironmentEditorViewModel(MainViewModel owner, SettingsEditorKind kind, InventoryItem? item = null, InventorySource source = InventorySource.Personal, ObjectItemTarget? inObject = null)
         {
             _owner = owner;
             Kind = kind;
             _item = item;
             _source = source;
+            _inObject = inObject;
             _name = item?.Name ?? (kind == SettingsEditorKind.Sky ? "New Sky" : "New Water");
             Fields = new EnvironmentFieldSet(kind, OnFieldChanged, OnTextureChanged);
             SaveCommand = new AsyncRelayCommand(() => SaveAsync(saveAs: false), () => CanSave);
@@ -102,11 +104,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Status = $"Loading {item.Name}…";
                 try
                 {
-                    frame = await _owner.LoadEnvironmentSettingsAsync(item, _source).ConfigureAwait(true);
+                    frame = await _owner.LoadEnvironmentSettingsAsync(item, _source, _inObject).ConfigureAwait(true);
                 }
-                catch (Exception exception) when (exception is GridException or FormatException or InvalidOperationException)
+                catch (Exception exception) when (exception is GridException or ObjectException or FormatException or InvalidOperationException or HttpRequestException or OperationCanceledException)
                 {
-                    Status = $"Could not load {item.Name}: {exception.Message}";
+                    Status = $"Could not load {item.Name}: {ErrorText.Describe(exception)}";
                     return false;
                 }
 
@@ -195,9 +197,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = $"Saving {name}…";
             try
             {
-                var item = await _owner.SaveEnvironmentSettingsAsync(Kind, frame, name, saveAs ? null : _item).ConfigureAwait(true);
+                var item = await _owner.SaveEnvironmentSettingsAsync(Kind, frame, name, saveAs ? null : _item, _inObject).ConfigureAwait(true);
                 _item = item;
                 _source = InventorySource.Personal;
+                _inObject = saveAs ? null : _inObject;
                 _name = item.Name;
                 _owner.RenameEditedEnvironment(_name);
                 OnPropertyChanged(nameof(Name));
@@ -207,9 +210,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 DiagnosticsHub.Record("environment-editor", Status, new { kind = Kind.ToString(), item.Name, itemId = item.Id, item.AssetId });
                 return true;
             }
-            catch (Exception exception) when (exception is GridException or InvalidOperationException or HttpRequestException or TimeoutException)
+            catch (Exception exception) when (exception is GridException or ObjectException or InvalidOperationException or HttpRequestException or TimeoutException or OperationCanceledException)
             {
-                Status = $"Could not save {name}: {exception.Message}";
+                Status = $"Could not save {name}: {ErrorText.Describe(exception)}";
                 DiagnosticsHub.Record("environment-editor", "Save failed.", new { kind = Kind.ToString(), name, error = exception.Message });
                 return false;
             }

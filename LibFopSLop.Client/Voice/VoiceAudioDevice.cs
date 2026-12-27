@@ -47,6 +47,9 @@ namespace LibFopSLop.Client.Voice
         /// <summary>Longest time one render fill (mix, decode, write) took since the previous call, in ms; resets.</summary>
         double TakeMaxRenderFillMs() => 0;
 
+        /// <summary>How often the render stream went along to another default endpoint.</summary>
+        int RenderMoves => 0;
+
         /// <summary>Audio kept queued in the output device, in milliseconds (0 when the backend does not say).</summary>
         int RenderQueueMs => 0;
 

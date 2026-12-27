@@ -19,15 +19,16 @@
       <TextBox x:Name="FilterBox" Watermark="Filter by place"
                AutomationProperties.Name="Filter places" />
     </StackPanel>
-    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8" Margin="0,10,0,0">
       <Button x:Name="TeleportButton" Content="Teleport" Click="OnTeleportClick" />
+      <Button x:Name="PlaceButton" Content="About this place" Click="OnPlaceClick" />
       <Button x:Name="MapButton" Content="Show on map" Click="OnMapClick" />
       <Button x:Name="CopyButton" Content="Copy SLurl" Click="OnCopyClick" />
       <Button x:Name="RemoveButton" Content="Remove" Click="OnRemoveClick" />
       <Button x:Name="ClearButton" Content="Clear history" Click="OnClearClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
-    </StackPanel>
-    <ListBox x:Name="EntryList" Classes="roster" DoubleTapped="OnEntryDoubleTapped"
+    </WrapPanel>
+    <ListBox x:Name="EntryList" Classes="roster" DoubleTapped="OnEntryDoubleTapped" ContextRequested="OnEntryContextRequested"
              AutomationProperties.Name="Visited places, newest first"
              AutomationProperties.HelpText="Select a place, then teleport there, show it on the map or copy its SLurl.">
       <ListBox.ItemTemplate>

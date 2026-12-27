@@ -5,6 +5,29 @@ namespace LibFopSLop.Avalonia.Services
     /// <summary>Spoken and visible labels for script permission bits.</summary>
     public static class ScriptPermissionText
     {
+        /// <summary>
+        /// Whether an object that is not the user's own is called like the user. Whoever made it chose that, and it reads as if
+        /// the request came from the user.
+        /// </summary>
+        /// <param name="ownNames">The user's names: display name, user name.</param>
+        public static bool BearsOwnName(string objectName, string ownerName, params string[] ownNames)
+        {
+            return IsOneOf(objectName, ownNames) && IsOneOf(ownerName, ownNames) == false;
+        }
+
+        /// <summary>"first.last" and "first Resident" are other ways to write "First Last" and "first".</summary>
+        public static bool IsOneOf(string name, params string[] names)
+        {
+            var wanted = Plain(name);
+            return wanted.Length > 0 && names.Any(candidate => Plain(candidate) == wanted);
+
+            static string Plain(string text)
+            {
+                var plain = text.Trim().Replace('.', ' ').ToLowerInvariant();
+                return plain.EndsWith(" resident", StringComparison.Ordinal) ? plain[..^" resident".Length] : plain;
+            }
+        }
+
         public static IEnumerable<(ScriptPermissions Permission, string Label, string Description)> Enumerate(ScriptPermissions permissions)
         {
             foreach (var value in Enum.GetValues<ScriptPermissions>())

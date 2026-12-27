@@ -66,7 +66,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public DateTimeOffset ReceivedAt { get; }
 
         /// <summary>LLNotificationListItem time box: local time, with the date when not today.</summary>
-        public string TimeText => ReceivedAt.ToLocalTime().Date == DateTimeOffset.Now.Date
+        public string TimeText => ReceivedAt.ToLocalTime().Date == TrueTime.Now.Date
             ? ReceivedAt.ToLocalTime().ToString("t", global::System.Globalization.CultureInfo.CurrentCulture)
             : ReceivedAt.ToLocalTime().ToString("g", global::System.Globalization.CultureInfo.CurrentCulture);
 

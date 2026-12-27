@@ -196,19 +196,16 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
-            var starTextureResident = false;
-            var starTextureHandle = 0u;
-            if (_environmentBloomTextureId != Guid.Empty
-                && TryGetPlainGpuTexture(_environmentBloomTextureId, out var starTexture))
-            {
-                starTextureResident = true;
-                starTextureHandle = starTexture.Handle;
-            }
-
+            var stars = ResolveBlendedTexture(_environmentBloomTextureId, _environmentNextBloomTextureId, _environmentSkyTextureBlend);
+            // The sky triangle is done with the next sun texture on this unit
+            api.ActiveTexture(OpenGlApi.Texture0 + 7);
+            api.BindTexture(OpenGlApi.Texture2D, stars.Next);
+            api.Uniform1i(_skyNextStarTextureLocation, 7);
+            api.Uniform1f(_skyStarBlendLocation, stars.Blend);
             api.ActiveTexture(OpenGlApi.Texture0 + 5);
-            api.BindTexture(OpenGlApi.Texture2D, starTextureHandle);
+            api.BindTexture(OpenGlApi.Texture2D, stars.First);
             api.Uniform1i(_skyStarTextureLocation, 5);
-            api.Uniform1i(_skyStarTexturedLocation, starTextureResident ? 1 : 0);
+            api.Uniform1i(_skyStarTexturedLocation, stars.First != 0 ? 1 : 0);
             api.Uniform1f(_skyStarAlphaLocation, _environmentStarBrightness);
             var view = Matrix4x4.CreateLookAt(Vector3.Zero, forward, up);
             var projection = Matrix4x4.CreatePerspectiveFieldOfView(verticalFov, aspect, 1f, StarDomeRadius * 2f);

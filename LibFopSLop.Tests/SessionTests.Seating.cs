@@ -233,6 +233,130 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ChangingSeatsWaitsForTheSimulatorBeforeItStandsUp(bool simulatorMoves)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var before = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(50, before, new Vector3(110, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, SeatedAvatarBody(GridFixture.Agent, 50));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update.Entity.ParentLocalId == 50);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, update => update.Object.Id == s_objectId);
+
+                var sitting = client.Movement.SitOnAsync(s_objectId, token);
+                await grid.Simulator.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
+                await grid.Simulator.ExpectAsync(MessageId.AgentRequestSit, token);
+                grid.Simulator.Send(MessageId.AvatarSitResponse, 108, SitResponseBody(s_objectId, autoPilot: true));
+                if (simulatorMoves == false)
+                {
+                    // Still on the old seat after the time it takes: up, and asked again
+                    await AdvanceUntilAsync(StandUpAsync());
+                    grid.Simulator.Send(MessageId.ObjectUpdate, 109, SeatedAvatarBody(GridFixture.Agent, 0, new Vector3(110, 130, 25)));
+                    await AdvanceUntilAsync(grid.Simulator.ExpectAsync(MessageId.AgentRequestSit, token));
+                    grid.Simulator.Send(MessageId.AvatarSitResponse, 110, SitResponseBody(s_objectId));
+                }
+
+                grid.Simulator.Send(MessageId.ObjectUpdate, 111, SeatedAvatarBody(GridFixture.Agent, 43));
+                await AdvanceUntilAsync(sitting);
+                Assert.Equal(s_objectId, client.Avatar.FindSeat(GridFixture.Agent)?.Id);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+
+            async Task StandUpAsync()
+            {
+                const uint StandUp = 1 << 16;
+                while ((Controls(await grid.Simulator.ExpectAsync(MessageId.AgentUpdate, token)) & StandUp) == 0)
+                {
+                }
+            }
+
+            async Task AdvanceUntilAsync(Task task)
+            {
+                while (task.IsCompleted == false)
+                {
+                    await Task.Delay(5, token);
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(100));
+                }
+
+                await task;
+            }
+        }
+
+        [Fact]
+        public async Task AvatarsAreFoundWithTheirSeatAndWhatTheyWear()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var avatars = client.Subscribe<AvatarChangedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var avatarReader = avatars.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var (seat, cushion, other, hat) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            try
+            {
+                Assert.Empty(client.Avatar.GetObserved());
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, seat, new Vector3(120, 130, 25), ObjectFlags.None));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, cushion, new Vector3(1, 0, 0), ObjectFlags.None, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, SeatedAvatarBody(GridFixture.Agent, 44, new Vector3(0, 0, 0.5f)));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 107, SeatedAvatarBody(other, 0, new Vector3(140, 130, 25), localId: 60));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(61, hat, new Vector3(0, 0, 0.1f), ObjectFlags.None, parentLocalId: 60, state: 0x20));
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update.Entity.Id == other);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, update => update.Object.Id == hat);
+
+                // The objects hold no avatars; the avatars have a list of their own
+                Assert.Null(client.Objects.FindObserved(other));
+                Assert.Equal(2, client.Avatar.GetObserved().Count);
+                Assert.Equal(seat, client.Avatar.FindSeat(GridFixture.Agent)?.Id);
+                Assert.Null(client.Avatar.FindSeat(other));
+                Assert.Equal(new Vector3(121, 130, 25.5f), client.Avatar.FindLocation(GridFixture.Agent)?.Position);
+                Assert.Equal(new Vector3(140, 130, 25), client.Avatar.FindLocation(other)?.Position);
+
+                // RLV asks whose hat it is, and how far away
+                client.Rlv.Enabled = true;
+                var collar = Guid.NewGuid();
+                Assert.True(client.Rlv.CanTouch(hat));
+                Assert.True(await client.Rlv.ProcessCommandAsync($"@touchattachother:{other}=n", collar, "Collar"));
+                Assert.False(client.Rlv.CanTouch(hat));
+                Assert.True(await client.Rlv.ProcessCommandAsync($"@touchattachother:{other}=y", collar, "Collar"));
+                Assert.True(client.Rlv.CanTouch(hat));
+                Assert.True(await client.Rlv.ProcessCommandAsync("@fartouch:5=n", collar, "Collar"));
+                Assert.False(client.Rlv.CanTouch(hat));
+                Assert.True(client.Rlv.CanTouch(cushion));
+
+                // When the seat goes, who sat on it stays
+                grid.Simulator.Send(MessageId.KillObject, 109, [1, 43, 0, 0, 0]);
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update.Entity is { ParentLocalId: 0 } entity && entity.Id == GridFixture.Agent);
+                Assert.Null(client.Avatar.FindSeat(GridFixture.Agent));
+                grid.Simulator.Send(MessageId.KillObject, 110, [1, 60, 0, 0, 0]);
+                await ExpectEventAsync<AvatarChangedEvent>(avatarReader, update => update is { Change: SceneChange.Removed });
+                Assert.Null(client.Avatar.FindObserved(other));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] SitResponseBody(Guid objectId, bool autoPilot = false)
         {
             const int GuidSize = 16;

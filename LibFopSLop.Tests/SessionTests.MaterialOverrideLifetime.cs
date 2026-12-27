@@ -84,6 +84,19 @@ namespace LibFopSLop.Tests
                 var face = Assert.Single(restored.Faces);
                 Assert.Equal(1, face.Face);
                 Assert.Equal(0.25, face.RoughnessFactor!.Value, 5);
+                Assert.Equal(new MaterialOverrideStatistics(0, 1, 0, 0), client.Objects.MaterialOverrideStatistics);
+
+                // The simulator's own message, here another one, replaces it and is counted once
+                using var events = client.Subscribe<ObjectMaterialOverrideEvent>();
+                await using var eventReader = events.ReadAllAsync(token).GetAsyncEnumerator(token);
+                foreach (var sequence in new uint[] { 111, 112 })
+                {
+                    grid.Simulator.Send(MessageId.GenericStreamingMessage, sequence, StreamingBody(SimMessages.GenericStreamingGltfMaterialOverride, """{id:i77,te:[i1],od:[{rf:r0.5}]}"""), PacketFlags.None);
+                    await ExpectEventAsync<ObjectMaterialOverrideEvent>(eventReader, item => item.LocalId == 77);
+                }
+
+                Assert.Equal(0.5, client.Objects.GetMaterialOverride(objectId)!.Faces[0].RoughnessFactor!.Value, 5);
+                Assert.Equal(new MaterialOverrideStatistics(2, 1, 1, 1), client.Objects.MaterialOverrideStatistics);
             }
             finally
             {

@@ -12,13 +12,25 @@ namespace LibFopSLop.Avalonia.Services
             return exception switch
             {
                 GridException grid => DescribeGrid(grid),
+                ConnectionException trouble when SignInTrouble.Describe(trouble, InternetAccess.Latest, TrueTime.Now) is { } text => text,
+                // The grid agreed, and then the region did not answer or refused, five times
+                ConnectionException { Stage: ConnectionStage.LoginAccepted, InnerException: GridException silence } =>
+                    "The region did not let you in. Choose another place to start, such as your home, and teleport from there."
+                    + (silence.HttpStatus is { } status ? $" (HTTP {status}.)" : string.Empty),
                 ConnectionException { InnerException: GridException refusal } => DescribeGrid(refusal),
                 ConnectionException connection =>
                     $"Could not enter the region during {Humanize(connection.Stage.ToString())} ({connection.Code}).",
                 RemoteTeleportException remote => DescribeRemoteTeleport(remote),
                 RegionException region => DescribeRegion(region),
                 ModelUploadException model => DescribeModelUpload(model),
+                AvatarSeatingException { Code: "SitConfirmationTimeout" } => "You could not sit down there. Another seat, or a click on another part of it, may work.",
+                AvatarSeatingException { Code: "SitApproachInterrupted" } => "You moved before you reached the seat.",
+                AvatarSeatingException { Code: { } seat } when seat.StartsWith("SitApproachAvatarParented", StringComparison.Ordinal) => "You are still on another seat. Stand up first.",
+                AvatarSeatingException { Code: "SitRegionCrossingTimeout" or "SitRegionNotReady" or "SitSeatNotObservedAfterCrossing" } => "The seat is in another region, and you did not get there.",
+                AvatarSeatingException => "You could not get to the seat.",
                 ObjectException { Code: "ObjectNotObserved" } => "That object is not here, or has not loaded yet.",
+                ObjectException { Code: "OwnedCopyableTaskAssetRequired" or "OwnedCopyableTaskNotecardRequired" } => "You may not copy this item, so its contents cannot be read in the object.",
+                ObjectException { Code: "ObjectRezRefused" } => "The region does not let it stand there; its own message says why.",
                 ObjectException { Code: "ObjectCannotBeFlexible" } => "Only boxes, cylinders and prisms can be flexible.",
                 ObjectException { Code: "WorldRootCannotUseNoneShape" } => "Only a linked part can have no physics shape, not the root.",
                 ObjectException { Code: "ObjectPhysicsShapeUnsupportedByRegion" } => "This region does not know that physics shape.",
@@ -73,7 +85,7 @@ namespace LibFopSLop.Avalonia.Services
             {
                 GridErrorCode.InvalidCredentials => "The account name or password was not accepted.",
                 GridErrorCode.InvalidStart => "The start location is not valid. Use last, home, a region name, or Region/X/Y/Z.",
-                GridErrorCode.TransportFailure => "The login service could not be reached. Check the network connection.",
+                GridErrorCode.TransportFailure => "Second Life did not answer. Check the network connection.",
                 GridErrorCode.MfaRequired => "This account needs the code of its authenticator app. Sign in from the sign-in form.",
                 GridErrorCode.TermsRequired => "Second Life has new terms to agree to. Sign in from the sign-in form.",
                 GridErrorCode.UpdateRequired => "The grid requires a newer viewer version.",

@@ -332,6 +332,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 temporary = GetPath(assetId) + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                LibFopSLop.Client.DiskRoom.ThrowIfPretendedFull();
                 await File.WriteAllBytesAsync(temporary, buffer.ToArray(), token).ConfigureAwait(false);
                 File.Move(temporary, GetPath(assetId), overwrite: true);
                 temporary = null;

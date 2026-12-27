@@ -15,7 +15,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void SummarizeAway(bool away)
         {
             var summary = _awaySummary;
-            _awaySummary = away ? new AwaySummary(DateTimeOffset.Now) : null;
+            _awaySummary = away ? new AwaySummary(TrueTime.Now) : null;
             if (away || summary is null || _settings.TellsWhatCameWhileAway == false)
             {
                 return;
@@ -23,7 +23,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             int Since(IEnumerable<NotificationHistoryEntry> entries) => entries.Count(entry => entry.ReceivedAt >= summary.Since);
             var text = summary.Describe(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 Since(Notifications.GroupNotices),
                 Since(Notifications.GroupInvitations),
                 Since(Notifications.Transactions));

@@ -20,6 +20,16 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Everything the agent wears now, HUDs included. <see cref="SelfAppearance.Attachments"/> has no HUDs, because the
+        /// simulator tells everybody about that list and nobody else sees them; the objects themselves say what is worn.
+        /// Empty while not connected.
+        /// </summary>
+        public IReadOnlyList<WornAttachment> GetWornAttachments()
+        {
+            return _client.GetActiveSessionOrNull()?.GetOwnAttachments() ?? [];
+        }
+
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();
@@ -216,7 +226,7 @@ namespace LibFopSLop.Client
         /// <summary>Creates an empty outfit folder in My Outfits (the inventory menu's New Outfit).</summary>
         public Task<InventoryFolder> CreateOutfitFolderAsync(string name = "New Outfit", CancellationToken cancellationToken = default)
         {
-            InventoryClient.ValidateInventoryName(name);
+            name = InventoryNames.Usable(name);
             return GetConnectedSession().CreateOutfitFolderAsync(name, cancellationToken);
         }
 
@@ -239,7 +249,7 @@ namespace LibFopSLop.Client
         /// <summary>Creates a saved outfit in My Outfits and sets it as the base. The folder may remain if a later step fails.</summary>
         public Task<SavedOutfitResult> SaveCurrentOutfitAsAsync(string name, CancellationToken cancellationToken = default)
         {
-            InventoryClient.ValidateInventoryName(name);
+            name = InventoryNames.Usable(name);
             return GetConnectedSession().SaveOutfitAsync(name, cancellationToken);
         }
 

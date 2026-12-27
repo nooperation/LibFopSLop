@@ -48,7 +48,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Whether the user has just called a teleport off. The simulator still sends the stages it had under way and then
         /// TeleportFailed (live, 2026-12-24), none of which is news.
         /// </summary>
-        private bool IsTeleportCalledOff => DateTimeOffset.UtcNow - _teleportCalledOffAt < s_teleportCalledOffQuiet;
+        private bool IsTeleportCalledOff => TrueTime.UtcNow - _teleportCalledOffAt < s_teleportCalledOffQuiet;
 
         public async Task CancelTeleportAsync()
         {
@@ -158,7 +158,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             HideTeleportStrip();
             if (cancelled.Code == "TeleportCancelledByCaller")
             {
-                _teleportCalledOffAt = DateTimeOffset.UtcNow;
+                _teleportCalledOffAt = TrueTime.UtcNow;
             }
             else if (IsTeleportCalledOff || (IsRetryingTeleport && cancelled.Code == "TeleportFailed"))
             {

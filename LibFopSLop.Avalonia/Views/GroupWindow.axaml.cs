@@ -162,20 +162,11 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.SelectedMember = member;
             var owner = _viewModel.Owner;
             var menu = new ContextMenu();
-            menu.Items.Add(CreateMenuItem("View profile", () => owner.RequestResidentProfile(member.AgentId, member.Name, isKnown: true)));
-            var message = CreateMenuItem("Send IM", () => owner.OpenDirectMessage(member.AgentId, member.Name, isKnown: true));
-            message.IsEnabled = owner.RlvAllowsConversation(member.AgentId);
-            menu.Items.Add(message);
-            menu.Items.Add(CreateMenuItem("Add friend", () => _ = RequestPrompts.OfferFriendshipAsync(owner, this, member.AgentId, member.Name)));
-            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = RequestPrompts.OfferTeleportAsync(owner, this, member.AgentId, member.Name)));
-            menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(member.AgentId, member.Name)));
+            ResidentMenu.AddTo(menu.Items, owner, this, member.AgentId, member.Name);
             menu.Items.Add(new Separator());
             menu.Items.Add(CreateMenuItem("Eject from group", _viewModel.EjectMemberCommand));
             menu.Items.Add(CreateMenuItem("Ban from group", _viewModel.BanMemberCommand));
             menu.Items.Add(CreateMenuItem("Remove group ban", _viewModel.UnbanMemberCommand));
-            menu.Items.Add(new Separator());
-            menu.Items.Add(CreateMenuItem("Copy name", () => CopyToClipboard(member.Name, "Name copied to the clipboard.")));
-            menu.Items.Add(CreateMenuItem("Copy UUID", () => CopyToClipboard(member.AgentId.ToString("D"), "Member UUID copied to the clipboard.")));
             menu.Open(MembersList);
             e.Handled = true;
         }

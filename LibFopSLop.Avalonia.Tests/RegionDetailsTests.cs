@@ -54,6 +54,40 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void CombatSettingsAndChatDistancesAreShown()
+        {
+            var details = new RegionDetailsViewModel(null!);
+            details.ApplyRegionInfo(Info(RegionDetailsViewModel.AllowDamage) with
+            {
+                CombatFlags = 0x6,
+                OnDeath = 3,
+                DamageThrottle = 0,
+                DamageLimit = 25,
+                RegenerationRate = 1,
+                InvulnerabilityTime = 5,
+                ChatWhisperRange = 10,
+                ChatNormalRange = 20,
+                ChatShoutRange = 100,
+            }, null, 0);
+
+            Assert.True(details.HasCombatSettings);
+            Assert.Equal("Combat is enabled", details.CombatStatus);
+            Assert.Equal((true, false, true), (details.RestrictCombatLog, details.AllowDamageAdjust, details.RestoreHealth));
+            Assert.Equal(("No Action", "No limit", "25 a hit", "1 a second", "5 seconds"), (details.OnDeath, details.DamageThrottle, details.DamageLimit, details.HealthRegeneration, details.InvulnerabilityTime));
+            Assert.Equal("whisper 10 m, say 20 m, shout 100 m", details.ChatRanges);
+        }
+
+        [Fact]
+        public void ARegionThatTellsNoCombatSettingsHasNone()
+        {
+            var details = new RegionDetailsViewModel(null!);
+            details.ApplyRegionInfo(Info(0), null, 0);
+
+            Assert.False(details.HasCombatSettings);
+            Assert.Equal(("Combat is disabled", "-", "-", "-"), (details.CombatStatus, details.OnDeath, details.DamageLimit, details.ChatRanges));
+        }
+
+        [Fact]
         public void TerrainShowsTheDetailTexturesAndPerCornerRanges()
         {
             var ids = Enumerable.Range(1, 8).Select(index => new Guid(index, 0, 0, new byte[8])).ToArray();

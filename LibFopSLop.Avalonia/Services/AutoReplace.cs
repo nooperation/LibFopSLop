@@ -190,14 +190,9 @@ namespace LibFopSLop.Avalonia.Services
 
         public void Save(string path)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var temporary = path + ".tmp";
-            using (var stream = File.Create(temporary))
-            {
-                Write(stream, new XElement("array", Lists.Select(ListElement)));
-            }
-
-            File.Move(temporary, path, overwrite: true);
+            using var stream = new MemoryStream();
+            Write(stream, new XElement("array", Lists.Select(ListElement)));
+            OwnFiles.Replace(path, stream.ToArray());
         }
 
         public static void ExportList(AutoReplaceList list, Stream stream)

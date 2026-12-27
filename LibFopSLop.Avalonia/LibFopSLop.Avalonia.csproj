@@ -104,4 +104,7 @@
       <LogicalName>LibFopSLop.Avalonia.World.Assets.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+  <ItemGroup>
+    <Using Include="LibFopSLop.Protocol.TrueTime" Alias="TrueTime" />
+  </ItemGroup>
 </Project>

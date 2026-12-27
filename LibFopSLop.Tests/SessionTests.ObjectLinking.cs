@@ -168,6 +168,55 @@ namespace LibFopSLop.Tests
                 grid.Simulator.ClosePeer();
             }
         }
+
+        [Fact]
+        public async Task UnlinkingALinksetNamesEveryPart()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var changes = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Guid[] children = [Guid.NewGuid(), Guid.NewGuid()];
+                var position = new Vector3(120, 130, 25);
+                const ObjectFlags Flags = ObjectFlags.OwnedByYou | ObjectFlags.CanModify;
+                grid.Simulator.Send(MessageId.ObjectUpdate, 104, ObjectFull(43, s_objectId, position, Flags));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(44, children[0], Vector3.UnitX, Flags, parentLocalId: 43));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(45, children[1], Vector3.UnitY, Flags, parentLocalId: 43));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == children[1]);
+
+                var unlink = client.Objects.UnlinkLinksetAsync(s_objectId, token);
+                var delink = await grid.Simulator.ExpectAsync(MessageId.ObjectDelink, token);
+                Assert.Equal((byte)3, delink.Body[32]);
+                Assert.Equal([43u, 44u, 45u], Enumerable.Range(0, 3).Select(index => BinaryPrimitives.ReadUInt32LittleEndian(delink.Body.AsSpan(33 + index * 4))));
+                grid.Simulator.Ack(107, delink.Sequence);
+
+                // One part is still linked: not done yet
+                grid.Simulator.Send(MessageId.ObjectUpdate, 108, ObjectFull(44, children[0], position + Vector3.UnitX, Flags));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == children[0] && value.Object.ParentLocalId == 0);
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                Assert.False(unlink.IsCompleted);
+
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(45, children[1], position + Vector3.UnitY, Flags));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, value => value.Object.Id == children[1] && value.Object.ParentLocalId == 0);
+                while (unlink.IsCompleted == false)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                    await Task.Delay(10, token);
+                }
+
+                Assert.Equal([s_objectId, .. children], (await unlink).Select(static part => part.Id));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task DelinkConvertsNonePhysicsShapeToConvexHullBeforeUnlinking()
         {

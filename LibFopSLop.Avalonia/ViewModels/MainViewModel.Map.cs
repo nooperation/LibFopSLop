@@ -260,7 +260,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private async Task RefreshRemoteMapDotsAsync(SecondLifeClient client, double centerX, double centerY)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var sameCenter = Math.Abs(centerX - _remoteMapDotsCenterX) < 0.75
                 && Math.Abs(centerY - _remoteMapDotsCenterY) < 0.75;
             if (_remoteMapDotsLoading
@@ -333,7 +333,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 _remoteMapDots = dots;
-                _remoteMapDotsFetchedAt = DateTimeOffset.UtcNow;
+                _remoteMapDotsFetchedAt = TrueTime.UtcNow;
                 _remoteMapDotsCenterX = centerX;
                 _remoteMapDotsCenterY = centerY;
                 OnPropertyChanged(nameof(LocalMapCenterHelp));

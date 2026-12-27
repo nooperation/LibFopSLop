@@ -16,6 +16,12 @@ namespace LibFopSLop.Avalonia.Views
         private readonly Dictionary<ScriptPermissions, CheckBox> _checks = [];
         private bool _completed;
 
+        /// <summary>The objects that wait behind this window are to have theirs as well.</summary>
+        public event EventHandler? ShowAllRequested;
+
+        /// <summary>This object and all that wait behind it get nothing.</summary>
+        public event EventHandler? DenyAllRequested;
+
         public ScriptPermissionWindow()
         {
             InitializeComponent();
@@ -27,8 +33,11 @@ namespace LibFopSLop.Avalonia.Views
         {
             _owner = owner;
             _request = request;
-            Title = $"Permissions requested by {request.ObjectName}";
-            HeadingText.Text = $"“{request.ObjectName}” requests permissions";
+            Title = $"The object “{request.ObjectName}” asks for permissions";
+            HeadingText.Text = Title;
+            BlockOwnerButton.IsVisible = owner.CanBlockOwner(request);
+            OwnNameText.IsVisible = ScriptPermissionText.BearsOwnName(request.ObjectName, request.OwnerName, owner.SelfName, owner.SelfUsername);
+            OwnNameText.Text = $"It is called like you, but it belongs to {request.OwnerName}. Be careful.";
             SenderText.Text = $"Owned by {request.OwnerName}. This prompt expires at {request.ExpiresAt.ToLocalTime():h:mm tt}.";
 
             foreach (var (permission, label, description) in ScriptPermissionText.Enumerate(
@@ -61,6 +70,16 @@ namespace LibFopSLop.Avalonia.Views
 
             Opened += (_, _) => DenyButton.Focus();
         }
+
+        public void SetWaiting(int count)
+        {
+            WaitingPanel.IsVisible = count > 0;
+            WaitingText.Text = count == 1 ? "1 more object asks for permissions." : $"{count} more objects ask for permissions.";
+        }
+
+        private void OnShowAllClick(object? sender, RoutedEventArgs e) => ShowAllRequested?.Invoke(this, EventArgs.Empty);
+
+        private void OnDenyAllClick(object? sender, RoutedEventArgs e) => DenyAllRequested?.Invoke(this, EventArgs.Empty);
 
         private async void OnAllowClick(object? sender, RoutedEventArgs e)
         {
@@ -105,6 +124,17 @@ namespace LibFopSLop.Avalonia.Views
             _completed = true;
             Close();
             await _owner.MuteScriptPermissionAsync(_request);
+        }
+
+        private async void OnBlockOwnerClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is null || _request is null || _completed)
+            {
+                return;
+            }
+
+            // The library closes this and the others of the same owner when it is done
+            await _owner.BlockOwnerAsync(_request);
         }
 
         private async Task DenyAsync()

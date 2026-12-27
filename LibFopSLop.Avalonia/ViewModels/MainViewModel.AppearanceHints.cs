@@ -202,11 +202,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return null;
                 }
 
+                if (_session.Client is { } client)
+                {
+                    await _selfWearables.EnsureWornTexturesAsync(client, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (_selfWearables.HasWornTextures == false)
+                {
+                    return null;
+                }
+
                 composed = await Task.Run(
                     () => _selfWearables.ComposeHint(edits, itemId, parameterId, weight, AppearanceHintComposeDimension),
                     CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is IOException or InvalidDataException or ArgumentException or InvalidOperationException)
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (Exception exception) when (exception is LibFopSLop.Protocol.Http.GridException or IOException or InvalidDataException or ArgumentException or InvalidOperationException)
             {
                 DiagnosticsHub.Record("appearance-hint", "A slider hint texture could not be composed.", new
                 {

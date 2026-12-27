@@ -17,7 +17,7 @@ namespace LibFopSLop.Avalonia.Views
         public AboutWindow(SupportInfo info, SecondLifeClient? client)
             : this()
         {
-            SupportText.Text = info.ToText(DateTimeOffset.Now);
+            SupportText.Text = info.ToText(TrueTime.Now);
             Opened += async (_, _) => await ShowReleaseNotesAsync(client);
         }
 

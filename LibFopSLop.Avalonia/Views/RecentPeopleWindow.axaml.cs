@@ -46,7 +46,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            var now = DateTimeOffset.Now;
+            var now = TrueTime.Now;
             var rows = _owner.ListRecentPeople().Select(person => new RecentPersonRow(person, person.Describe(now))).ToArray();
             if (PeopleList.ItemsSource is IEnumerable<RecentPersonRow> shown && shown.SequenceEqual(rows))
             {

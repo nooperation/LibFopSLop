@@ -55,6 +55,14 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void CombatSettingsAreReadBehindAnEmptyChatBlock()
+        {
+            Assert.True(SimMessages.TryReadRegionInfo(RegionInfoBody(withProduct: true, extended: true, withCombat: true, emptyChatRanges: true), out var info));
+            Assert.Null(info.ChatNormalRange);
+            Assert.Equal((0x5u, (byte)0, 3.5f), (info.CombatFlags, info.OnDeath, info.DamageLimit));
+        }
+
+        [Fact]
         public async Task SimStatsAndWorldTimeAreObservedAndRetained()
         {
             using var deadline = Watchdog();
@@ -167,7 +175,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] RegionInfoBody(bool withProduct, bool extended, bool withChatRanges = false, bool withCombat = false)
+        private static byte[] RegionInfoBody(bool withProduct, bool extended, bool withChatRanges = false, bool withCombat = false, bool emptyChatRanges = false)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -221,6 +229,11 @@ namespace LibFopSLop.Tests
                 writer.Write(2f);
                 writer.Write(3f);
                 writer.Write(0x2u);
+            }
+
+            if (emptyChatRanges == true)
+            {
+                writer.Write((byte)0);
             }
 
             if (withCombat == true)

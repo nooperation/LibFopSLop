@@ -41,6 +41,9 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        // Not with the 3D view's upkeep: without a view, pictures of profiles and the own outfit still fill the pool
+        public void TidyIdle() => TrimIfIdle(15_000);
+
         private long _idleTrims;
 
         /// <summary>Times the pool was dropped because decoding went idle.</summary>

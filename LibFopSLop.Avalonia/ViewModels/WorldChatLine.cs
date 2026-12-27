@@ -57,13 +57,31 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
-        public void Add(ChatMessage message, TimeSpan now)
+        /// <param name="joinRepeats">Counts what an object says again in the line that still shows it.</param>
+        public void Add(ChatMessage message, TimeSpan now, bool joinRepeats = false, Guid selfId = default)
         {
+            if (joinRepeats)
+            {
+                for (var index = 0; index < Lines.Count; index++)
+                {
+                    if (message.TryJoin(Lines[index].Message, selfId) is { } joined)
+                    {
+                        Lines[index] = ToLine(joined, now);
+                        return;
+                    }
+                }
+            }
+
             while (Lines.Count >= MaximumLines)
             {
                 Lines.RemoveAt(0);
             }
 
+            Lines.Add(ToLine(message, now));
+        }
+
+        private static WorldChatLine ToLine(ChatMessage message, TimeSpan now)
+        {
             var text = message.MessageText;
             if (text.Length > MaximumText)
             {
@@ -76,15 +94,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? string.Empty
                 : message is { IsOwn: true, Kind: ChatMessageKind.Direct, ContextName.Length: > 0 } ? $"To {message.ContextName}:"
                 : $"{message.ContextPrefix}{message.SenderLabel}{message.SenderSuffix}";
-            Lines.Add(new WorldChatLine(message, sender, text, now));
+            return new WorldChatLine(message, sender, text + message.RepeatsText, now);
         }
 
         /// <summary>Takes away what was shown long enough and fades what soon will be.</summary>
         public void Update(TimeSpan now)
         {
-            while (Lines.Count > 0 && now - Lines[0].ShownAt >= Lifetime)
+            // One that is still being repeated outlasts those below it
+            for (var index = Lines.Count - 1; index >= 0; index--)
             {
-                Lines.RemoveAt(0);
+                if (now - Lines[index].ShownAt >= Lifetime)
+                {
+                    Lines.RemoveAt(index);
+                }
             }
 
             foreach (var line in Lines)

@@ -380,7 +380,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             AvatarClassified saved;
             try
             {
-                saved = await client.Avatar.SaveClassifiedAsync(draft, classifiedId, _owner.SessionToken).ConfigureAwait(true);
+                // The id is known before the grid answers, so an ad without an answer can still be found
+                var id = classifiedId ?? Guid.NewGuid();
+                DiagnosticsHub.Record("classified", "Classified ad sent.", new { id, isNew = classifiedId is null, draft });
+                saved = await client.Avatar.SaveClassifiedAsync(draft, id, _owner.SessionToken).ConfigureAwait(true);
                 DiagnosticsHub.Record("classified", "Classified ad saved.", saved);
             }
             catch (Exception exception)

@@ -17,7 +17,7 @@ namespace LibFopSLop.Avalonia.Services
 
         public MapRegionCache(TimeProvider? time = null, TimeSpan? lifetime = null)
         {
-            _time = time ?? TimeProvider.System;
+            _time = time ?? TrueTime.Provider;
             _lifetime = lifetime ?? DefaultLifetime;
         }
 

@@ -128,7 +128,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var pending = LayerTypes
                 .Where(type =>
                 {
@@ -156,7 +156,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // at once makes land and event replies arrive after their per-layer deadlines.
                 foreach (var type in pending)
                 {
-                    _layerAttemptedAt[type] = DateTimeOffset.UtcNow;
+                    _layerAttemptedAt[type] = TrueTime.UtcNow;
                     using var layerTimeout = CancellationTokenSource.CreateLinkedTokenSource(overall.Token);
                     layerTimeout.CancelAfter(TimeSpan.FromSeconds(15));
                     var result = await FetchAsync(client, type, layerTimeout.Token).ConfigureAwait(true);
@@ -166,7 +166,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     _items[result.Type] = result.Items;
-                    _layerLoadedAt[result.Type] = DateTimeOffset.UtcNow;
+                    _layerLoadedAt[result.Type] = TrueTime.UtcNow;
                     Rebuild();
                 }
             }

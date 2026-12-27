@@ -148,7 +148,7 @@ namespace LibFopSLop.Client
                 {
                     if (_pendingReattach.Any(pending => pending.Attachment.ItemId == attachment.ItemId) == false)
                     {
-                        _pendingReattach.Add(new PendingReattach(attachment, DateTimeOffset.UtcNow));
+                        _pendingReattach.Add(new PendingReattach(attachment, TrueTime.UtcNow));
                     }
                 }
             }
@@ -182,7 +182,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                PlanReattach(_pendingReattach, wornItems, DateTimeOffset.UtcNow, back, due);
+                PlanReattach(_pendingReattach, wornItems, TrueTime.UtcNow, back, due);
             }
 
             foreach (var pending in back)
@@ -232,7 +232,7 @@ namespace LibFopSLop.Client
             lock (_gate)
             {
                 _pendingReplace.RemoveAll(pending => pending.Id == id);
-                _pendingReplace.Add(new PendingReplace(id, worn, DateTimeOffset.UtcNow));
+                _pendingReplace.Add(new PendingReplace(id, worn, TrueTime.UtcNow));
             }
 
             return true;
@@ -243,7 +243,7 @@ namespace LibFopSLop.Client
             PendingReplace[] waiting;
             lock (_gate)
             {
-                _pendingReplace.RemoveAll(pending => DateTimeOffset.UtcNow - pending.AskedAt > ReplaceArrivalLimit);
+                _pendingReplace.RemoveAll(pending => TrueTime.UtcNow - pending.AskedAt > ReplaceArrivalLimit);
                 if (_pendingReplace.Count == 0)
                 {
                     return;

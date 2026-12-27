@@ -93,12 +93,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var version = ++_teleportRetryVersion;
             IsRetryingTeleport = true;
-            var giveUp = DateTimeOffset.UtcNow + s_teleportRetryLimit;
+            var giveUp = TrueTime.UtcNow + s_teleportRetryLimit;
             for (var attempt = 1; ; attempt++)
             {
-                for (var next = DateTimeOffset.UtcNow + pause; next > DateTimeOffset.UtcNow;)
+                for (var next = TrueTime.UtcNow + pause; next > TrueTime.UtcNow;)
                 {
-                    var seconds = Math.Ceiling((next - DateTimeOffset.UtcNow).TotalSeconds);
+                    var seconds = Math.Ceiling((next - TrueTime.UtcNow).TotalSeconds);
                     TeleportRetryText = $"{_fullRegionName} is full. Try {attempt} in {seconds:0} s.";
                     await Task.Delay(TimeSpan.FromSeconds(Math.Min(1, pause.TotalSeconds))).ConfigureAwait(true);
                     if (version != _teleportRetryVersion)
@@ -124,7 +124,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                if (DateTimeOffset.UtcNow >= giveUp)
+                if (TrueTime.UtcNow >= giveUp)
                 {
                     StopTeleportRetry();
                     AddSystemMessage($"{_fullRegionName} is still full. No longer trying.", ChatMessageKind.System);

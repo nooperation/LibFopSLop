@@ -137,6 +137,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             DispatcherTimer.RunOnce(SaveNotificationsNow, NotificationSaveDelay);
         }
 
+        /// <summary>
+        /// Writes the notifications of the last moments and waits for the files still being written. Called when the window has
+        /// closed; the process ends right after.
+        /// </summary>
+        internal void FinishSavesBeforeExit()
+        {
+            if (_notificationSaveScheduled)
+            {
+                SaveNotificationsNow();
+            }
+
+            // Neither task comes back to this thread, and neither throws for a file it cannot write
+            Task.WaitAll([_notificationSave, _teleportHistorySave], TimeSpan.FromSeconds(3));
+        }
+
         private void SaveNotificationsNow()
         {
             _notificationSaveScheduled = false;
@@ -152,10 +167,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 await previous.ConfigureAwait(false);
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    var temporary = path + ".tmp";
-                    await File.WriteAllTextAsync(temporary, json).ConfigureAwait(false);
-                    File.Move(temporary, path, overwrite: true);
+                    OwnFiles.Write(path, json);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {

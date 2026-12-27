@@ -111,7 +111,11 @@ namespace LibFopSLop.Avalonia.Services
         private readonly PriorityQueue<CacheEntry, (int Priority, long Sequence)> _downloads = new();
         // Decode/mip/compression work shares the process-wide CPU work budget with mesh builds and
         // static-cell workers; the budget leaves two cores for the render thread, UI and GC.
-        private readonly SemaphoreSlim _upgradeSlots = new(2, 2);
+        // Upgrades mostly wait for the network. Two at a time took 30 s for the 350 of a turn in a city; the nearest go
+        // first.
+        private const int UpgradeConcurrency = 8;
+        private readonly SemaphoreSlim _upgradeSlots = new(UpgradeConcurrency, UpgradeConcurrency);
+        private readonly PauseGate _pause = new();
         private readonly AdaptiveDownloadConcurrency _downloadConcurrency =
             new(InitialDownloadConcurrency, MinimumDownloadConcurrency, MaximumDownloadConcurrency);
         private readonly DecodedTextureDiskCache? _diskCache;
@@ -132,6 +136,7 @@ namespace LibFopSLop.Avalonia.Services
         private long _demandDowngrades;
         private long _completedDownloads;
         private long _textureUpgrades;
+        private int _pendingUpgrades;
         private long _releasedReloads;
 
         // Diagnostics: decode work (disk-cache read or JPEG2000 decode) per asset, to spot textures that keep
@@ -332,6 +337,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Textures that were re-decoded at a higher dimension after coming closer to the camera.</summary>
         public long TextureUpgrades => Interlocked.Read(ref _textureUpgrades);
 
+        /// <summary>Those of them that wait or run.</summary>
+        public int PendingUpgrades => Volatile.Read(ref _pendingUpgrades);
+
         /// <summary>Requests that reloaded an entry whose pixels the memory budget had released.</summary>
         public long ReleasedReloads => Interlocked.Read(ref _releasedReloads);
 
@@ -433,6 +441,19 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     return bytes;
+                }
+            }
+        }
+
+        /// <summary>The network is back: failed downloads, except the ones the grid refused, need not wait any longer.</summary>
+        public void RetryFailuresSoon()
+        {
+            lock (_gate)
+            {
+                var now = Clock();
+                foreach (var pair in _failures.Where(static pair => pair.Value.IsRefused == false).ToArray())
+                {
+                    _failures[pair.Key] = pair.Value with { Attempts = 0, RetryAt = now };
                 }
             }
         }
@@ -552,6 +573,28 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
+        private volatile bool _savesData;
+        private volatile IReadOnlySet<Guid> _fullDetail = new HashSet<Guid>();
+
+        /// <summary>
+        /// For a metered connection: new textures come one step coarser than their size on the screen asks for, and only their
+        /// beginning is fetched, never the whole asset. What is there already stays, and the next <see cref="UpdateDemand"/>
+        /// after it is switched off makes up for it.
+        /// </summary>
+        public bool SavesData
+        {
+            get => _savesData;
+            set => _savesData = value;
+        }
+
+        /// <summary>What <see cref="SavesData"/> leaves alone: a HUD cannot be read otherwise.</summary>
+        internal void SetFullDetail(IReadOnlySet<Guid> textures) => _fullDetail = textures;
+
+        private bool IsReduced(Guid assetId) => _savesData && _fullDetail.Contains(assetId) == false;
+
+        private int DemandDimension(Guid assetId, int demandPriority) =>
+            SelectDemandDecodeDimension(IsReduced(assetId) ? Math.Max(demandPriority, 0) + 1 : demandPriority, MaximumDecodedDimension);
+
         /// <param name="pixelsRequired">
         /// False for callers that only upload the texture (the world scene): a result with a compressed chain
         /// this host can upload then carries no RGBA, only the alpha-mask verdict and the pick mask. A later
@@ -629,7 +672,7 @@ namespace LibFopSLop.Avalonia.Services
                 allowLowerCached: progressive);
             return GetOrCreateAsync(
                 new TextureKey(assetId, Bake: false),
-                dimension => progressive && (progressiveForceAll || dimension < MaximumDecodedDimension)
+                dimension => progressive && (progressiveForceAll || IsReduced(assetId) || dimension < MaximumDecodedDimension)
                     ? DownloadProgressivePreviewAsync(client, assetId, dimension, pixelsRequired)
                     : InitialFullDownload(dimension),
                 fixedDimension: null,
@@ -754,14 +797,15 @@ namespace LibFopSLop.Avalonia.Services
             bool bake,
             Func<int, Task<WorldTextureAsset?>> download,
             Func<int, Task<WorldTextureAsset?>>? fullDownload = null,
-            bool pixelsRequired = true)
+            bool pixelsRequired = true,
+            int demandPriority = DefaultDownloadPriority)
         {
             return GetOrCreateAsync(
                 new TextureKey(assetId, bake),
                 download,
                 fixedDimension: bake ? MaximumAvatarBakedDimension : null,
                 CancellationToken.None,
-                bake ? BakedDownloadPriority : DefaultDownloadPriority,
+                bake ? BakedDownloadPriority : demandPriority,
                 retainResult: bake,
                 fullDownload: fullDownload,
                 pixelsRequired: pixelsRequired);
@@ -1027,7 +1071,7 @@ namespace LibFopSLop.Avalonia.Services
         public void UpdateDemand(IReadOnlyDictionary<Guid, int> demand)
         {
             ArgumentNullException.ThrowIfNull(demand);
-            List<(Guid AssetId, CacheEntry Entry, int Priority, bool ForceFull)>? upgrades = null;
+            List<(Guid AssetId, CacheEntry Entry, int Priority, bool ForceFull, bool Refetch)>? upgrades = null;
             lock (_gate)
             {
                 var changed = false;
@@ -1044,16 +1088,19 @@ namespace LibFopSLop.Avalonia.Services
                             && entry.UpgradeInFlight == false
                             && entry.RequestedDimension is int decodedDimension)
                         {
-                            var target = SelectDemandDecodeDimension(pair.Value, MaximumDecodedDimension);
+                            var reduced = IsReduced(pair.Key);
+                            var target = DemandDimension(pair.Key, pair.Value);
                             // Also refine a preview smaller than this demand's dimension (a smaller cached decode served
                             // a first load, TryReadLowerCachedAsync), whatever the bucket.
-                            var refine = ShouldRefinePreview(pair.Value, entry.ProgressivePreview, entry.ProgressiveRefined)
-                                || (entry.ProgressivePreview
-                                    && entry.ProgressiveRefined == false
-                                    && entry.FullDownload is not null
-                                    && entry.PreviewDimension > 0
-                                    && entry.PreviewDimension < target);
-                            if (target > decodedDimension || refine)
+                            var isTooSmall = entry.ProgressivePreview
+                                && entry.ProgressiveRefined == false
+                                && entry.FullDownload is not null
+                                && entry.PreviewDimension > 0
+                                && entry.PreviewDimension < target;
+                            var refine = reduced == false && (isTooSmall || ShouldRefinePreview(pair.Value, entry.ProgressivePreview, entry.ProgressiveRefined));
+                            // While saving data a longer beginning is asked for instead, once for each size
+                            var refetch = reduced && isTooSmall && entry.ReducedTarget < target;
+                            if (target > decodedDimension || refine || refetch)
                             {
                                 entry.UpgradeInFlight = true;
                                 if (refine == true)
@@ -1063,7 +1110,12 @@ namespace LibFopSLop.Avalonia.Services
                                     entry.ProgressiveRefined = true;
                                 }
 
-                                (upgrades ??= []).Add((pair.Key, entry, pair.Value, refine));
+                                if (reduced == true)
+                                {
+                                    entry.ReducedTarget = target;
+                                }
+
+                                (upgrades ??= []).Add((pair.Key, entry, pair.Value, refine, refetch));
                             }
                         }
 
@@ -1099,9 +1151,9 @@ namespace LibFopSLop.Avalonia.Services
 
             if (upgrades is not null)
             {
-                foreach (var upgrade in upgrades)
+                foreach (var upgrade in upgrades.OrderBy(static upgrade => upgrade.Priority))
                 {
-                    StartTextureUpgrade(upgrade.AssetId, upgrade.Entry, upgrade.Priority, upgrade.ForceFull);
+                    StartTextureUpgrade(upgrade.AssetId, upgrade.Entry, upgrade.Priority, upgrade.ForceFull, upgrade.Refetch);
                 }
             }
         }
@@ -1118,15 +1170,15 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// Re-decodes a completed low-detail texture at the dimension its improved demand calls for and
-        /// publishes the replacement through <see cref="TextureUpgraded"/>. Upgrades are capped at two
-        /// concurrent decodes so a camera turn does not flood the CPU. <paramref name="forceFull"/> makes
+        /// publishes the replacement through <see cref="TextureUpgraded"/>. Upgrades are capped at
+        /// <see cref="UpgradeConcurrency"/> so a camera turn does not flood the CPU. <paramref name="forceFull"/> makes
         /// a progressive preview perform its one whole-asset refinement even when the target dimension
         /// equals the preview's requested dimension (the prefix may be soft at that size).
         /// </summary>
-        private void StartTextureUpgrade(Guid assetId, CacheEntry entry, int demandPriority, bool forceFull = false)
+        private void StartTextureUpgrade(Guid assetId, CacheEntry entry, int demandPriority, bool forceFull = false, bool refetch = false)
         {
-            var target = SelectDemandDecodeDimension(demandPriority, MaximumDecodedDimension);
-            if (entry.RequestedDimension is not int currentDimension || (forceFull == false && target <= currentDimension))
+            var target = DemandDimension(assetId, demandPriority);
+            if (entry.RequestedDimension is not int currentDimension || (forceFull == false && refetch == false && target <= currentDimension))
             {
                 entry.UpgradeInFlight = false;
                 return;
@@ -1141,8 +1193,10 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             Interlocked.Increment(ref _textureUpgrades);
+            Interlocked.Increment(ref _pendingUpgrades);
             _ = Task.Run(async () =>
             {
+                await _pause.WaitAsync().ConfigureAwait(false);
                 await _upgradeSlots.WaitAsync().ConfigureAwait(false);
                 try
                 {
@@ -1168,6 +1222,11 @@ namespace LibFopSLop.Avalonia.Services
                         {
                             entry.ProgressivePreview = false;
                         }
+                        else
+                        {
+                            entry.PreviewDimension = Math.Max(entry.PreviewDimension, Math.Max(asset.Width, asset.Height));
+                        }
+
                         entry.UpgradedAsset = asset;
                     }
 
@@ -1177,6 +1236,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     entry.UpgradeInFlight = false;
                     _upgradeSlots.Release();
+                    Interlocked.Decrement(ref _pendingUpgrades);
                 }
             });
         }
@@ -1186,8 +1246,25 @@ namespace LibFopSLop.Avalonia.Services
             (entry.CacheLane ? _cachedDownloads : _downloads).Enqueue(entry, order);
         }
 
+        /// <summary>Starts no queued load while paused; the running ones end, and requests still queue.</summary>
+        public void SetPaused(bool isPaused)
+        {
+            lock (_gate)
+            {
+                if (_pause.Set(isPaused) == true && isPaused == false)
+                {
+                    StartQueuedDownloads();
+                }
+            }
+        }
+
         private void StartQueuedDownloads()
         {
+            if (_pause.IsPaused == true)
+            {
+                return;
+            }
+
             while (_activeCacheLoads < CacheLaneConcurrency && _cachedDownloads.TryDequeue(out var cached, out _))
             {
                 if (cached.Started)
@@ -1307,7 +1384,7 @@ namespace LibFopSLop.Avalonia.Services
                 // is re-decoded by the upgrade path in UpdateDemand.
                 var dimension = entry.FixedDimension
                     ?? Math.Max(
-                        SelectDemandDecodeDimension(entry.Priority, MaximumDecodedDimension),
+                        DemandDimension(entry.TraceId, entry.Priority),
                         Math.Min(entry.RestoreDimension ?? 0, MaximumDecodedDimension));
                 entry.RequestedDimension = dimension;
                 var download = entry.RestoreFull == true && entry.FullDownload is { } restoreFull
@@ -1860,7 +1937,7 @@ namespace LibFopSLop.Avalonia.Services
                 switch (DecideProgressiveRange(
                     range.TotalLength,
                     range.Bytes.Length,
-                    willRefine: maximumDimension >= 512))
+                    willRefine: maximumDimension >= 512 && IsReduced(assetId) == false))
                 {
                     case ProgressiveRangeDecision.DecodeWholeAsset:
                         // The "prefix" already covers the whole asset; decode it once, not as a preview. Small assets
@@ -2372,7 +2449,8 @@ namespace LibFopSLop.Avalonia.Services
 
                     var attempts = entry.Attempts + 1;
                     var delay = RetryDelay(attempts);
-                    if (_refusedAssets.TryRemove(key.Id, out _) == true)
+                    var isRefused = _refusedAssets.TryRemove(key.Id, out _);
+                    if (isRefused)
                     {
                         // HTTP 403/404/410: negative-cache for ten minutes and stop bake retries outright.
                         delay = s_refusedRetryDelay;
@@ -2386,7 +2464,8 @@ namespace LibFopSLop.Avalonia.Services
                         entry.FixedDimension,
                         entry.Priority,
                         attempts,
-                        Clock() + (long)(delay.TotalSeconds * Stopwatch.Frequency));
+                        Clock() + (long)(delay.TotalSeconds * Stopwatch.Frequency),
+                        isRefused);
                     return;
                 }
 
@@ -2593,7 +2672,8 @@ namespace LibFopSLop.Avalonia.Services
             int? FixedDimension,
             int Priority,
             int Attempts,
-            long RetryAt);
+            long RetryAt,
+            bool IsRefused);
 
         private sealed class CacheEntry(
             Func<int, Task<WorldTextureAsset?>> download,
@@ -2618,6 +2698,9 @@ namespace LibFopSLop.Avalonia.Services
 
             /// <summary>The preview's decoded maximum dimension, for texture diagnostics.</summary>
             public int PreviewDimension { get; set; }
+
+            /// <summary>The largest size asked for while saving data.</summary>
+            public int ReducedTarget { get; set; }
 
             /// <summary>Set for textures with a fixed decode size (avatar bakes); they never demand-upgrade.</summary>
             public int? FixedDimension { get; } = fixedDimension;

@@ -64,4 +64,20 @@ public sealed class NoteListTests : IDisposable
         Assert.Equal("a", new Note(Guid.Empty, "\r\n  a \r\nb", null, s_start).Title);
         Assert.Equal(80, new Note(Guid.Empty, new string('x', 500), null, s_start).Title.Length);
     }
+
+    [Fact]
+    public void TheMapShowsTheBeginningOfALongNoteAndWhereItIsAbout()
+    {
+        var place = new NotePlace("Ahern", 10, 20, 30);
+        var shown = LibFopSLop.Avalonia.ViewModels.MapViewModel.NoteHover(new Note(Guid.NewGuid(), new string('a', 400), place, s_start));
+        Assert.StartsWith(new string('a', 300) + "…\nAhern, ", shown);
+        Assert.StartsWith("Empty note\nAhern, ", LibFopSLop.Avalonia.ViewModels.MapViewModel.NoteHover(new Note(Guid.NewGuid(), " ", place, s_start)));
+    }
+
+    [Fact]
+    public void ASilencedSoundOfAnOlderSettingsFileStaysSilent()
+    {
+        var read = JsonSerializer.Deserialize<LibFopSLop.Avalonia.Audio.SilencedSound>("{\"Id\":\"6f8e2b1c-0a3d-4c55-9d0e-1f2a3b4c5d6e\",\"Source\":\"Fountain\"}");
+        Assert.Equal(0, read!.Percent);
+    }
 }

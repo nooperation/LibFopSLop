@@ -72,6 +72,11 @@ namespace LibFopSLop.Avalonia.Views
                 return ResidentMenu.Build(owner, this, row.AgentId, row.Title);
             }
 
+            if (row.Payload is DirectoryGroup found)
+            {
+                return GroupMenu.Build(owner, this, found.GroupId, row.Title);
+            }
+
             var menu = new ContextMenu();
             Add(row.Payload is DirectoryPlace ? "About this place" : row.PrimaryLabel, () => viewModel.OpenResult(row));
             switch (row.Payload)
@@ -90,9 +95,6 @@ namespace LibFopSLop.Avalonia.Views
                     }
 
                     AddCopies($"secondlife:///app/event/{searchEvent.EventId}/about");
-                    break;
-                case DirectoryGroup group:
-                    AddCopies($"secondlife:///app/group/{group.GroupId:D}/about");
                     break;
                 case DirectoryClassified classified:
                     AddCopies($"secondlife:///app/classified/{classified.ClassifiedId:D}/about");

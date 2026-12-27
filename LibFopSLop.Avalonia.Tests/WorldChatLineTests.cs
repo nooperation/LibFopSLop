@@ -67,6 +67,26 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void WhatAnObjectRepeatsIsCountedInTheLineThatShowsIt()
+        {
+            var list = new WorldChatLineList();
+            var id = Guid.NewGuid();
+            ChatMessage Say(string text) => ChatMessage.Create(DateTimeOffset.Now, id, "Bell", text, ChatMessageKind.Shout, isOwn: false, new ViewerSettings(), null, senderKind: ChatSenderKind.Object);
+            for (var second = 0; second < 20; second++)
+            {
+                list.Add(Say("Ding"), TimeSpan.FromSeconds(second), joinRepeats: true);
+                if (second < 3)
+                {
+                    list.Add(Say("Dong"), TimeSpan.FromSeconds(second), joinRepeats: true);
+                }
+            }
+
+            Assert.Equal(["Ding (×20)", "Dong (×3)"], list.Lines.Select(line => line.Text));
+            list.Update(TimeSpan.FromSeconds(30));
+            Assert.Equal("Ding (×20)", Assert.Single(list.Lines).Text);
+        }
+
+        [Fact]
         public void LongTextIsCutWithoutSplittingACharacter()
         {
             var list = new WorldChatLineList();

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Wire;
 
@@ -82,16 +83,8 @@ namespace LibFopSLop.Client
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<IReadOnlyList<AvatarClassifiedSummary>>> _classifiedsRequests = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<AvatarPick>> _pickRequests = new();
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<AvatarClassified>> _classifiedRequests = new();
-        private readonly ConcurrentDictionary<int, Guid> _parcelIdsByLocalId = new();
-
-        /// <summary>Records a parcel UUID learned from ParcelDwellReply so pick creation can name the agent's parcel.</summary>
-        internal void NoteParcelId(int localId, Guid parcelId)
-        {
-            if (localId > 0 && parcelId != Guid.Empty)
-            {
-                _parcelIdsByLocalId[localId] = parcelId;
-            }
-        }
+        private static readonly TimeSpan ClassifiedReadPatience = TimeSpan.FromSeconds(4);
+        private static readonly TimeSpan ClassifiedSavePatience = TimeSpan.FromSeconds(30);
 
         public Task<IReadOnlyList<AvatarClassifiedSummary>> GetAvatarClassifiedsAsync(Guid avatarId, CancellationToken token)
         {
@@ -216,20 +209,26 @@ namespace LibFopSLop.Client
                     draft.PriceForListing),
                 token).ConfigureAwait(false);
 
-            // As with picks, the row is stored after the update leaves the simulator
-            var deadline = TimeSpan.FromSeconds(6);
-            var elapsed = TimeSpan.Zero;
-            var interval = TimeSpan.FromMilliseconds(500);
+            // As with picks, the row is stored after the update leaves the simulator. An ad that is not stored yet gets no
+            // reply at all, so a read without an answer is asked again
+            var started = _services.Time.GetTimestamp();
             while (true)
             {
-                var read = await GetAvatarClassifiedAsync(id, token).ConfigureAwait(false);
-                if (elapsed >= deadline || (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description)))
+                try
                 {
-                    return read;
+                    var read = await SendClassifiedInfoRequestAsync(id, token, ClassifiedReadPatience).ConfigureAwait(false);
+                    if (_services.Time.GetElapsedTime(started) >= ClassifiedSavePatience
+                        || (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description)))
+                    {
+                        return read;
+                    }
+                }
+                catch (AvatarPropertiesException error)
+                    when (error.Code == "AvatarClassifiedInfoTimeout" && _services.Time.GetElapsedTime(started) < ClassifiedSavePatience)
+                {
                 }
 
-                await Task.Delay(interval, _services.Time, token).ConfigureAwait(false);
-                elapsed += interval;
+                await Task.Delay(TimeSpan.FromMilliseconds(500), _services.Time, token).ConfigureAwait(false);
             }
         }
 
@@ -299,14 +298,14 @@ namespace LibFopSLop.Client
         /// </summary>
         private async Task<Guid> ResolvePickParcelIdAsync(Guid? pickId, AvatarPickDraft draft, CancellationToken token)
         {
-            if (draft.ParcelId != Guid.Empty || pickId is not { } existing)
+            if (draft.ParcelId != Guid.Empty)
             {
-                // A new pick names the agent's current parcel when the client has learned its UUID from a dwell read.
-                return draft.ParcelId != Guid.Empty
-                    ? draft.ParcelId
-                    : CurrentParcel is { LocalId: > 0 } current && _parcelIdsByLocalId.TryGetValue(current.LocalId, out var known)
-                        ? known
-                        : Guid.Empty;
+                return draft.ParcelId;
+            }
+
+            if (pickId is not { } existing)
+            {
+                return await FindParcelIdAsync(draft, token).ConfigureAwait(false);
             }
 
             try
@@ -315,6 +314,34 @@ namespace LibFopSLop.Client
             }
             catch (AvatarPropertiesException)
             {
+                return Guid.Empty;
+            }
+        }
+
+        /// <summary>
+        /// The parcel at the new pick's position, asked from the grid. The avatar may have left it while the text was being
+        /// written, and the local numbers of parcels repeat in every region.
+        /// </summary>
+        private async Task<Guid> FindParcelIdAsync(AvatarPickDraft draft, CancellationToken token)
+        {
+            const double RegionMetres = 256.0;
+            var west = Math.Floor(draft.PositionX / RegionMetres) * RegionMetres;
+            var south = Math.Floor(draft.PositionY / RegionMetres) * RegionMetres;
+            if (west < 0 || south < 0 || west > uint.MaxValue || south > uint.MaxValue)
+            {
+                return Guid.Empty;
+            }
+
+            try
+            {
+                var handle = ((ulong)west << 32) | (ulong)south;
+                var position = new Vector3((float)(draft.PositionX - west), (float)(draft.PositionY - south), (float)draft.PositionZ);
+                return await GetRemoteParcelIdAsync(Guid.Empty, handle, position, token).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is GridException or InvalidOperationException
+                || (exception is OperationCanceledException && token.IsCancellationRequested == false))
+            {
+                // The pick is worth more than its parcel's name
                 return Guid.Empty;
             }
         }
@@ -338,7 +365,7 @@ namespace LibFopSLop.Client
             }
         }
 
-        private async Task<AvatarClassified> SendClassifiedInfoRequestAsync(Guid classifiedId, CancellationToken token)
+        private async Task<AvatarClassified> SendClassifiedInfoRequestAsync(Guid classifiedId, CancellationToken token, TimeSpan? patience = null)
         {
             var received = new TaskCompletionSource<AvatarClassified>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (_classifiedRequests.TryAdd(classifiedId, received) == false)
@@ -350,7 +377,7 @@ namespace LibFopSLop.Client
             {
                 var login = _login!;
                 await Objects.SendAsync(MessageId.ClassifiedInfoRequest, SimMessages.ClassifiedInfoRequest(login.Agent, login.Session, classifiedId), token).ConfigureAwait(false);
-                return await AwaitAvatarPropertiesReplyAsync(received.Task, "AvatarClassifiedInfoTimeout", token).ConfigureAwait(false);
+                return await AwaitAvatarPropertiesReplyAsync(received.Task, "AvatarClassifiedInfoTimeout", token, patience).ConfigureAwait(false);
             }
             finally
             {
@@ -372,11 +399,11 @@ namespace LibFopSLop.Client
             return Objects.SendAsync(MessageId.GenericMessage, SimMessages.GenericMessage(login.Agent, login.Session, method, parameters), token);
         }
 
-        private async Task<T> AwaitAvatarPropertiesReplyAsync<T>(Task<T> reply, string timeoutCode, CancellationToken token)
+        private async Task<T> AwaitAvatarPropertiesReplyAsync<T>(Task<T> reply, string timeoutCode, CancellationToken token, TimeSpan? patience = null)
         {
             var context = GetRegionContext();
             using var regionStop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), _services.Time);
+            using var deadline = new CancellationTokenSource(patience ?? TimeSpan.FromSeconds(20), _services.Time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(regionStop.Token, deadline.Token);
             try
             {

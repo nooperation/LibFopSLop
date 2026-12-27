@@ -76,7 +76,7 @@ namespace LibFopSLop.Client
     /// One link found in text (<c>LLUrlMatch</c>): where it is, what it opens, and how the official viewer labels and
     /// styles it. Positions are UTF-16 indexes into the scanned text.
     /// </summary>
-    public sealed record SlUrlMatch(
+    public record SlUrlMatch(
         int Start,
         int Length,
         SlUrlKind Kind,

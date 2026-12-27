@@ -16,7 +16,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _visitors.Look(
-                DateTimeOffset.UtcNow,
+                TrueTime.UtcNow,
                 region,
                 RegionName,
                 _avatarMap.Values

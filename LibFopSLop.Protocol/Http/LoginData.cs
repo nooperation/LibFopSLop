@@ -29,6 +29,12 @@ namespace LibFopSLop.Protocol.Http
         public string MultifactorHash { get; init; } = string.Empty;
 
         /// <summary>
+        /// How far the clock of the grid is ahead of this computer's (seconds_since_epoch, gUTCOffset at llstartup.cpp:4021-4036); null when it
+        /// did not say.
+        /// </summary>
+        public TimeSpan? ClockOffset { get; init; }
+
+        /// <summary>
         /// The login response's secure_session_id (gAgent's secure session). Legacy asset uploads derive their asset id from
         /// it (LLTransactionID::makeAssetID(gAgent.getSecureSessionID()), llviewerassetstorage.cpp:151); empty when absent.
         /// </summary>

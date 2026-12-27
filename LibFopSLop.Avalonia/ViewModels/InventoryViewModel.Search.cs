@@ -348,7 +348,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private long? SearchStart()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             return SearchAgeIndex switch
             {
                 1 => _owner.SignedInAt.ToUnixTimeSeconds(),

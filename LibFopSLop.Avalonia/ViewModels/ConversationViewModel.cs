@@ -53,6 +53,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _unreadCount;
         private bool _hasUnreadMention;
         private ChatMessage? _firstUnseen;
+        private int _missedCount;
+        private bool _hasMissedMention;
         private bool _isMissing;
         private string _draft = string.Empty;
         private string _typingText = string.Empty;
@@ -245,7 +247,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>True when a recent row already carries this sender and text, e.g. an invitation's first line.</summary>
         public bool ContainsRecentMessage(Guid senderId, string text, TimeSpan window)
         {
-            var now = DateTimeOffset.Now;
+            var now = TrueTime.Now;
             // Newest rows first: a recent match is almost always near the end.
             for (var index = _messages.Count - 1; index >= 0; index--)
             {
@@ -313,9 +315,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     var combined = new List<ChatMessage>(accepted.Count + _messages.Count);
                     combined.AddRange(accepted);
                     combined.AddRange(_messages);
-                    if (combined.Count > MaxTranscriptMessages)
+                    if (combined.Count > _capacity)
                     {
-                        combined.RemoveRange(0, combined.Count - MaxTranscriptMessages);
+                        combined.RemoveRange(0, combined.Count - _capacity);
                     }
 
                     _messages.ReplaceAll(combined);
@@ -418,7 +420,21 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>You are back at this chat; the next message you miss gets the mark.</summary>
-        public void MarkSeen() => _isMissing = false;
+        public void MarkSeen()
+        {
+            _isMissing = false;
+            HasMissedMention = false;
+            MissedCount = 0;
+        }
+
+        /// <summary>
+        /// Messages that came into the open chat while another window was in front. They are not unread: the chat shows no
+        /// number for them, but the taskbar does.
+        /// </summary>
+        public int MissedCount { get => _missedCount; private set => SetProperty(ref _missedCount, value); }
+
+        /// <summary>One of the messages in <see cref="MissedCount"/> mentions you.</summary>
+        public bool HasMissedMention { get => _hasMissedMention; set => SetProperty(ref _hasMissedMention, value); }
 
         private void NoteUnseen(ChatMessage message)
         {
@@ -544,13 +560,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsEmpty => DisplayMessages.Count == 0;
 
-        public void AddMessage(ChatMessage message, bool markUnread, bool isActive, bool updateTitleFromSender = false, bool isMissed = false, bool joinRepeats = false)
+        public void AddMessage(ChatMessage message, bool markUnread, bool isActive, bool updateTitleFromSender = false, bool isMissed = false, bool joinRepeats = false, Guid selfId = default)
         {
             NoteSpeaker(message);
             // Before the row is drawn, which happens when it is added
             if (isMissed == true)
             {
                 NoteUnseen(message);
+                if (isActive)
+                {
+                    MissedCount++;
+                }
             }
             else if (message.IsOwn == true)
             {
@@ -562,9 +582,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (joinRepeats
                 && _messages.Count > 0
                 && ReferenceEquals(message, _firstUnseen) == false
-                && message.TryJoin(_messages[^1]) is { } joined)
+                && FindRepeated(message, selfId) is { } repeated
+                && message.TryJoin(repeated, selfId) is { } joined)
             {
-                ReplaceMessage(_messages[^1], joined);
+                ReplaceMessage(repeated, joined);
             }
             else
             {
@@ -591,6 +612,48 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(LastMessagePreview));
         }
 
+        /// <summary>
+        /// The line this one of an object repeats: the last line, or one a little above it that has already come twice. Objects
+        /// that say several lines in turn, or that shout over each other, would else fill the chat without ever repeating the last.
+        /// </summary>
+        private ChatMessage? FindRepeated(ChatMessage message, Guid selfId)
+        {
+            const int Reach = 12;
+            var longest = TimeSpan.FromSeconds(30);
+            if (message.TryJoin(_messages[^1], selfId) is not null)
+            {
+                return _messages[^1];
+            }
+
+            ChatMessage? found = null;
+            for (var index = _messages.Count - 1; index >= Math.Max(0, _messages.Count - Reach); index--)
+            {
+                var earlier = _messages[index];
+                if (earlier.SenderKind != ChatSenderKind.Object || message.Timestamp - earlier.Timestamp > longest)
+                {
+                    break;
+                }
+
+                if (message.TryJoin(earlier, selfId) is not null)
+                {
+                    if (found is not null || earlier.Repeats > 1)
+                    {
+                        return found ?? earlier;
+                    }
+
+                    found = earlier;
+                }
+
+                // Above the mark is what was already read
+                if (ReferenceEquals(earlier, _firstUnseen))
+                {
+                    break;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>Shows another version of a line, for example with its translation. False when the line is gone.</summary>
         public bool ReplaceMessage(ChatMessage message, ChatMessage replacement)
         {
@@ -614,6 +677,25 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             OnPropertyChanged(nameof(LastMessagePreview));
             return true;
+        }
+
+        /// <summary>The oldest own line of this session with this text that is not marked yet: lines are given up in the order they were sent.</summary>
+        public ChatMessage? FindUnconfirmed(string text)
+        {
+            var from = TrueTime.Now - TimeSpan.FromMinutes(1);
+            return _messages.Reverse().TakeWhile(message => message.Timestamp >= from || message.IsOwn == false)
+                .LastOrDefault(message => message is { IsOwn: true, IsHistory: false, IsUndelivered: false } && string.Equals(message.Text, text, StringComparison.Ordinal));
+        }
+
+        /// <summary>Takes a line away, for example one that was sent again.</summary>
+        public void RemoveMessage(ChatMessage message)
+        {
+            if (_messages.Remove(message))
+            {
+                _displayMessages.Remove(message);
+                OnPropertyChanged(nameof(IsEmpty));
+                OnPropertyChanged(nameof(LastMessagePreview));
+            }
         }
 
         public void MarkActive()
@@ -680,10 +762,26 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? Messages[^1].DisplayText
                 : Messages[^1].DisplayText[..90] + "…";
 
+        /// <summary>Empty as when it was made, for another account.</summary>
+        public void StartOver()
+        {
+            ClearTranscript();
+            ClearTyping();
+            FilterText = string.Empty;
+            Draft = string.Empty;
+            SentLines.Clear();
+            SetParticipants([]);
+            MarkRead();
+            _historyLoaded = false;
+            _historyLoading = false;
+        }
+
         public void ClearTranscript()
         {
             Messages.Clear();
             DisplayMessages.Clear();
+            // What the grid keeps can be shown again, from its end
+            NoteOlder(null, HasOlder || (Kind == ConversationKind.Direct && OlderCursor is not null));
             OnPropertyChanged(nameof(IsEmpty));
             OnPropertyChanged(nameof(LastMessagePreview));
         }
@@ -702,10 +800,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             _displayMessages.ReplaceAll(_messages.Where(MatchesFilter).ToList());
         }
 
-        /// <summary>Drops the oldest rows beyond <see cref="MaxTranscriptMessages"/>.</summary>
+        /// <summary>Drops the oldest rows beyond <see cref="MaxTranscriptMessages"/>, or beyond what was asked for.</summary>
         private void TrimToCapacity()
         {
-            while (_messages.Count > MaxTranscriptMessages)
+            while (_messages.Count > _capacity)
             {
                 var oldest = _messages[0];
                 _messages.RemoveAt(0);

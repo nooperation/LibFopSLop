@@ -105,6 +105,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IReadOnlyList<RegionTerrainTexture> TerrainTextures { get => _terrainTextures; private set => SetProperty(ref _terrainTextures, value); }
         public IReadOnlyList<RegionElevationRange> ElevationRanges { get => _elevationRanges; private set => SetProperty(ref _elevationRanges, value); }
 
+        /// <summary>The combat settings (llfloatercombatsettings.cpp, llregionflags.h:114-116); a region without them tells only whether damage is on.</summary>
+        public bool HasCombatSettings => _info?.CombatFlags is not null;
+        public string CombatStatus => _info is null ? "-" : AllowDamageSet ? "Combat is enabled" : "Combat is disabled";
+        public bool RestrictCombatLog => HasCombatFlag(0x2);
+        public bool AllowDamageAdjust => HasCombatFlag(0x1);
+        public bool RestoreHealth => HasCombatFlag(0x4);
+        public string OnDeath => DescribeDeath(_info?.OnDeath);
+        public string DamageThrottle => Amount(_info?.DamageThrottle, "a second", "No limit");
+        public string DamageLimit => Amount(_info?.DamageLimit, "a hit", "No limit");
+        public string HealthRegeneration => Amount(_info?.RegenerationRate, "a second");
+        public string InvulnerabilityTime => Amount(_info?.InvulnerabilityTime, "seconds");
+
+        /// <summary>How far chat carries (RegionInfo5); null when the region does not tell.</summary>
+        public string ChatRanges => _info is { ChatWhisperRange: { } whisper, ChatNormalRange: { } normal, ChatShoutRange: { } shout }
+            ? string.Create(CultureInfo.CurrentCulture, $"whisper {whisper:0.#} m, say {normal:0.#} m, shout {shout:0.#} m")
+            : "-";
+
         public bool BlockTerraform => Has(BlockTerraformFlag);
         public bool BlockFly => Has(BlockFlyFlag);
         public bool BlockFlyOver => Has(BlockFlyOverFlag);
@@ -204,6 +221,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             covenantLength = CovenantText.Length,
             ResellableClause,
             ChangeableClause,
+            ChatRanges,
+            HasCombatSettings,
+            CombatStatus,
+            RestrictCombatLog,
+            AllowDamageAdjust,
+            RestoreHealth,
+            OnDeath,
+            DamageThrottle,
+            DamageLimit,
+            HealthRegeneration,
+            InvulnerabilityTime,
             Status,
         };
 
@@ -233,6 +261,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 nameof(BlockTerraform), nameof(BlockFly), nameof(BlockFlyOver), nameof(AllowDamageSet), nameof(RestrictPushing),
                 nameof(AllowLandResell), nameof(AllowJoinDivide), nameof(BlockSearch), nameof(DisableScripts),
                 nameof(DisableCollisions), nameof(DisablePhysics), nameof(ResellableClause), nameof(ChangeableClause),
+                nameof(ChatRanges), nameof(HasCombatSettings), nameof(CombatStatus), nameof(RestrictCombatLog), nameof(AllowDamageAdjust),
+                nameof(RestoreHealth), nameof(OnDeath), nameof(DamageThrottle), nameof(DamageLimit), nameof(HealthRegeneration),
+                nameof(InvulnerabilityTime),
             })
             {
                 OnPropertyChanged(name);
@@ -248,6 +279,32 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal static string NoCovenantText(Guid estateOwnerId) => estateOwnerId == Guid.Empty
             ? "There is no Covenant provided for this Estate."
             : "There is no Covenant provided for this Estate. The land on this estate is being sold by the Estate owner, not Linden Lab.  Please contact the Estate Owner for sales details.";
+
+        /// <summary>The On Death choices of floater_combat_settings.xml.</summary>
+        internal static string DescribeDeath(byte? action)
+        {
+            return action switch
+            {
+                null => "-",
+                0 => "Teleport Home",
+                1 => "Parcel Landing Point",
+                2 => "Region Telehub",
+                3 => "No Action",
+                { } other => string.Create(CultureInfo.CurrentCulture, $"Unknown ({other})"),
+            };
+        }
+
+        private static string Amount(float? value, string unit, string? zero = null)
+        {
+            if (value == 0 && zero is not null)
+            {
+                return zero;
+            }
+
+            return value is { } known ? string.Create(CultureInfo.CurrentCulture, $"{known:0.##} {unit}") : "-";
+        }
+
+        private bool HasCombatFlag(uint flag) => ((_info?.CombatFlags ?? 0) & flag) != 0;
 
         private bool Has(ulong flag) => _info is not null && (_flags & flag) != 0;
 

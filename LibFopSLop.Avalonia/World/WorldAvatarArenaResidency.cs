@@ -177,6 +177,17 @@ namespace LibFopSLop.Avalonia.World
 
         public int IndexFreeRanges => _indices?.FreeRangeCount ?? 0;
 
+        public long VertexEnd => _vertices?.End ?? 0;
+
+        public long IndexEnd => _indices?.End ?? 0;
+
+        /// <summary>Gives free space at the end back; what is resident keeps its place.</summary>
+        public void Shrink(long vertexCapacity, long indexCapacity)
+        {
+            _vertices?.Shrink(vertexCapacity);
+            _indices?.Shrink(indexCapacity);
+        }
+
         public int ResidentSegments => _entries.Count;
 
         public int PendingFrees => _pending.Count;

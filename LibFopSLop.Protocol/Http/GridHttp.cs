@@ -25,7 +25,21 @@ namespace LibFopSLop.Protocol.Http
         /// <summary>Delay used by capability retry loops (the viewer's media retry is 5 s); offline tests replace it.</summary>
         public Func<TimeSpan, CancellationToken, Task> DelayAsync { get; set; } = Task.Delay;
 
-        public GridHttp() : this(new SocketsHttpHandler
+        private readonly RenewableHandler? _connections;
+
+        public GridHttp() : this(new RenewableHandler(CreateConnections))
+        {
+        }
+
+        private GridHttp(RenewableHandler connections) : this(new WebRetryHandler(new NetworkOutageHandler(connections)))
+        {
+            _connections = connections;
+        }
+
+        /// <summary>Gives up all open connections, as after a change of network. Requests under way fail.</summary>
+        public void RenewConnections() => _connections?.Renew();
+
+        private static SocketsHttpHandler CreateConnections() => new()
         {
             AllowAutoRedirect = false,
             Proxy = NetworkProxy.Grid,
@@ -34,9 +48,8 @@ namespace LibFopSLop.Protocol.Http
             MaxConnectionsPerServer = MaxConnectionsPerServer,
             EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
-        })
-        {
-        }
+            SslOptions = { RemoteCertificateValidationCallback = CertificateWatch.Check },
+        };
 
         /// <summary>Creates an instance for offline testing. Disposing it also disposes the handler.</summary>
         public GridHttp(HttpMessageHandler handler)
@@ -79,7 +92,7 @@ namespace LibFopSLop.Protocol.Http
             ct.ThrowIfCancellationRequested();
 
             var request = GridLoginXml.CreateRequest(username, credential, start, answers);
-            var (response, _) = await PostXmlAsync(s_loginEndpoint, "text/xml", request, GridErrorCode.InvalidLoginResponse, ct).ConfigureAwait(false);
+            var (response, _) = await PostXmlAsync(s_loginEndpoint, "text/xml", request, GridErrorCode.InvalidLoginResponse, WebRetry.Never, ct).ConfigureAwait(false);
             var login = GridLoginXml.ReadResponse(response);
 
             ct.ThrowIfCancellationRequested();
@@ -135,7 +148,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             var request = LlsdXml.WriteStringArray(capabilities);
-            var (response, status) = await PostXmlAsync(seedCapability, LlsdXml.MediaType, request, GridErrorCode.InvalidSeedResponse, ct).ConfigureAwait(false);
+            var (response, status) = await PostXmlAsync(seedCapability, LlsdXml.MediaType, request, GridErrorCode.InvalidSeedResponse, WebRetry.Always, ct).ConfigureAwait(false);
             LlsdXml.Value value;
             try
             {
@@ -202,13 +215,14 @@ namespace LibFopSLop.Protocol.Http
                 && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
         }
 
-        private async Task<(XDocument Document, int Status)> PostXmlAsync(Uri endpoint, string mediaType, string body, GridErrorCode invalidXmlCode, CancellationToken ct)
+        private async Task<(XDocument Document, int Status)> PostXmlAsync(Uri endpoint, string mediaType, string body, GridErrorCode invalidXmlCode, WebRetry retry, CancellationToken ct)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
             {
                 Content = new StringContent(body, System.Text.Encoding.UTF8, mediaType),
             };
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
+            WebRetryHandler.Mark(request, retry);
             var (document, status) = await SendXmlAsync(request, mediaType, invalidXmlCode, ct).ConfigureAwait(false);
             return (document!, status);
         }
@@ -341,7 +355,12 @@ namespace LibFopSLop.Protocol.Http
             }
             catch (HttpRequestException exception)
             {
-                throw new GridException(GridErrorCode.TransportFailure, httpStatus: observedStatus, requestError: exception.HttpRequestError);
+                throw new GridException(GridErrorCode.TransportFailure, httpStatus: observedStatus, requestError: exception.HttpRequestError)
+                {
+                    CertificateFault = exception.HttpRequestError != HttpRequestError.SecureConnectionError
+                        ? CertificateFault.None
+                        : exception.Data[nameof(CertificateFault)] as CertificateFault? ?? CertificateWatch.Take(request.RequestUri?.Host),
+                };
             }
             catch (HttpIOException exception)
             {

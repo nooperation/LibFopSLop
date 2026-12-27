@@ -73,6 +73,7 @@ namespace LibFopSLop.Client
                     [.. Newest(_displayNames).Select(static entry => new StoredDisplayName(entry.Name.AgentId, entry.Name.Username, entry.Name.DisplayName, entry.Name.NextUpdate, entry.At, entry.FreshUntil))]);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var next = $"{path}.{Guid.NewGuid():N}.tmp";
+                DiskRoom.ThrowIfPretendedFull();
                 File.WriteAllBytes(next, JsonSerializer.SerializeToUtf8Bytes(file));
                 File.Move(next, path, overwrite: true);
             }

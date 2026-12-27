@@ -42,12 +42,12 @@
       <Grid Grid.Row="0" ColumnDefinitions="110,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
         <TextBlock Text="Trigger" VerticalAlignment="Center" />
         <TextBox Grid.Column="1" Text="{Binding Trigger, Mode=TwoWay}"
-                 IsReadOnly="{Binding IsLibrary}"
+                 IsReadOnly="{Binding IsReadOnly}"
                  AutomationProperties.Name="Gesture trigger"
                  AutomationProperties.HelpText="The chat text that activates this gesture." />
         <TextBlock Grid.Row="1" Text="Replace with" VerticalAlignment="Center" />
         <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReplaceText, Mode=TwoWay}"
-                 IsReadOnly="{Binding IsLibrary}"
+                 IsReadOnly="{Binding IsReadOnly}"
                  AutomationProperties.Name="Gesture replacement text" />
         <TextBlock Grid.Row="2" Text="Shortcut key" VerticalAlignment="Center" />
         <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8" IsEnabled="{Binding IsEditable}">
@@ -98,19 +98,19 @@
                 <Button Classes="compact" Content="From inventory…" Click="OnPickAnimationClick" />
               </StackPanel>
               <TextBlock Text="Animation name" />
-              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsLibrary}"
+              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Animation name" />
               <TextBlock Text="Animation asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsLibrary}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Animation asset UUID" />
             </StackPanel>
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsSound}">
               <Button Classes="compact" Content="From inventory…" Click="OnPickSoundClick" IsVisible="{Binding IsEditable}" />
               <TextBlock Text="Sound name" />
-              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsLibrary}"
+              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Sound name" />
               <TextBlock Text="Sound asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsLibrary}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Sound asset UUID" />
               <WrapPanel Margin="0,4,0,0">
                 <Button Classes="compact" Content="Preview sound"
@@ -129,7 +129,7 @@
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsChat}">
               <TextBlock Text="Chat text" />
               <TextBox Text="{Binding SelectedStep.ChatText, Mode=TwoWay}" TextWrapping="Wrap"
-                       IsReadOnly="{Binding IsLibrary}"
+                       IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Gesture chat text" />
             </StackPanel>
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsWait}">
@@ -137,7 +137,7 @@
                         ToolTip.Tip="Counts only when the shortcut key started the gesture." />
               <CheckBox Content="Until animations are done" IsChecked="{Binding SelectedStep.WaitsForAnimations}" IsEnabled="{Binding IsEditable}" />
               <CheckBox Content="Time in seconds" IsChecked="{Binding SelectedStep.WaitsForTime}" IsEnabled="{Binding IsEditable}" />
-              <TextBox Text="{Binding SelectedStep.WaitSecondsText, Mode=TwoWay}" IsReadOnly="{Binding IsLibrary}"
+              <TextBox Text="{Binding SelectedStep.WaitSecondsText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
                        AutomationProperties.Name="Gesture wait seconds" />
             </StackPanel>
           </StackPanel>

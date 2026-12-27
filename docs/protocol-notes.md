@@ -26,7 +26,7 @@ General rules the library follows:
 | Milestone | Meaning and viewer evidence |
 | --- | --- |
 | `LoginAccepted` | Affirmative XML-RPC login with session, region, simulator and seed (`llviewernetwork.cpp` `MAIN_GRID_LOGIN_URI` = `https://login.agni.lindenlab.com/cgi-bin/login.cgi`; `lllogininstance.cpp` `constructAuthParams`/`construct_start_string`; `lllogin.cpp`). Legacy `$1$` MD5 verifier over HTTPS. |
-| `SeedGranted` | Successful LLSD seed POST before UDP (`llstartup.cpp` `STATE_SEED_GRANTED_WAIT`; `llviewerregion.cpp` `setSeedCapability`, `requestBaseCapabilitiesCoro`). |
+| `SeedGranted` | Successful LLSD seed POST before UDP (`llstartup.cpp` `STATE_SEED_GRANTED_WAIT`; `llviewerregion.cpp` `setSeedCapability`, `requestBaseCapabilitiesCoro`). Asked for five times, then the session is signed out (`llstartup.cpp:328,1586-1614`); also when signing in is cancelled here. The library opens the circuit for that, because the simulator knows no other way. Live 2026-12-26: Ahern answered 404 to one account for 25 minutes and seven sign-ins, others were let in; after signing in at Dore and teleporting there, signing in at Ahern worked again. |
 | `CircuitEstablished` | The simulator ACKed the `UseCircuitCode` sequence (`gGotUseCircuitCodeAck`), not a local send. |
 | `RegionHandshakeReceived` / `...Acknowledged` | Valid handshake answered with a reliable reply (may precede the circuit ACK); the second means the reply was ACKed (`process_region_handshake`, `unpackRegionHandshake`). |
 | `MovementRequested` / `MovementConfirmed` | Request queued after the circuit ACK; confirmed by `AgentMovementComplete` matching agent, session and region handle. |
@@ -103,6 +103,8 @@ General rules the library follows:
 - **Autopilot cancel:** only movement takeovers stop it: `resetView` from moveAt/moveYaw
   (`llagentcamera.cpp:296-299`), the stop key (`llviewerinput.cpp:703`) and the tracker. State, draw-distance,
   away, editing and mouse-button updates keep going during an approach; cancelling on them never seated.
+- **From one seat to another** the simulator answers with AutoPilot set and then moves the avatar itself, without `AgentSit` (live
+  2026-12-25). `SitOnObjectAsync` waits 3 s for that; only then it stands up and asks again (fixture test).
 - **Seated position:** a parented agent's ObjectUpdate position is the offset in the seat's frame. The agent's
   region position is seat world position + offset × seat rotation; nothing else updates it while seated.
 - **Sit camera:** `CameraEyeOffset`/`CameraAtOffset` stay relative to the sat-on prim (`object + offset * rot`,
@@ -129,6 +131,8 @@ General rules the library follows:
   denial = 0 (`llviewermessage.cpp:5611-5667,5740-5788`; bits in `llscriptruntimeperms.h:43-69`, TriggerAnimation
   = 16, DebitMoney = 2). Never auto-grant; experience-associated grants are refused (needs the experience
   permission workflow). Prompts: 64 pending, 2-minute expiry, local ids (the wire has no transaction id).
+  The message has the owner only as a name, no id. In a busy sandbox a script's repeated request arrived 20 to 60 s
+  apart whatever its timer (2026-12-26).
 - **RevokePermissions** (Low 193, `llagent.cpp:3376-3399`): only TriggerAnimation (16) and OverrideAnimations
   (32768) are accepted; any other bit drops the request. Default mask 0x8010.
 - **ScriptDialog** (Low 190; `llviewermessage.cpp:6488-6636`): object, owner labels, object name, message,
@@ -161,7 +165,9 @@ General rules the library follows:
   the object's region circuit and send `InventoryItemDetails.OwnerId`.
 - **Take copy:** `DeRezObject` (Low 291; destination 1 = acquire/copy, 4 = take, 5 = god copy, plus save/return/
   trash; `llselectmgr.h:68-79`; `llviewermenu.cpp:5050-5244`). `DeRezAck` (Low 292) is only sent for derezzes that
-  create no viewer inventory (task saves); success or ACK never proves an item exists. `UpdateCreateInventoryItem`
+  create no viewer inventory (task saves); success or ACK never proves an item exists. Destination 0 without a folder is
+  ignored without a word; 4 without one goes to Objects. The viewer names the folder (`ObjectProperties` FolderID, the one
+  it was rezzed from) for 4 and Objects for 1. `UpdateCreateInventoryItem`
   is not correlated by transaction for normal take copy (live: the reply's transaction did not match), so
   confirm by a new matching item (owner/creator/name/type/parent) via AIS. Live: object asset UUIDs come back
   zero in both UDP and AIS; treat as unknown. `shadow_id` decodes by UUID-byte XOR (`llinventory.cpp:1038-1056`).
@@ -244,8 +250,14 @@ General rules the library follows:
   N zero bytes, extended runs use a cumulative count; only use it when shorter. Strip the appended ACK tail
   (big-endian ids + trailing count) before expanding; `PacketAck` entries are little-endian with a leading count.
 - **Reliability** (`llcircuit.cpp`): resend the same sequence with the resent flag; ACK reliable duplicates
-  without redispatch; echo ping ids. `UseCircuitCode`: 3 retries at 5 s (`settings.xml`); other reliable traffic
-  fixed 1 s intervals. Bounded receive history, monotonic clock.
+  without redispatch; echo ping ids. Official `UseCircuitCode` at sign-in: 3 retries at 5 s (`settings.xml`). Bounded receive history, monotonic clock.
+  This client differs on purpose for the startup messages (`UseCircuitCode`, `RegionHandshakeReply`, `CompleteAgentMovement`): 9 repeats at 2 s,
+  and `UseCircuitCode` to a teleport destination until the 55 s limit, because there is no way back to the old region by then. Other traffic waits
+  five times the averaged ping, at least 1 s, as `llcircuit.cpp:354-357`.
+- **Web requests are repeated.** The official viewer repeats every request five times after 1, 2, 4, 5 and 5 s (or `Retry-After` below 30 s) for the statuses 499
+  to 599 and broken connections (`httpcommon.cpp:232`, `_httppolicy.cpp:153`, defaults in `_httpinternal.h:130`); not the event queue (`lleventpoll.cpp:180`) nor
+  the chat history service (`llchatservicehistory.cpp:965`). `WebRetryHandler` does the same for requests that only ask or set a value. On purpose it differs
+  for requests that change something: those are repeated only when they never left, because a paid upload that is refused can still be charged.
 - **Post-entry:** throttle, viewport size (virtual for headless), stationary AgentUpdate, DND animation stop,
   walk/run sync (`llviewerthrottle.cpp`, `llviewerwindow.cpp` `sendShapeToSim`, `llagent.cpp`). Hover height:
   POST LLSD real `hover_height` to `AgentPreferences` on every region start, clamped −3..3
@@ -359,7 +371,8 @@ General rules the library follows:
 - **RezScript** (Low 304; `lltooldraganddrop.cpp:1788-1831`, `llviewerobject.cpp:2825-2867`): personal → task script
   with the personal item id, parent = object, active flag, empty transaction; checksum uses the authorized source
   asset id. Requires EQ (for `ScriptRunningReply`). Live: the server sets task LastOwner to the personal owner and a
-  new CreationDate.
+  new CreationDate. Scripts without copy or modify go in too (live 2026-12-26): the object's contents then give a null asset
+  id, source and run state cannot be read, and without copy the item leaves the inventory, with either message.
 - **Notecard into task:** `UpdateTaskInventory` key 0 with the cloned item (creation date refreshed;
   `lltooldraganddrop.cpp:2009-2055`); task reads use asset type 7 via inventory authorization. Same LastOwner/date
   normalization live.
@@ -396,7 +409,8 @@ General rules the library follows:
   first, in the order of the message and each followed by its own parts, and the older parts after them. When the root is unlinked, the next part is the root and the
   others keep their order. `LinkOrder` remembers what this session links.
 - **ObjectLink / ObjectDelink** (`llselectmgr.cpp:5185-5236`): reliable and **unencoded**; root first (repeated when
-  split across packets). Confirm by parent ids in full updates.
+  split across packets). Confirm by parent ids in full updates. `ObjectDelink` separates only the parts it names: with the root alone, the others stay
+  linked to each other, so a linkset is taken apart by naming all of them (`UnlinkLinksetAsync`; measured live with 6 and 24 parts).
 - **ObjectPermissions** (`llselectmgr.cpp:4863-4887,5677-5689`): Override=false, rows of local id/Field/Set/Mask;
   Field is a bit selector 4/8/16 = group/everyone/next owner (`llpermissionsflags.h:76-81`). Next-owner edits need
   no modify permission; everyone-copy needs owner copy+transfer; next-owner copy and transfer cannot both be
@@ -497,6 +511,9 @@ General rules the library follows:
 
 - **Login options:** `inventory-root`, `inventory-skeleton`, `inventory-lib-root`, `inventory-skel-lib`
   (`lllogininstance.cpp`). Skeleton versions are metadata only. COF preferred type is 46 (`FT_CURRENT_OUTFIT`).
+- **Names and descriptions are printable ASCII.** The grid drops other bytes without an error ("café" is kept as "caf"); the simulator puts `?` for each byte in the name of an object in the world (seen live,
+  2026-12-26). The official viewer does not let them be typed (`validateASCIIPrintableNoPipe`, `llfolderview.cpp:224`, `llpanelpermissions.cpp:160`). `InventoryNames` turns accents, typographic quotes and
+  dashes into plain characters and refuses the rest with a sentence; names nobody typed get a space instead (`Corrected`, `llinventory.cpp:363`).
 - **Permission masks after a PATCH:** the grid keeps only the bits that can be set (`next_owner_mask` 7fff7fff came back as 00086000), so compare
   copy, modify, transfer and move only. New items carry 7fffffff.
 - **AIS** (`llaisapi.cpp`): separate inventory/library grants; `category/<id>/children?depth=0`;
@@ -652,6 +669,8 @@ General rules the library follows:
   the region it has (`llworld.cpp:152-158`). A child circuit opened to it takes over the datagrams of the agent's
   circuit (one socket, routed by sender), which then starves: no pings answered, later teleports ignored,
   `HeartbeatTimeout` after 100 s. `OpenNeighborAsync` ignores the agent's own region.
+- **A refused send** (no route while Wi-Fi is down) is a lost packet, not the end (`send_packet`, `llmessage/net.cpp:336`); reliable packets
+  are repeated as usual. The simulator kept an agent it had not heard for 80 s (Dore, 2026-12-26); `CircuitHealth.Silence` tells how long.
 - **After `TeleportCancel`** the simulator still sends the `TeleportStart`/`TeleportProgress` it had under way, then
   `TeleportFailed`. `TeleportProgress` messages are names (`sending_dest`, `resolving`, `sending_landmark`; texts in
   `teleport_strings.xml`); flags seen: 16 location, 8 landmark, `1 << 17` within the region.
@@ -695,6 +714,11 @@ viewer has none of these gaps because its work is queued against the region obje
   `ClientSession.DiscoverPromotedCapabilitiesAsync`: 30 attempts, pause 0.5 s doubling to 8 s, each failure a
   `CapabilityRefreshFailedEvent`, `RegionTransitionFailedEvent` only when the last one fails, abandoned when the
   agent moves on to another region.
+- **RenderMaterials belongs to the object's region.** A region knows only the materials of its own objects (`mGetQueue` is keyed by
+  region, `llmaterialmgr.cpp:608-690`) and leaves unknown ids out of its answer; in Ahern the agent's region did not know 569 of 588.
+  A PUT names the face's object by local id, which in another region is another object. The region takes about 4 requests a second
+  (`RenderMaterialsCapability`; 503 beyond that), so ask for everything once (GET) and for the rest in groups of
+  `MaxMaterialsPerTransaction` (50): `GetAllLegacyMaterialsForRegionAsync`, `GetLegacyMaterialsForRegionAsync`.
 - **RenderMaterials requests wait for capabilities.** `LLMaterialMgr::processGetQueue` skips a region until
   `capabilitiesReceived` (`llmaterialmgr.cpp:631`). `GetLegacyMaterialsAsync` threw "No active region capabilities"
   instead; the new simulator sends objects in the window, so about 300 material requests per crossing failed and the
@@ -706,12 +730,20 @@ viewer has none of these gaps because its work is queued against the region obje
 
 ## Scene observation and caching
 
+- **Avatars are not among the observed objects.** `Objects.GetObserved`/`FindObserved` never return one, the own neither, so a test for
+  pcode 47 there is always false. Use `client.Avatar.GetObserved`, `FindObserved`, `FindSeat` (the root of what they sit on) and
+  `FindLocation`; inside the library `ClientSession.FindAvatar`, `FindAvatarByLocalId`, `GetAvatarPosition`.
+
 - Full updates carry identity; terse updates use local ids (ignore unknown ids and older sequences). `KillObject`
   removes local ids from the scene; it does not prove permanent deletion.
+- **KillObject at sign-in** also names objects the session does not know yet: ~520 cached ones in Ahern, which the same
+  simulator then names in `ObjectUpdateCached`. A kill of an unknown object must leave its cache row alone
+  (llviewermessage.cpp:3682 skips it before `killCacheEntry`); a kill of a live root takes its children's rows too
+  (llviewerregion.cpp:1155). Worn objects are hardly ever offered from the cache (8 of 11,150).
 - **ObjectUpdateCached** (High 14: region handle, time dilation, rows of ID/CRC/UpdateFlags) → on a cache miss send
-  reliable `RequestMultipleObjects` (Low 264, cache-miss type + local id) (`processCachedObjectUpdate`). The library
-  has no persistent object cache and advertises an empty cache in the handshake, so simulators should not send
-  cached updates; the path is offline-tested only. Batches of 255 ids.
+  reliable `RequestMultipleObjects` (Low 264, cache-miss type + local id) (`processCachedObjectUpdate`). With
+  rows stored for the region's CacheID the handshake reply offers the cache (flags 5, otherwise 6) and rows with a
+  matching CRC are restored from `ObjectDiskCache`. Batches of 255 ids.
 - **Own animations that do not loop** stay signalled to everyone until the viewer sends a stop for them; the region does not end them
   (`LLAgent::requestStopMotion`, `llagent.cpp:2675`), whoever started them. The time is duration minus ease-out from the asset's header
   (`llmotioncontroller.cpp:961-979`); face expressions have no asset and take 1.4 s (`llemote.h:38-40`). `ClientSession.AnimationEnds.cs` sends one
@@ -827,7 +859,8 @@ settings.
 
 - `RequestRegionInfo` (Low 141, AgentData only; anyone may ask) → `RegionInfo` (Low 142): core fields, then optional
   `RegionInfo2` (product), `RegionInfo3` (extended flags), `RegionInfo5` (chat ranges: whisper 10, say 20, shout
-  100 live) and `CombatSettings` — probe each trailing block; the chat block is not last. `SimStats` (Low 140;
+  100 live) and `CombatSettings` (`llfloatercombatsettings.cpp`; live on mainland: flags 5, on death 0, throttle and limit 0,
+  regeneration 0.17) — probe each trailing block; the chat block is not last, and an empty one is a zero count. `SimStats` (Low 140;
   `process_sim_stats`, `llviewermessage.cpp:3940-3995`) and `SimulatorViewerTimeMessage` (Low 150: clock, sun).
 - The simulator version is `AgentMovementComplete` `SimData.ChannelVersion` (Variable 2 at body offset 68, after
   AgentData and Data). The official viewer keeps it as `gLastVersionChannel` (`llviewermessage.cpp:2993`) and shows it
@@ -848,6 +881,7 @@ settings.
   (15 s). Trigger audibility = `canHearSound` (`llviewerparcelmgr.cpp:800-868`): inside the agent's parcel → heard;
   otherwise PF_SOUND_LOCAL (bit 15) or overlay PARCEL_SOUND_LOCAL (0x20) silences; out-of-grid cells count as
   sound-local. UI click asset `4c8c3c77-de8d-bde2-b9b8-32635e0fd4a6` is a free test sound.
+  A `SoundTrigger` sent by an avatar reached nobody on a parcel that allows avatar sounds to its group only (Sandbox Island); in Ahern it does. Typing sounds come from the animation and are heard.
 - **CoarseLocationUpdate** (Medium 6, also over EQ `/message/CoarseLocationUpdate`): rows of X/Y/Z bytes (Z × 4 m),
   `Index` with signed You/Prey (−1 absent), optional AgentData UUIDs. Replace the whole list each time. Global
   position = handle origin (metres) + row offsets.
@@ -979,7 +1013,10 @@ settings.
 - **Persistent chat** (`llchatservicehistory*.cpp`): `PersistentChatConversationsRequest` GET (rows
   `conversation_type`/`conversation_id`/`other_participant_id`/`last_msg_id`); `PersistentChatHistoryRequest` POST
   `{conversation_id, limit: 100, before_msg_id}`; direct id = both lowercase account ids sorted and joined with `_`;
-  pages must echo the id; message ids are descending UUIDv1.
+  pages must echo the id; message ids are descending UUIDv1, so they also tell the time. A page with fewer than 100 rows is the last. The list also has system
+  messages (null participant) and, live, a row with the account itself; the library leaves both out. Live: 1,328 messages in 14 pages back to 2026-11-25.
+- **A friend's right to edit objects** (`ChangeUserRights`; `llcallingcard.cpp:664-686`, `llselectmgr.cpp` processObjectProperties): object flags do not change by themselves; `RequestMultipleObjects`
+  brings them. Live: asked at once the simulator still answers with the old flags, asked 2 s later with the new ones, for granting and for taking back.
 - **ViewerAsset** (`llviewerassetstorage.cpp:439-674`): `<cap>/?<type>_id=<uuid>` with names `texture`, `sound`,
   `callcard`, `landmark`, `script`, `clothing`, `object`, `notecard`, `bodypart`, `animatn`, `gesture`, `settings`,
   `material`; waits up to 5 min for region capabilities. Live: the grid no longer grants ViewerAsset in some
@@ -1168,6 +1205,12 @@ settings.
   (2,0,0) for 3 s, NONE after a Hover timeout).
 - **Group membership settings:** `SetGroupContribution` (S32), `SetGroupAcceptNotices` (+ `NewData.ListInProfile`);
   unencoded, no reply (`llagent.cpp:3215-3260`).
+- **Items of several objects** (flag 0x200000): `RezObject` is the same as for one. The region puts the middle of the group at
+  the aimed point, keeps arrangement and rotations, and never says how many there are; the roots arrive within a second.
+  Aimed at a point in the air without a surface it refuses with the alert "Can't rez object: failed to calculate rez position."
+- **Lost items:** AIS `GET /orphans` lists items in no folder; their `parent_id` is the null id. A worn object whose folder
+  was purged seems to end so. The viewer moves them to Lost And Found with `MoveInventoryItem` (`llaisapi.cpp:1710-1726`).
+- **Own attachments:** the agent's `AvatarAppearance` lists attachments without HUDs; the objects parented to the agent have all.
 - **Calling cards:** `OfferCallingCard` relays as 64 bytes (AgentData + destination/transaction);
   `AcceptCallingCard` (transaction + calling-card folder, FT 2) / `DeclineCallingCard`
   (`llviewermessage.cpp:2222-2260`). No viewer code sends offers.
@@ -1230,7 +1273,8 @@ settings.
   rebuilds the position, focus and focus-offset vectors from the components it carries; missing ones are 0
   (`llviewermessage.cpp:4282-4389`). Live, `llSetCameraParams` sent every row each call. `llClearCameraParams` sends
   `ClearFollowCamProperties`, and the manager falls back to the next source on its stack, such as a second worn
-  object's parameters.
+  object's parameters. A source can vanish without that message (a vehicle deleted or returned): the viewer drops it
+  itself, 3 s later (`llviewerobject.cpp:522-525`, `llagentcamera.cpp:1345-1362`; here `CameraClient.ReleaseSource`).
 - **Where test scripts run:** new scripts, worn ones included, do not start on parcels that clear
   PF_ALLOW_OTHER_SCRIPTS: Ahern Welcome Area and Sandbox Cordova (live 2026-12-19; a worn cube's script stayed
   silent after a save, a reset and a re-wear from inventory). Scripts that took controls before arriving keep
@@ -1269,13 +1313,14 @@ settings.
   `avatartexturesrequest`, `pickinforequest` (creator id **then** pick id) (`llavatarpropertiesprocessor.cpp:187-195,
   671-678`). `PickInfoReply`: description is Variable 2, position is a 24-byte `LLVector3d`. `AvatarPicksReply` only
   logs in the viewer and nothing sends `avatarpicksrequest`.
-- `PickInfoUpdate` (pick, creator, TopPick false, null parcel, name, desc, snapshot, position, SortOrder 0,
+- `PickInfoUpdate` (pick, creator, TopPick false, id of the parcel at the pick's position or null, name, desc, snapshot, position, SortOrder 0,
   Enabled); `PickDelete` (pick id). The dataserver writes asynchronously: poll until the new name appears. Grid
   normalizes `\r\n` → `\n`; `SimName` may come back empty.
 - Positions of picks and classifieds are metres of the whole grid, in both directions (`PosGlobal`).
 - `ClassifiedInfoUpdate`: category ids start at 1; flags as `pack_classified_flags_request(renew, false, mature, false)`, so 0x08 for
   Moderate and 0x20 for renewal (`llpanelprofileclassifieds.cpp:1303-1354`). In replies either 0x02 or 0x08 means Moderate.
   `ExpirationDate` is 0 in `ClassifiedInfoReply` and in the search rows (live, 2026-12-24).
+- `ClassifiedInfoRequest` for an ad that is not stored got no reply at all (live, 2026-12-26), so the read after a save asks every 4 s for up to 30 s.
 
 ## IM dialog coverage
 
@@ -1311,12 +1356,40 @@ Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level fact
   notice ("You are chatting with a bot ..."), marked by `metadata.notice.id` (`NoticeId`). It is not a message
   from the sender and must not be auto-answered.
 
+## Script editor server
+
+The viewer's local JSON-RPC 2.0 web socket for the VS Code extension `lindenlab.sl-vscode-plugin` (its `Message_Interfaces.md` describes every message). Sources: `newview/llscripteditorws.cpp`,
+`newview/llpublishedobjectmgr.cpp`, `llcorehttp/lljsonrpcws.cpp`, `llcorehttp/llwebsocketmgr.cpp`.
+
+- Default port 9020 (`ExternalWebsocketSyncPort`). Any request with an `Origin` header gets 403 (`acceptOrigin`, `llwebsocketmgr.h:257`). Batches are refused.
+- The viewer asks first: `session.handshake` with `challenge`, the path of a file that only the user can read. The answer carries the file's content in `challenge_response`; then `session.ok`. A wrong answer, or none
+  in 30 s, gives `session.disconnect` (reason 0 normal, 1 editor closed, 2 protocol error, 3 timeout, 4 internal) and close code 1000. Server request ids are `rpc_<n>` from 1000.
+- Error codes besides the JSON-RPC ones: -32002 unauthorized, -32003 forbidden, -32004 rate limited (`lljsonrpcws.h:124-142`).
+- A script's id is the MD5 hex of `<object id>_<item id>` (null object id for the inventory; `:349`). The extension finds the file `sl_script_NAME_<id>.lsl|.luau` in the `temp_dir` that `script.list` gives.
+- VS Code is started with `vscode://lindenlab.sl-vscode-plugin/connect?port=&object=<root>&script=<item id, or the script's id without an object>` (`:361`).
+- `object.content.save` with `vm: "luau"` on an LSL script means the target `lsl-luau`. Diagnostics count from 1; LSL's own `(line, column)` counts from 0, Luau's `name:line:` from 1.
+- Run-time errors arrive as several debug-channel lines: `<object> [script:<name>] Script run-time error`, then the message (`Math Error`); the official viewer collects them for one second. Seen live, 2026-12-26.
+- The region's `ScriptDefinitions` files are passed on as they are (`language.syntax.cache`): `builtins.txt`, `lsl_definitions.yaml`, `lsl_keywords.xml`, `lua_keywords.xml`, `secondlife.d.luau`,
+  `secondlife.docs.json`, `secondlife_newsolver.d.luau`, `secondlife_selene.yml`, `slua_definitions.yaml`.
+
 ## Debugging live failures
 
 - Smoke `--diagnostic-json` emits `kind`, `code`, `stage`, `elapsedMs`, plus HTTP status or socket error category.
   `httpStatus: null` means none was captured; `ResponseEnded` with a status means headers arrived but the body did not.
 - Login XML-RPC uses boolean fields from `lllogininstance.cpp`/`llsd.cpp`, the content type from
   `llxmlrpctransaction.cpp` and its XML declaration.
+- **Change of address in the middle of a session** (measured by going on from another UDP port, Sandbox Island, 2026-12-27): the region
+  answers nothing at all until the circuit is announced again with `UseCircuitCode`. Then it acknowledges and answers pings, and map items,
+  but the avatar stays with the old address: no `SimStats`, positions, parcel or object messages, also not after `CompleteAgentMovement`, nor
+  after 2.5 minutes of waiting. So the session cannot be moved; a new sign-in works at the first try (4 to 5 s). Announcing a healthy circuit
+  again changes nothing. `ClientSession.AddressChange.cs` uses this as the test (`NetworkAddressChanged`).
+- `seconds_since_epoch` of the login reply is the grid's clock (`llstartup.cpp:4021-4036`, `gUTCOffset`); `AgentClient.ClockOffset`, and `TrueTime` goes by it.
+- An attempt that is cut off after the login was accepted leaves the avatar waiting in the region: seen once, the next sign-in there got no
+  `AgentMovementComplete` for 51 s (`MovementConfirmationTimeout`), and the one after that, 16 s later, got in at once.
+- Outgoing ports a firewall must let through (support article "Using Second Life with a firewall", 2026-12): TCP 53, 80, 443, 12043, 12046,
+  21002; UDP 53, 3478, 3479, 5060, 5062, 12000-29999.
+- `RegionEnteredEvent` is sent a moment before `Connected` completes, so its reader may run first: what it asks of the session goes through
+  `GetStartedSession`, not `GetConnectedSession`.
 - If entry fails, locate the last milestone: at `LoginAccepted` check the seed POST status/shape; at `SeedGranted`
   check `UseCircuitCode` transmission/ACK; after `CircuitEstablished` see which of handshake received/acknowledged/
   movement confirmed is missing. Collect counts and outcomes only — never identifiers, URLs or raw traffic. For chat,
@@ -1378,14 +1451,15 @@ Not an official-viewer feature; the full guide is `docs/rlv.md`. Wire-level fact
   to three rounds; missing `compiled` = failure; no source/running readback wait. Task preflight uses effective
   permissions (group-owned items with GP_OBJECT_MANIPULATE, everyone-modify objects).
 - **Free upload failures:** expose the server body's `message`/`label` even on non-2xx.
-- **Gesture** serialized size limit 1000 bytes. World settings saves post `task_id`/`item_id` to
-  `UpdateSettingsAgentInventory` (`llsettingsvo.cpp:271-292`).
+- **Gesture** serialized size limit 1000 bytes. Settings inside an object post `task_id`/`item_id` to
+  `UpdateSettingsTaskInventory`. The official `llsettingsvo.cpp:262-292` uses the agent capability, but nothing calls it; the grid answers that with 500
+  and `NotFound` for the item in the resident's inventory (2026-12-26).
 - **Display names:** `SetDisplayNameReply` 409 → re-request the name; unresolved `bad_ids` fall back to
   `UUIDNameRequest` (`llavatarnamecache.cpp:250-301`).
 - **Name lifetimes:** the grid gives display names 2 minutes (`Cache-Control`, 2026-12-24). `NamesClient` leaves out
   ids without an answer after 20 s and fails only when none was answered (offline test; what the grid does with unknown ids was not tried).
 - **Persistent chat validation** is strict (row counts, types, canonical ids, v1 time tokens, echoes); the live grid's
-  list contains a self-participant row that the viewer rejects wholesale.
+  list contains a self-participant row, for which the official viewer rejects the whole list. The library skips the row.
 - **UpdateAvatarAppearance** (`llappearancemgr.cpp:3899-4014`): skip when the COF version was already received or a
   request is in flight; a stale-version reply forces `avatartexturesrequest` and retries with the server's expected
   version up to five times at 2^n − 1 s.

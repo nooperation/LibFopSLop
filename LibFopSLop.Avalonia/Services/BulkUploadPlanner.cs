@@ -76,8 +76,8 @@ namespace LibFopSLop.Avalonia.Services
     /// <summary>
     /// File > Upload > Multiple files… / Folder… (LLFileUploadBulk, LLFileUploadBulkFolder; upload_bulk,
     /// get_bulk_upload_expected_cost and do_bulk_upload in llviewermenufile.cpp:540-909). Divergences: sounds may
-    /// also be Ogg Vorbis files, textures are encoded losslessly (the official
-    /// encoder is lossy unless LosslessJ2CUpload), and a texture that several materials share is paid for once.
+    /// also be Ogg Vorbis files, a texture is encoded losslessly where that is small (the official viewer only does so
+    /// up to 128 × 128 with LosslessJ2CUpload), and a texture that several materials share is paid for once.
     /// </summary>
     public static class BulkUploadPlanner
     {
@@ -92,6 +92,9 @@ namespace LibFopSLop.Avalonia.Services
         public const int MaximumTextureDimension = 2048;
 
         private const int SmallMaximumTextureDimension = 1024;
+        // LL_IMAGE_REZ_LOSSLESS_CUTOFF squared, and LAST_TCP_RATE
+        private const int ExactTextureArea = 128 * 128;
+        private const int TextureCompression = 8;
         private const int MinimumImageSize = 4;
         private const int MaximumImageSize = 4096;
 
@@ -294,12 +297,16 @@ namespace LibFopSLop.Avalonia.Services
             return EncodeTexture(rgba, targetWidth, targetHeight, LocalImageDecoder.HasAlpha(rgba));
         }
 
-        /// <summary>Encodes pixels as a texture, with or without their alpha.</summary>
-        internal static byte[] EncodeTexture(byte[] rgba, int targetWidth, int targetHeight, bool withAlpha)
+        /// <summary>
+        /// Encodes pixels as a texture, with or without their alpha (LLViewerTextureList::convertToUploadFile). Without loss
+        /// when it is small, as sculpt maps are, when that takes no more room than an eighth of the pixels, or when
+        /// <paramref name="exact"/> asks for it, as the official viewer does for normal maps; otherwise in that eighth.
+        /// </summary>
+        internal static byte[] EncodeTexture(byte[] rgba, int targetWidth, int targetHeight, bool withAlpha, bool exact = false)
         {
             if (withAlpha)
             {
-                return Jpeg2000Encoder.EncodeLossless(rgba, targetWidth, targetHeight, 4);
+                return Encode(rgba, targetWidth, targetHeight, 4, exact);
             }
 
             var rgb = new byte[targetWidth * targetHeight * 3];
@@ -310,7 +317,15 @@ namespace LibFopSLop.Avalonia.Services
                 rgb[target + 2] = rgba[source + 2];
             }
 
-            return Jpeg2000Encoder.EncodeLossless(rgb, targetWidth, targetHeight, 3);
+            return Encode(rgb, targetWidth, targetHeight, 3, exact);
+        }
+
+        private static byte[] Encode(byte[] pixels, int width, int height, int components, bool exact)
+        {
+            var lossless = Jpeg2000Encoder.EncodeLossless(pixels, width, height, components);
+            return exact || width * height <= ExactTextureArea || lossless.Length <= pixels.Length / TextureCompression
+                ? lossless
+                : Jpeg2000Encoder.Encode(pixels, width, height, components, TextureCompression);
         }
 
         /// <summary>Reads an image file's dimensions from its header (null when unreadable).</summary>

@@ -77,6 +77,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Sits on the nearest seat nobody is on; used again, on the next one.</summary>
+        public async Task SitOnNearestSeatAsync()
+        {
+            if (_session.Client is not { } client || client.Regions.Current is not { } region || client.Avatar.Location is not { } location)
+            {
+                return;
+            }
+
+            var taken = client.Avatar.GetObserved()
+                .Where(static avatar => avatar.ParentLocalId != 0)
+                .Select(avatar => client.Avatar.FindSeat(avatar.Id)?.Id ?? Guid.Empty)
+                .ToHashSet();
+            if (NearestSeat.Find(client.Objects.GetObserved(), taken, region.Handle, location.Position) is not { } seat)
+            {
+                AddSystemMessage($"There is no seat within {NearestSeat.Range:0} metres: nothing you sit on with a click.", ChatMessageKind.System);
+                return;
+            }
+
+            DiagnosticsHub.Record("nearest-seat", "Seat found.", seat);
+            await SitOnObjectAsync(seat.Id, seat.Name).ConfigureAwait(true);
+        }
+
         public async Task SitAgainAsync()
         {
             if (_session.Client?.Regions.Current is not { } region)

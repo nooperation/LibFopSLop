@@ -1,4 +1,7 @@
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.Views;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -79,6 +82,41 @@ public sealed class ConversationLogTests
         Assert.Equal(new Guid("00000000-0000-0000-0000-0000000000f0"), ConversationLog.DirectSessionId(agent, other));
         Assert.Equal(ConversationLog.DirectSessionId(agent, other), ConversationLog.DirectSessionId(other, agent));
         Assert.Equal(agent, ConversationLog.DirectSessionId(agent, agent));
+    }
+
+    [Fact]
+    public void TheGridsChatsJoinTheKeptOnes()
+    {
+        var self = new Guid("00000000-0000-0000-0000-0000000000ff");
+        var known = new Guid("00000000-0000-0000-0000-000000000001");
+        var elsewhere = new Guid("00000000-0000-0000-0000-000000000002");
+        var kept = new ConversationLogEntry(1000, ConversationLogType.Direct, false, "Known", known, ConversationLog.DirectSessionId(self, known), "Known");
+        var group = new ConversationLogEntry(1500, ConversationLogType.Group, false, "Group", Participant, Participant, "Group");
+
+        var rows = ConversationLogRow.Merge(
+            [kept, group],
+            [
+                new GridConversation(known, "Known", DateTimeOffset.FromUnixTimeSeconds(2000)),
+                new GridConversation(elsewhere, "Elsewhere", DateTimeOffset.FromUnixTimeSeconds(3000)),
+            ],
+            self);
+
+        Assert.Equal(["Elsewhere", "Known", "Group"], rows.Select(static row => row.Entry.Name));
+        Assert.Equal([false, true, true], rows.Select(static row => row.IsKept));
+        Assert.Equal([true, true, false], rows.Select(static row => row.IsOnGrid));
+        Assert.Equal(2000, rows[1].Entry.Time);
+        // Blocking somebody hides the chat with them, not a group they are in
+        Assert.Equal([false, true, false], rows.Select(row => row.IsWith(new HashSet<Guid> { known, Participant })));
+    }
+
+    [Theory]
+    [InlineData(true, false, "Alex lets you edit their objects.")]
+    [InlineData(false, true, "Alex no longer lets you edit their objects.")]
+    [InlineData(false, false, null)]
+    public void AChangedRightToEditIsTold(bool granted, bool revoked, string? expected)
+    {
+        var rights = new FriendRightsChangedEvent(Participant, []) { ModifyObjectsGranted = granted, ModifyObjectsRevoked = revoked };
+        Assert.Equal(expected, MainViewModel.DescribeRightsChange(rights, "Alex"));
     }
 
     [Theory]

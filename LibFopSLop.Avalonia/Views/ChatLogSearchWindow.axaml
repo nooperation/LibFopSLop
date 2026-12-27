@@ -17,8 +17,11 @@
     </Grid>
     <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,6,0,6"
                AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Search status" />
-    <Button DockPanel.Dock="Bottom" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90"
-            HorizontalAlignment="Right" Margin="0,8,0,0" />
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" LastChildFill="False">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+      <Button x:Name="ImportButton" Content="Copy chats from another viewer…" Click="OnImportClick"
+              AutomationProperties.HelpText="Adds the chats the official viewer or one made from it saved on this computer." />
+    </DockPanel>
     <Grid RowDefinitions="3*,Auto,2*">
       <ListBox x:Name="HitList" AutomationProperties.Name="Lines found, newest day first"
                AutomationProperties.HelpText="Select a line to read the chat around it below.">

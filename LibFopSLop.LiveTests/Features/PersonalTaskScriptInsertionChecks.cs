@@ -38,7 +38,7 @@ namespace LibFopSLop.LiveTests.Features
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
                     await using var reader = events.ReadAllAsync(stop.Token).GetAsyncEnumerator(stop.Token);
                     if (await reader.MoveNextAsync() != true || reader.Current.Result != inserted
-                        || inserted.State.Running != running || inserted.State.Mono != true || inserted.AssetId != compiled.UploadedAssetId)
+                        || inserted.State?.Running != running || inserted.State.Mono != true || inserted.AssetId != compiled.UploadedAssetId)
                     {
                         throw new LiveCheckException("PersonalScriptInsertionEventOrRuntimeUnconfirmed");
                     }

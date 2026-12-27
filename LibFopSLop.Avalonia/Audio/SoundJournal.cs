@@ -2,8 +2,9 @@ using System.Numerics;
 
 namespace LibFopSLop.Avalonia.Audio
 {
-    /// <summary>A sound the user does not want to hear, with where it was first heard, since sounds have no names.</summary>
-    public sealed record SilencedSound(Guid Id, string Source);
+    /// <summary>A sound the user wants to hear quieter or not at all, with where it was first heard, since sounds have no names.</summary>
+    /// <param name="Percent">How loud it still is; 0 is silent.</param>
+    public sealed record SilencedSound(Guid Id, string Source, int Percent = 0);
 
     /// <summary>What was heard around the user: one entry for each sound of each source, the newest <see cref="Capacity"/> of them.</summary>
     public sealed class SoundJournal

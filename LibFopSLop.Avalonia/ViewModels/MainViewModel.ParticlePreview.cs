@@ -120,8 +120,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task<bool> WaitForParticlesAsync(SecondLifeClient client, Guid objectId, Func<SimParticleSystem?, bool> isWanted)
         {
-            var deadline = DateTime.UtcNow + s_particleWait;
-            while (DateTime.UtcNow < deadline)
+            var deadline = TrueTime.UtcNow.UtcDateTime + s_particleWait;
+            while (TrueTime.UtcNow.UtcDateTime < deadline)
             {
                 if (client.Objects.TryGetObservedById(objectId, out _) && isWanted(GetParticles(objectId)))
                 {

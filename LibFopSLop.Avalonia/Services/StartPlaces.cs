@@ -41,8 +41,7 @@ namespace LibFopSLop.Avalonia.Services
         {
             try
             {
-                System.IO.Directory.CreateDirectory(directory);
-                File.WriteAllText(Path.Combine(directory, FileName), JsonSerializer.Serialize(places));
+                OwnFiles.Replace(Path.Combine(directory, FileName), JsonSerializer.Serialize(places));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

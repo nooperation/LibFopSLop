@@ -495,7 +495,7 @@
                   <TextBlock Text="{Binding NoticeDetailTitle}" Classes="sectionTitle"
                              IsVisible="{Binding HasNoticeDetailTitle}"
                              TextWrapping="Wrap" />
-                  <SelectableTextBlock Text="{Binding NoticeDetail}"
+                  <SelectableTextBlock views:LinkText.WrittenAt="{Binding NoticeWrittenAt}" views:LinkText.Text="{Binding NoticeDetail}"
                                        Classes="readOnlyText"
                                        TextWrapping="Wrap"
                                        MinHeight="120"

@@ -22,7 +22,8 @@ namespace LibFopSLop.Avalonia.Views
         string? Error = null,
         ImageViewerUploader? Uploader = null,
         bool MetadataLinks = false,
-        bool HasPicture = true);
+        bool HasPicture = true,
+        string? Heading = null);
 
     public partial class ImageViewerWindow : Window
     {
@@ -81,6 +82,12 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 var result = await loader();
+                if (string.IsNullOrWhiteSpace(result.Heading) == false)
+                {
+                    Title = result.Heading;
+                    HeadingText.Text = result.Heading;
+                }
+
                 if (string.IsNullOrWhiteSpace(result.Metadata) == false && result.MetadataLinks == true)
                 {
                     // Place descriptions: untrusted links like the official expandable text (llexpandabletextbox.cpp:246).

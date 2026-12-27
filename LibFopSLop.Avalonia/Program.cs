@@ -11,6 +11,8 @@ class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Decides where everything is kept, crash reports too
+        Services.PortableData.FinishCopy();
         // Before anything else, so a failure during startup is reported too.
         Services.CrashReporter.Install();
         if (Services.OutsideLinks.FromArguments(args) is { } link)
@@ -24,6 +26,10 @@ class Program
         }
 
         Services.StartArguments.Current = Services.StartArguments.Read(args);
+        if (OperatingSystem.IsWindows() && Services.StartArguments.Current is { } start && Services.SignedInAccount.BringToFront(start.Account))
+        {
+            return;
+        }
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }

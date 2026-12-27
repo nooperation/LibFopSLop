@@ -33,6 +33,37 @@ public sealed class LoginShortcutTests
     }
 
     [Fact]
+    public void AnAccountOpenInAnotherWindowIsSignedInToOnlyAfterAWarning()
+    {
+        var requests = new List<string>();
+        var login = new LoginViewModel(new ViewerSettings())
+        {
+            AccountName = "First Last",
+            Password = "made up",
+            IsOpenElsewhere = static account => SavedAccount.IsSame(account, "first.last"),
+            ConnectRequested = request =>
+            {
+                requests.Add(request.AccountName);
+                return Task.CompletedTask;
+            },
+        };
+
+        login.ConnectCommand.Execute(null);
+        Assert.Empty(requests);
+        Assert.True(login.HasError);
+
+        // Another account in between: the answer was not about this one
+        login.AccountName = "Other One";
+        login.ConnectCommand.Execute(null);
+        login.AccountName = "First Last";
+        login.ConnectCommand.Execute(null);
+        Assert.Equal(["Other One"], requests);
+
+        login.ConnectCommand.Execute(null);
+        Assert.Equal(["Other One", "First Last"], requests);
+    }
+
+    [Fact]
     public void AnAccountWithoutPasswordWaitsForOne()
     {
         var settings = new ViewerSettings();

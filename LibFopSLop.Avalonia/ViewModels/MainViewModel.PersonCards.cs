@@ -29,11 +29,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
-            if (_personCardProfiles.TryGetValue(agentId, out var known) == false || DateTime.UtcNow - known.Read > s_personCardAge)
+            if (_personCardProfiles.TryGetValue(agentId, out var known) == false || TrueTime.UtcNow.UtcDateTime - known.Read > s_personCardAge)
             {
                 try
                 {
-                    known = (await client.Avatar.GetAgentProfileAsync(agentId, _sessionLifetime.Token).ConfigureAwait(true), DateTime.UtcNow);
+                    known = (await client.Avatar.GetAgentProfileAsync(agentId, _sessionLifetime.Token).ConfigureAwait(true), TrueTime.UtcNow.UtcDateTime);
                 }
                 catch (Exception error) when (error is GridException or HttpRequestException or TimeoutException or OperationCanceledException or InvalidOperationException)
                 {
@@ -58,7 +58,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private PersonCard BuildPersonCard(Guid agentId, string name, AgentProfileDocument? profile)
         {
             var facts = new List<string>(4);
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = DateOnly.FromDateTime(TrueTime.UtcNow.UtcDateTime);
             if (profile is not null && AccountAge.Since(profile.MemberSince, profile.HideAge) is { } since)
             {
                 facts.Add(PersonCardText.Age(since, today));

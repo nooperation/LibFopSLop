@@ -198,7 +198,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (DiagnosticsHub.IsEnabled == true)
                 {
-                    var observed = client?.Objects.FindObserved(state.AvatarId);
+                    var observed = client?.Avatar.FindObserved(state.AvatarId);
                     DiagnosticsHub.Record("audio", "Typing sound not played.", new
                     {
                         avatarId = state.AvatarId,
@@ -242,9 +242,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return TryGetAudioScenePosition(self.RegionHandle, self.Position, out scene);
                 }
 
-                return client.Objects.FindObserved(avatarId) is { } avatar
-                    && client.Objects.TryGetObservedPosition(avatarId, out var position) == true
-                    && TryGetAudioScenePosition(avatar.RegionHandle, position, out scene);
+                return client.Avatar.FindLocation(avatarId) is { } location
+                    && TryGetAudioScenePosition(location.RegionHandle, location.Position, out scene);
             }
             catch (InvalidOperationException)
             {

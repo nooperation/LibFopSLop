@@ -1,4 +1,4 @@
-// Minimal lossless JPEG 2000 encoder. The MQ coder, packet-header bit writer, tag trees, packet header layout,
+// Lossless JPEG 2000 encoder; Jpeg2000Encoder.Lossy.cs has the lossy one. The MQ coder, packet-header bit writer, tag trees, packet header layout,
 // reversible 5/3 forward transform, RCT and marker values follow OpenJPEG's encoder (mqc.c, bio.c, tgt.c, t2.c,
 // dwt.c, mct.c, j2k.c; see docs/jpeg2000-upstream.md); tier-1 implements the same EBCOT passes and contexts as t1.c.
 // Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium, and the OpenJPEG contributors.
@@ -11,10 +11,9 @@ namespace LibFopSLop.Jpeg2000;
 /// <summary>
 /// Encodes 8-bit images as a raw JPEG 2000 codestream (J2C): one tile, reversible 5/3 wavelet, RCT for three or more
 /// components, 64×64 code-blocks, one quality layer, LRCP order, no precinct partition, no SOP/EPH markers. The
-/// output is lossless and decodes with any conforming decoder; it is meant for small uploads such as profile images,
-/// where it replaces a lossy third-party encoder.
+/// output is lossless and decodes with any conforming decoder. <see cref="Encode"/> keeps to a size instead.
 /// </summary>
-public static class Jpeg2000Encoder
+public static partial class Jpeg2000Encoder
 {
     private const int CodeBlockExponent = 6; // 64×64
     private const int MinimumGuardBits = 2;
@@ -39,22 +38,8 @@ public static class Jpeg2000Encoder
         int components,
         int? decompositionLevels = null)
     {
-        if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
-        {
-            throw new ArgumentOutOfRangeException(nameof(width), "Dimensions must be 1–16384.");
-        }
-
-        if (components is < 1 or > 255)
-        {
-            throw new ArgumentOutOfRangeException(nameof(components), "1–255 components are supported.");
-        }
-
-        if (pixels.Length < (long)width * height * components)
-        {
-            throw new ArgumentException("The pixel buffer is too small.", nameof(pixels));
-        }
-
-        var levels = decompositionLevels ?? Math.Min(5, FloorLog2(Math.Min(width, height)));
+        CheckInput(pixels, width, height, components);
+        var levels = decompositionLevels ?? DefaultLevels(width, height);
         levels = Math.Clamp(levels, 0, 32);
         var useMct = components >= 3;
 
@@ -94,15 +79,7 @@ public static class Jpeg2000Encoder
 
         // Tier-1 every code-block of every band, keeping the per-resolution packet inputs.
         var resolutionCount = levels + 1;
-        var coded = new BandBlocks[components][][];
-        for (var component = 0; component < components; component++)
-        {
-            coded[component] = new BandBlocks[resolutionCount][];
-            for (var resolution = 0; resolution < resolutionCount; resolution++)
-            {
-                coded[component][resolution] = EncodeResolution(planes[component], width, height, levels, resolution);
-            }
-        }
+        var coded = EncodeBlocks(planes, width, height, levels);
 
         // Guard bits: OpenJPEG's default two, raised if a band (RCT chroma, high-pass gain) needs more planes.
         var guardBits = MinimumGuardBits;
@@ -137,17 +114,45 @@ public static class Jpeg2000Encoder
         {
             for (var component = 0; component < components; component++)
             {
-                EncodePacket(body, coded[component][resolution]);
+                EncodePacket(body, coded[component][resolution], 0);
             }
         }
 
-        return WriteCodestream(width, height, components, levels, useMct, guardBits, body);
+        var bandSteps = new ushort[(3 * levels) + 1];
+        for (var band = 0; band < bandSteps.Length; band++)
+        {
+            bandSteps[band] = (ushort)(Precision + Gain(band == 0 ? 0 : ((band - 1) % 3) + 1));
+        }
+
+        return WriteCodestream(width, height, components, levels, useMct, guardBits, layers: 1, reversible: true, bandSteps, body);
     }
+
+    private static void CheckInput(ReadOnlySpan<byte> pixels, int width, int height, int components)
+    {
+        if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), "Dimensions must be 1–16384.");
+        }
+
+        if (components is < 1 or > 255)
+        {
+            throw new ArgumentOutOfRangeException(nameof(components), "1–255 components are supported.");
+        }
+
+        if (pixels.Length < (long)width * height * components)
+        {
+            throw new ArgumentException("The pixel buffer is too small.", nameof(pixels));
+        }
+    }
+
+    private static int DefaultLevels(int width, int height) => Math.Min(5, FloorLog2(Math.Min(width, height)));
 
     // ---------------------------------------------------------------------------------------------------------
     // Codestream
 
-    private static byte[] WriteCodestream(int width, int height, int components, int levels, bool useMct, int guardBits, ByteSink body)
+    /// <param name="bandSteps">Per band the exponent alone (reversible), or exponent and mantissa.</param>
+    private static byte[] WriteCodestream(
+        int width, int height, int components, int levels, bool useMct, int guardBits, int layers, bool reversible, ushort[] bandSteps, ByteSink body)
     {
         var output = new ByteSink(body.Length + 256);
         output.WriteUInt16(0xFF4F); // SOC
@@ -174,23 +179,28 @@ public static class Jpeg2000Encoder
         output.WriteUInt16(0xFF52); // COD
         output.WriteUInt16(12);
         output.WriteByte(0); // Scod: default precincts, no SOP/EPH
-        output.WriteByte(0); // LRCP
-        output.WriteUInt16(1); // layers
+        output.WriteByte(reversible ? (byte)0 : (byte)1); // LRCP, or RLCP: a part from the start is a smaller picture
+        output.WriteUInt16((ushort)layers);
         output.WriteByte(useMct ? (byte)1 : (byte)0);
         output.WriteByte((byte)levels);
         output.WriteByte(CodeBlockExponent - 2);
         output.WriteByte(CodeBlockExponent - 2);
         output.WriteByte(0); // code-block style
-        output.WriteByte(1); // reversible 5/3
+        output.WriteByte(reversible ? (byte)1 : (byte)0); // 5/3 or 9/7
 
-        var bandCount = (3 * levels) + 1;
-        output.WriteUInt16(0xFF5C); // QCD: no quantization, one exponent byte per band
-        output.WriteUInt16((ushort)(3 + bandCount));
-        output.WriteByte((byte)(guardBits << 5));
-        for (var band = 0; band < bandCount; band++)
+        output.WriteUInt16(0xFF5C); // QCD: no quantization, or a step for each band
+        output.WriteUInt16((ushort)(3 + (bandSteps.Length * (reversible ? 1 : 2))));
+        output.WriteByte((byte)((guardBits << 5) | (reversible ? 0 : 2)));
+        foreach (var step in bandSteps)
         {
-            var orient = band == 0 ? 0 : ((band - 1) % 3) + 1;
-            output.WriteByte((byte)((Precision + Gain(orient)) << 3));
+            if (reversible)
+            {
+                output.WriteByte((byte)(step << 3));
+            }
+            else
+            {
+                output.WriteUInt16(step);
+            }
         }
 
         output.WriteUInt16(0xFF90); // SOT
@@ -285,9 +295,17 @@ public static class Jpeg2000Encoder
     private sealed class CodeBlock
     {
         public int NumBps;
-        public int Passes;
         public byte[] Data = [];
-        public int Length;
+        /// <summary>For each pass, the bytes that decode up to its end and the squared error it has removed so far.</summary>
+        public int[] PassRates = [];
+        public double[] PassGains = [];
+        /// <summary>For each layer, the passes in it and those before it.</summary>
+        public int[] LayerPasses = [0];
+        public int LengthBits;
+
+        public int PassesBefore(int layer) => layer == 0 ? 0 : LayerPasses[layer - 1];
+
+        public int RateBefore(int layer) => PassesBefore(layer) is > 0 and var passes ? PassRates[passes - 1] : 0;
     }
 
     private sealed class BandBlocks
@@ -298,15 +316,58 @@ public static class Jpeg2000Encoder
         public int BlocksHigh;
         public CodeBlock[] Blocks = [];
         public bool Empty;
+        public int OriginX;
+        public int OriginY;
+        public int Width;
+        public int Height;
+        public TagTreeEncoder? Inclusion;
+        public TagTreeEncoder? ZeroPlanes;
     }
 
-    private static BandBlocks[] EncodeResolution(int[] plane, int width, int height, int levels, int resolution)
+    /// <summary>The coded bands by component and resolution.</summary>
+    private static BandBlocks[][][] EncodeBlocks(int[][] planes, int width, int height, int levels)
+    {
+        var coded = new BandBlocks[planes.Length][][];
+        var jobs = new List<(int Component, BandBlocks Band, int Block)>();
+        for (var component = 0; component < planes.Length; component++)
+        {
+            coded[component] = new BandBlocks[levels + 1][];
+            for (var resolution = 0; resolution <= levels; resolution++)
+            {
+                var bands = coded[component][resolution] = LayOutBands(width, height, levels, resolution);
+                foreach (var band in bands)
+                {
+                    for (var block = 0; block < band.Blocks.Length; block++)
+                    {
+                        jobs.Add((component, band, block));
+                    }
+                }
+            }
+        }
+
+        Parallel.For(
+            0,
+            jobs.Count,
+            static () => new Tier1Encoder(),
+            (index, _, encoder) =>
+            {
+                const int size = 1 << CodeBlockExponent;
+                var (component, band, block) = jobs[index];
+                var x = block % band.BlocksWide * size;
+                var y = block / band.BlocksWide * size;
+                band.Blocks[block] = encoder.Encode(
+                    planes[component], width, band.OriginX + x, band.OriginY + y, Math.Min(size, band.Width - x), Math.Min(size, band.Height - y), band.Orient);
+                return encoder;
+            },
+            static _ => { });
+        return coded;
+    }
+
+    private static BandBlocks[] LayOutBands(int width, int height, int levels, int resolution)
     {
         if (resolution == 0)
         {
-            var lowWidth = CeilShift(width, levels);
-            var lowHeight = CeilShift(height, levels);
-            return [EncodeBand(plane, width, 0, 0, lowWidth, lowHeight, orient: 0)];
+            return [LayOutBand(0, 0, CeilShift(width, levels), CeilShift(height, levels), orient: 0)];
         }
 
         // Decomposition level n of this resolution; the low part of level n − 1 has the sizes below.
@@ -319,13 +380,13 @@ public static class Jpeg2000Encoder
         var highH = parentHeight - lowH;
         return
         [
-            EncodeBand(plane, width, lowW, 0, highW, lowH, orient: 1),
-            EncodeBand(plane, width, 0, lowH, lowW, highH, orient: 2),
-            EncodeBand(plane, width, lowW, lowH, highW, highH, orient: 3),
+            LayOutBand(lowW, 0, highW, lowH, orient: 1),
+            LayOutBand(0, lowH, lowW, highH, orient: 2),
+            LayOutBand(lowW, lowH, highW, highH, orient: 3),
         ];
     }
 
-    private static BandBlocks EncodeBand(int[] plane, int stride, int originX, int originY, int bandWidth, int bandHeight, int orient)
+    private static BandBlocks LayOutBand(int originX, int originY, int bandWidth, int bandHeight, int orient)
     {
         if (bandWidth <= 0 || bandHeight <= 0)
         {
@@ -335,26 +396,16 @@ public static class Jpeg2000Encoder
         const int size = 1 << CodeBlockExponent;
         var blocksWide = (bandWidth + size - 1) / size;
         var blocksHigh = (bandHeight + size - 1) / size;
-        var blocks = new CodeBlock[blocksWide * blocksHigh];
-        var encoder = new Tier1Encoder();
-        for (var by = 0; by < blocksHigh; by++)
-        {
-            for (var bx = 0; bx < blocksWide; bx++)
-            {
-                var x0 = bx * size;
-                var y0 = by * size;
-                var w = Math.Min(size, bandWidth - x0);
-                var h = Math.Min(size, bandHeight - y0);
-                blocks[(by * blocksWide) + bx] = encoder.Encode(plane, stride, originX + x0, originY + y0, w, h, orient);
-            }
-        }
-
         return new BandBlocks
         {
             Orient = orient,
             BlocksWide = blocksWide,
             BlocksHigh = blocksHigh,
-            Blocks = blocks,
+            Blocks = new CodeBlock[blocksWide * blocksHigh],
+            OriginX = originX,
+            OriginY = originY,
+            Width = bandWidth,
+            Height = bandHeight,
         };
     }
 
@@ -373,9 +424,13 @@ public static class Jpeg2000Encoder
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    // Tier-2 (t2.c opj_t2_encode_packet, first and only layer)
+    // Tier-2 (t2.c opj_t2_encode_packet)
 
-    private static void EncodePacket(ByteSink output, BandBlocks[] bands)
+    /// <summary>
+    /// Writes what one layer adds to one resolution, and returns its size. The layers of a resolution must come in order:
+    /// later headers build on earlier ones. Without <paramref name="output"/> it only measures.
+    /// </summary>
+    private static int EncodePacket(ByteSink? output, BandBlocks[] bands, int layer)
     {
         var header = new BitWriter();
         header.PutBit(1); // non-empty packet (OpenJPEG never writes empty-packet headers)
@@ -386,44 +441,68 @@ public static class Jpeg2000Encoder
                 continue;
             }
 
-            var inclusion = new TagTreeEncoder(band.BlocksWide, band.BlocksHigh);
-            var zeroPlanes = new TagTreeEncoder(band.BlocksWide, band.BlocksHigh);
+            if (layer == 0)
+            {
+                band.Inclusion = new TagTreeEncoder(band.BlocksWide, band.BlocksHigh);
+                band.ZeroPlanes = new TagTreeEncoder(band.BlocksWide, band.BlocksHigh);
+                for (var index = 0; index < band.Blocks.Length; index++)
+                {
+                    band.ZeroPlanes.SetValue(index, band.BandNumBps - band.Blocks[index].NumBps);
+                }
+            }
+
             for (var index = 0; index < band.Blocks.Length; index++)
             {
-                zeroPlanes.SetValue(index, band.BandNumBps - band.Blocks[index].NumBps);
-                if (band.Blocks[index].Passes > 0)
+                if (band.Blocks[index].PassesBefore(layer) == 0 && band.Blocks[index].PassesBefore(layer + 1) > 0)
                 {
-                    inclusion.SetValue(index, 0);
+                    band.Inclusion!.SetValue(index, layer);
                 }
             }
 
             for (var index = 0; index < band.Blocks.Length; index++)
             {
                 var block = band.Blocks[index];
-                inclusion.Encode(header, index, 1);
-                if (block.Passes == 0)
+                var before = block.PassesBefore(layer);
+                var passes = block.PassesBefore(layer + 1) - before;
+                if (before == 0)
+                {
+                    band.Inclusion!.Encode(header, index, layer + 1);
+                }
+                else
+                {
+                    header.PutBit(passes > 0 ? 1 : 0);
+                }
+
+                if (passes == 0)
                 {
                     continue;
                 }
 
-                zeroPlanes.Encode(header, index, 999);
-                PutNumPasses(header, block.Passes);
+                if (before == 0)
+                {
+                    block.LengthBits = 3;
+                    band.ZeroPlanes!.Encode(header, index, 999);
+                }
+
+                PutNumPasses(header, passes);
                 // One codeword segment (code-block style 0): the length covers every pass.
-                const int numLenBits = 3;
-                var passBits = FloorLog2(block.Passes);
-                var increment = Math.Max(0, FloorLog2(block.Length) + 1 - (numLenBits + passBits));
+                var length = block.RateBefore(layer + 1) - block.RateBefore(layer);
+                var passBits = FloorLog2(passes);
+                var increment = Math.Max(0, FloorLog2(length) + 1 - (block.LengthBits + passBits));
                 for (var bit = 0; bit < increment; bit++)
                 {
                     header.PutBit(1);
                 }
 
                 header.PutBit(0);
-                header.Write((uint)block.Length, numLenBits + increment + passBits);
+                block.LengthBits += increment;
+                header.Write((uint)length, block.LengthBits + passBits);
             }
         }
 
         header.Flush();
-        output.Write(header.Span);
+        output?.Write(header.Span);
+        var written = header.Span.Length;
         foreach (var band in bands)
         {
             if (band.Empty)
@@ -433,12 +512,14 @@ public static class Jpeg2000Encoder
 
             foreach (var block in band.Blocks)
             {
-                if (block.Passes > 0)
-                {
-                    output.Write(block.Data.AsSpan(0, block.Length));
-                }
+                var start = block.RateBefore(layer);
+                var length = block.RateBefore(layer + 1) - start;
+                output?.Write(block.Data.AsSpan(start, length));
+                written += length;
             }
         }
+
+        return written;
     }
 
     /// <summary>opj_t2_putnumpasses.</summary>
@@ -652,6 +733,8 @@ public static class Jpeg2000Encoder
         private readonly bool[] _visited = new bool[Stride * (Size + 2)];
         private readonly bool[] _refined = new bool[Stride * (Size + 2)];
         private readonly MqEncoder _mq = new();
+        // Squared error removed so far, in quantized steps, against what a decoder makes of the passes it has
+        private double _gain;
 
         public CodeBlock Encode(int[] plane, int planeStride, int x0, int y0, int width, int height, int orient)
         {
@@ -679,25 +762,72 @@ public static class Jpeg2000Encoder
             }
 
             _mq.Init(width * height);
+            _gain = 0;
+            var passes = (3 * numBps) - 2;
+            var rates = new int[passes];
+            var gains = new double[passes];
+            var pass = 0;
             for (var plane2 = numBps - 1; plane2 >= 0; plane2--)
             {
                 if (plane2 != numBps - 1)
                 {
                     SignificancePass(width, height, plane2, orient);
+                    EndPass(rates, gains, pass++);
                     RefinementPass(width, height, plane2);
+                    EndPass(rates, gains, pass++);
                 }
 
                 CleanupPass(width, height, plane2, orient);
+                EndPass(rates, gains, pass++);
             }
 
             _mq.Flush();
+            var data = _mq.Buffer;
+            // The end of opj_t1_encode_cblk: no pass needs more than a later one, and none ends with 0xFF
+            var last = data.Length;
+            for (pass = passes - 1; pass >= 0; pass--)
+            {
+                last = rates[pass] = Math.Min(rates[pass], last);
+            }
+
+            for (pass = 0; pass < passes - 1; pass++)
+            {
+                if (rates[pass] > 0 && data[rates[pass] - 1] == 0xFF)
+                {
+                    rates[pass]--;
+                }
+            }
+
+            rates[^1] = data.Length;
             return new CodeBlock
             {
                 NumBps = numBps,
-                Passes = (3 * numBps) - 2,
-                Data = _mq.Buffer,
-                Length = _mq.NumBytes,
+                Data = data,
+                PassRates = rates,
+                PassGains = gains,
+                LayerPasses = [passes],
             };
+        }
+
+        private void EndPass(int[] rates, double[] gains, int pass)
+        {
+            rates[pass] = _mq.TruncationLength;
+            gains[pass] = _gain;
+        }
+
+        private void NoteSignificant(int index, int bitPlane)
+        {
+            var value = _magnitude[index] + 0.5;
+            var left = value - (1.5 * (1 << bitPlane));
+            _gain += (value * value) - (left * left);
+        }
+
+        private void NoteRefined(int index, int bitPlane)
+        {
+            var magnitude = _magnitude[index];
+            var before = magnitude + 0.5 - (((magnitude >> (bitPlane + 1)) + 0.5) * (1 << (bitPlane + 1)));
+            var left = magnitude + 0.5 - (((magnitude >> bitPlane) + 0.5) * (1 << bitPlane));
+            _gain += (before * before) - (left * left);
         }
 
         private static int Index(int x, int y) => ((y + 1) * Stride) + x + 1;
@@ -792,6 +922,7 @@ public static class Jpeg2000Encoder
                         {
                             EncodeSign(index);
                             _significant[index] = true;
+                            NoteSignificant(index, bitPlane);
                         }
                     }
                 }
@@ -818,6 +949,7 @@ public static class Jpeg2000Encoder
                             : HasSignificantNeighbour(index) ? CtxMag + 1 : CtxMag;
                         _mq.Encode(context, (_magnitude[index] >> bitPlane) & 1);
                         _refined[index] = true;
+                        NoteRefined(index, bitPlane);
                     }
                 }
             }
@@ -866,6 +998,7 @@ public static class Jpeg2000Encoder
                             // The run-length symbols already said this sample turns significant.
                             EncodeSign(index);
                             _significant[index] = true;
+                            NoteSignificant(index, bitPlane);
                             continue;
                         }
 
@@ -880,6 +1013,7 @@ public static class Jpeg2000Encoder
                         {
                             EncodeSign(index);
                             _significant[index] = true;
+                            NoteSignificant(index, bitPlane);
                         }
                     }
                 }
@@ -926,6 +1060,9 @@ public static class Jpeg2000Encoder
         }
 
         public int NumBytes { get; private set; }
+
+        /// <summary>The bytes a decoder needs for all symbols so far (opj_t1_encode_cblk: written ones and three more).</summary>
+        public int TruncationLength => _bp + 2;
 
         public void Init(int samples)
         {

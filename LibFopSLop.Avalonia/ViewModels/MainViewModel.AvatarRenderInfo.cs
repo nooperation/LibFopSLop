@@ -344,7 +344,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // <unique combine="cancel_old"> on the AgentComplexityNotice context: the newer notice replaces the old one.
             Notifications.RemoveNamed(NotificationHistoryTab.System, "AgentComplexity");
             Notifications.RemoveNamed(NotificationHistoryTab.System, "AgentComplexityWithVisibility");
-            _complexityNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, notice.Name, "Avatar complexity", notice.Text, string.Empty, DateTimeOffset.UtcNow);
+            _complexityNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, notice.Name, "Avatar complexity", notice.Text, string.Empty, TrueTime.UtcNow);
             _complexityNoticeExpiry = Stopwatch.GetTimestamp() + SecondsToTicks(expire);
             Notifications.Add(_complexityNotice);
             StatusDetail = notice.Text;
@@ -496,7 +496,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             Notifications.RemoveNamed(NotificationHistoryTab.System, "HUDComplexityWarning");
-            _hudNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, "HUDComplexityWarning", "HUD complexity", text, string.Empty, DateTimeOffset.UtcNow);
+            _hudNotice = new NotificationHistoryEntry(NotificationHistoryTab.System, "HUDComplexityWarning", "HUD complexity", text, string.Empty, TrueTime.UtcNow);
             _hudNoticeExpiry = now + SecondsToTicks(_settings.ShowMyComplexityChanges);
             Notifications.Add(_hudNotice);
             StatusDetail = text;
@@ -533,7 +533,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     + "remove it and re-attach it to an avatar attachment point.";
                 DiagnosticsHub.Record("hud-complexity", "RiggedMeshAttachedToHUD", new { name, point });
                 AddSystemMessage(text, ChatMessageKind.Error);
-                Notifications.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "RiggedMeshAttachedToHUD", "Rigged mesh on HUD", text, string.Empty, DateTimeOffset.UtcNow, isCaution: true));
+                Notifications.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "RiggedMeshAttachedToHUD", "Rigged mesh on HUD", text, string.Empty, TrueTime.UtcNow, isCaution: true));
                 return;
             }
         }

@@ -67,18 +67,10 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             FriendsList.SelectedItem = friend;
-            var menu = new ContextMenu();
-            menu.Items.Add(CreateMenuItem("View profile", friend.ProfileCommand));
-            menu.Items.Add(CreateMenuItem("Send IM", friend.InstantMessageCommand));
-            menu.Items.Add(CreateMenuItem("Offer teleport", () => _ = RequestPrompts.OfferTeleportAsync(owner, this, friend.AgentId, friend.FormattedName)));
-            menu.Items.Add(CreateMenuItem("Pay", () => owner.RequestPayAsync(friend.AgentId, friend.FormattedName)));
-            menu.Items.Add(CreateMenuItem("Track on map", friend.TrackCommand));
+            var menu = ResidentMenu.Build(owner, this, friend.AgentId, friend.FormattedName);
+            menu.Items.Add(new Separator());
             menu.Items.Add(CreateListsMenu(owner, [friend.AgentId]));
-            menu.Items.Add(new Separator());
-            menu.Items.Add(CreateMenuItem("Copy name", () => CopyToClipboard(friend.FormattedName, "Friend name copied to the clipboard.")));
-            menu.Items.Add(CreateMenuItem("Copy UUID", () => CopyToClipboard(friend.AgentId.ToString("D"), "Friend UUID copied to the clipboard.")));
-            menu.Items.Add(new Separator());
-            menu.Items.Add(CreateMenuItem("Remove friend", friend.TerminateCommand));
+            menu.Items.Add(CreateMenuItem("Track on map", friend.TrackCommand));
             menu.Open(FriendsList);
             e.Handled = true;
         }
@@ -104,8 +96,7 @@ namespace LibFopSLop.Avalonia.Views
             foreach (var name in owner.PeopleListNames)
             {
                 var on = people.All(person => owner.IsOnPeopleList(name, person));
-                // The underscore of a name is not an access key
-                var item = CreateMenuItem(name.Replace("_", "__", StringComparison.Ordinal), () => owner.SetOnPeopleList(name, people, on == false));
+                var item = CreateMenuItem(ResidentMenu.WithoutAccessKey(name), () => owner.SetOnPeopleList(name, people, on == false));
                 item.ToggleType = MenuItemToggleType.CheckBox;
                 item.IsChecked = on;
                 lists.Items.Add(item);
@@ -204,6 +195,10 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnAllNoticesClick(object? sender, RoutedEventArgs e) => (DataContext as MainViewModel)?.RequestAllNotices();
+
+        private void OnCreateGroupClick(object? sender, RoutedEventArgs e) => (DataContext as MainViewModel)?.RequestCreateGroup();
+
         private async void OnClearActiveGroupClick(object? sender, RoutedEventArgs e)
         {
             if (DataContext is MainViewModel owner)
@@ -230,40 +225,11 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             GroupsList.SelectedItem = group;
-            var menu = new ContextMenu();
-            menu.Items.Add(CreateMenuItem("Activate", group.ActivateCommand));
-            menu.Items.Add(CreateMenuItem("View Info", group.InfoCommand));
-            menu.Items.Add(CreateMenuItem("Copy SLurl", () => CopyToClipboard(group.CopySlurlText, "Group SLurl copied to the clipboard.")));
-            menu.Items.Add(CreateMenuItem("Chat", group.OpenChatCommand));
-            menu.Items.Add(CreateMenuItem("Voice call", group.VoiceCallCommand));
             if (DataContext is MainViewModel owner)
             {
-                var isQuiet = owner.IsGroupQuiet(group.GroupId);
-                menu.Items.Add(CreateMenuItem(isQuiet ? "Hear chat again" : "Quiet chat", () => owner.SetGroupQuiet(group.GroupId, group.Name, isQuiet == false)));
-                if (isQuiet == false)
-                {
-                    foreach (var pause in MainViewModel.GroupPauses)
-                    {
-                        menu.Items.Add(CreateMenuItem($"Quiet chat for {pause.Label}", () => owner.PauseGroup(group.GroupId, group.Name, pause.Length)));
-                    }
-                }
-
-                var notices = CreateMenuItem("Receive notices", () => _ = owner.ChangeGroupsAsync([group], group.AcceptNotices == false, null));
-                notices.ToggleType = MenuItemToggleType.CheckBox;
-                notices.IsChecked = group.AcceptNotices;
-                menu.Items.Add(notices);
-                if (owner.IsGroupInProfile(group.GroupId) is { } isListed)
-                {
-                    var listed = CreateMenuItem("Show in my profile", () => _ = owner.ChangeGroupsAsync([group], null, isListed == false));
-                    listed.ToggleType = MenuItemToggleType.CheckBox;
-                    listed.IsChecked = isListed;
-                    menu.Items.Add(listed);
-                }
+                GroupMenu.Build(owner, this, group.GroupId, group.Name).Open(GroupsList);
             }
 
-            menu.Items.Add(new Separator());
-            menu.Items.Add(CreateMenuItem("Leave", group.LeaveCommand));
-            menu.Open(GroupsList);
             e.Handled = true;
         }
 

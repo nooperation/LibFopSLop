@@ -41,6 +41,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        internal void SetShowsTaskbarState(bool shows)
+        {
+            _settings.ShowTaskbarState = shows;
+            OnPropertyChanged(nameof(ShowsTaskbarState));
+        }
+
         /// <summary>Whether minimising leaves only an icon in the notification area.</summary>
         public bool MinimizesToNotificationArea
         {
@@ -107,7 +113,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
         }
 
-        private async Task KeepReconnectingAsync()
+        private async Task KeepReconnectingAsync(string reason = "The connection was lost.")
         {
             StopReconnecting();
             using var stop = new CancellationTokenSource();
@@ -116,8 +122,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 for (var attempt = 1; ReconnectDelay(attempt) is { } delay; attempt++)
                 {
-                    var at = DateTime.Now + delay;
-                    ShowReconnectText(string.Create(CultureInfo.CurrentCulture, $"The connection was lost. Signing in again at {at:T} (attempt {attempt} of {MaximumReconnects})."));
+                    var at = TrueTime.Now.LocalDateTime + delay;
+                    ShowReconnectText(string.Create(CultureInfo.CurrentCulture, $"{reason} Signing in again at {at:T} (attempt {attempt} of {MaximumReconnects})."));
                     DiagnosticsHub.Record("reconnect", "Waiting to sign in again.", new { attempt, seconds = delay.TotalSeconds });
                     await Task.Delay(delay, stop.Token).ConfigureAwait(true);
                     if (await TryReconnectAsync(mayAsk: false).ConfigureAwait(true))
@@ -137,8 +143,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 ShowReconnectText(_connectFailure is null
-                    ? "The connection was lost."
-                    : $"The connection was lost, and signing in again failed: {ErrorText.Describe(_connectFailure)}");
+                    ? reason
+                    : $"{reason} Signing in again failed: {ErrorText.Describe(_connectFailure)}");
                 Announcer.Announce(ReconnectText, AnnouncementPriority.Assertive);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)

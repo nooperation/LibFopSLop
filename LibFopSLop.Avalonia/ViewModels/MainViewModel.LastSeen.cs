@@ -18,7 +18,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal string LastSeenText(Guid agentId)
         {
             return _lastSeen.Find(agentId) is { } when
-                ? LastSeenLog.Describe(when.LocalDateTime, DateTime.Now, CultureInfo.CurrentCulture)
+                ? LastSeenLog.Describe(when.LocalDateTime, TrueTime.Now.LocalDateTime, CultureInfo.CurrentCulture)
                 : string.Empty;
         }
 
@@ -68,7 +68,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void NoteLastSeen(IReadOnlyList<Guid> agentIds)
         {
-            var now = DateTimeOffset.Now;
+            var now = TrueTime.Now;
             foreach (var id in agentIds)
             {
                 _lastSeen.Note(id, now);
@@ -85,9 +85,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     try
                     {
-                        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                        File.WriteAllText(path + ".new", json);
-                        File.Move(path + ".new", path, overwrite: true);
+                        OwnFiles.Write(path, json);
                     }
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {

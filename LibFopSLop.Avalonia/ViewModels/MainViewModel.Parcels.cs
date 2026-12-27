@@ -44,7 +44,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var message = AddMessageTo(_nearbyConversation, "Parcel", Guid.Empty, $"You are on {ParcelName.Trim()}", ChatMessageKind.System, markUnread: false, isOwn: false, senderKind: ChatSenderKind.System);
             if (_settings.AnnounceOnlyWhenUnfocused == false || IsWindowActive == false)
             {
-                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
             }
 
             DiagnosticsHub.Record("land", "Parcel entered.", new { parcel = ParcelName, parcel.LocalId });

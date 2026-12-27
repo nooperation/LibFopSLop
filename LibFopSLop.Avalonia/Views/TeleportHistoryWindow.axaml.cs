@@ -105,6 +105,7 @@ namespace LibFopSLop.Avalonia.Views
             TeleportButton.IsEnabled = entry is not null
                 && (_owner?.RlvAllowsTeleportToLocation != false || string.Equals(entry.RegionName, _owner.RegionName, StringComparison.OrdinalIgnoreCase) == true);
             MapButton.IsEnabled = entry is not null;
+            PlaceButton.IsEnabled = entry is { RegionName.Length: > 0 } && _owner?.IsConnected == true;
             CopyButton.IsEnabled = entry is { RegionName.Length: > 0 };
             RemoveButton.IsEnabled = entry is not null;
             ClearButton.IsEnabled = _owner?.TeleportHistory.Count > 0;
@@ -121,6 +122,35 @@ namespace LibFopSLop.Avalonia.Views
         private void OnEntryDoubleTapped(object? sender, TappedEventArgs e)
         {
             OnTeleportClick(sender, e);
+        }
+
+        /// <summary>menu_teleport_history_item.xml, on the chosen row.</summary>
+        private void OnEntryContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (ResidentMenu.RowOf<TeleportHistoryRow>(EntryList, e) is not { } row)
+            {
+                return;
+            }
+
+            EntryList.SelectedItem = row;
+            var menu = new ContextMenu();
+            foreach (var button in new[] { TeleportButton, PlaceButton, MapButton, CopyButton, RemoveButton })
+            {
+                var item = ResidentMenu.CreateMenuItem($"{button.Content}", () => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                item.IsEnabled = button.IsEnabled;
+                menu.Items.Add(item);
+            }
+
+            menu.Open(EntryList);
+            e.Handled = true;
+        }
+
+        private void OnPlaceClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is { } owner && Selected is { RegionName.Length: > 0 } entry)
+            {
+                _ = RemotePlaceWindow.ShowLocationAsync(owner, this, entry.RegionName, entry.LocalPosition);
+            }
         }
 
         private void OnMapClick(object? sender, RoutedEventArgs e)

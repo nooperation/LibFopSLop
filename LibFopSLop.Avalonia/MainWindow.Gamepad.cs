@@ -207,6 +207,7 @@ public partial class MainWindow
             return new GameControlCursor(0, 0, width, height, false, false);
         }
 
+        var isInFront = ForegroundWindow.Is(this);
         var origin = this.PointToScreen(default);
         var scale = RenderScaling <= 0 ? 1 : RenderScaling;
         return new GameControlCursor(
@@ -214,8 +215,8 @@ public partial class MainWindow
             (int)((screen.Y - origin.Y) / scale),
             width,
             height,
-            IsActive && MouselookPointer.IsButtonDown(right: false),
-            IsActive && MouselookPointer.IsButtonDown(right: true));
+            isInFront && MouselookPointer.IsButtonDown(right: false),
+            isInFront && MouselookPointer.IsButtonDown(right: true));
     }
 
     /// <summary>Diagnostics: feeds a synthetic sample through the same path as a real controller for <paramref name="duration"/>.</summary>
@@ -270,7 +271,7 @@ public partial class MainWindow
         }
 
         var active = have
-            && (injected || IsActive)
+            && (injected || ForegroundWindow.Is(this))
             && ReferenceEquals(CenterTabs.SelectedItem, WorldTab)
             && _viewModel is { IsConnected: true };
         if (active == false)
@@ -410,7 +411,7 @@ public partial class MainWindow
     /// <summary>Cursor mode: the stick moves the pointer at 1200 px/s at full deflection, kept inside the window.</summary>
     private void MoveGamepadCursor(float x, float y, float dt)
     {
-        if ((x == 0 && y == 0) || dt <= 0 || IsActive == false || MouselookPointer.TryGetCursorPosition(out var cursor) == false)
+        if ((x == 0 && y == 0) || dt <= 0 || ForegroundWindow.Is(this) == false || MouselookPointer.TryGetCursorPosition(out var cursor) == false)
         {
             return;
         }
@@ -441,7 +442,7 @@ public partial class MainWindow
     /// </summary>
     private void ApplyGamepadMouseButtons(GamepadMouseButtons buttons)
     {
-        if (IsActive == false)
+        if (ForegroundWindow.Is(this) == false)
         {
             buttons = GamepadMouseButtons.None;
         }

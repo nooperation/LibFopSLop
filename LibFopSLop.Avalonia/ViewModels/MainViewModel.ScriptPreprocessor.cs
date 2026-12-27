@@ -80,7 +80,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             result = result.With(notes);
             // Text with an error in it is stored all the same, so nothing its author wrote is lost; it does not compile
             var output = result.HasErrors ? "// The preprocessor found errors in this script.\n" : result.Output;
-            var upload = ScriptSourceEnvelope.Wrap(source, output, isMono, DateTimeOffset.UtcNow, out var firstLine);
+            var upload = ScriptSourceEnvelope.Wrap(source, output, isMono, TrueTime.UtcNow, out var firstLine);
             return new PreparedScript(upload, result, firstLine) { IsLibrary = result.HasErrors == false && result.HasState == false };
         }
 

@@ -131,13 +131,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ApplyWornMarks(folder);
                 ApplyFilter();
                 LastCreatedItemId = item.Id;
-                Status = $"Created {name}.";
+                Status = $"Created {item.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 if (FindItemNode(folder, item.Id) is { } node)
                 {
                     SelectedNodes.Clear();
                     SelectedNode = node;
-                    if (kind == InventoryCreateKind.Gesture)
+                    if (kind is InventoryCreateKind.Gesture or InventoryCreateKind.Material)
                     {
                         await OpenSelectedAsync().ConfigureAwait(true);
                     }

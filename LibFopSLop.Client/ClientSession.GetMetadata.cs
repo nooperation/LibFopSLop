@@ -1,4 +1,5 @@
 using System.Text;
+using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol;
 
 namespace LibFopSLop.Client
@@ -21,7 +22,9 @@ namespace LibFopSLop.Client
                 ["fields"] = new LlsdXml.Array([new LlsdXml.Scalar<string>("experience")]),
             });
             var bytes = Encoding.UTF8.GetBytes(LlsdXml.Write(body));
-            var reply = await SendCapabilityAsync("GetMetadata", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null)
+            // Asked of the region the object is in, which may be a neighbour (llpreviewscript.cpp:2329-2335)
+            var reply = await SendObjectCapabilityAsync(objectId, "GetMetadata", HttpMethod.Post, token, bytes, LlsdXml.MediaType, null,
+                regionUnavailable: static () => new GridException(GridErrorCode.CapabilityNotGranted))
                 .ConfigureAwait(false);
             var document = reply.ReadLlsdXml();
             if (document is LlsdXml.Undefined)

@@ -18,9 +18,15 @@ namespace LibFopSLop.Client
     /// <param name="TotalPacketsOut">Datagrams sent on every circuit since login.</param>
     /// <param name="TotalBytesIn">Bytes received on every circuit since login (the Statistics "UDP data received").</param>
     /// <param name="TotalBytesOut">Bytes sent on every circuit since login.</param>
+    /// <param name="Silence">Since the last packet of the agent's simulator; up to 5 s, its ping interval, is usual. Zero between regions.</param>
+    /// <param name="RefusedSends">Packets the operating system did not take, as without a network.</param>
     public sealed record CircuitHealth(double? PingMilliseconds, double AveragedPingMilliseconds, long PacketsIn, long PacketsLost,
-        long TotalPacketsIn = 0, long TotalPacketsOut = 0, long TotalBytesIn = 0, long TotalBytesOut = 0)
+        long TotalPacketsIn = 0, long TotalPacketsOut = 0, long TotalBytesIn = 0, long TotalBytesOut = 0,
+        TimeSpan Silence = default, long RefusedSends = 0)
     {
+        /// <summary>After this long without a packet the session ends (circuit_timeout, llstartup.cpp:714).</summary>
+        public static readonly TimeSpan LongestSilence = TimeSpan.FromSeconds(100);
+
         /// <summary>Lost as a percentage of received, the lag meter's packet-loss figure (llworld.cpp:807-814).</summary>
         public double PacketLossPercent => PacketsIn == 0 ? 0 : 100.0 * PacketsLost / PacketsIn;
     }
@@ -61,6 +67,12 @@ namespace LibFopSLop.Client
         {
             return _client.GetConnectedSession().GetCircuitHealth();
         }
+
+        /// <summary>
+        /// For tests: acts as if the network had changed. With <paramref name="reopen"/> the simulators hear from another port, with
+        /// <paramref name="look"/> this computer finds that it has another address.
+        /// </summary>
+        public void ChangeAddress(bool reopen, bool look) => _client.GetConnectedSession().ChangeAddress(reopen, look);
 
         /// <summary>
         /// The session's state flags, for crash reports and status displays. Never throws: with no session every flag

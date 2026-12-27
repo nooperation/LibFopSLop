@@ -92,4 +92,32 @@ public sealed class WorldRangeAllocatorTests
 
         Assert.Equal(live.Sum(range => range.Length), allocator.Used);
     }
+
+    [Fact]
+    public void ShrinkingGivesOnlyTheFreeEndBackAndMovesNothing()
+    {
+        var allocator = new WorldRangeAllocator(1000);
+        Assert.True(allocator.TryAllocate(100, out var first));
+        Assert.True(allocator.TryAllocate(300, out var second));
+        allocator.Free(first, 100);
+        Assert.Equal(400, allocator.End);
+
+        allocator.Shrink(450);
+        Assert.Equal(450, allocator.Capacity);
+        Assert.Equal(300, allocator.Used);
+        Assert.True(allocator.TryAllocate(50, out var hole));
+        Assert.Equal(first, hole);
+
+        // Never into what is in use
+        allocator.Shrink(10);
+        Assert.Equal(400, allocator.Capacity);
+        Assert.False(allocator.TryAllocate(60, out _));
+
+        allocator.Grow(500);
+        Assert.True(allocator.TryAllocate(100, out var last));
+        Assert.Equal(400, last);
+        Assert.Equal(500, allocator.End);
+        allocator.Free(second, 300);
+        Assert.Equal(500, allocator.End);
+    }
 }

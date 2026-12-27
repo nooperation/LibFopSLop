@@ -605,6 +605,11 @@ namespace LibFopSLop.Client
                         }
                     }
 
+                    if (granted || revoked)
+                    {
+                        _ = Objects.RefreshObjectsOfAsync(agent);
+                    }
+
                     _events.TryWrite(new FriendRightsChangedEvent(agent, rights)
                     {
                         ModifyObjectsGranted = granted,

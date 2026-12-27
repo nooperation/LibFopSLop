@@ -117,6 +117,9 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().SetAgentLanguageAsync(language, languageIsPublic, cancellationToken);
         }
 
+        /// <summary>How far the clock of the grid was ahead of this computer's at the sign-in; null when the grid did not say.</summary>
+        public TimeSpan? ClockOffset => _client.GetConnectedSession().ClockOffset;
+
         /// <summary>The highest content rating the account may see, from the login response.</summary>
         public Protocol.Http.MaturityPreference MaximumContentAccess => _client.GetConnectedSession().MaximumContentAccess;
 

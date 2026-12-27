@@ -9,6 +9,8 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private const int MostNotesTold = 3;
         private readonly NoteList _notes = new();
+        private readonly Dictionary<string, (double X, double Y)> _noteRegions = new(StringComparer.OrdinalIgnoreCase);
+        private bool _isLocatingNotes;
         private string? _notesPath;
 
         /// <summary>Raised on the UI thread when notes came, went or were loaded, not for each letter typed.</summary>
@@ -32,14 +34,72 @@ namespace LibFopSLop.Avalonia.ViewModels
                 place = new NotePlace(region.Name, location.Position.X, location.Position.Y, location.Position.Z);
             }
 
-            var note = _notes.Add(text, place, DateTimeOffset.UtcNow);
+            return AddNote(text, place);
+        }
+
+        /// <summary>Makes a note about any place, or about none.</summary>
+        internal Note AddNote(string text, NotePlace? place)
+        {
+            var note = _notes.Add(text, place, TrueTime.UtcNow);
             SaveNotes();
             NotesChanged?.Invoke(this, EventArgs.Empty);
             return note;
         }
 
+        /// <summary>Where the region of a note is on the grid, in regions, or null when that is not known yet.</summary>
+        internal (double X, double Y)? NoteRegionCorner(string region) => _noteRegions.TryGetValue(region, out var corner) ? corner : null;
+
+        /// <summary>
+        /// Asks the grid where the regions of the notes are, one after the other. Notes hold only the name, since a region can move.
+        /// Returns true when a place became known; what the grid did not name is asked for again when the map is next opened.
+        /// </summary>
+        internal async Task<bool> LocateNoteRegionsAsync()
+        {
+            if (_isLocatingNotes || RlvHidesLocation || _session.Client is not { } client)
+            {
+                return false;
+            }
+
+            _isLocatingNotes = true;
+            var found = 0;
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                // Looked for anew each time: notes can come while the grid is asked
+                while (_notes.Find(null).Select(static note => note.Place?.Region).OfType<string>()
+                    .FirstOrDefault(name => _noteRegions.ContainsKey(name) == false && missing.Contains(name) == false) is { } name)
+                {
+                    try
+                    {
+                        var region = await client.Map.GetRegionAsync(name, _sessionLifetime.Token).ConfigureAwait(true);
+                        _noteRegions[name] = (region.X, region.Y);
+                        found++;
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        missing.Add(name);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Signed out meanwhile
+            }
+            finally
+            {
+                _isLocatingNotes = false;
+            }
+
+            if (found + missing.Count > 0)
+            {
+                DiagnosticsHub.Record("notes", "Looked up the regions of notes for the map.", new { found, missing = missing.Count });
+            }
+
+            return found > 0;
+        }
+
         /// <summary>Takes what was typed. It is written to the file by <see cref="SaveNotes"/>.</summary>
-        public void ChangeNote(Guid id, string text) => _notes.Change(id, text, DateTimeOffset.UtcNow);
+        public void ChangeNote(Guid id, string text) => _notes.Change(id, text, TrueTime.UtcNow);
 
         public void RemoveNote(Guid id)
         {
@@ -92,6 +152,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             SaveNotes();
             _notesPath = null;
+            _noteRegions.Clear();
             _notes.Clear();
             NotesChanged?.Invoke(this, EventArgs.Empty);
         }

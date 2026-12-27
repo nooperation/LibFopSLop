@@ -144,7 +144,7 @@ public static class SurfaceTexturePreparation
     public static byte[] Encode(SurfaceTexture texture)
     {
         var pixels = Render(texture);
-        return BulkUploadPlanner.EncodeTexture(pixels, texture.Width, texture.Height, LocalImageDecoder.HasAlpha(pixels));
+        return BulkUploadPlanner.EncodeTexture(pixels, texture.Width, texture.Height, LocalImageDecoder.HasAlpha(pixels), exact: texture.Map == SurfaceMap.Normal);
     }
 
     /// <summary>What is still to pay for a set of materials: a texture they share is paid for once.</summary>

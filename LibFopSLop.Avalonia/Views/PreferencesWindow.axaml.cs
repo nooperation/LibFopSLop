@@ -78,6 +78,14 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private async void OnImportChatLogsClick(object? sender, RoutedEventArgs e)
+        {
+            if (_owner is not null)
+            {
+                await new ChatLogImportWindow(_owner).ShowDialog(this);
+            }
+        }
+
         private void OnBlockListClick(object? sender, RoutedEventArgs e)
         {
             if (_owner?.ShowMutesCommand.CanExecute(null) == true)

@@ -178,6 +178,7 @@ public sealed class WorldObjectContextMenuTests
                 WorldContextMenuAction.AddFriend,
                 WorldContextMenuAction.Submenu,
                 WorldContextMenuAction.Pay,
+                WorldContextMenuAction.GiveItem,
                 WorldContextMenuAction.Separator,
                 WorldContextMenuAction.ZoomIn,
                 WorldContextMenuAction.TurnToward,
@@ -205,24 +206,35 @@ public sealed class WorldObjectContextMenuTests
         Assert.Equal("Invite to Group", items[3].Label);
         Assert.False(items[3].IsEnabled);
         Assert.Equal("Pay…", items[4].Label);
-        Assert.True(items[10].IsChecked);
-        Assert.False(items[11].IsChecked);
+        Assert.Equal("Give Item…", items[5].Label);
+        Assert.True(items[11].IsChecked);
         Assert.False(items[12].IsChecked);
+        Assert.False(items[13].IsChecked);
         // The skeleton recovery actions mirror the official avatar menu and always enable for avatars.
-        Assert.Equal("Reset Skeleton", items[14].Label);
-        Assert.True(items[14].IsEnabled);
-        Assert.Equal("Reset Skeleton and Animations", items[15].Label);
+        Assert.Equal("Reset Skeleton", items[15].Label);
         Assert.True(items[15].IsEnabled);
-        Assert.Equal("Reload Avatar", items[16].Label);
+        Assert.Equal("Reset Skeleton and Animations", items[16].Label);
         Assert.True(items[16].IsEnabled);
-        Assert.Equal("Dump XML", items[17].Label);
+        Assert.Equal("Reload Avatar", items[17].Label);
         Assert.True(items[17].IsEnabled);
-        Assert.Equal("Block", items[19].Label);
-        Assert.Equal("Report…", items[20].Label);
+        Assert.Equal("Dump XML", items[18].Label);
+        Assert.True(items[18].IsEnabled);
+        Assert.Equal("Block", items[20].Label);
+        Assert.Equal("Report…", items[21].Label);
         // enable_freeze_eject is false without parcel control.
-        Assert.False(items[21].IsEnabled);
         Assert.False(items[22].IsEnabled);
+        Assert.False(items[23].IsEnabled);
         Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.AttachmentProperties);
+    }
+
+    [Fact]
+    public void AvatarMenuOffersToUnblockABlockedResident()
+    {
+        var items = WorldObjectContextMenu.Build(Info(isAvatar: true) with { IsMuted = true, CanGive = false });
+
+        Assert.Equal("Unblock", items.Single(item => item.Action == WorldContextMenuAction.Unblock).Label);
+        Assert.DoesNotContain(items, item => item.Action == WorldContextMenuAction.Block);
+        Assert.False(items.Single(item => item.Action == WorldContextMenuAction.GiveItem).IsEnabled);
     }
 
     [Fact]

@@ -151,8 +151,9 @@ namespace LibFopSLop.Protocol.Http
         }
 
         /// <summary>
-        /// Uploads a settings asset for a world settings item. The viewer posts task settings to
-        /// UpdateSettingsAgentInventory with both <c>task_id</c> and <c>item_id</c> (llsettingsvo.cpp:271-292).
+        /// Uploads a settings asset into a settings item inside an object through UpdateSettingsTaskInventory. The official function
+        /// posts to UpdateSettingsAgentInventory (llsettingsvo.cpp:262-292), but nothing calls it, and the grid answers that with
+        /// error 500, as it looks for the item in the inventory of the resident.
         /// </summary>
         public async Task<Guid> UploadTaskSettingsAsync(RegionCapabilities grants, Guid objectId, Guid itemId, ReadOnlyMemory<byte> asset, CancellationToken token)
         {
@@ -161,7 +162,7 @@ namespace LibFopSLop.Protocol.Http
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(asset.Length, SettingsCodec.MaximumAssetBytes, nameof(asset));
             var metadata = TaskMetadata(objectId, itemId);
-            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateSettingsAgentInventory", metadata, asset, token).ConfigureAwait(false);
+            var (response, status) = await UploadFreeInventoryAssetAsync(grants, "UpdateSettingsTaskInventory", metadata, asset, token).ConfigureAwait(false);
             return ReadUploadedAssetId(response, status);
         }
 

@@ -155,9 +155,37 @@ namespace LibFopSLop.Client
             _scene.ApplyNameValues(objectId, pairs, packet.Message == MessageId.RemoveNameValuePair);
         }
 
-        internal Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId, CancellationToken token)
+        internal async Task<Guid> DeRezObjectsAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId, CancellationToken token)
         {
-            return Objects.DeRezAsync(objectIds, destination, _activeGroup?.GroupId ?? Guid.Empty, destinationId, token);
+            ArgumentNullException.ThrowIfNull(objectIds);
+            if (destinationId == Guid.Empty && GetInventorySkeleton(InventorySource.Personal) is { } inventory)
+            {
+                destinationId = destination switch
+                {
+                    ObjectDeRezDestination.TakeIntoAgentInventory => TakeDestination.ForTaking(await GetSourceFoldersAsync(objectIds, token).ConfigureAwait(false), inventory),
+                    ObjectDeRezDestination.AcquireToAgentInventory => TakeDestination.ForCopies(inventory),
+                    ObjectDeRezDestination.Trash => TakeDestination.ForDeleting(inventory),
+                    _ => null,
+                } ?? Guid.Empty;
+            }
+
+            return await Objects.DeRezAsync(objectIds, destination, _activeGroup?.GroupId ?? Guid.Empty, destinationId, token).ConfigureAwait(false);
+        }
+
+        /// <summary>ObjectProperties FolderID: the inventory folder each object was rezzed from, or empty.</summary>
+        private async Task<IReadOnlyList<Guid>> GetSourceFoldersAsync(IReadOnlyList<Guid> objectIds, CancellationToken token)
+        {
+            var folders = new List<Guid>(objectIds.Count);
+            foreach (var id in objectIds)
+            {
+                if (Objects.TryGetObserved(id, out var observed))
+                {
+                    var properties = observed.Properties ?? await Objects.GetPropertiesAsync(id, token).ConfigureAwait(false);
+                    folders.Add(properties.FolderId);
+                }
+            }
+
+            return folders;
         }
 
         internal Task UndoObjectsAsync(IReadOnlyList<Guid> objectIds, bool redo, bool editLinkedParts, CancellationToken token)

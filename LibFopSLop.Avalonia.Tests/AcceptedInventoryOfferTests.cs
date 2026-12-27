@@ -34,6 +34,16 @@ public sealed class AcceptedInventoryOfferTests
         Assert.Equal(expected, MainViewModel.CanOpenOffered(assetType));
     }
 
+    [Fact]
+    public void AtMostFiveItemsOpenByThemselvesInTenSeconds()
+    {
+        var limit = new MainViewModel.OpenedItemLimit();
+
+        Assert.All(Enumerable.Range(0, 5), second => Assert.True(limit.TryTake(s_now.AddSeconds(second))));
+        Assert.False(limit.TryTake(s_now.AddSeconds(9)));
+        Assert.True(limit.TryTake(s_now.AddSeconds(10)));
+    }
+
     private static MainViewModel.ExpectedItem Expected(string text) =>
         new(new InventoryOfferEvent(Guid.NewGuid(), "Box", Guid.NewGuid(), InventoryOfferSource.Object, 7, null, text), s_notecards, Open: true, s_now.AddSeconds(30));
 

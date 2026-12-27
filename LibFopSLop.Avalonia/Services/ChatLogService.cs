@@ -19,10 +19,32 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var folder = settings.ResolvedChatLogDirectory;
-            var path = BuildLogPath(folder, conversationTitle, DateTime.Now);
+            var path = BuildLogPath(folder, conversationTitle, TrueTime.Now.LocalDateTime);
             var line = FormatLine(message);
             Writer.Enqueue(folder, path, line);
         }
+
+        /// <summary>Queues whole lines for a file, through the one writer that may have it open, and empties <paramref name="lines"/>.</summary>
+        internal static void AppendText(string folder, string path, StringBuilder lines)
+        {
+            if (lines.Length > 0)
+            {
+                Writer.Enqueue(folder, path, lines.ToString());
+                lines.Clear();
+            }
+        }
+
+        /// <summary>Completes when what was queued is on the disk.</summary>
+        internal static Task FlushAsync() => Writer.FlushAsync();
+
+        /// <summary>
+        /// Deletes files, through the writer that may have them open, after what was queued before. Returns those that could not be
+        /// deleted.
+        /// </summary>
+        internal static Task<IReadOnlyList<string>> DeleteAsync(IReadOnlyList<string> paths) => Writer.DeleteAsync(paths);
+
+        /// <summary>How often a file could not be written since the start.</summary>
+        internal static int Failures => Writer.Failures;
 
         /// <summary>Writes every queued line to disk, waiting up to two seconds.</summary>
         public static void Flush()
@@ -111,6 +133,9 @@ namespace LibFopSLop.Avalonia.Services
             return Path.Combine(folder, $"{date:yyyy-MM-dd} - {safeTitle}.log");
         }
 
+        /// <summary>The title a conversation has in the names of its files.</summary>
+        internal static string FileTitle(string conversationTitle) => Sanitize(conversationTitle);
+
         /// <summary>True when the title of a file, as it was sanitized for the disk, is the conversation's.</summary>
         internal static bool IsSameTitle(string fileTitle, string conversationTitle)
         {
@@ -149,29 +174,41 @@ namespace LibFopSLop.Avalonia.Services
     /// <summary>
     /// Single background consumer for chat log lines. Log files stay open between lines (at most
     /// <see cref="MaxOpenFiles"/>, least recently used closed first) and are flushed periodically,
-    /// on <see cref="Flush"/>, and on dispose.
+    /// on <see cref="Flush"/>, and on dispose. Lines that cannot be written stay in memory and are tried again.
     /// </summary>
     internal sealed class ChatLogWriter : IDisposable
     {
+        /// <summary>Written before the next pause ends when this many characters wait, as in an import.</summary>
+        private const int WriteAt = 64 * 1024;
+        private const int MostWaiting = 16 * 1024 * 1024;
         private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
         private readonly Channel<Entry> _channel = Channel.CreateUnbounded<Entry>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
         private readonly Dictionary<string, LinkedListNode<OpenLog>> _open;
         private readonly LinkedList<OpenLog> _recent = new();
+        private readonly Dictionary<string, Waiting> _waiting;
         private readonly TimeSpan _flushInterval;
+        private readonly TimeSpan _retryInterval;
         private readonly Task _consumer;
         private readonly Stopwatch _sinceFlush = Stopwatch.StartNew();
         private bool _dirty;
         private int _disposed;
         private int _openCount;
+        private int _failures;
+        private bool _isFailing;
+        private long _waitingLength;
 
-        public ChatLogWriter(int maxOpenFiles = 8, TimeSpan? flushInterval = null)
+        internal int Failures => Volatile.Read(ref _failures);
+
+        public ChatLogWriter(int maxOpenFiles = 8, TimeSpan? flushInterval = null, TimeSpan? retryInterval = null)
         {
             MaxOpenFiles = Math.Max(1, maxOpenFiles);
             _flushInterval = flushInterval ?? TimeSpan.FromSeconds(1.5);
-            _open = new Dictionary<string, LinkedListNode<OpenLog>>(
-                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            _retryInterval = retryInterval ?? TimeSpan.FromSeconds(15);
+            var names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            _open = new Dictionary<string, LinkedListNode<OpenLog>>(names);
+            _waiting = new Dictionary<string, Waiting>(names);
             _consumer = Task.Run(ConsumeAsync);
         }
 
@@ -197,6 +234,18 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return completion.Task;
+        }
+
+        /// <summary>Closes and deletes files once every line queued before the call is written. Returns those that are still there.</summary>
+        public Task<IReadOnlyList<string>> DeleteAsync(IReadOnlyList<string> paths)
+        {
+            var deletion = new Deletion(paths, new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously));
+            if (_channel.Writer.TryWrite(new Entry(string.Empty, string.Empty, string.Empty, null, deletion)) == false)
+            {
+                deletion.Completion.TrySetResult(paths);
+            }
+
+            return deletion.Completion.Task;
         }
 
         public bool Flush(TimeSpan timeout)
@@ -235,6 +284,8 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        private TimeSpan Pause => _isFailing ? _retryInterval : _flushInterval;
+
         private async Task ConsumeAsync()
         {
             var reader = _channel.Reader;
@@ -243,7 +294,7 @@ namespace LibFopSLop.Avalonia.Services
                 bool more;
                 if (_dirty == true)
                 {
-                    var remaining = _flushInterval - _sinceFlush.Elapsed;
+                    var remaining = Pause - _sinceFlush.Elapsed;
                     if (remaining <= TimeSpan.Zero)
                     {
                         FlushAll();
@@ -276,7 +327,7 @@ namespace LibFopSLop.Avalonia.Services
                     Process(entry);
                 }
 
-                if (_dirty == true && _sinceFlush.Elapsed >= _flushInterval)
+                if (_dirty == true && (_sinceFlush.Elapsed >= Pause || (_isFailing == false && _waitingLength >= WriteAt)))
                 {
                     FlushAll();
                 }
@@ -295,24 +346,30 @@ namespace LibFopSLop.Avalonia.Services
                 return;
             }
 
-            StreamWriter? writer = null;
-            try
+            if (entry.Deletion is { } deletion)
             {
-                writer = GetWriter(entry.Folder, entry.Path);
-                writer.Write(entry.Line);
-                _dirty = true;
+                deletion.Completion.TrySetResult(Delete(deletion.Paths));
+                return;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+
+            if (_waitingLength + entry.Line.Length > MostWaiting)
             {
-                Debug.WriteLine($"Chat log write failed: {exception}");
-                if (writer is not null)
-                {
-                    Close(entry.Path);
-                }
+                // Hours of a full disk; the lines before are the ones the notice promised to keep
+                Interlocked.Increment(ref _failures);
+                return;
             }
+
+            if (_waiting.TryGetValue(entry.Path, out var waiting) == false)
+            {
+                _waiting[entry.Path] = waiting = new Waiting(entry.Folder, new StringBuilder());
+            }
+
+            waiting.Text.Append(entry.Line);
+            _waitingLength += entry.Line.Length;
+            _dirty = true;
         }
 
-        private StreamWriter GetWriter(string folder, string path)
+        private FileStream GetStream(string folder, string path)
         {
             if (_open.TryGetValue(path, out var node) == true)
             {
@@ -322,7 +379,7 @@ namespace LibFopSLop.Avalonia.Services
                     _recent.AddFirst(node);
                 }
 
-                return node.Value.Writer;
+                return node.Value.Stream;
             }
 
             while (_open.Count >= MaxOpenFiles && _recent.Last is { } oldest)
@@ -335,12 +392,12 @@ namespace LibFopSLop.Avalonia.Services
                 path,
                 FileMode.Append,
                 FileAccess.Write,
-                FileShare.ReadWrite | FileShare.Delete);
-            var writer = new StreamWriter(stream, Utf8NoBom);
-            var added = _recent.AddFirst(new OpenLog(path, writer));
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 0);
+            var added = _recent.AddFirst(new OpenLog(path, stream));
             _open[path] = added;
             Volatile.Write(ref _openCount, _open.Count);
-            return writer;
+            return stream;
         }
 
         private void Close(string path)
@@ -354,7 +411,7 @@ namespace LibFopSLop.Avalonia.Services
             Volatile.Write(ref _openCount, _open.Count);
             try
             {
-                node.Value.Writer.Dispose();
+                node.Value.Stream.Dispose();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -362,31 +419,63 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private void FlushAll()
+        private List<string> Delete(IReadOnlyList<string> paths)
         {
-            _dirty = false;
-            _sinceFlush.Restart();
-            List<string>? failed = null;
-            foreach (var log in _recent)
+            var left = new List<string>();
+            foreach (var path in paths)
             {
+                Close(path);
+                if (_waiting.Remove(path, out var unwritten))
+                {
+                    _waitingLength -= unwritten.Text.Length;
+                    OwnFiles.NoteSaved(path);
+                }
+
                 try
                 {
-                    log.Writer.Flush();
+                    File.Delete(path);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    Debug.WriteLine($"Chat log flush failed: {exception}");
-                    (failed ??= []).Add(log.Path);
+                    Debug.WriteLine($"Chat log delete failed: {exception}");
+                    left.Add(path);
                 }
             }
 
-            if (failed is not null)
+            return left;
+        }
+
+        private void FlushAll()
+        {
+            _sinceFlush.Restart();
+            _isFailing = false;
+            foreach (var (path, waiting) in _waiting.ToArray())
             {
-                foreach (var path in failed)
+                try
                 {
+                    OwnFiles.AppendWhole(GetStream(waiting.Folder, path), Utf8NoBom.GetBytes(waiting.Text.ToString()));
+                    _waiting.Remove(path);
+                    _waitingLength -= waiting.Text.Length;
+                    OwnFiles.NoteSaved(path);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    _isFailing = true;
+                    Interlocked.Increment(ref _failures);
                     Close(path);
+                    OwnFiles.NoteUnsaved(path, exception);
+                }
+                catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
+                {
+                    // Not a name a file can have; trying again would not help
+                    Interlocked.Increment(ref _failures);
+                    Debug.WriteLine($"Chat log write failed: {exception}");
+                    _waiting.Remove(path);
+                    _waitingLength -= waiting.Text.Length;
                 }
             }
+
+            _dirty = _waiting.Count > 0;
         }
 
         private void CloseAll()
@@ -397,8 +486,12 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private sealed record Entry(string Folder, string Path, string Line, TaskCompletionSource? FlushCompletion);
+        private sealed record Waiting(string Folder, StringBuilder Text);
 
-        private sealed record OpenLog(string Path, StreamWriter Writer);
+        private sealed record Entry(string Folder, string Path, string Line, TaskCompletionSource? FlushCompletion, Deletion? Deletion = null);
+
+        private sealed record Deletion(IReadOnlyList<string> Paths, TaskCompletionSource<IReadOnlyList<string>> Completion);
+
+        private sealed record OpenLog(string Path, FileStream Stream);
     }
 }

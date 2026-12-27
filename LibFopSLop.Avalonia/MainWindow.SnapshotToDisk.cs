@@ -40,7 +40,7 @@ public partial class MainWindow
             var format = (SnapshotFormat)settings.SnapshotFormat;
             var folder = SnapshotFiles.Folder(settings);
             var quality = settings.SnapshotQuality;
-            var now = DateTime.Now;
+            var now = TrueTime.Now.LocalDateTime;
             var path = await Task.Run(() => SnapshotFiles.Write(folder, SnapshotEncoder.Encode(capture, format, quality), format, now));
             // Only for the resident; the official viewer lets everybody around hear and see it (llviewerwindow.cpp:5251)
             viewModel.PlayUiSound(Audio.SoundIds.UiSnapshot);

@@ -21,7 +21,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var health = client.Diagnostics.GetCircuitHealth();
                 LagHistory.Add(
-                    DateTimeOffset.UtcNow,
+                    TrueTime.UtcNow,
                     frames,
                     health.PingMilliseconds,
                     health.PacketsIn,

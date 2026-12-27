@@ -13,6 +13,9 @@ namespace LibFopSLop.Client
         public Guid ItemId => ObjectId;
     }
 
+    /// <summary>One object the agent wears. The item id is empty while the object itself has not been received yet.</summary>
+    public sealed record WornAttachment(Guid ObjectId, Guid ItemId, AttachmentPoint Point);
+
     /// <summary>Accepted self AvatarAppearance message, including the texture entry and visual parameters.</summary>
     public sealed record SelfAppearance(int AppearanceVersion, int CofVersion, uint Flags, Vector3? HoverHeight, IReadOnlyList<AvatarAttachment> Attachments)
     {

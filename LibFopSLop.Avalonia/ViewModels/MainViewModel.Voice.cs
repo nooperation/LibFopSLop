@@ -82,6 +82,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>The Speak button's label.</summary>
+        internal bool IsAnyoneSpeaking => _voiceSpeaking.ContainsValue(true);
+
         public string VoiceSpeakLabel => _voicePttState ? "Speaking" : "Speak";
 
         /// <summary>The Speak button's help text: what a click does under the current push-to-talk settings.</summary>

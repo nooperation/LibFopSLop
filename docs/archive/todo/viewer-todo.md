@@ -2099,3 +2099,365 @@ Already there, so not to look for again: signing out after being away, saved cam
 - [x] A closed chat that was opened again did not show the messages held meanwhile. Live.
 - [x] Calling off the teleport back after a region restart only put it off. Not seen live: it takes a restart.
 - [x] Names in the object search were not asked for again after a failure. Now after 20 seconds, and with Refresh. Not seen live.
+
+## Creating a group (2026-12-25, part of UL1)
+
+- [x] `CreateGroupWindow` from the Groups panel and from `secondlife:///app/group/create` (official: LLPanelGroupCreate). Live with NopBot up to
+  the question with the fee (L$100) and cancelled there; with a balance of L$7 the window says that it is not enough.
+- [x] A real group, with the user's leave: "FopSLop Viewer Testing" (`27b840ce-a16b-7b59-a23e-3830a2ecc7ae`), made by badcoder for L$100. The grid confirmed it within 1 s, the balance fell to L$67, NopBot was
+  invited and joined, and both accounts list it. General, by invitation, not in search. Both have to stay in it, or the grid deletes it.
+- [x] **Fault: the ban list said that the roles do not allow it, also to an owner**, after each load of the group window until the list was opened. Repaired and seen live: no refusal, and the count stays after a refresh.
+- [x] **Fault: the read after saving a classified ad gave up at the first request without an answer.** It now asks again for up to 30 s, and the ad's id is in the diagnostics
+  (`classified`, "Classified ad sent."). Placing an ad itself is open: CA1 in `docs/viewer-todos.md`.
+
+## Chats of another viewer (2026-12-25)
+
+- [x] `ChatLogImport`. Live with NopBot: 241,922 made-up lines over 261 days in 3.5 s, a second run added none, found by the saved chat search and
+  shown in the conversation log (test lines removed again); then a real folder of another viewer, 2 messages, second run none.
+  A line with only a time takes the day of the line before; lines before the first date are left out and counted.
+
+## Round 100: small official settings that had no counterpart (2026-12-25)
+
+- [x] **Fault: Unlink took only the root off.** The other parts stayed linked to each other (live before the fix: 6 parts became 1 and 5, 24 became 1 and 23). `ObjectDelink` has
+  to name every part. Live with 6 and 24 parts, all apart after about a second; with Edit linked only the selected part leaves. Not tried live: more than 254 parts, a part
+  without a physics shape in a whole linkset.
+- [x] Unlinking asks from six parts on (`MinObjectsForUnlinkConfirm`). Live, with No and Yes.
+- [x] Flying again after signing in (`FlyingAtExit`). Live: after a lost connection at 107 m, and from a sign-out at 81 m to 84 m in a new process. The first version waited for the parcel and fell from about 90 m to 31 m.
+  **Fault with it:** after a lost connection the Fly button stayed on while the avatar stood on the ground.
+- [x] The L$ balance can be hidden (`ObscureBalanceInStatusBar`). Live, on and off.
+- [x] Hands that move with speech can be turned off (`PlayChatAnim`). Unit test against the fixture only: other people were near, so nothing was said live.
+- [x] Items accepted without asking open right away (`ShowNewInventory`, off here). Live with a notecard and a landmark from badcoder; both deleted again. The limit of five in ten seconds is a unit test.
+- Looked at and there already: searching the menus (Ctrl+K), preferences search, a full Trash, double-click to teleport.
+
+## Round 101: music that goes on, music keys, combat settings (2026-12-25)
+
+- [x] **Fault: a station that broke off left the viewer silent** with Stop still lit; nothing listened to the end of the stream. It connects again now, up to five times. Live with a real station whose
+  connection was cut: music again after 19 s, 17 of which were the player's own wait. A connection that sends nothing for 20 s counts as ended (not tried live).
+- [x] The keyboard's music keys. Live: all four held while music plays (another program got error 1409 for the key), given back after Stop and with the preference off. Window messages of the play key paused
+  and resumed; next and previous through the diagnostics action. No physical key was pressed.
+- [x] Region details: a Combat tab (`floater_combat_settings.xml`) and the chat distances. Live in Sandbox Island. The parser missed combat settings behind an empty chat block (unit test).
+- Looked at and there already: own objects in a file, health beside the damage mark and its sound, revoking animation permissions with Stop animations.
+
+## Round 102: compared with the official viewer's changes of the last year (2026-12-25)
+
+- [x] Older instant messages from the grid, and the chats it remembers. Live with NopBot: four pages of 100 above an open chat, the place held each time (the offset grew by what the text grew); seven chats
+  in the log where the local file had three; a whole chat of 1,328 messages saved. The library refused the list before, because the grid sends a row with the account itself.
+- [x] **Fault: a closed conference stayed joined.** Closing asks now and leaves. Live: the question, and No. Leaving itself was live before.
+- [x] **Fault: a friend's right to edit objects changed nothing until the next sign-in**, and nobody was told. Live between both accounts with a cube in Sandbox Island (deleted again): CanModify came and went.
+  The first version asked the simulator too early and got the old flags.
+- [x] **Fault: ending a friendship oneself also said "… ended your friendship".** Live.
+- [x] Friends' dots lie on top of others on the maps, and the own dot on top of all. Not looked at with overlapping dots.
+- Looked at and there already: Reload Avatar for others, name tags through the water, only the own group title, picture proportions, shared environment after a teleport, seat velocity for the listener, light
+  fades, particles of a following source, stopping the microphone when muted, the content rating question, the ability to post links.
+- Left out on purpose: star pictures that blend between two skies (nearly every sky has the same one); refusing malformed sculpts (taken back officially).
+
+## Round 103: the nearest seat, and avatars that were looked for among the objects (2026-12-25)
+
+- [x] Sit on the nearest seat. Live in Sandbox Island with two cubes, back and forth between them.
+- [x] **Fault: the viewer looked for avatars among the observed objects, which hold none.** The library has a list of avatars for it now (`client.Avatar.GetObserved`, `FindSeat`, `FindLocation`). What did not work because of it:
+  - "Stand up" was never in the menu of the user's own seat. Live before and after.
+  - RLV: `@touchattachother:<wearer>` blocked nothing, and `@fartouch` did not count for what others wear (unit test).
+  - The sounds of the user's own vehicle went silent over parcels that keep their sounds in, and got a Doppler shift. Round 102 counted that shift as there already; it was not. Not tried live.
+  - The animation overrider took every sit for one on the ground when the seat plays the ground sit. Not tried live.
+  - After events were lost, avatars were not brought up to date again (not tried live).
+- [x] **Fault: from one seat to another gave the error "SitApproachAvatarParented:…"**, although the simulator did move the avatar. Live: 0.4 s, four times. Errors of sitting down are in plain words now.
+- [x] Group tags by place. Live with NopBot: no tag in Sandbox Island, the group again in Dore, a parcel before its region, the usual tag back after removing the places.
+- [x] `/timer`. Live: due after 5 s, listed, stopped, and one from before the start told late.
+- Compared with the official viewer and there already: Enter sends the chosen gesture, the lag and distance limits of the scripted camera, the offset of PBR textures when an object is resized.
+- Looked at and there already: items that are there more than once, landmarks of regions that are gone.
+
+## Round 104: sleep, the sound device, and the rest of the official changes (2026-12-25)
+
+- [x] **Fault: sounds and music stayed on the old device** when Windows got another default one (headphones plugged in), as long as the old one still existed. Voice too. Live only with a pretended change,
+  because the test computer has one output: the stream opened again.
+- [x] **Fault: the sounds of the world went to the default device for calls** instead of the ordinary one.
+- [x] **Fault: a chosen voice device that was missing for a moment was not used again** until the next start. Not tried live.
+- [x] A device for sounds and music. Live: chosen and back to the default, music went on after 3 s each time.
+- [x] Signing out before the computer sleeps. Live with the window message alone: the region confirmed after 0.12 s, and the avatar was back 6 s after the message for waking. No computer was put to sleep.
+- [x] The notice about a lost connection stayed open after signing in again with the bar. Live.
+- [x] Blocked people are left out of the conversation log. Live with badcoder, blocked and let go again.
+- Compared and there already: the axes of GLB models and their collision volumes, the smoothing of a camera that follows an object, the distance of the follow camera, look-at at objects that are turned, five digits
+  for texture transforms, uploading a folder with its subfolders, links that block somebody, reporting an object, fall-off and Doppler of sounds.
+
+## Round 105: the 3D view out of sight (2026-12-25)
+
+- [x] **Fault: a look at the chat threw the whole 3D view away.** The tab control took it out of the window and its OpenGL context went with it. Measured in London City: 7,246 textures were loaded again over 8 s
+  after 2 s in the chat. Now none, and it draws at once. After 5 minutes the memory is given back (tried live with 5 s).
+- [x] **Loading for the 3D view went on behind the Chat tab and in a minimised window.** Measured with NopBot in London City, `% of one core`, 30 s each: Chat tab 254, 333 and 189 before (43 to 139 within the
+  session of the comparison, it depends on what is left to load), 5 to 7 now; minimised 106 to 156 before, 6 now. Working set hardly changes.
+- [x] A teleport from Dore to Ahern with the chat in front: loaded for 30 s, then rested, and the plaza was complete 1.5 s after opening the World tab.
+- [x] HUD-only turned on and off while the chat was in front; the keyboard leaves the hidden view.
+- Found on the way: a hidden OpenGL control is still drawn when it asks for a frame, and every finished mesh asks for one. Hiding alone left it at 20 frames a second and 147% of a core.
+
+## Round 106: the taskbar, and which window is really in front (2026-12-26)
+
+- [x] The number of unread messages on the taskbar button, buttons under the window's preview (all sound, Do Not Disturb, music) and the progress of a bulk upload (`TaskbarButton.cs`, ITaskbarList3).
+  Live: a real message counted, sound and Do Not Disturb switched by the window message a click sends, no call refused. The pictures were looked at as files at 16 pixels; the taskbar itself was not, and
+  no button was clicked with the mouse. The progress was only set by hand, without an upload.
+- [x] **Fault: a viewer that opened behind another program counted as in front until the first click on it.** Avalonia's `IsActive` is only about the program's own windows. Because of it the open chat
+  got no "missed" mark, "Announce only when not in front" stayed silent, the taskbar did not flash and the lower frame rate did not come. `ForegroundWindow` asks Windows. Live: the open chat of a
+  viewer behind others counts its messages. Coming back to it was not tried live (unit test).
+- [x] **Fault: the grid's notice "You are chatting with a bot" was shown as a message of that bot**: it counted as unread, made a sound and could be translated. Now a line of "Second Life"
+  (`llimprocessing.cpp:622-627`). Live with NopBot, a declared scripted agent.
+- Looked at and there already: lists of friends, less motion, fonts and text size, quiet hours.
+
+## Round 107: messages in the corner of the screen (2026-12-26)
+
+- [x] A small window with the message and a box to answer, while another program is in front (opt-in). Live with real messages from NopBot and made-up nearby lines: shown without taking the keyboard,
+  joined by chat, stacked, gone after its time, kept with an answer begun, the answer arrived at NopBot, Open brings the chat to the front, nothing in Do Not Disturb, with the preference off or with
+  the viewer in front. Not tried: over a full-screen program or a presentation, alert texts, a second screen, more than three chats. No unit tests: the tests have no windows.
+- Looked for gaps by listing the library's events and calls the viewer never uses: what is left is estate, land and marketplace tools (left out on purpose or without rights to test), and calls that
+  have a newer one beside them.
+
+## Round 108: memory behind the Chat tab, and regions that do not let you in (2026-12-26)
+
+- [x] **A viewer used only for chat kept 1.8 GB.** Found with a two hour run in Ahern with the Chat tab in front: loading had stopped, but 2,567 decoded textures stayed, and the freed space was never given
+  back. Now, 5 minutes after the 3D view went out of sight (measured with 20 s, private memory):
+
+  | | before | after | World tab opened again |
+  | --- | --- | --- | --- |
+  | Ahern, view never opened | 2,093 MB | 908 MB | 437 textures in 4.2 s |
+  | Dore, view opened before | 1,352 MB (graphics memory already free) | 778 MB | 1,046 textures in 6.9 s |
+  | Dore, view never opened | 1,029 MB | 603 MB | |
+
+  The compaction pauses the program for 125 ms. Pictures before and after are the same. A compaction was needed: a background collection alone left the process as large as it was. 101 MB were buffers of the
+  JPEG 2000 decoder, which only the renderer gave back.
+- [x] **Fault: signing in gave up when the region failed to answer once.** The official viewer asks five times and then signs the session out (`llstartup.cpp:1586-1614`). Same now, with the attempt on the
+  sign-in form, a sign-out also when the user cancels at that moment, and a text that says what helps. Live: five attempts against a region that answered 404. That the simulator takes the sign-out was not seen.
+
+## Round 109: accounts in the taskbar menu, one window for each account (2026-12-26)
+
+- [x] **Saved accounts in the menu of the taskbar button** (off at first, because Windows stores the names). Live with made-up accounts under a test application: the file Windows writes had both lines with
+  their `--account`, one after one was taken out, and was gone after switching it off. 57 ms the first time, under 3 ms later. Not clicked in the real taskbar.
+- [x] **Fault: a shortcut to an account that is already signed in threw that session out.** Now its window comes to the front. Live: the second viewer ended after 0.12 s and the first came back from the
+  notification area, still signed in; for another account a window of its own opened.
+- [x] **Fault: a link from a browser made a maximised viewer that was minimised come back small.** It comes back as it was (same code as for the account; the maximised case was not tried live).
+- [x] **What is in the native memory** (`/nativememory?blocks=1`): `docs/renderer-todo.md`. Gotcha: `HeapWalk` holds the lock that the runtime itself allocates with. A collection or the compiler would then
+  wait for ever, so the walk runs once on a small heap first and in a region without collections. The first version did hang the viewer.
+
+## Round 110: sleep timer, two hour memory run (2026-12-26)
+
+- [x] **Sleep timer.** Live with a station at 2% volume: 0.0179, 0.0132, 0.0085, 0.0038 every 14 s, then stopped. "30 more minutes" and stopping the timer brought the volume back at once; with "out" the
+  viewer signed out at the end. Fault found on the way: the notice stayed open after its time.
+- [x] **Two hours in Ahern on the Chat tab, no leak** (build of round 106, 14 to 33 avatars around). Mean of minutes 10-40 against the last 30:
+
+  | private | managed heap | large objects | handles | threads |
+  | --- | --- | --- | --- | --- |
+  | 1,812 to 1,745 MB | 1,154 to 1,199 MB | 915 to 959 MB | 1,267 to 1,300 | 55 to 55 |
+
+  The level itself was the decoded textures, fixed in round 108. Not covered: a long run with the 3D view drawing.
+
+## Round 111: warning at the sign-in form (2026-12-26)
+
+- [x] **The sign-in form knows when the account is open in another window of the viewer** and says that signing in ends that session; the second press signs in. Live: warned, nothing sent, the first window
+  stayed signed in. Signing in again by itself was right already: never after the grid ended the session, so two windows do not throw each other out in turns.
+- [x] A shadow program of its own for solid casters was measured and rejected: `docs/renderer-todo.md`, AR14.
+
+## Round 112: a viewer left alone tidies its memory (2026-12-26)
+
+- [x] **`MemoryBudget.TidyWhileQuiet`.** The idle compaction waited for 1 GB of free space in the large object heap, a figure from the time of 6 GB heaps, and ran once per idle period. A viewer left alone in Ahern
+  (3D view open, 120 min) grew from 2.2 to 3.3 GB private and never compacted, with up to 530 MB of its 1.45 GB heap free space. Now: 2 minutes without input, a background collection, 15 s later a compaction if
+  128 MB are free, again every 10 minutes (doubling to an hour when not worth it).
+  Measured beside the old build, same place and minutes (38 min, 10 avatars): private 2.83 > 2.48 GB on average, heap 1.29 > 0.97 GB. The first round after arriving: 3.44 > 2.55 GB. Pauses 0.32-0.67 s.
+  The builds are not equally old, and both also compacted under memory pressure (3 and 2 times) while the test suite ran.
+- Rejected: a plain `Forced` compaction for this. Pauses 0.12-0.23 s against 0.20-0.27 s, but private memory stayed (2350 > 2345 MB); `Aggressive` gave back 490 MB, 200 MB of it still 20 s later.
+- **The 120 minutes with the 3D view open** end at 2.96 GB, below the 3.34 GB of minute 60. Slowly rising: generation 2 242 > 299 MB (minutes 39-120), handles 1680 > 1904, not explained; threads, GDI and user objects level.
+- [x] The coverage list's entry for `NewFileAgentInventory` knew nothing of mesh uploads (MU1). No message or capability is listed as missing now.
+
+## Round 113: times in Second Life time (2026-12-26)
+
+- [x] **QL290 "8pm SLT" in the reader's own time**, with a reminder (`Services/GridTimes.cs`, 40 cases in `GridTimesTests`). Live in Dore with made-up chat lines (`hearChat`): ranges, two times in a line, the
+  menu, a reminder ten minutes before. The menu was opened through the diagnostics (`chatLinks menu`, `pick`), not with the mouse. `docs/viewer.md`, "Times in Second Life time".
+- [x] **QL291 Notices of all groups in one window** (`AllNoticesWindow`). Live with NopBot: 2 of 2 groups answered, 5 notices, periods, filter, two texts read. The button for an attached item was shown, not pressed.
+- [x] **QL292 Settings by place** (`PlaceSettingsWindow`). Live with NopBot: draw distance 96 > 64, music 30 > 15 and "Only friends" in Dore, back in Ahern, again in Dore; changed and removed in the window;
+  music set to 22 by hand stayed 22 after leaving; a session that began in Ahern with loans from Dore gave them back.
+- [x] **QL293 Reading saved chats by person and day, also before signing in** (`SavedChatsWindow`). Live with NopBot's chats: signed in, and on the sign-in form with two remembered accounts; days, filter, search in all of them.
+  Fixed on the way: "Search saved chat" on the sign-in form looked in the folder of no account, and offered to copy chats there.
+- [x] **QL294 "3D world" on the sign-in form**: everything, lite, or chat only (`LoginViewModel.WorldIndex`). Both modes existed, but only in menus reached after a busy region
+  had loaded. Live on the form: all three, and a change from the menu shows there. The sign-in button itself was not pressed (test accounts have no password to type); the same setting
+  was measured from sign-in on, see "HUD-only World view" in `docs/viewer.md`.
+- [x] **QL295 Reading aloud that keeps up** (`SpokenText`, `SpeechQueue`). The voice existed, but read web addresses letter by letter, said the time before
+  every line, and queued without end in a busy chat; it could be turned on only in Preferences and not be silenced. Now View > Read messages aloud, and
+  Ctrl+Shift+M to stop. Live with NopBot and made-up chat lines (`hearChat`): twelve lines at once left some out and said so, stop emptied the queue, the
+  next line was read again. The state of the voice was read back, the sound itself was not listened to.
+
+- [x] **QL296 Scripts and objects in Visual Studio Code** (`EditorLink/`). The official viewer's script editor server, for Linden Lab's extension. Live in Sandbox Island (NopBot, 2026-12-26) with a home-made
+  client, not with VS Code itself: a connection with an `Origin` got 403; create, read, save (compiler error at 5:21, then a good save), start, stop, reset, rename, next-owner rights, notecards, recompile, a linked
+  part, a run-time `Math Error`; a script through its file with `script.compiled`; the port closed after unpublish, the button, deletion of the object. Lua creation was refused (the region has none), so Lua
+  only the choice of target and the reading of errors are tested, offline. Keeping a script's experience is untested. Tests: `EditorLinkServerTests`, `EditorLinkContentTests`.
+- [x] **QL297 Renaming several inventory items.** Live with four probe notecards through the menu for several rows (the first try showed that this menu had no such entry). F2 was not pressed live.
+- [x] **Fault: names with accents.** Found by it: making a notecard "café" said it had failed although it was made, a folder silently became "caf", an object in the world "caf??". Now "cafe", and a sentence for
+  letters without a plain form (Cyrillic, Japanese). Live for notecards, renames and objects; uploads only offline.
+- [x] **QL298 Portable mode.** Live as NopBot from a copy of the program with an empty data folder: settings, chats, mute list and downloads all went there and nothing in the usual folder changed. The menu entry and
+  its question were run live, the copying of old files only in a test. Notices now also show in the status bar while signed out, where the sign-in form hides the chat.
+- [x] **QL299 Saved chats: delete, keep out, keep for a time.** Live as NopBot with a log folder of its own: a day, a chat and everything deleted, a file the writer had open too, a day too old deleted at sign-in with a note file beside it
+  left alone, nearby chat kept out and let in again. "Everything" first missed a chat that began after the window had read the folder. The entry in the right-click menu calls the same method and was not clicked.
+- [x] **QL300 Saving data on a metered connection.** Live with a pretended metered line in Ahern: no whole texture while saving, 121 sharpened within 10 s after it. Windows answered "not metered" on this computer; a line that really is one was
+  not at hand. Measurements, and a fault found by them that cost every arrival twice the data, are in the renderer archive ("Textures start at the size they need").
+- [x] **QL301 Notes on the world map.** Live as badcoder: a note made in the window and one written from the map's menu both got a mark, also after a restart; the layer switched off and on; the menu's teleport
+  arrived at the exact point in the neighbouring region. The mark first covered the own dot and is drawn under people now. A region the grid no longer has was not tried.
+- [x] **QL302 One sound quieter.** Live with a sound looping in Sandbox Island: the box sets it, the engine source follows (`Level`), "Hear all again" resets it. The same sound played 3 m away peaked at 0.11 to 0.17
+  in full, 0.085 at 50, 0.041 at 25 and 0.016 at 10 percent (another passage of it each time).
+- [x] **QL303 Warning about a full Trash.** From 5,000 items and folders on (`InventoryTrashMaxCapacity`, `LLInventoryModel::checkTrashOverflow`, `llinventorymodel.cpp:4762`) a notification and a chat notice say that signing in may
+  suffer; again only after it was below. "Empty Trash" says how much it deletes. Live as NopBot with the limit lowered to 57: silent at 55 and 56, one warning at 57, none more at 58. Seen on screen in the chat overlay and the notification list. Not tried with 5,000.
+- [x] **QL304 Skies fade into each other.** While one sky or water setting turns into the next (day cycle, region crossing, other parcel, other height) the clouds, sun, stars and waves are drawn from both textures (`cloudsF.glsl:73`,
+  `sunDiscF.glsl:41`, `starsF.glsl:53`, `waterF.glsl:153`; `LLSettingsSky::blend`, `llsettingssky.cpp:677`). Before, a day cycle kept the first keyframe's textures until the next keyframe and then jumped, and a crossing jumped halfway.
+  Clouds that stand still do not blend, as in the official viewer; the moon, rainbow and halo have one texture there too. Of two blends at once only the stronger texture of each is used. Found in the official commit log
+  (`783fc024bc`, stars). Live as NopBot in Sandbox Island with `environmentTextureBlend` and stopped shader time: at 0 and after it ended bit-identical to before, at 0.5 both pictures at once, for all four. A real day cycle
+  with different cloud pictures was only unit tested.
+- [x] **QL305 Readable renderer name.** The line under the world says "OpenGL ES 3.0" instead of the raw version record.
+- Checked against the official commits of July to November 2026 and not missing: seat speed for the Doppler effect, burst radius of particles that follow their source, reload another avatar, combat settings of the region, microphone off while
+  muted, links that block people or come from script dialogs, Enter in the gesture list, light fades once a frame, the look-at point on turned objects, folder upload with subfolders, the grid's own message history.
+- [x] **QL306 Quitting waits for files still being written.** The inventory cache counted as saved from the moment its save had a snapshot, so quitting during a save (up to every 30 s while folders load) ended it halfway and the folders
+  were read again next time (`InventoryCacheService.FlushAsync` waits now; its test failed before). Notifications of the last second and the teleport history were not waited for either (`FinishSavesBeforeExit`, at most 3 s).
+  Found by a test that failed only in the full run. Live: a notification added right before closing the window is in the file.
+- [x] **QL307 The camera no longer stays with an object that is gone.** A scripted camera ended only by message; with the vehicle deleted or returned it stayed locked. Now a source that was in the scene and is missing for 3 s loses
+  it (`FollowCameraSourceWatch`; `0f7c18e4ef` and `d02b164e2d` in the official log). In that time the camera stays as it is, because a vehicle can be missing for a moment at a border. A source never seen is left alone, and a teleport
+  starts the count anew. Live as NopBot in Sandbox Island with an own prim as the source (`scriptedCamera`): missing 0.15 s after deleting it, free after 3.14 s. No real vehicle and no border crossing were tried.
+- [x] **QL308 Sculpts made of noise are not drawn** (`validate_sculpt_geometry`, `7a82e26195`): a face with more than 16 times the area of the box around it hides the object. Unlike there, a face without area does not hide it, or a flat
+  sculpt on a box path would vanish for its end caps. Live with a local picture on an own prim: the known 0.3 m sphere up close, nothing from 3 to 8 m, the coarse shape of the lowest level (a few dozen triangles) farther away.
+- Checked against the official commits of February to November 2026 (up to `8d33f67151`, by title, the promising ones in the code) and there already: repeats of turned PBR textures when stretching, name tags of people under water, the
+  region's sky after a teleport, the question to raise the content rating, newest notifications kept, the mute list from the cache and asked for again, gestures switched off through a link. Start the next comparison after that commit.
+- [x] **QL309 A question before a friend may edit the user's objects** (`GrantModifyRights`, `llpanelprofile.cpp:657`). One click on a box in the People window gave the right to change, delete and take everything in the world. Taking it back does
+  not ask. A friend who may not see that the user is online loses the map right with it, and cannot get it alone (`FriendRights`, `llpanelprofile.cpp:669-691`). Live as NopBot: asked, answered No, the box empty again and no right sent; Yes was
+  not tried. The first version left the tick after No, because a box does not take back a value that never changed.
+- [x] **QL310 A question before something worn is dropped** (`AttachmentDrop`, `llviewermenu.cpp:7725`), with the warning for what cannot be copied. Live with an own prim: No keeps it on, Yes puts it down.
+- [x] **QL311 A note when a click is set to Pay without a script that takes money** (`ClickActionNotPayable`, `llpanelpermissions.cpp:1343`), in the status line of the object window. Live.
+- [x] **QL312 "Caps Lock is on."** under the password at sign-in (`CapsKeyOn`). Live with `capsLock`, which pretends the key.
+- Looked through the names of the official notifications that are not in this source. There already under other words: deleting, taking and giving what cannot be copied, high payments, debit permission, dangerous group abilities, gestures with the
+  same trigger, blocking a Linden. Left out: the warning about paying during Do Not Disturb, because offers wait here until it ends.
+- [x] **QL313 The quick switcher knows other words, shortcuts and settings** (`CommandWords`, `AddWorldViewEntries`). Live as NopBot: "busy", "derender", "fps" and "windlight" find their commands and say why; "shadows" goes to the quality
+  list and "wireframe" to its box in the World view options, neither changed; the last row opened Preferences with the text in its search. Before, nothing in the viewer found the quality, draw distance or frame rate lists.
+- [x] **QL314 A test never reads the usual settings.** With a `LIBFOPSLOP_VIEWER_TEST_SETTINGS` file that did not exist, `ViewerSettings.Load` fell back to the former settings folder, which on Windows is the usual one (`Viewer`, `viewer`), and the
+  sign-in form had the accounts of the person at the computer. Saving went to the test file. Live: the form is empty now.
+- Looked for and there already: region watch, 360 degree pictures, restart countdown, land holdings, lag meter, battery and metered connections, quiet hours, high contrast, search inside notecards.
+- [x] **QL315 Old shader programs are deleted**, and **QL316 4 GB of the disk stay free** whatever the caches may take. Measurements in `renderer-todo.md`, "Disk and idle memory".
+- [x] **QL317 Fault: a moment without a network ended the session.** Windows refuses to send while there is no route (`NetworkUnreachable`), and one refused packet counted as `CircuitSendFailed`. The official viewer logs it and goes on
+  (`send_packet`, `llmessage/net.cpp:336`); only 100 s of silence end the session (`circuit_timeout`, `llstartup.cpp:714`). A neighbour region's link was worse: its send loop died and the link stayed open. While a sign-in is still under way
+  a refusal still ends it at once. From 12 s of silence a strip says how long there is left (`ConnectionSilence`), and both ends are announced. Live with the new `networkOutage`, as NopBot: before, 3 s ended the session; now 30 s and 80 s
+  passed and a teleport worked after each, 125 s ended it with the question to reconnect. The neighbour's link has a unit test that fails without the change. Not tried: a real loss of Wi-Fi, and one after which the computer has another address.
+- [x] **QL318 Fault: what failed to load during a network loss stayed missing.** World objects never asked again for a failed shape, worn ones three times, faces never for a material; own clothes without a texture kept lacking it. `AssetRetries`
+  lists what failed and who lacks it: again after 20, 40 and 60 s, then every 10 minutes, and all at once when the simulator is heard again. Ahern with empty caches as NopBot: 80 s without a network left 2,379 objects and 339 worn pieces
+  without a shape two minutes later (undisturbed: none). Now 60 s: 2,802 failures, all there within 30 s; one PBR material that the grid refuses (403) stays on the list. Not tried: a refused own outfit item.
+- [x] **QL319 Fault: neighbouring regions had no normal and specular maps, and the own region's came late.** Every material was asked of the agent's region, one per request, at about four requests a second. Ahern before: 605 requests in 150 s,
+  19 materials, 569 unknown, 17 refused with 503. Now each object's region is asked for all it knows, then in groups of 50: 949 materials with 5 requests within seconds. Changing the maps of an object next door went to the agent's region as well,
+  where its local id is another object's; `LegacyFaceMaterialUpdate.RegionHandle` names the region (unit test only, no live change next door). Cost, 60 s after arrival, old and new in turn, average render time per frame (first 12 s window):
+  3.35 and 3.16 ms against 6.75 and 3.54 ms, median interval 16.7 ms in all; the 6.75 ms run calmed down but is not explained. Texture memory varied more between equal runs (172 and 292 MB old, 329 and 187 MB new).
+- [x] **QL320 A line that was not confirmed says so and can be sent again.** The library named no text (`ChatDeliveryUnconfirmedEvent` was empty), so the viewer said "The simulator did not confirm a recent chat delivery" in nearby chat,
+  wherever the line had been said, and also for an automatic request nobody had made. The event now carries text, kind, target and channel; the line in its chat gets "This may not have arrived. Send again" (also in its menu, and spoken), a line
+  on a channel is quoted, and the saved file gets a note. Sent again it moves to the end. Live, NopBot to badcoder with `networkOutage`: two lines marked after about 4 s, one sent again and received once; Second Life's own history had
+  only what had arrived. The user decides about sending again, because the confirmation may be what was lost. Not covered: a line on its way during a region change (`_chatInFlight` is cleared there), group and conference chat live.
+- [x] **QL321 Teleports and neighbouring regions on a poor network.** Measured with the new `packetLoss` action. Sign-in and the scene in Ahern were complete with 10 and 25 percent of packets lost. Teleports were not: with 25 percent the fourth
+  of a row signed the viewer out (`CircuitAckTimeout`), because `UseCircuitCode` was tried four times at 5 s and its expiry ended the session although 55 s are allowed. Now 2 s apart, and at a teleport until that limit: two rows of six
+  teleports all arrived, in 1.1 to 11.1 s (before 8.9 to 11.1 s for the three that arrived). From reading: `NeighborRegionLink` never took expired packets out of its circuit, so after 256 undelivered ones every send to that neighbour failed for
+  good ("The reliable UDP send window is full"), and a neighbour whose first packets were all lost stayed open and empty; it is now closed (`NeighborCircuitTimeout`), so a later announcement opens it. Repeats follow the ping as in the
+  official viewer (were 1 s fixed, so a ping above 1 s repeated everything). Stopping needs nothing: the neutral `AgentUpdate` is repeated.
+- [x] **QL322 Web requests are repeated after passing troubles.** Measured with the new `webFaults` action, NopBot in Sandbox Island: with 40 percent of the web requests failing in the first minute, 24 of 60 active gestures, 4 worn wearables, the parcel's
+  sky and the profile picture were missing, the gestures for the whole session. The library gave up at the first failure where the official viewer repeats everything (protocol-notes.md). With `WebRetryHandler` the same minute lost
+  one gesture (59 repeats, 40 requests saved). For longer troubles: the active gestures are asked for again after 1, 3 and 10 minutes (only the missing ones; the message waits for the second round), and so is the sky of a region and
+  of a parcel after a minute; live with every request failing for 50 s all 60 gestures came back, and both skies with `only` ExtEnvironment. Found by reading: active gestures were loaded only at the first sign-in of a run
+  (`_gesturePrefetchStarted` was never reset). Not covered: an answer that breaks off in the middle is not repeated by the handler (the texture and shape services ask again on their own).
+- [x] **QL323 Another account in the same run.** The official viewer ends at sign-out; here the sign-in form comes back, and what was open stayed for whoever signed in next. Live (badcoder, then NopBot): the private chat with its unread line, nearby chat,
+  offers not yet answered, the inventory tree and an editable profile ("Save description" would have written the first account's text into the second one's profile) were still there, and the second account's own nearby history was
+  missing. Now `MainViewModel.AccountChange.cs` closes the chats and `MainWindow` the windows (not Preferences) when the account differs; for the same account everything stays, as after a lost connection. Script dialogs and
+  permission questions end with every session. The account's folder is set before the first line of chat. QL322's gesture fix is live verified with it (23, 23 and 60 gestures in three sign-ins of one run). Also: the text box was
+  emptied after sending had finished, so text typed meanwhile, or the kept draft of a chat opened with `/im name`, was lost; now only what was sent goes.
+- [x] **QL324 A new pick names the right parcel.** It took the parcel id from a list by local parcel number, which was never emptied; the numbers repeat in every region, so after About Land in one region a pick made in
+  another could name a parcel of the first. `ResolvePickParcelIdAsync` now asks `RemoteParcelRequest` for the parcel at the pick's own position. Live: About Land in Dore, then a pick in Sandbox Island: its parcel is the sandbox
+  (looked up through the parcel link); the pick was deleted. Likewise a script's experience is asked of the region its object is in (`llpreviewscript.cpp:2329-2335`); unit tested with a neighbour region.
+- [x] **QL325 "What is this ID?" knows places and experiences** and opens them. Live with the sandbox parcel, an experience from the search, and an ID nobody has. The place window opened by a parcel link has the place's name
+  as its heading instead of the link.
+- [x] **QL326 Two viewers, one settings file.** Each save wrote all settings from memory, so of two viewers the last to save undid what the other had saved since its start: accounts, link rules, labels, timed blocks,
+  drafts, timers. Now a three-way merge (last known file, own settings, file now) per setting, and per entry in lists and maps; for one value changed in both the later save counts. Live with both accounts and one file: timers set
+  in turn in both, one stopped, and both sign-out times were all right. The first live run lost an entry although the unit tests passed: a setting the file does not name yet looked like an own change. A settings file that
+  could not be read at the start for a moment is no longer replaced by the usual settings either, and a save that changes nothing no longer writes. Not done: showing the other viewer's changes without a restart.
+- [x] **QL327 The 3D view survives a graphics card that drops out** (driver update or crash, change of card, remote desktop). By the code (the old state was not run): a loss reported "3D unavailable"
+  until a new context came, and nothing asked again if none came at once. Now it comes back by itself, asks again for about a minute and a half if the card is away longer, and has a Try again button after that. Tested with the pretended loss `loseGraphics`, not with a real
+  driver restart: fixture (view, whole window, 14 s and over 100 s away, six in a row), live in Sandbox Island and Ahern (665 textures back within 5 s, still signed in). The pictures before and after showed a second fault:
+  a fixed reflection probe was taken only once, so one taken while the scene was still loading stayed half empty for good; now taken again after the loading (`ProbeRounds.cs`). Six render-regression views unchanged.
+- [x] **QL328 A full disk loses nothing.** Chat log lines were dropped without a word, settings that could not be saved were not tried again, and some files were overwritten in place, so that a full disk could leave half of them.
+  Now one way to write them (`OwnFiles`), kept and written later, with a notice, and a question before closing. Tested with the pretended `diskFull`, not with a real full disk. Live: chat lines (acted out on this computer), settings
+  and the teleport history came into their files afterwards, in order; a teleport to Ahern with a full disk loads as usual, the caches go without. Also: Windows sometimes refuses for a moment to replace a file that was just
+  written, seen once in a script here; up to four tries now.
+- [x] **QL329 A failed sign-in says why.** Everything that was not an answer of the grid ended in "The login service could not be reached". Now `SignInTrouble` tells apart: no network, a network without internet, address not
+  found, no answer in time, service down (5xx), a page in place of the answer (Wi-Fi sign-in), somebody else's certificate, a certificate that does not fit this computer's date, a region that never answers by UDP (firewall, with the
+  ports) and one that answers but does not let in. `CertificateWatch` only notes why a certificate was refused and accepts nothing that was refused before (tested with a real TLS server on this computer: it gets no byte of the
+  request). A clock that is off by two minutes or more is told after signing in, and the Second Life time in the status bar goes by the grid's clock. Each text seen in the running viewer with the pretended `signInTrouble`; not tested
+  with a real Wi-Fi page, firewall or wrong clock. Signing in again and again for this showed three more faults, all older: an avatar whose own clothing layers came before its appearance got faces without a material, which threw
+  (three crash reports since 2026-12-24); the first region's `RegionEnteredEvent` could be read before the session counted as connected, and its handler then stopped half-way (one report); the red text of a failed sign-in stayed
+  in the status bar after the next one worked. Afterwards three sign-outs and sign-ins without a fault; the race itself was not provoked.
+- [x] **QL330 A change of network is noticed.** Another Wi-Fi, a VPN or a new address from the provider makes the region deaf (protocol-notes.md, "Change of address"), and the viewer waited the whole 100 s with "You stay signed in if it
+  comes back". Now it announces the circuit again after 10 s of silence, or after 3 s when this computer's own address is another one, and when only pings answer for 10 s the session ends with the reason, open web connections are given
+  up, and the usual ways to sign in again follow. Live with `changeAddress` (another port, not a real change of Wi-Fi or VPN): ended after 20 to 26 s, automatic sign-in back after 27 s. No false alarm with a 35 s loss, an 8 s loss with
+  another local address, and three teleports. Not seen live: giving up dead web connections (unit tested).
+- [x] **QL331 A wrong or changed clock does no harm.** About 230 places used the computer's clock, for the time of day and for waits of seconds: one that was set back mid-session (flat battery, two systems on one computer) would have
+  stopped waits for hours, set forward it would have ended all timers and pauses at once (by reading, not run before). Now `TrueTime` (`LibFopSLop.Protocol`): it follows the computer while that is within two minutes of what the grid said
+  at sign-in, else it goes on evenly by the grid. File times and caches still use the computer's clock. This also mends QL329, whose correction of the Second Life time would have been wrong once the clock was set right. A time zone
+  changed while the viewer runs is taken over (`WM_TIMECHANGE`; .NET keeps the first one it finds). Live with the pretended `clock`: a 40 s timer came after 41 s with the clock 8 h back, one of 30 s was not early with it
+  8 h ahead, a sign-in with a clock 8 h fast shows the right times, and setting it right moves nothing. A real change of clock or time zone was not made.
+- [x] **QL332 Fault: "Take copy" took nothing, "Take" forgot the folder.** The viewer ordered copies with destination 0 (save over the item) and no folder: the grid answered nothing, no item came, and the chat said "Check your
+  inventory". `handle_take_copy` (`llviewermenu.cpp:5238`) uses 1 and the Objects folder. A taken object went to Objects; `handle_take` (`:5369`) puts it back into the folder it was rezzed from when all taken objects agree on one that
+  still exists outside Trash and Received Items. Now `DeRezObjectsAsync` fills in the folder (`TakeDestination`). Live: new check `object-take` (before: copy nowhere, taken object in Objects; after: Objects, source folder), and both
+  menu entries in the viewer. "Take copies" of several objects goes the same way and was not tried live.
+- [x] **QL333 Lost items come back.** Items that are in no folder were shown nowhere. 20 s after signing in the viewer asks for them (`/orphans`) and moves them to Lost And Found, with a message, as `findLostItems` does
+  (`llstartup.cpp:2474`). The reader refused the whole list because such items have no parent. Live: badcoder had five, all left from RLV test runs of 2026-12-23 (most likely the folder of a worn test object was purged by a failed run).
+- [x] **QL334 Fault: worn HUDs were missing from the menus.** Take off > HUD was always grey, and so was Detach All with only HUDs on: both read the appearance message, which has no HUDs. `Appearance.GetWornAttachments` reads the
+  objects themselves. Live: Top Right took the HUD there off.
+- [x] **Live checks repeated (2026-12-26).** 82 features of `LibFopSLop.LiveTests` ran, for the first time since early December for most. Faults found: QL332-QL334. The checks `rlv` (time limit; a skating HUD of the account glides the
+  avatar 3.3 m after every teleport), `calling-card` (offered before the peer saw the sender) and `region-reads` (lost items) were mended.
+- [x] **QL335 Take and Delete ask only with a reason, and say what came.** The viewer asked before every take, copy and delete, then said "Requested ... Check your inventory", which hid QL332. As in `handle_take` (`llviewermenu.cpp:5376`) and
+  `selectDelete` (`llselectmgr.cpp:4155`) a copy is not asked about, the others only for what is locked, somebody else's or (delete) cannot be copied. Divergence: deleting several objects always asks. Afterwards the chat names the item that
+  arrived, as a link, with its folder, or says after 15 s that nothing came. "Take" in the properties of a worn object takes it off.
+- [x] **QL336 Fault: items of several objects could not be rezzed.** The library refused them (`CoalescedInventoryObjectRezUnsupported`), so "Take as combined item" was a one-way street. `RezInventoryObjectsAsync` returns all of them.
+  Live check `object-rez-together`: both come, arranged and turned as before.
+- [x] **QL337 Fault: rezzing from inventory did not name the active group**, which group land asks for (`lltooldraganddrop.cpp:1935`); building did. Unit tested, not tried on group land. A refusal ("Can't rez object: ...") now ends the
+  wait at once instead of after 20 s (live 1.3 s).
+- [x] **QL338 Put back what was taken or deleted.** Build > "Put back ..." in the context menu and an entry in the World menu, the last ten of a session, in the region where it happened. The item is rezzed below the old place (or beside the
+  avatar when nothing is below) and moved. Live: single, in mid-air, two as one item, taken and deleted: the same place to the centimetre and the same rotation. Several taken as separate items with the same name are not offered.
+- [x] **QL339 A damaged entry does not hide its folder.** One entry without an id, twice in the answer or with a folder that is not in it made the whole inventory folder unreadable. It is left out and counted (`InventoryContents.Damaged`).
+  The Current Outfit stays strict, since it is changed by what was read; but a link there whose target is a lost item is now read. Unit tested only.
+- [x] **QL340 Script queue windows** ("Reset Progress" ...) that are finished make room for the next one.
+- [x] **QL341 Fault: materials and settings of the inventory could not be opened.** "New material…" made an item nothing could fill, and sky, water and day cycle items opened their properties although their editors exist
+  (`LLMaterialBridge::openItem`, `LLSettingsBridge::openItem`, `llinventorybridge.cpp:7951,8041`). Both have "Open" now, also in the library. New `MaterialItemWindow`: colour, glow, four textures, metal, roughness, transparency, both sides,
+  Save and Save as. Live: changed, saved, read back, saved under another name, put on a cube, one of the library saved as an own one.
+- [x] **QL342 Fault: day cycles were called "Material" and materials "Item (57)"** in search results and descriptions; materials had no letter of their own. The type lists of the inventory have Materials and Settings, after the others so that saved
+  searches keep their type.
+- [x] **QL343 Repeated lines in turn.** An object that says two lines in turn never repeated its last one, so the counting did nothing and shouting objects filled the chat. A line also counts into one up to 12 lines above, from the third
+  time on and within 30 s. The chat over the world counts as well. Seen live with a shouting object in a sandbox.
+- [x] **QL344 A permission request names the object as an object.** An object called like the user asked for permissions, and the window said "Permissions requested by" and the user's own name. It says "The object … asks for permissions", and warns when
+  somebody else's object has the user's name.
+- [x] **QL345 The day cycle editor keeps to the RLV environment restriction** like the sky and water editor: it does not open, and closes when the restriction comes.
+
+- [x] **QL346 Blocking a resident ends what their objects ask.** Somebody with many new objects could go on asking for permissions after being blocked: `ScriptQuestion` has only the owner's name, and the official viewer looks at the object alone (`llviewermessage.cpp:5781`), though for dialogs also at the owner (`:6559`). The name is now compared with the blocked residents (`ClientSession.IsOwnerMuted`), open requests of theirs close, and the window has "Block owner…" beside "Block object". Live with the two accounts: asked, blocked, nothing for 25 s, unblocked, asked again. The region holds back repeated requests of a script itself, 20 to 60 s.
+
+- [x] **QL347 The menu of an object's chat line said the object's name for its owner.** "Block" blocked the owner while the question named the object, "Send IM to owner…" named the chat after the object, and the object alone could not be blocked. Now "Block object" and "Block owner…", every owner entry looks up the owner's name (`MainViewModel.OwnerNameAsync`), and "Report abuse…" reports the object. The menu of an object link has "Block Owner..." too. Live: question and chat title named the owner of an object called like somebody else. Not tried live: sending a report.
+
+- [x] **QL348 One sentence of many objects of one owner is one line.** A crowd of objects named after everybody near shouted the same, each with another id and name, so nothing was counted. The same sentence (24 characters or more) from objects of one owner now counts together, with the name of the last; one's own objects keep their lines apart. Seen live with such a crowd.
+- [x] **Inventory menu gone through (2026-12-26)** for every kind of item, own and of the library: create, rename, copy, cut, paste, links, favourites, wear, take off, activate, protect, trash, restore, save. Nothing else was wrong. "Paste as link" of a
+  notecard that was never saved is refused by the grid, and the window says so.
+- [x] **QL349 Materials, gestures, settings, sounds and animations open from an object's contents** (`Services/ObjectItemTarget.cs`; `llpanelobjectinventory.cpp:748-1214`). Materials, gestures, sky, water and day cycles are saved there with the right to
+  change item and object; "Save as" of a material makes an item in the inventory (`llmaterialeditor.cpp:1903-1965`). Settings go beyond the official viewer, whose `LLTaskSettingsBridge` only shows properties. Live: each kind changed, saved, read back;
+  a sound and an animation opened. An item without the right to change it was not opened live in an editor, only unit tested.
+- [x] **QL350 Fault: settings inside an object could not be saved.** The library posted to `UpdateSettingsAgentInventory`, as `llsettingsvo.cpp:262-292` does, which nothing in the official viewer calls; the grid answers error 500. Now
+  `UpdateSettingsTaskInventory`. Live: `task-special-save` and all three editors.
+- [x] **QL351 Fault: scripts without copy and modify could not be put into an object**, so most bought ones (`OwnedCopyableModifiablePersonalScriptRequired`). They are confirmed by the object's contents alone. An added script that gets a number because its
+  name is taken no longer ends in a timeout. Live: a no-modify script twice, a no-copy one once.
+- [x] **QL352 Fault: an item that cannot be copied stayed in the inventory window** after it moved into an object; opening it then failed. The library reports it as removed (`lltooldraganddrop.cpp:2028-2036`). Live with a script; the same for other items is unit tested.
+- [x] **QL353 Objects of others ask one at a time.** Nine windows for permissions lay on top of each other in a sandbox with asking objects. One is shown, with how many more wait, "Show all" and "Deny all"; the newest comes next. One's own objects always
+  get their window. Seen in the fixture with made-up questions (`hearQuestion`), not with real ones.
+- [x] **QL354 One menu for a person.** Lists and windows had copies that differed, and offered to add friends and to block the blocked. All use `ResidentMenuRules` now. New in most places: saved chats with them, zoom in, give item, pay, invite to group, remove
+  friend, unblock, freeze and eject, copy UUID, map; the chat list has the person's entries as a submenu. Live between the two accounts: zoom, timed block, unblock, profile, saved chats, a notecard given, friendship made and ended, the menus of nearby
+  people, friends and the chat list. Not tried live: pay, invite, freeze and eject from this menu, the map entry (nobody shares their place), voice call.
+- [x] **QL355 The menu of an avatar in the world** says "Unblock" for a blocked resident and has "Give Item…".
+- [x] **QL356 Fault: "look at it" did nothing while the chat tab was in front** and the world had not been shown yet (object search, heavy objects, pathfinding, ID lookup, `zoomin` links). The world tab comes to the front first. Live with "Zoom in".
+- [x] **QL357 Fault: "Voice call" in the groups list said there were no group calls**, long after they were built (V11). It joins the call now. "Voice call" for people and groups no longer needs voice on the parcel, like the button of a chat. Live: a call in our test
+  group joined from Sandbox Island, where the parcel has no voice.
+- [x] **QL358 One menu for a group** (`GroupMenuRules`), with notices, taking the tag off, copy name and UUID as new entries; the times to quiet a chat are a submenu. Groups in profiles and the conversation log had no menu at all.
+- [x] **QL359 Right-click menus for the mute list, the conversation log and the teleport history** (`menu_people_blocked_gear.xml`, `menu_conversation_log_gear.xml`, `menu_teleport_history_item.xml`), and group members have the full menu of a person. The teleport
+  history has "About this place". All opened live; leaving a group, giving and paying were not tried from them.
+- [x] **QL360 Fault: pictures with much detail could not be uploaded.** Textures were encoded only without loss, and the library refused more than 1 MB: a 1024 x 1024 screenshot took 1.24 MB. Now 8:1 like the official viewer (encoder: `docs/jpeg2000-upstream.md`), so
+  the same picture takes 393 KB and loads faster for everybody. The library's limit is 16 MB, for normal maps; what the grid refuses is not known.
+- [x] **QL361 Snapshot to inventory** (`llpanelsnapshotinventory.cpp`). Live: 1024 x 1024, cut to shape, 305 KB, L$10 paid by badcoder, opened again from the Photo Album folder.
+- [x] **QL362 Snapshot by email** (`llpanelsnapshotpostcard.cpp`). Live only up to the check of the address; **no email was sent**, because that needs an address whose owner agreed.
+- [x] **QL363 Three faults a review found.** A paid upload under way during a change of network could be sent twice (`RenewableHandler` now says `ResponseEnded`). "Put back" moved the item to the Trash although some objects had not come, and tried again after silence, which could
+  leave a copy; it now tries again only when the region refuses, and says when it did not answer. Unit tests for the first; the others were not tried live.

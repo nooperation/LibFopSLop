@@ -153,6 +153,15 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnGroupContextRequested(object? sender, ContextRequestedEventArgs e)
+        {
+            if (_owner is { } owner && ResidentMenu.RowOf<ProfileGroupItemViewModel>(GroupList, e) is { } group)
+            {
+                GroupMenu.Build(owner, this, group.GroupId, group.Name).Open(GroupList);
+                e.Handled = true;
+            }
+        }
+
         private void OnGroupImageClick(object? sender, RoutedEventArgs e)
         {
             if (_viewModel is { SelectedGroupImage: { } image } viewModel)

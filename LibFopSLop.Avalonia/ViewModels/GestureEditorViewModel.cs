@@ -250,6 +250,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly MainViewModel _owner;
         private readonly Guid _itemId;
         private readonly InventorySource _source;
+        private readonly ObjectItemTarget? _inObject;
         private readonly SoundPreviewService _preview = new();
         private GestureStepViewModel? _selectedStep;
         private string _title = string.Empty;
@@ -262,9 +263,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private GestureKeyChoice _selectedKey;
         private GestureKeyChoice _selectedModifier;
 
-        public GestureEditorViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public GestureEditorViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source, ObjectItemTarget? inObject = null)
         {
             _owner = owner;
+            _inObject = inObject;
             _itemId = itemId;
             _source = source;
             _title = name;
@@ -296,7 +298,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string ItemIdText => _itemId.ToString("D");
         public bool IsLibrary => _source == InventorySource.Library;
-        public bool IsEditable => IsLibrary == false;
+        public bool IsEditable => _inObject is { } target ? target.CanSave : IsLibrary == false;
+        public bool IsReadOnly => IsEditable == false;
         public bool CanSave => IsEditable && IsBusy == false;
         public ObservableCollection<GestureStepViewModel> Steps { get; } = [];
 
@@ -527,10 +530,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = "Loading gesture…";
             try
             {
-                var details = await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
+                var details = _inObject?.Details ?? await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
                 Title = details.Item.Name;
                 GestureFile gesture;
-                if (_source == InventorySource.Personal)
+                if (_inObject is { CanSave: true } && details.AssetId.GetValueOrDefault() == Guid.Empty)
+                {
+                    // Made there and never saved
+                    gesture = new GestureFile(0, 0, string.Empty, string.Empty, []);
+                }
+                else if (_inObject is { } holder)
+                {
+                    gesture = (await client.Objects.GetGestureAsync(holder.ObjectId, _itemId, _owner.SessionToken).ConfigureAwait(true)).Gesture;
+                }
+                else if (_source == InventorySource.Personal)
                 {
                     var result = await client.Inventory.GetGestureAsync(_itemId, _owner.SessionToken).ConfigureAwait(true);
                     gesture = result.Gesture;
@@ -563,7 +575,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _savedContent = DescribeContent();
                 Status = IsLibrary
                     ? "Library gesture loaded read-only. Copy it to My Inventory to edit it."
-                    : "Gesture loaded.";
+                    : IsReadOnly ? "You are not allowed to change this gesture." : "Gesture loaded.";
             }
             catch (Exception exception)
             {
@@ -592,9 +604,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public async Task<bool> SaveAsync()
         {
             var client = _owner.Client;
-            if (client is null || IsLibrary)
+            if (client is null || IsReadOnly)
             {
-                ErrorMessage = "Sign in to Second Life first.";
+                ErrorMessage = client is not null ? "This gesture cannot be changed." : "Sign in to Second Life first.";
                 return false;
             }
 
@@ -605,8 +617,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var gesture = ToGesture();
                 var content = DescribeContent();
-                await client.Inventory.SaveGestureAsync(_itemId, gesture, _owner.SessionToken).ConfigureAwait(true);
-                await _owner.ReloadActiveGestureAsync(_itemId).ConfigureAwait(true);
+                if (_inObject is { } holder)
+                {
+                    await client.Objects.SaveGestureAsync(holder.ObjectId, _itemId, gesture, _owner.SessionToken).ConfigureAwait(true);
+                    holder.Saved?.Invoke();
+                }
+                else
+                {
+                    await client.Inventory.SaveGestureAsync(_itemId, gesture, _owner.SessionToken).ConfigureAwait(true);
+                    await _owner.ReloadActiveGestureAsync(_itemId).ConfigureAwait(true);
+                }
+
                 _savedContent = content;
                 Status = "Gesture saved.";
                 DiagnosticsHub.Record("gesture", "Gesture saved.", new

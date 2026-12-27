@@ -1,0 +1,70 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
+        x:Class="LibFopSLop.Avalonia.Views.SavedChatsWindow"
+        Title="Saved chats"
+        Width="860"
+        Height="600"
+        MinWidth="560"
+        MinHeight="320"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Saved chats">
+  <DockPanel Margin="14">
+    <StackPanel x:Name="AccountRow" DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8" IsVisible="False">
+      <TextBlock Text="Account" VerticalAlignment="Center" />
+      <ComboBox x:Name="AccountBox" MinWidth="220" SelectionChanged="OnAccountChanged" AutomationProperties.Name="Account" />
+    </StackPanel>
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0" LastChildFill="False">
+      <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
+      <Button x:Name="DeleteButton" DockPanel.Dock="Right" Content="Delete" IsEnabled="False" MinWidth="90" Margin="0,0,8,0">
+        <Button.Flyout>
+          <MenuFlyout>
+            <MenuItem Header="This day…" Click="OnDeleteDayClick" />
+            <MenuItem Header="All days of this chat…" Click="OnDeleteChatClick" />
+            <MenuItem Header="Every saved chat…" Click="OnDeleteAllClick" />
+          </MenuFlyout>
+        </Button.Flyout>
+      </Button>
+      <Button x:Name="SearchButton" Content="Search in all of them…" Click="OnSearchClick" Margin="0,0,8,0" />
+      <Button x:Name="CopyButton" Content="Copy" Click="OnCopyClick" IsEnabled="False"
+              AutomationProperties.HelpText="Copies the chosen lines, or the whole day when none is chosen." />
+    </DockPanel>
+    <Grid ColumnDefinitions="260,*" ColumnSpacing="14">
+      <DockPanel>
+        <TextBox x:Name="FilterBox" DockPanel.Dock="Top" PlaceholderText="Find a name" TextChanged="OnFilterChanged" Margin="0,0,0,8" AutomationProperties.Name="Find a chat by name" />
+        <ListBox x:Name="ChatList" Classes="roster" SelectionChanged="OnChatChanged" AutomationProperties.Name="Chats, the last one first">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="services:SavedChat">
+              <StackPanel>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
+                <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+              </StackPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+      <DockPanel Grid.Column="1">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,0,0,8">
+          <Button x:Name="EarlierButton" Content="Earlier" Click="OnEarlierClick" IsEnabled="False" />
+          <ComboBox x:Name="DayBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnDayChanged" AutomationProperties.Name="Day" />
+          <Button x:Name="LaterButton" Grid.Column="2" Content="Later" Click="OnLaterClick" IsEnabled="False" />
+        </Grid>
+        <ListBox x:Name="LineList" SelectionMode="Multiple" SelectionChanged="OnLinesChanged" AutomationProperties.Name="Lines of the day">
+          <ListBox.Styles>
+            <Style Selector="ListBoxItem">
+              <Setter Property="Padding" Value="6,2,18,2" />
+              <Setter Property="MinHeight" Value="0" />
+            </Style>
+          </ListBox.Styles>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="x:String">
+              <TextBlock Text="{Binding}" TextWrapping="Wrap" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+</Window>

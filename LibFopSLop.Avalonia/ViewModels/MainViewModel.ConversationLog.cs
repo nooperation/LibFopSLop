@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -18,12 +19,20 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public event EventHandler? ConversationLogRequested;
 
+        /// <summary>The residents whose messages are hidden. Empty while signed out, as the list is not known then.</summary>
+        internal IReadOnlySet<Guid> BlockedResidents()
+        {
+            return State == SessionState.Connected && Client is { } client
+                ? client.Chat.AppliedServerMutes.Where(entry => entry.Type == ObjectMuteType.Agent && client.Chat.IsMuted(entry.Id)).Select(static entry => entry.Id).ToHashSet()
+                : new HashSet<Guid>();
+        }
+
         private void RequestConversationLog()
         {
             ConversationLogRequested?.Invoke(this, EventArgs.Empty);
         }
 
-        private static long UnixNow => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        private static long UnixNow => TrueTime.UtcNow.ToUnixTimeSeconds();
 
         /// <summary>Reads the account's conversation.log after login (thread pool); rewrites it when stale rows were purged.</summary>
         private async Task LoadConversationLogAsync()
@@ -41,6 +50,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var purged = await Task.Run(() => File.Exists(path) && _conversationLog.Load(File.ReadLines(path), now)).ConfigureAwait(true);
+                var oldest = now - _settings.KeepChatsDays * 86400L;
+                if (_settings.KeepChatsDays > 0)
+                {
+                    purged |= _conversationLog.RemoveWhere(entry => entry.Time < oldest);
+                }
+
                 if (purged)
                 {
                     QueueConversationLogSave();
@@ -57,7 +72,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>LLConversationLog::logConversation for a message in an IM, group or conference session.</summary>
         private void TouchConversationLog(ConversationViewModel conversation)
         {
-            if (conversation.Kind == ConversationKind.Nearby || _conversationLogPath is null || _settings.LogChat == false)
+            if (conversation.Kind == ConversationKind.Nearby || _conversationLogPath is null || _settings.LogChat == false || IsChatSaved(conversation) == false)
             {
                 return;
             }
@@ -106,10 +121,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                var temporary = path + ".tmp";
-                File.WriteAllText(temporary, _conversationLog.Serialize());
-                File.Move(temporary, path, overwrite: true);
+                OwnFiles.Write(path, _conversationLog.Serialize());
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -192,6 +204,54 @@ namespace LibFopSLop.Avalonia.ViewModels
                         Environment.NewLine,
                         lines.GroupBy(line => line.Timestamp.Date).SelectMany(day => day.Select(line => line.Text).Prepend($"— {day.Key:D} —")));
             });
+        }
+
+        /// <summary>Copies the chats another viewer saved, and the rows of its conversation log, to this account's log folder.</summary>
+        public async Task<ChatLogImportResult> ImportChatLogsAsync(string source, IProgress<(int Done, int All)> progress, CancellationToken token)
+        {
+            var target = _settings.ResolvedChatLogDirectory;
+            var nearby = _nearbyConversation.Title;
+            var logPath = Path.Combine(source, ConversationLog.FileName);
+            var now = UnixNow;
+            var known = Groups.Select(group => group.Name).ToList();
+            var rows = await Task.Run(() => ReadConversationRows(logPath, now), token).ConfigureAwait(true);
+            known.AddRange(rows.Where(row => row.Type == ConversationLogType.Group).Select(row => row.Name));
+            var result = await Task.Run(() => ChatLogImport.RunAsync(source, target, nearby, known, progress, token), token).ConfigureAwait(true);
+            var added = 0;
+            if (_conversationLogPath is not null)
+            {
+                foreach (var row in rows)
+                {
+                    var title = ChatLogImport.TitleOf(row.HistoryFileName, nearby, known);
+                    added += _conversationLog.Touch(row.Type, row.SessionId, row.ParticipantId, row.Name, title, row.Time) ? 1 : 0;
+                }
+
+                if (added > 0)
+                {
+                    QueueConversationLogSave();
+                }
+            }
+
+            DiagnosticsHub.Record("chat-import", "Chats of another viewer copied.", new { result.Files, result.Added, result.Known, result.Undated, unread = result.Unread.Count, rows = added });
+            return result;
+        }
+
+        private static List<ConversationLogEntry> ReadConversationRows(string path, long now)
+        {
+            var log = new ConversationLog();
+            try
+            {
+                if (File.Exists(path))
+                {
+                    log.Load(File.ReadLines(path), now);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The chats can be copied without it
+            }
+
+            return log.Snapshot();
         }
 
         public void RemoveLoggedConversation(ConversationLogEntry entry)

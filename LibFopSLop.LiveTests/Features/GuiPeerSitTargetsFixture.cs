@@ -113,7 +113,7 @@ namespace LibFopSLop.LiveTests.Features
                     }
 
                     var inserted = await peer.Objects.InsertScriptAsync(objectId, script.Id, running: true, token);
-                    if (inserted.State.Running != true)
+                    if (inserted.State?.Running != true)
                     {
                         throw new LiveCheckException("SitTargetNotRunning");
                     }

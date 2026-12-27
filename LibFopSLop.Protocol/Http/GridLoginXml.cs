@@ -120,6 +120,7 @@ namespace LibFopSLop.Protocol.Http
             {
                 SecureSession = fields.ContainsKey("secure_session_id") ? ReadGuid(fields, "secure_session_id") : Guid.Empty,
                 MultifactorHash = fields.ContainsKey("mfa_hash") ? RequireScalar(fields, "mfa_hash", "string") : string.Empty,
+                ClockOffset = ReadClockOffset(fields),
                 AppearanceService = appearanceService,
                 AppearanceServiceStatus = appearanceStatus,
                 AppearanceServiceHost = appearanceHost,
@@ -136,6 +137,15 @@ namespace LibFopSLop.Protocol.Http
                 AgentAccessMax = fields.ContainsKey("agent_access_max") ? RequireScalar(fields, "agent_access_max", "string") : string.Empty,
                 AgentRegionAccess = fields.ContainsKey("agent_region_access") ? RequireScalar(fields, "agent_region_access", "string") : string.Empty,
             };
+        }
+
+        private static TimeSpan? ReadClockOffset(Dictionary<string, XElement> fields)
+        {
+            return fields.TryGetValue("seconds_since_epoch", out var field)
+                && uint.TryParse(field.Value.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+                && seconds != 0
+                    ? DateTimeOffset.FromUnixTimeSeconds(seconds) - TrueTime.ComputerUtcNow
+                    : null;
         }
 
         private const int MaximumLoginMessage = 20_000;

@@ -63,6 +63,13 @@ namespace LibFopSLop.Client
         /// <summary>The source whose Active row is on top of the viewer's follow-camera stack, or null.</summary>
         public Guid? ActiveSource => _client.GetConnectedSession().ActiveCameraSource;
 
+        /// <summary>
+        /// Takes the camera away from a source whose object is gone, as if its script had said so. The next source on the
+        /// stack follows; a <see cref="CameraFollowActiveEvent"/> tells which (LLFollowCamMgr::removeFollowCamParams, called
+        /// from LLViewerObject::markDead, llviewerobject.cpp:522-525).
+        /// </summary>
+        public void ReleaseSource(Guid sourceId) => _client.GetConnectedSession().ReleaseCameraSource(sourceId);
+
         /// <summary>Latest script-driven camera collision plane, or null before one arrives.</summary>
         public Vector4? ConstraintPlane => _client.GetConnectedSession().CameraConstraintPlane;
 
@@ -269,6 +276,12 @@ namespace LibFopSLop.Client
             {
                 _events.TryWrite(new CameraFollowActiveEvent(current));
             }
+        }
+
+        internal void ReleaseCameraSource(Guid sourceId)
+        {
+            _followCameras.TryRemove(sourceId, out _);
+            SetCameraActive(sourceId, active: false);
         }
 
         private Guid? RemoveActiveCameraSource(Guid sourceId)

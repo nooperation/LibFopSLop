@@ -50,7 +50,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             get
             {
                 var locks = RlvOutfitLocks;
-                return Client?.Appearance.Self?.Attachments.Any(attachment => locks?.CanDetachObject(attachment.ObjectId) != false) == true;
+                return Client?.Appearance.GetWornAttachments().Any(attachment => locks?.CanDetachObject(attachment.ObjectId) != false) == true;
             }
         }
 
@@ -162,14 +162,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         public HashSet<AttachmentPoint> ResolveFilledAttachPoints()
         {
             var filled = new HashSet<AttachmentPoint>();
-            if (Client?.Appearance.Self?.Attachments is { } attachments)
+            if (Client is { } client)
             {
                 var locks = RlvOutfitLocks;
-                foreach (var attachment in attachments)
+                foreach (var attachment in client.Appearance.GetWornAttachments())
                 {
                     if (locks?.CanDetachObject(attachment.ObjectId) != false)
                     {
-                        filled.Add((AttachmentPoint)attachment.AttachmentPoint);
+                        filled.Add(attachment.Point);
                     }
                 }
             }
@@ -184,23 +184,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         public async Task DetachFromPointAsync(AttachmentPoint point)
         {
             var client = _session.Client;
-            if (client?.Appearance.Self?.Attachments is not { } attachments)
+            if (client is null)
             {
                 return;
             }
 
             var itemIds = new List<Guid>();
             var unlinked = new List<Guid>();
-            foreach (var attachment in attachments)
+            foreach (var attachment in client.Appearance.GetWornAttachments())
             {
-                if ((AttachmentPoint)attachment.AttachmentPoint != point)
+                if (attachment.Point != point)
                 {
                     continue;
                 }
 
-                if (client.Objects.TryGetObservedById(attachment.ObjectId, out var snapshot) && snapshot.AttachmentItemId != Guid.Empty)
+                if (attachment.ItemId != Guid.Empty)
                 {
-                    itemIds.Add(snapshot.AttachmentItemId);
+                    itemIds.Add(attachment.ItemId);
                 }
                 else
                 {

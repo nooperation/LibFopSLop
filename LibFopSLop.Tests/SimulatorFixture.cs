@@ -15,8 +15,16 @@ namespace LibFopSLop.Tests
             return _incoming.Reader.ReadAsync(token);
         }
 
+        /// <summary>The computer has no network: Windows refuses every packet.</summary>
+        public bool RefusesPackets { get; set; }
+
         public ValueTask SendAsync(byte[] datagram, CancellationToken token)
         {
+            if (RefusesPackets)
+            {
+                return ValueTask.FromException(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.NetworkUnreachable));
+            }
+
             return _outgoing.Writer.WriteAsync(datagram, token);
         }
 

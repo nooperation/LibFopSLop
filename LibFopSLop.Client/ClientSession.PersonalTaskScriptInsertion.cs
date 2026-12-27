@@ -3,7 +3,7 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    public sealed record ObjectScriptInsertionResult(Guid ObjectId, Guid SourceItemId, ObjectInventoryItem Item, Guid AssetId, ObjectScriptState State);
+    public sealed record ObjectScriptInsertionResult(Guid ObjectId, Guid SourceItemId, ObjectInventoryItem Item, Guid AssetId, ObjectScriptState? State);
     public sealed record ObjectScriptInsertedEvent(ObjectScriptInsertionResult Result) : ClientEvent;
 
     internal sealed partial class ClientSession
@@ -11,6 +11,21 @@ namespace LibFopSLop.Client
         public Task<ObjectScriptInsertionResult> InsertPersonalScriptAsync(Guid objectId, Guid itemId, bool running, CancellationToken token)
         {
             return Objects.RunInventoryMutationAsync(objectId, "InsertScript", ct => InsertPersonalScriptCoreAsync(objectId, itemId, running, ct), token);
+        }
+
+        private const uint CopyAndModifyMask = (uint)(ObjectPermissionBits.Copy | ObjectPermissionBits.Modify);
+
+        /// <summary>Any own script goes into an object one may change (lltooldraganddrop.cpp:2106-2140), so bought ones without modify do too.</summary>
+        private uint RequireInsertableScript(InventoryItemDetails details)
+        {
+            const uint CopyOrTransfer = (uint)(ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer);
+            if (details.Item.AssetType != 10 || details.Item.InventoryType != 10 || details.OwnerId != AgentId || details.IsGroupOwned == true
+                || details.OwnerMask is not { } mask || (mask & CopyOrTransfer) == 0)
+            {
+                throw new InvalidOperationException("OwnedPersonalScriptRequired");
+            }
+
+            return mask;
         }
 
         private async Task<ObjectScriptInsertionResult> InsertPersonalScriptCoreAsync(Guid objectId, Guid itemId, bool running, CancellationToken token)
@@ -26,7 +41,11 @@ namespace LibFopSLop.Client
             try
             {
                 await Objects.EnsureCanModifyAsync(objectId, ct).ConfigureAwait(false);
-                var before = await ReadOwnedPersonalScriptAsync(itemId, ct).ConfigureAwait(false);
+                var before = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);
+                var mask = RequireInsertableScript(before);
+                // The grid gives the source and the run state only of a script one may copy and change
+                var readable = (mask & CopyAndModifyMask) == CopyAndModifyMask;
+                var copyable = (mask & (uint)ObjectPermissionBits.Copy) != 0;
                 await ReadInventoryManagementFolderAsync(before.Item.ParentId, ct).ConfigureAwait(false);
                 if (ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Name, isName: true) == false
                     || ObjectsClient.IsCanonicalTaskInventoryText(before.Item.Description, isName: false) == false)
@@ -39,8 +58,8 @@ namespace LibFopSLop.Client
                 {
                     throw new ObjectException("PersonalScriptAlreadyInTaskInventory", objectId);
                 }
-                var source = await GetPersonalScriptSourceAsync(itemId, ct).ConfigureAwait(false);
-                var wire = ToWireInventoryItem(before, "PersonalScriptInsertion") with { FolderId = objectId, AssetId = source.AssetId, ThumbnailId = Guid.Empty };
+                var source = readable ? await GetPersonalScriptSourceAsync(itemId, ct).ConfigureAwait(false) : null;
+                var wire = ToWireInventoryItem(before, "PersonalScriptInsertion") with { FolderId = objectId, AssetId = source?.AssetId ?? before.AssetId ?? Guid.Empty, ThumbnailId = Guid.Empty };
                 var world = await Objects.GetStateAsync(objectId, ct).ConfigureAwait(false);
                 if (world.ParentLocalId != 0)
                 {
@@ -56,7 +75,8 @@ namespace LibFopSLop.Client
                     {
                         var after = await ReadObjectInventoryAsync(objectId, stop.Token).ConfigureAwait(false);
                         var matches = after.Items.Where(item => existing.Contains(item.Details.Item.Id) == false
-                            && item.Details.Item.Name == before.Item.Name && item.Details.Item.Description == before.Item.Description
+                            && TaskCopyNameMatches(before.Item.Name, item.Details.Item.Name)
+                            && TaskCopyDescriptionMatches(before.Item.Description, item.Details.Item.Description)
                             && item.Details.Item.AssetType == before.Item.AssetType && item.Details.Item.InventoryType == before.Item.InventoryType
                             && item.Details.OwnerId == login.Agent && item.Details.CreatorId == before.CreatorId).ToArray();
                         if (matches.Length > 1)
@@ -69,6 +89,17 @@ namespace LibFopSLop.Client
                             if (match.Details.IsGroupOwned == true || TaskInventoryCopyMetadataMatches(wire, actual) == false)
                             {
                                 throw new ObjectException("PersonalScriptInsertionMetadataMismatch", objectId);
+                            }
+                            if (source is null)
+                            {
+                                if (copyable == false)
+                                {
+                                    _events.TryWrite(new InventoryItemRemovedEvent(itemId));
+                                }
+
+                                var unread = new ObjectScriptInsertionResult(objectId, itemId, match, match.Details.AssetId ?? Guid.Empty, null);
+                                _events.TryWrite(new ObjectScriptInsertedEvent(unread));
+                                return unread;
                             }
                             var state = await GetObjectScriptStateAsync(objectId, match.Details.Item.Id, stop.Token).ConfigureAwait(false);
                             if (state.Running == running)

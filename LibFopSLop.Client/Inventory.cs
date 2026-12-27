@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using LibFopSLop.Protocol;
 using LibFopSLop.Protocol.Http;
 
@@ -37,7 +38,14 @@ namespace LibFopSLop.Client
     /// <summary>The subset of AIS item metadata shared by base items and link rows for thumbnail/favorite edits.</summary>
     public sealed record InventoryObjectMetadata(Guid Id, Guid ParentId, bool IsLink, Guid? ThumbnailId, bool Favorite);
 
-    public sealed record InventoryContents(InventoryFolder Folder, IReadOnlyList<InventoryFolder> Folders, IReadOnlyList<InventoryItem> Items, IReadOnlyList<InventoryLink> Links);
+    public sealed record InventoryContents(InventoryFolder Folder, IReadOnlyList<InventoryFolder> Folders, IReadOnlyList<InventoryItem> Items, IReadOnlyList<InventoryLink> Links)
+    {
+        /// <summary>
+        /// How many entries were left out because they are damaged: without an id, twice in the answer, or in a folder that
+        /// is not part of it. The rest of the folder is read all the same.
+        /// </summary>
+        public int Damaged { get; init; }
+    }
 
     internal static partial class InventoryAis
     {
@@ -58,9 +66,9 @@ namespace LibFopSLop.Client
                 throw Invalid();
             }
 
+            // What is worn is changed by what this answer says, so nothing may be missing from it
+            var rows = new RowReader(isStrict: currentOutfit);
             var embedded = Map(Field(map, "_embedded"));
-            var ids = new HashSet<Guid>();
-            var linksOnly = currentOutfit || folder.PreferredType is CurrentOutfit or SavedOutfit;
             // A depth fetch nests each category's own descendants in that category's _embedded map
             // (llaisapi.cpp AISUpdate::parseCategory recurses into it), so every level is read. Each child's parent
             // must be the requested folder or another category in the same response.
@@ -68,85 +76,135 @@ namespace LibFopSLop.Client
             var folders = new List<InventoryFolder>();
             for (var level = 0; level < levels.Count; level++)
             {
-                folders.AddRange(ReadCategories(levels[level], folder.Id, ids, linksOnly, levels));
+                ReadCategories(levels[level], rows, folders, levels);
             }
 
-            var parents = new HashSet<Guid>(folders.Select(child => child.Id)) { folder.Id };
-            if (folders.Any(child => child.ParentId == child.Id || parents.Contains(child.ParentId) == false))
+            // A folder is left out with all that is below it
+            var parents = new HashSet<Guid> { folder.Id };
+            int known;
+            do
             {
-                throw Invalid();
+                known = parents.Count;
+                foreach (var child in folders)
+                {
+                    if (parents.Contains(child.ParentId))
+                    {
+                        parents.Add(child.Id);
+                    }
+                }
             }
+            while (parents.Count > known);
 
+            rows.Refuse(folders.RemoveAll(child => parents.Contains(child.Id) == false || child.Id == folder.Id));
             var items = new List<InventoryItem>();
             var links = new List<InventoryLink>();
             foreach (var level in levels)
             {
-                items.AddRange(ReadChildren(level, "items", parents, ids, ReadItem, child => (child.Id, child.ParentId), linksOnly));
-                links.AddRange(ReadChildren(level, "links", parents, ids, ReadLink, child => (child.Id, child.ParentId), false));
+                items.AddRange(ReadChildren(level, "items", parents, rows, ReadItem, child => (child.Id, child.ParentId)));
+                links.AddRange(ReadChildren(level, "links", parents, rows, ReadLink, child => (child.Id, child.ParentId)));
             }
 
-            return new InventoryContents(folder, folders.AsReadOnly(), items.AsReadOnly(), links.AsReadOnly());
+            return new InventoryContents(folder, folders.AsReadOnly(), items.AsReadOnly(), links.AsReadOnly()) { Damaged = rows.Damaged };
         }
 
-        private static IReadOnlyList<InventoryFolder> ReadCategories(LlsdXml.Map embedded, Guid root, HashSet<Guid> ids, bool optional, List<LlsdXml.Map>? nested = null)
+        private static void ReadCategories(LlsdXml.Map embedded, RowReader rows, List<InventoryFolder> folders, List<LlsdXml.Map> nested)
         {
-            var value = Field(embedded, "categories");
-            if (value is null)
+            if (Field(embedded, "categories") is not { } value)
             {
-                return Array.Empty<InventoryFolder>();
+                return;
             }
 
-            var folders = new List<InventoryFolder>();
             foreach (var (id, entry) in Map(value).Entries)
             {
-                var category = Map(entry);
-                var child = ReadFolder(category);
-                if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != child.Id || ids.Add(keyId) == false)
+                if (rows.TryRead(id, entry, ReadFolder, static child => child.Id, out var child) == false)
                 {
-                    throw Invalid();
+                    continue;
                 }
 
                 folders.Add(child);
-                if (nested is not null && Field(category, "_embedded") is LlsdXml.Map descendants)
+                if (Field(Map(entry), "_embedded") is LlsdXml.Map descendants)
                 {
                     nested.Add(descendants);
                 }
             }
-
-            return folders.AsReadOnly();
         }
 
-        private static IReadOnlyList<T> ReadChildren<T>(
+        private static List<T> ReadChildren<T>(
             LlsdXml.Map embedded,
             string key,
             HashSet<Guid> parents,
-            HashSet<Guid> ids,
+            RowReader rows,
             Func<LlsdXml.Map, T> read,
-            Func<T, (Guid Id, Guid ParentId)> identify,
-            bool optional)
+            Func<T, (Guid Id, Guid ParentId)> identify)
+            where T : class
         {
-            var value = Field(embedded, key);
-            if (value is null)
+            var children = new List<T>();
+            if (Field(embedded, key) is not { } value)
             {
                 // The links endpoint omits categories/items, and servers may omit any empty child map.
-                return Array.Empty<T>();
+                return children;
             }
 
-            var children = new List<T>();
             foreach (var (id, entry) in Map(value).Entries)
             {
-                var child = read(Map(entry));
-                var identity = identify(child);
-                if (Guid.TryParseExact(id, "D", out var keyId) == false || keyId != identity.Id
-                    || parents.Contains(identity.ParentId) == false || ids.Add(keyId) == false)
+                if (rows.TryRead(id, entry, read, child => identify(child).Id, out var child) == false)
+                {
+                    continue;
+                }
+
+                if (parents.Contains(identify(child).ParentId))
+                {
+                    children.Add(child);
+                }
+                else
+                {
+                    rows.Refuse(1);
+                }
+            }
+
+            return children;
+        }
+
+        /// <summary>
+        /// Reads the entries of one answer and counts the damaged ones, which would otherwise make a whole folder unreadable.
+        /// </summary>
+        private sealed class RowReader(bool isStrict)
+        {
+            private readonly HashSet<Guid> _ids = [];
+
+            public int Damaged { get; private set; }
+
+            public bool TryRead<T>(string key, LlsdXml.Value entry, Func<LlsdXml.Map, T> read, Func<T, Guid> identify, [NotNullWhen(true)] out T? row)
+                where T : class
+            {
+                row = null;
+                try
+                {
+                    var candidate = read(Map(entry));
+                    if (Guid.TryParseExact(key, "D", out var id) && id == identify(candidate) && _ids.Add(id))
+                    {
+                        row = candidate;
+                        return true;
+                    }
+                }
+                catch (GridException) when (isStrict == false)
+                {
+                    // Counted below
+                }
+
+                Refuse(1);
+                return false;
+            }
+
+            public void Refuse(int count)
+            {
+                if (isStrict && count > 0)
                 {
                     throw Invalid();
                 }
 
-                children.Add(child);
+                Damaged += count;
             }
-
-            return children.AsReadOnly();
         }
 
         internal static InventoryFolder ReadFolder(LlsdXml.Map map)
@@ -157,8 +215,21 @@ namespace LibFopSLop.Client
                 ReadThumbnail(map), ReadFavorite(map));
         }
 
-        internal static InventoryItem ReadItem(LlsdXml.Map map)
+        internal static InventoryItem ReadItem(LlsdXml.Map map) => ReadItem(map, isLost: false);
+
+        /// <summary>An item that is in no folder may name the null id as its folder, or none.</summary>
+        internal static InventoryItem ReadItem(LlsdXml.Map map, bool isLost)
         {
+            var parentId = Guid.Empty;
+            if (isLost)
+            {
+                TryId(Field(map, "parent_id"), out parentId);
+            }
+            else
+            {
+                parentId = Id(map, "parent_id");
+            }
+
             var assetType = Field(map, "type") switch
             {
                 LlsdXml.Scalar<int> number => number.Data,
@@ -205,7 +276,7 @@ namespace LibFopSLop.Client
                 _ => Number(map, "inv_type"),
             };
             var permissions = Field(map, "permissions") as LlsdXml.Map;
-            return new InventoryItem(Id(map, "item_id"), Id(map, "parent_id"), Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map))
+            return new InventoryItem(Id(map, "item_id"), parentId, Text(map, "name"), Text(map, "desc"), assetType, inventoryType, flags, ReadThumbnail(map), ReadFavorite(map))
             {
                 AssetId = ReadAssetId(map),
                 CreatedAt = ReadCreationDate(map),
@@ -278,7 +349,8 @@ namespace LibFopSLop.Client
                 }
                 else if (kind == false && Field(embedded, "item") is { } targetItem)
                 {
-                    item = ReadItem(Map(targetItem));
+                    // What it links to may be lost itself, which is no reason to lose the link
+                    item = ReadItem(Map(targetItem), isLost: true);
                 }
             }
 

@@ -311,32 +311,39 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
-        public async Task NewPickNamesTheCurrentParcelWhenItsUuidIsKnown()
+        public async Task NewPickNamesTheParcelAtItsPosition()
         {
             using var deadline = Watchdog();
             var token = deadline.Token;
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var parcelId = Guid.NewGuid();
+            var asked = string.Empty;
+            grid.ParcelHandler = async (request, cancellationToken) =>
+            {
+                asked = await request.Content!.ReadAsStringAsync(cancellationToken);
+                return GridFixture.Ok($"<llsd><map><key>parcel_id</key><uuid>{parcelId:D}</uuid></map></llsd>");
+            };
             await using var client = grid.CreateClient(enableDisplayNames: false);
-            using var parcels = client.Subscribe<ParcelPropertiesReceivedEvent>();
             using var dwells = client.Subscribe<ParcelDwellReceivedEvent>();
-            var parcelId = GridFixture.Session;
             try
             {
                 await grid.ConnectAsync(client, token);
-                await using var parcelReader = parcels.ReadAllAsync(token).GetAsyncEnumerator(token);
                 await using var dwellReader = dwells.ReadAllAsync(token).GetAsyncEnumerator(token);
+
+                // A parcel with the same number, read in whatever region the avatar was before
                 grid.Simulator.Send(MessageId.ParcelProperties, 104, ParcelPropertiesBody(sequenceId: 0, localId: 42));
-                await ExpectEventAsync<ParcelPropertiesReceivedEvent>(parcelReader, item => item.Parcel.LocalId == 42);
                 grid.Simulator.Send(MessageId.ParcelDwellReply, 105, ParcelDwellBody(42, 1.5f));
                 await ExpectEventAsync<ParcelDwellReceivedEvent>(dwellReader, item => item.Dwell.LocalId == 42);
 
-                var draft = new AvatarPickDraft("Parcel pick", "Description", Guid.Empty, 1, 2, 3);
+                var draft = new AvatarPickDraft("Parcel pick", "Description", Guid.Empty, (1000 * 256) + 12.5, (1001 * 256) + 20, 30);
                 var saving = client.Avatar.SavePickAsync(draft, cancellationToken: token);
                 var update = await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
                 Assert.Equal(parcelId, new Guid(update.Body.AsSpan(65, 16), bigEndian: true));
+                var handle = Convert.ToBase64String([0x00, 0x03, 0xE8, 0x00, 0x00, 0x03, 0xE9, 0x00]);
+                Assert.Contains(handle, asked, StringComparison.Ordinal);
+                Assert.Contains("12.5", asked, StringComparison.Ordinal);
 
-                var readback = await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
-                Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
+                await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
                 var pickId = new Guid(update.Body.AsSpan(32, 16), bigEndian: true);
                 grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
                 Assert.Equal(parcelId, (await saving).ParcelId);
@@ -420,6 +427,39 @@ namespace LibFopSLop.Tests
                 await client.Avatar.DeleteClassifiedAsync(id, token);
                 var delete = await grid.Simulator.ExpectAsync(MessageId.ClassifiedDelete, token);
                 Assert.Equal(id, new Guid(delete.Body.AsSpan(32, 16), bigEndian: true));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task AClassifiedThatIsNotStoredYetIsAskedForAgain()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var id = Guid.NewGuid();
+                var draft = new ClassifiedDraft(3, "Fixture Listing", "Listing details", Guid.Empty, Guid.Empty, 100.5, 200.25, 30.75, 0, 50);
+                var saving = client.Avatar.SaveClassifiedAsync(draft, id, token);
+                await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoUpdate, token);
+                await grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoRequest, token);
+
+                // No answer to the first request
+                var again = grid.Simulator.ExpectAsync(MessageId.ClassifiedInfoRequest, token);
+                while (await Task.WhenAny(again, Task.Delay(50, token)) != again)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(500));
+                }
+
+                await again;
+                grid.Simulator.Send(MessageId.ClassifiedInfoReply, 105, ClassifiedInfoBody(id, "Fixture Listing", "Listing details"));
+                Assert.Equal(id, (await saving).ClassifiedId);
             }
             finally
             {

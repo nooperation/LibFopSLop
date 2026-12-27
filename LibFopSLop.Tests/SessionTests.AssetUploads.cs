@@ -596,7 +596,7 @@ namespace LibFopSLop.Tests
                 if (request.RequestUri!.AbsolutePath == "/asset-upload")
                 {
                     var body = Assert.IsType<LlsdXml.Map>(LlsdXml.Read(XDocument.Parse(await request.Content!.ReadAsStringAsync(ct))));
-                    Assert.Equal("Caf Snapshot", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["name"]).Data);
+                    Assert.Equal("Cafe Snapshot", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["name"]).Data);
                     Assert.Equal("Taken by The Tester", Assert.IsType<LlsdXml.Scalar<string>>(body.Entries["description"]).Data);
                     return GridFixture.Ok("<llsd><map><key>uploader</key><string>https://example.invalid/asset-upload-binary</string></map></llsd>");
                 }
@@ -607,7 +607,7 @@ namespace LibFopSLop.Tests
             grid.InventoryHandler = (request, ct) => Task.FromResult(GridFixture.Ok($"""
                 <llsd><map><key>item_id</key><uuid>{itemId:D}</uuid><key>parent_id</key><uuid>{snapshotFolder:D}</uuid>
                 <key>type</key><string>texture</string><key>inv_type</key><string>snapshot</string>
-                <key>name</key><string>Caf Snapshot</string><key>desc</key><string>Taken by The Tester</string>
+                <key>name</key><string>Cafe Snapshot</string><key>desc</key><string>Taken by The Tester</string>
                 <key>asset_id</key><uuid>{assetId:D}</uuid></map></llsd>
                 """));
             var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode,
@@ -625,7 +625,7 @@ namespace LibFopSLop.Tests
                 await SetObservedBalanceAsync(grid, client, 500, token);
                 var uploaded = await client.Uploads.UploadSnapshotAsync(image, "Café \u0001Snapshot",
                     "Taken\u0001 by The Tester", cancellationToken: token);
-                Assert.Equal("Caf Snapshot", uploaded.Item.Item.Name);
+                Assert.Equal("Cafe Snapshot", uploaded.Item.Item.Name);
                 Assert.Equal("Taken by The Tester", uploaded.Item.Item.Description);
             }
             finally

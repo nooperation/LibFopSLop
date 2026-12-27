@@ -35,11 +35,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var block = new TimedBlock(_selfId, agentId, UnhiddenName(agentId, name), DateTimeOffset.Now + time);
+            var block = new TimedBlock(_selfId, agentId, UnhiddenName(agentId, name), TrueTime.Now + time);
             _settings.TimedBlocks.Add(block);
             _settings.Save();
             DiagnosticsHub.Record("timed-block", "Blocked.", block);
-            AddSystemMessage($"The block ends {TimedBlock.UntilText(block.Until, DateTimeOffset.Now)}, or when you next sign in after that.", ChatMessageKind.Notice);
+            AddSystemMessage($"The block ends {TimedBlock.UntilText(block.Until, TrueTime.Now)}, or when you next sign in after that.", ChatMessageKind.Notice);
         }
 
         /// <summary>A lasting block, or a removed one, has no end.</summary>
@@ -60,7 +60,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _timedBlocksCheckedAt = Stopwatch.GetTimestamp();
-            _ = EndTimedBlocksAsync(DateTimeOffset.Now);
+            _ = EndTimedBlocksAsync(TrueTime.Now);
         }
 
         internal async Task EndTimedBlocksAsync(DateTimeOffset now)

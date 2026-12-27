@@ -256,6 +256,7 @@ namespace LibFopSLop.Client
             ReplaceServerMute(entry);
             CacheCurrentMutes();
             _events.TryWrite(new MuteListEntryUpdatedEvent(entry));
+            DropQuestionsOfMutedOwners();
             return entry;
         }
 

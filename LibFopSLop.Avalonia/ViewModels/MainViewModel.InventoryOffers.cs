@@ -22,12 +22,39 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private readonly List<ExpectedItem> _expectedItems = [];
         private readonly HashSet<Guid> _answeredInventoryOffers = [];
+        private readonly OpenedItemLimit _openedItems = new();
 
         /// <summary>An accepted item is to be opened.</summary>
         public event EventHandler<InventoryItemOpenRequest>? AcceptedItemOpenRequested;
 
         /// <summary>What an accepted offer from an object or notice will bring.</summary>
         internal sealed record ExpectedItem(InventoryOfferEvent Offer, Guid FolderId, bool Open, DateTimeOffset Until);
+
+        /// <summary>At most five items open by themselves in ten seconds (check_offer_throttle, llviewermessage.cpp:1183).</summary>
+        internal sealed class OpenedItemLimit
+        {
+            private const int Largest = 5;
+            private static readonly TimeSpan s_period = TimeSpan.FromSeconds(10);
+            private DateTimeOffset _started;
+            private int _count;
+
+            public bool TryTake(DateTimeOffset now)
+            {
+                if (now - _started >= s_period)
+                {
+                    _started = now;
+                    _count = 0;
+                }
+
+                if (_count >= Largest)
+                {
+                    return false;
+                }
+
+                _count++;
+                return true;
+            }
+        }
 
         /// <summary>The types that have something to look at (check_asset_previewable, llviewermessage.cpp:1251).</summary>
         internal static bool CanOpenOffered(int assetType) =>
@@ -66,7 +93,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (accept == true && offer.Source != InventoryOfferSource.Resident && offer.AssetType != FolderAsset)
                 {
                     // Listed before the answer goes out, since the item can be there before the answer is acknowledged
-                    expected = new ExpectedItem(offer, folder!.Id, open, DateTimeOffset.UtcNow + OfferedItemWait);
+                    expected = new ExpectedItem(offer, folder!.Id, open, TrueTime.UtcNow + OfferedItemWait);
                     _expectedItems.Add(expected);
                 }
 
@@ -122,7 +149,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (MatchExpected(_expectedItems, arrived, now) is { } expected)
             {
                 _expectedItems.Remove(expected);

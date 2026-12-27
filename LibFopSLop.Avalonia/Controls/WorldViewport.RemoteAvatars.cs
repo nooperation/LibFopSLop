@@ -1112,6 +1112,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _remoteArena.CommitRepack(plan, vertexCapacity, indexCapacity);
+            _remoteArenaSettling.Written(leavesCopy: true);
         }
 
         /// <summary>

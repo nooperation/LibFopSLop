@@ -513,6 +513,8 @@ namespace LibFopSLop.Avalonia.World
         // pool grow to peak concurrency: live Ahern held ~1.8 GB of unaccounted WorldVertex[] this way.
         private static readonly ConcurrentBag<OverlayBuild> s_unitScratchPool = [];
         private static int s_unitScratchPoolCount;
+        private static readonly PoolDemand s_unitScratchDemand = new(TimeSpan.FromSeconds(30));
+        private static long s_unitScratchDropped;
 
         /// <summary>Top-level builds kept for reuse per filter.</summary>
         internal const int MaximumPooledOverlayBuilds = 2;
@@ -526,6 +528,39 @@ namespace LibFopSLop.Avalonia.World
         internal static (int Builds, int UnitScratch) PooledOverlayBuildCounts =>
             (Volatile.Read(ref s_overlayBuildPoolCounts[0]) + Volatile.Read(ref s_overlayBuildPoolCounts[1]) + Volatile.Read(ref s_overlayBuildPoolCounts[2]),
                 Volatile.Read(ref s_unitScratchPoolCount));
+
+        /// <summary>Diagnostics: the vertex, skin and index lists of the pooled work-unit scratch, and sets dropped so far.</summary>
+        internal static (long Bytes, long Dropped) PooledUnitScratchMemory
+        {
+            get
+            {
+                long bytes = 0;
+                foreach (var scratch in s_unitScratchPool)
+                {
+                    bytes += scratch.HeldBytes;
+                }
+
+                return (bytes, Interlocked.Read(ref s_unitScratchDropped));
+            }
+        }
+
+        /// <summary>
+        /// Lets go of work-unit scratch that was not needed at the same time for half a minute or more: a set is up to 30 MB,
+        /// and an arrival in a crowd leaves one per worker.
+        /// </summary>
+        internal static void TrimUnitScratch(TimeSpan now) => KeepUnitScratch(s_unitScratchDemand.Peak(now));
+
+        /// <summary>For a view that will not be built for a while.</summary>
+        internal static void DropUnitScratch() => KeepUnitScratch(0);
+
+        private static void KeepUnitScratch(int sets)
+        {
+            while (Volatile.Read(ref s_unitScratchPoolCount) > sets && s_unitScratchPool.TryTake(out _))
+            {
+                Interlocked.Decrement(ref s_unitScratchPoolCount);
+                Interlocked.Increment(ref s_unitScratchDropped);
+            }
+        }
 
         private static OverlayBuild RentPooled(ConcurrentBag<OverlayBuild> pool, ref int count)
         {
@@ -1429,6 +1464,7 @@ namespace LibFopSLop.Avalonia.World
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var setupAllocated = GC.GetAllocatedBytesForCurrentThread();
+                s_unitScratchDemand.Rent();
                 var scratch = RentPooled(s_unitScratchPool, ref s_unitScratchPoolCount);
                 try
                 {
@@ -1506,6 +1542,7 @@ namespace LibFopSLop.Avalonia.World
                 finally
                 {
                     ReturnPooled(s_unitScratchPool, ref s_unitScratchPoolCount, scratch, MaximumPooledUnitScratch, UnitScratchTrimVertices);
+                    s_unitScratchDemand.Return();
                 }
             }
             catch (Exception exception)
@@ -4499,6 +4536,9 @@ namespace LibFopSLop.Avalonia.World
                 NearestAnimatedDistance = float.PositiveInfinity;
                 ClearParts();
             }
+
+            public long HeldBytes =>
+                ((long)Vertices.Capacity * Unsafe.SizeOf<WorldVertex>()) + ((long)Skins.Capacity * Unsafe.SizeOf<WorldVertexSkin>()) + ((long)Indices.Capacity * sizeof(uint));
 
             /// <summary>
             /// Drops list storage above <paramref name="maximumVertices"/> (call after <see cref="Release"/>), so a

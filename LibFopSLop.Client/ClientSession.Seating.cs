@@ -25,6 +25,7 @@ namespace LibFopSLop.Client
     {
         private readonly SemaphoreSlim _seatRequests = new(1, 1);
         private int _sitRequestInFlight;
+        private static readonly TimeSpan s_seatChangeTime = TimeSpan.FromSeconds(3);
 
         public async Task<SceneEntity> SitOnObjectAsync(
             Guid objectId,
@@ -61,6 +62,18 @@ namespace LibFopSLop.Client
                     await QueueMotionAsync(MotionCommand.Stop, MovementControls.None, TimeSpan.Zero, false, stop.Token).ConfigureAwait(false);
                     await QueueObjectPacketToRegionAsync(objectId, MessageId.AgentRequestSit, SimMessages.RequestSit(_login!.Agent, _login.Session, objectId, offset), stop.Token).ConfigureAwait(false);
                     var response = await approval.ConfigureAwait(false);
+                    if (response.AutoPilot == true && Volatile.Read(ref _avatarParentId) != 0
+                        && await ReachesSeatAsync(seatRoot, s_seatChangeTime, stop.Token).ConfigureAwait(false) == false)
+                    {
+                        // From one seat to another the simulator moves the avatar itself, whatever it says about autopilot.
+                        // When it does not, the avatar gets up and asks again from where it then stands.
+                        await QueueMotionAsync(MotionCommand.Stand, MovementControls.None, null, false, stop.Token).ConfigureAwait(false);
+                        await ReachesSeatAsync(null, s_seatChangeTime, stop.Token).ConfigureAwait(false);
+                        approval = ReadSitApprovalAsync(approvals, seatObjects, stop.Token);
+                        await QueueObjectPacketToRegionAsync(objectId, MessageId.AgentRequestSit, SimMessages.RequestSit(_login!.Agent, _login.Session, objectId, offset), stop.Token).ConfigureAwait(false);
+                        response = await approval.ConfigureAwait(false);
+                    }
+
                     await QueueMotionAsync(MotionCommand.Fly, MovementControls.None, TimeSpan.Zero, false, stop.Token).ConfigureAwait(false);
                     if (response.AutoPilot == true && seated.IsCompletedSuccessfully == false
                         && IsSeatedOnRoot(seatRoot) == false)
@@ -239,6 +252,23 @@ namespace LibFopSLop.Client
             _ = RunUnsolicitedSitApproachAsync(sit, seatRoot);
         }
 
+        /// <summary>Waits until the avatar sits on this linkset, or with null until it sits on nothing. False when it does not in that time.</summary>
+        private async Task<bool> ReachesSeatAsync(WorldObjectSnapshot? seatRoot, TimeSpan time, CancellationToken token)
+        {
+            var end = _services.Time.GetUtcNow() + time;
+            while ((seatRoot is null ? Volatile.Read(ref _avatarParentId) == 0 : IsSeatedOnRoot(seatRoot)) == false)
+            {
+                if (_services.Time.GetUtcNow() >= end)
+                {
+                    return false;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), _services.Time, token).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+
         /// <summary>Compares linkset roots, matching gAgentAvatarp->getRoot() == object->getRoot().</summary>
         private bool IsSeatedOnRoot(WorldObjectSnapshot seatRoot)
         {
@@ -270,6 +300,11 @@ namespace LibFopSLop.Client
             {
                 if (Volatile.Read(ref _avatarParentId) != 0)
                 {
+                    if (await ReachesSeatAsync(seatRoot, s_seatChangeTime, stop.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
                     throw new AvatarSeatingException("SitApproachAvatarParented:" + Volatile.Read(ref _avatarParentId));
                 }
 

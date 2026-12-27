@@ -586,6 +586,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             return CompleteEditAction("behavior", ids, error, applied);
         }
 
+        /// <summary>Whether one of the objects has a script that takes money (LLSelectionPayable, llpanelpermissions.cpp:1337).</summary>
+        public bool TakeMoney(IReadOnlyList<Guid> objectIds) =>
+            _session.Client is { } client && RootFlagsOf(client, objectIds).Any(static flags => flags?.HasFlag(ObjectFlags.TakesMoney) == true);
+
         public async Task<ObjectEditOutcome> ApplyObjectClickActionAsync(
             IReadOnlyList<Guid> objectIds,
             ObjectClickAction action)
@@ -767,6 +771,38 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>MinObjectsForUnlinkConfirm: from this many prims on, unlinking asks first.</summary>
+        internal const int PrimsToConfirmUnlink = 6;
+
+        /// <summary>The question before objects come apart (LLSelectMgr::unlinkObjects, llselectmgr.cpp:779); null when none is needed.</summary>
+        internal static string? UnlinkQuestion(IReadOnlyList<int> primsPerObject)
+        {
+            var prims = primsPerObject.Sum(static count => Math.Max(1, count));
+            if (prims < PrimsToConfirmUnlink || prims <= primsPerObject.Count)
+            {
+                return null;
+            }
+
+            return primsPerObject.Count == 1
+                ? $"This object falls apart into its {prims:N0} parts. Unlink it?"
+                : $"These {primsPerObject.Count:N0} objects fall apart into their {prims:N0} parts. Unlink them?";
+        }
+
+        /// <summary>Whether single parts are being edited (Edit linked); unlinking then takes only the selected parts.</summary>
+        public Func<bool>? EditsLinkedParts { get; set; }
+
+        /// <summary>Asks before a large object is unlinked. False when the user says no.</summary>
+        public async Task<bool> MayUnlinkAsync(IReadOnlyList<Guid> rootIds)
+        {
+            if (EditsLinkedParts?.Invoke() == true || _session.Client is not { } client || ConfirmAsync is not { } confirm)
+            {
+                return true;
+            }
+
+            var question = UnlinkQuestion([.. rootIds.Select(id => client.Objects.FindObserved(id)?.LinksetPrimCount ?? 1)]);
+            return question is null || await confirm("Unlink", question).ConfigureAwait(true);
+        }
+
         public async Task<ObjectEditOutcome> UnlinkSelectedObjectAsync(Guid objectId)
         {
             var client = _session.Client;
@@ -777,7 +813,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                await client.Objects.UnlinkAsync([objectId], _sessionLifetime.Token).ConfigureAwait(true);
+                if (EditsLinkedParts?.Invoke() == true || client.Objects.FindObserved(objectId) is not { ParentLocalId: 0 })
+                {
+                    await client.Objects.UnlinkAsync([objectId], _sessionLifetime.Token).ConfigureAwait(true);
+                }
+                else
+                {
+                    await client.Objects.UnlinkLinksetAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
+                }
+
                 return CompleteEditAction("unlink", [objectId], null);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)

@@ -59,45 +59,69 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private readonly SoundJournal _soundJournal = new();
         private HashSet<Guid>? _silencedSounds;
+        private IReadOnlyDictionary<Guid, float>? _quieterSounds;
 
-        private HashSet<Guid> SilencedSounds => _silencedSounds ??= [.. _settings.SilencedSounds.Select(static sound => sound.Id)];
+        private HashSet<Guid> SilencedSounds => _silencedSounds ??= [.. _settings.SilencedSounds.Where(static sound => sound.Percent == 0).Select(static sound => sound.Id)];
+
+        /// <summary>The sounds that are turned down but not silent. A new one whenever something changes, since the mixer reads it.</summary>
+        private IReadOnlyDictionary<Guid, float> QuieterSounds => _quieterSounds ??= _settings.SilencedSounds.Where(static sound => sound.Percent > 0)
+            .DistinctBy(static sound => sound.Id).ToDictionary(static sound => sound.Id, static sound => sound.Percent / 100f);
 
         public IReadOnlyList<SoundJournal.Entry> HeardSounds => _soundJournal.Entries;
 
         public int SilencedSoundCount => SilencedSounds.Count;
+
+        public int QuieterSoundCount => QuieterSounds.Count;
 
         public bool IsSoundSilenced(Guid soundId)
         {
             return SilencedSounds.Contains(soundId);
         }
 
-        /// <summary>Silences a sound on this computer, wherever it comes from, or lets it be heard again.</summary>
-        public void SilenceSound(Guid soundId, string source, bool silence)
+        /// <summary>How loud a sound is, in percent of how it comes; 0 is silent.</summary>
+        public int SoundPercent(Guid soundId)
         {
-            if (soundId == Guid.Empty || silence == IsSoundSilenced(soundId))
+            return IsSoundSilenced(soundId) ? 0
+                : QuieterSounds.TryGetValue(soundId, out var level) ? (int)MathF.Round(level * 100f)
+                : 100;
+        }
+
+        /// <summary>Turns a sound down on this computer, wherever it comes from. 0 silences it, 100 lets it be as it comes.</summary>
+        public void SetSoundPercent(Guid soundId, string source, int percent)
+        {
+            percent = Math.Clamp(percent, 0, 100);
+            if (soundId == Guid.Empty || percent == SoundPercent(soundId))
             {
                 return;
             }
 
-            if (silence)
+            _settings.SilencedSounds.RemoveAll(sound => sound.Id == soundId);
+            if (percent < 100)
             {
-                _settings.SilencedSounds.Add(new SilencedSound(soundId, source));
-            }
-            else
-            {
-                _settings.SilencedSounds.RemoveAll(sound => sound.Id == soundId);
+                _settings.SilencedSounds.Add(new SilencedSound(soundId, source, percent));
             }
 
             _silencedSounds = null;
+            _quieterSounds = null;
             _settings.Save();
-            DiagnosticsHub.Record("nearby-sound", silence ? "Sound silenced." : "Sound heard again.", new { soundId });
+            DiagnosticsHub.Record("nearby-sound", "Loudness of a sound changed.", new { soundId, percent });
         }
 
-        /// <summary>Lets every silenced sound be heard again.</summary>
+        /// <summary>Silences a sound on this computer, wherever it comes from, or lets it be heard again.</summary>
+        public void SilenceSound(Guid soundId, string source, bool silence)
+        {
+            if (silence != IsSoundSilenced(soundId))
+            {
+                SetSoundPercent(soundId, source, silence ? 0 : 100);
+            }
+        }
+
+        /// <summary>Lets every silenced or quieter sound be heard as it comes.</summary>
         public void HearAllSounds()
         {
             _settings.SilencedSounds.Clear();
             _silencedSounds = null;
+            _quieterSounds = null;
             _settings.Save();
         }
 
@@ -133,8 +157,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                var ago = DateTimeOffset.UtcNow - entry.LastHeard;
+                var ago = TrueTime.UtcNow - entry.LastHeard;
                 parts.Add(ago.TotalSeconds < 60 ? $"{Math.Max(1, (int)ago.TotalSeconds)} s ago" : $"{(int)ago.TotalMinutes} min ago");
+            }
+
+            if (SoundPercent(entry.SoundId) is > 0 and < 100 and var percent)
+            {
+                parts.Add($"turned down to {percent}%");
             }
 
             if (entry.IsAvatar == false && HeardSoundOwnerName(entry) is { } owner)
@@ -158,7 +187,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Notes a sound for the list. Only what the user could hear gets here.</summary>
         private void NoteHeardSound(Guid sourceId, Guid soundId, Guid ownerId, ulong regionHandle, Vector3 position, bool loops)
         {
-            _soundJournal.Hear(sourceId, soundId, ownerId, regionHandle, position, loops, DateTimeOffset.UtcNow);
+            _soundJournal.Hear(sourceId, soundId, ownerId, regionHandle, position, loops, TrueTime.UtcNow);
         }
 
         private string HeardSoundSourceName(SoundJournal.Entry entry)

@@ -34,6 +34,7 @@ namespace LibFopSLop.Avalonia.Services
             new("Messages", "Ctrl+F", "Show or focus the transcript find box for the selected conversation."),
             new("Messages", "Ctrl+Shift+C", "Copy the selected conversation transcript to the clipboard."),
             new("Messages", "Ctrl+Shift+T", "Open the chat you closed last again."),
+            new("Messages", "Ctrl+Shift+M", "Silence the voice that reads messages aloud."),
             new("Messages", "/help", "Type in the message box to list text commands."),
             new("Messages", "/pos, /region, /balance, /who", "Ask the viewer for quick status information."),
             new("Messages", "/clear, /next, /close", "Clear the transcript, select the next unread conversation, or close the tab."),

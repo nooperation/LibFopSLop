@@ -51,7 +51,8 @@ namespace LibFopSLop.Client
     {
         private const string AssetUploadCapability = "NewFileAgentInventory";
         private const int MaximumAssetUploadAttempts = 3;
-        private const int MaximumUploadedImageBytes = 1024 * 1024;
+        // 2048 × 2048 with alpha takes 2 MB as the official viewer encodes it, a normal map without loss several times that
+        private const int MaximumUploadedImageBytes = 16 * 1024 * 1024;
         private const int MaximumUploadedSoundBytes = 10 * 1024 * 1024;
         private const int MaximumUploadedAnimationBytes = 1024 * 1024;
         private const int TextureFolderType = 0;
@@ -461,12 +462,12 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Mirrors LLResourceUploadInfo::assignDefaults: strip bytes below the viewer's printable minimum (the
         /// viewer is built with -fsigned-char, so only 0x20..0x7F survive) and replace an empty name or
-        /// description with the viewer's placeholders (llviewerassetupload.cpp:284-298).
+        /// description with the viewer's placeholders (llviewerassetupload.cpp:284-298). Accents become plain letters first.
         /// </summary>
         private static AssetUploadRequest NormalizeAssetUpload(AssetUploadRequest request)
         {
-            var name = StripNonprintable(request.Name);
-            var description = StripNonprintable(request.Description);
+            var name = StripNonprintable(InventoryNames.Plain(request.Name));
+            var description = StripNonprintable(InventoryNames.Plain(request.Description));
             return request with
             {
                 Name = name.Length == 0 ? "(No Name)" : name,

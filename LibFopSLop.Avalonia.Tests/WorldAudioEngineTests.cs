@@ -8,6 +8,14 @@ namespace LibFopSLop.Avalonia.Tests
         private static readonly AudioListener s_listener = new(Vector3.Zero, Vector3.UnitX, Vector3.UnitZ, Vector3.Zero, false);
 
         [Fact]
+        public void AMissingOutputDeviceFallsBackToTheDefaultOne()
+        {
+            string?[] devices = ["{0.0.0.00000000}.{speakers}", null, "{0.0.0.00000000}.{headset}"];
+            Assert.Equal(2, SoundOutput.Find("{0.0.0.00000000}.{HEADSET}", devices.Length, number => devices[number]));
+            Assert.Equal(-1, SoundOutput.Find("{0.0.0.00000000}.{gone}", devices.Length, number => devices[number]));
+        }
+
+        [Fact]
         public void SpatialMathMatchesOpenAlDefaults()
         {
             Assert.Equal(1f, AudioSpatial.DistanceGain(0.5f, 1f));
@@ -38,6 +46,26 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(0.125f, buffer[0], 3);
             Assert.Equal(0f, buffer[1], 3);
             Assert.True(engine.Mixer.TakePeak() > 0.12f);
+        }
+
+        [Fact]
+        public void ASoundTheUserTurnedDownIsQuieterWhereverItPlays()
+        {
+            using var engine = new WorldAudioEngine(outputFactory: null);
+            var clip = new AudioClip(Guid.NewGuid(), Enumerable.Repeat((short)16384, 44100).ToArray(), 1, 44100);
+            var other = new AudioClip(Guid.NewGuid(), new short[441], 1, 44100);
+            var quiet = engine.AddSource(Guid.NewGuid(), clip.Id, Guid.Empty, 1f, AudioCategory.Sfx, new Vector3(0, 4, 0), loop: false, now: 0);
+            var plain = engine.AddSource(Guid.NewGuid(), other.Id, Guid.Empty, 1f, AudioCategory.Sfx, new Vector3(0, 4, 0), loop: false, now: 0);
+            Deliver(engine, quiet, clip);
+            Deliver(engine, plain, other);
+            engine.SoundLevels = new Dictionary<Guid, float> { [clip.Id] = 0.5f };
+            engine.Update(s_listener, AudioLevels.Defaults with { Sfx = 1f }, now: 0);
+
+            var buffer = new float[2048];
+            engine.Mixer.Read(buffer, 0, buffer.Length);
+            Assert.Equal(0.0625f, buffer[0], 3);
+            Assert.Equal((0.5f, 1f), (quiet.Level, plain.Level));
+            Assert.True(quiet.Priority < plain.Priority);
         }
 
         [Fact]

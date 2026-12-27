@@ -2021,3 +2021,10 @@ into QS3 (open).
 - Tick items here as they land, with one line on how they were verified.
 - The regression baselines under `tools/` are pinned images; lighting and geometry fixes legitimately
   change them. Re-save only after looking at the new images.
+
+- [x] **M4. Overrides are not restored for objects that come from the object disk cache.**
+  Official stores each override per region and local id, persists it with the object cache and
+  re-applies it when a cached object is created (`OFF/newview/llgltfmateriallist.cpp:205-246`,
+  `llviewerregion.cpp:796,826,3864-3884`).
+  Done: the latest override message is persisted per region/local id with the object cache (`IObjectCacheStore.StoreMaterialOverride`, optional list in the cache file, cleared with the row, on cache-id change and corrupt load) and seeded into the session when `ObjectController` restores a cache hit. Verified by `CacheRestoredObjectsGetTheirPersistedMaterialOverride` and `ObjectDiskCacheMaterialOverrideTests`.
+  *Live 2026-12-26, Ahern, 13,561 cache hits:* 50 overrides came from the cache; in two minutes the simulator sent 3 of them again, all unchanged. So it does not resend them, and the cache is needed (`/status` `objectCache.materialOverrides`).

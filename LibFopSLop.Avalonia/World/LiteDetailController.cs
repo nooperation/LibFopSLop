@@ -12,6 +12,7 @@ namespace LibFopSLop.Avalonia.World
     /// <param name="SmoothedGpuMilliseconds">Smoothed GPU frame time; only meaningful when <paramref name="GpuMeasured"/>.</param>
     /// <param name="SmoothedCpuRenderMilliseconds">Smoothed wall time of the render callback.</param>
     /// <param name="ScaleAtMinimum">True when the render scale has nothing left to give.</param>
+    /// <param name="SmoothedFrameMilliseconds">Smoothed time between frames; only used without GPU timings. 0 when unknown.</param>
     public readonly record struct LiteDetailSample(
         double TimeSeconds,
         double TargetFrameMilliseconds,
@@ -19,7 +20,8 @@ namespace LibFopSLop.Avalonia.World
         bool GpuMeasured,
         double SmoothedGpuMilliseconds,
         double SmoothedCpuRenderMilliseconds,
-        bool ScaleAtMinimum);
+        bool ScaleAtMinimum,
+        double SmoothedFrameMilliseconds = 0);
 
     /// <summary>
     /// Lite mode's scene detail level (not an official viewer behaviour): 1 draws everything the mode normally
@@ -34,6 +36,8 @@ namespace LibFopSLop.Avalonia.World
     {
         private double _lastChangeSeconds = double.NegativeInfinity;
         private double _raiseEligibleSinceSeconds = double.NaN;
+        private double _slowFramesSinceSeconds = double.NaN;
+        private bool _loweredForSlowFrames;
 
         /// <summary>Size of one change.</summary>
         public double Step { get; init; } = 0.125;
@@ -56,6 +60,24 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The render callback must be under the frame target times this before the detail rises.</summary>
         public double CpuRaiseRatio { get; init; } = 0.55;
 
+        /// <summary>
+        /// Without GPU timings, frames this many times longer than the target lower the detail. A compositor that
+        /// waits for the next refresh doubles the interval of a cheap frame, so twice is no evidence.
+        /// </summary>
+        public double SlowFrameRatio { get; init; } = 2.5;
+
+        /// <summary>No display is expected to be faster than this when frame intervals are judged.</summary>
+        public double ShortestJudgedFrameMilliseconds { get; init; } = 1000.0 / 60.0;
+
+        /// <summary>Frames must stay that slow this long before each step down.</summary>
+        public double SlowFrameSeconds { get; init; } = 2.0;
+
+        /// <summary>
+        /// Wait before a step up after slow frames took the detail down. Without a GPU figure a step up is a try,
+        /// and a failed one costs <see cref="SlowFrameSeconds"/> of slow frames.
+        /// </summary>
+        public double SlowFrameRaiseIntervalSeconds { get; init; } = 20.0;
+
         /// <summary>The current level, 0 to 1.</summary>
         public double Detail { get; private set; } = 1.0;
 
@@ -70,6 +92,26 @@ namespace LibFopSLop.Avalonia.World
             Reason = "idle";
             _lastChangeSeconds = double.NegativeInfinity;
             _raiseEligibleSinceSeconds = double.NaN;
+            _slowFramesSinceSeconds = double.NaN;
+            _loweredForSlowFrames = false;
+        }
+
+        /// <summary>True once frames without GPU timings have been slow for <see cref="SlowFrameSeconds"/>.</summary>
+        private bool HasSlowFrames(in LiteDetailSample sample, double target)
+        {
+            var limit = Math.Max(target, ShortestJudgedFrameMilliseconds) * SlowFrameRatio;
+            if (sample.GpuMeasured == true || sample.SmoothedFrameMilliseconds <= limit)
+            {
+                _slowFramesSinceSeconds = double.NaN;
+                return false;
+            }
+
+            if (double.IsNaN(_slowFramesSinceSeconds) == true)
+            {
+                _slowFramesSinceSeconds = sample.TimeSeconds;
+            }
+
+            return sample.TimeSeconds - _slowFramesSinceSeconds >= SlowFrameSeconds;
         }
 
         /// <summary>Feeds one frame. Returns true when <see cref="Detail"/> changed.</summary>
@@ -82,7 +124,8 @@ namespace LibFopSLop.Avalonia.World
                 && sample.GpuBudgetMilliseconds > 0
                 && sample.SmoothedGpuMilliseconds > sample.GpuBudgetMilliseconds * GpuLowerRatio;
             var cpuOver = sample.SmoothedCpuRenderMilliseconds > target * CpuLowerRatio;
-            if (gpuOver == true || cpuOver == true)
+            var framesSlow = HasSlowFrames(sample, target);
+            if (gpuOver == true || cpuOver == true || framesSlow == true)
             {
                 _raiseEligibleSinceSeconds = double.NaN;
                 if (Detail <= 0 || now - _lastChangeSeconds < LowerIntervalSeconds)
@@ -93,7 +136,9 @@ namespace LibFopSLop.Avalonia.World
 
                 Detail = Math.Max(0, Detail - Step);
                 _lastChangeSeconds = now;
-                Reason = gpuOver == true ? "gpu-over-budget" : "cpu-over-budget";
+                Reason = gpuOver == true ? "gpu-over-budget" : cpuOver == true ? "cpu-over-budget" : "slow-frames";
+                _loweredForSlowFrames = gpuOver == false && cpuOver == false;
+                _slowFramesSinceSeconds = double.NaN;
                 Adjustments++;
                 return true;
             }
@@ -104,12 +149,12 @@ namespace LibFopSLop.Avalonia.World
                 return false;
             }
 
-            // Without GPU timings only the render callback speaks; it still has to be comfortably short.
+            // Without GPU timings the render callback has to be comfortably short and the frames not slow.
             var gpuUnder = sample.GpuMeasured == false
                 || sample.GpuBudgetMilliseconds <= 0
                 || sample.SmoothedGpuMilliseconds < sample.GpuBudgetMilliseconds * GpuRaiseRatio;
             var cpuUnder = sample.SmoothedCpuRenderMilliseconds < target * CpuRaiseRatio;
-            if (gpuUnder == false || cpuUnder == false)
+            if (gpuUnder == false || cpuUnder == false || double.IsNaN(_slowFramesSinceSeconds) == false)
             {
                 _raiseEligibleSinceSeconds = double.NaN;
                 Reason = "holding";
@@ -121,7 +166,8 @@ namespace LibFopSLop.Avalonia.World
                 _raiseEligibleSinceSeconds = now;
             }
 
-            if (now - _raiseEligibleSinceSeconds < RaiseIntervalSeconds || now - _lastChangeSeconds < RaiseIntervalSeconds)
+            var wait = _loweredForSlowFrames && sample.GpuMeasured == false ? SlowFrameRaiseIntervalSeconds : RaiseIntervalSeconds;
+            if (now - _raiseEligibleSinceSeconds < wait || now - _lastChangeSeconds < wait)
             {
                 Reason = "recovering";
                 return false;

@@ -62,6 +62,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The command that opens a script in another program.</summary>
         public string ExternalEditor { get => _externalEditor; set => SetProperty(ref _externalEditor, value ?? string.Empty); }
 
+        private decimal? _editorLinkPort;
+
+        /// <summary>Where Visual Studio Code finds the viewer; the next time something is opened there.</summary>
+        public decimal? EditorLinkPort { get => _editorLinkPort; set => SetProperty(ref _editorLinkPort, value); }
+
         private string TranslationLanguage => _translationLanguageIndex > 0 ? ChatTranslator.Languages[_translationLanguageIndex - 1].Code : string.Empty;
 
         /// <summary>Has the service translate one fixed sentence with what is entered now.</summary>
@@ -123,6 +128,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _scriptLanguageIsPublic = settings.ScriptLanguageIsPublic;
             _externalEditor = settings.ExternalEditor;
+            _editorLinkPort = settings.EditorLinkPort;
             _translationKey = CredentialProtector.Unprotect(settings.ProtectedChatTranslationKey) ?? string.Empty;
             _translationAddress = settings.ChatTranslationAddress;
             _translationRegion = settings.ChatTranslationRegion;
@@ -138,6 +144,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.ScriptLanguage = _scriptLanguageIndex > 0 ? ChatTranslator.Languages[_scriptLanguageIndex - 1].Code : string.Empty;
             settings.ScriptLanguageIsPublic = ScriptLanguageIsPublic;
             settings.ExternalEditor = ExternalEditor.Trim();
+            settings.EditorLinkPort = Math.Clamp((int)(EditorLinkPort ?? EditorLink.EditorLinkServer.DefaultPort), 1024, 65535);
             settings.ProtectedChatTranslationKey = TranslationKey.Trim().Length == 0 ? null : CredentialProtector.Protect(TranslationKey.Trim());
             settings.ChatTranslationAddress = TranslationAddress.Trim();
             settings.ChatTranslationRegion = TranslationRegion.Trim();

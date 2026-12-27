@@ -153,9 +153,9 @@ namespace LibFopSLop.Tests
             var sequence = circuit.Send(MessageId.UseCircuitCode, new byte[36], true, false, TimeSpan.Zero);
             var initial = Dequeue(circuit);
 
-            circuit.Tick(TimeSpan.FromMilliseconds(4999));
+            circuit.Tick(TimeSpan.FromMilliseconds(1999));
             Assert.False(circuit.TryDequeue(out _));
-            circuit.Tick(TimeSpan.FromSeconds(5));
+            circuit.Tick(TimeSpan.FromSeconds(2));
             var retry = Dequeue(circuit);
 
             Assert.Equal(0x60, retry[0]);
@@ -165,6 +165,43 @@ namespace LibFopSLop.Tests
             circuit.Tick(TimeSpan.FromMinutes(1));
             Assert.False(circuit.TryDequeue(out _));
             Assert.False(circuit.TryGetExpired(out _));
+        }
+
+        [Fact]
+        public void AStartupPacketIsTriedForTwentySeconds()
+        {
+            var circuit = new ReliableCircuit();
+            var sequence = circuit.Send(MessageId.UseCircuitCode, new byte[36], true, false, TimeSpan.Zero);
+            var sent = 0;
+            for (var second = 0; second < 20; second++)
+            {
+                circuit.Tick(TimeSpan.FromSeconds(second));
+                while (circuit.TryDequeue(out _))
+                {
+                    sent++;
+                }
+            }
+
+            Assert.Equal(10, sent);
+            Assert.True(circuit.IsPending(sequence));
+            circuit.Tick(TimeSpan.FromSeconds(20));
+            Assert.True(circuit.TryGetExpired(out _));
+        }
+
+        [Fact]
+        public void ASlowConnectionWaitsLongerBeforeItRepeats()
+        {
+            var circuit = new ReliableCircuit();
+            circuit.Ping(1, TimeSpan.FromSeconds(1));
+            Dequeue(circuit);
+            circuit.CompletePing(1, TimeSpan.FromMilliseconds(1600));
+            circuit.Send(MessageId.MoneyBalanceRequest, new byte[32], true, false, TimeSpan.FromSeconds(2));
+            Dequeue(circuit);
+
+            circuit.Tick(TimeSpan.FromMilliseconds(4900));
+            Assert.False(circuit.TryDequeue(out _));
+            circuit.Tick(TimeSpan.FromMilliseconds(5000));
+            Dequeue(circuit);
         }
 
         [Fact]

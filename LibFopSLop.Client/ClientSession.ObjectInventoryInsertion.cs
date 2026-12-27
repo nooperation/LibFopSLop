@@ -109,6 +109,12 @@ namespace LibFopSLop.Client
                                 Detail = match.Details.IsGroupOwned == true ? "group owned" : DescribeInventoryDifferences(wire, actual),
                             };
                         }
+                        if ((ownerMask & (uint)ObjectPermissionBits.Copy) == 0)
+                        {
+                            // The grid moved it; the official viewer drops it from the inventory here as well (lltooldraganddrop.cpp:2028-2036)
+                            _events.TryWrite(new InventoryItemRemovedEvent(itemId));
+                        }
+
                         _events.TryWrite(new ObjectInventoryItemInsertedEvent(objectId, itemId, match));
                         return match;
                     }

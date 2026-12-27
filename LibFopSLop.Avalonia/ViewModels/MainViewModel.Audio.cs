@@ -21,6 +21,19 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public WorldAudioEngine Audio => _audio;
 
+        /// <summary>The device for sounds and music, null for the default one.</summary>
+        public string? SoundOutputId => DeviceId(_settings.SoundOutputAudioDevice);
+
+        private void ApplySoundOutput()
+        {
+            if (SoundOutput.ChosenId != SoundOutputId)
+            {
+                SoundOutput.ChosenId = SoundOutputId;
+                _audio.MoveOutput();
+                OnPropertyChanged(nameof(SoundOutputId));
+            }
+        }
+
         private double AudioNow => _audioClock.Elapsed.TotalSeconds;
 
         private void EnsureAudioFetcher()
@@ -191,6 +204,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var levels = CurrentAudioLevels();
             UpdateParcelMusicGain(new AudioMuteState(_settings.MuteAudio || (_settings.MuteWhenMinimized && IsWindowActive == false)));
             UpdateWindNoise(levels);
+            _audio.SoundLevels = QuieterSounds;
             _audio.Update(new AudioListener(position, at, up, velocity, underWater), levels, AudioNow);
             UpdateVoice(pose.Eye, at, up);
         }

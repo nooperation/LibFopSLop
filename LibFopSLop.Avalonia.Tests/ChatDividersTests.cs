@@ -41,6 +41,22 @@ public sealed class ChatDividersTests
     }
 
     [Fact]
+    public void MissedMessagesOfTheOpenChatAreCountedUntilYouAreBack()
+    {
+        var chat = new ConversationViewModel(ConversationKind.Direct, Guid.NewGuid(), "Alex") { IsSelected = true };
+        chat.AddMessage(Message("one", false), markUnread: false, isActive: true, isMissed: true);
+        chat.AddMessage(Message("two", false), markUnread: false, isActive: true, isMissed: true);
+        Assert.Equal((0, 2), (chat.UnreadCount, chat.MissedCount));
+        chat.MarkSeen();
+        Assert.Equal(0, chat.MissedCount);
+
+        // Another chat is open: this one has its own number already
+        chat.IsSelected = false;
+        chat.AddMessage(Message("three", false), markUnread: true, isActive: false, isMissed: true);
+        Assert.Equal((1, 0), (chat.UnreadCount, chat.MissedCount));
+    }
+
+    [Fact]
     public void OpeningAnotherChatClearsTheMarkAndATranslationKeepsIt()
     {
         var chat = new ConversationViewModel(ConversationKind.Direct, Guid.NewGuid(), "Alex");

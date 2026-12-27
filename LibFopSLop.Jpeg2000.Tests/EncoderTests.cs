@@ -113,6 +113,79 @@ public sealed class EncoderTests
         Assert.Equal(32, reduced.Height);
     }
 
+    /// <summary>A picture with soft, sharp and noisy parts.</summary>
+    private static byte[] Photo(int width, int height, int components)
+    {
+        var random = new Random(9);
+        var pixels = new byte[width * height * components];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var value = 128 + (70 * Math.Sin(x * 0.05) * Math.Cos(y * 0.03)) + ((x / 23 + (y / 17)) % 2 * 30) + (x > width / 2 ? random.Next(-12, 12) : 0);
+                for (var c = 0; c < components; c++)
+                {
+                    pixels[(((y * width) + x) * components) + c] = (byte)Math.Clamp(value + (c * 9), 0, 255);
+                }
+            }
+        }
+
+        return pixels;
+    }
+
+    private static double SignalToNoise(byte[] expected, byte[] actual)
+    {
+        var sum = 0.0;
+        for (var index = 0; index < expected.Length; index++)
+        {
+            sum += (expected[index] - actual[index]) * (double)(expected[index] - actual[index]);
+        }
+
+        return sum == 0 ? double.PositiveInfinity : 10 * Math.Log10(255 * 255 / (sum / expected.Length));
+    }
+
+    [Theory]
+    [InlineData(256, 256, 4, 34)]
+    [InlineData(512, 256, 4, 34)]
+    [InlineData(300, 77, 4, 30)]
+    [InlineData(5, 3, 4, 5)]
+    public void LossyKeepsToItsSizeAndLooksAlike(int width, int height, int components, double atLeast)
+    {
+        var pixels = Photo(width, height, components);
+        var bytes = Jpeg2000Encoder.Encode(pixels, width, height, components);
+        Assert.InRange(bytes.Length, 1, (width * height * components / 8) + 300);
+        var image = Jpeg2000Decoder.DecodeRgba(bytes);
+        Assert.Equal((width, height), (image.Width, image.Height));
+        Assert.True(SignalToNoise(pixels, image.Rgba.AsSpan(0, pixels.Length).ToArray()) >= atLeast);
+    }
+
+    [Fact]
+    public void LossyWithMoreRoomIsBetterAndAFlatPictureIsFine()
+    {
+        var pixels = Photo(256, 256, 4);
+        double At(float ratio) => SignalToNoise(pixels, Jpeg2000Decoder.DecodeRgba(Jpeg2000Encoder.Encode(pixels, 256, 256, 4, ratio)).Rgba.AsSpan(0, pixels.Length).ToArray());
+        Assert.True(At(4) > At(8));
+        Assert.True(At(8) > At(32));
+        foreach (var level in new byte[] { 0, 77, 128, 255 })
+        {
+            var flat = new byte[64 * 64 * 4];
+            Array.Fill(flat, level);
+            Assert.All(Jpeg2000Decoder.DecodeRgba(Jpeg2000Encoder.Encode(flat, 64, 64, 4)).Rgba.AsSpan(0, flat.Length).ToArray(), value => Assert.InRange(value, level - 1, level + 1));
+        }
+    }
+
+    [Fact]
+    public void TheStartOfALossyPictureIsAlreadyAPicture()
+    {
+        var bytes = Jpeg2000Encoder.Encode(Photo(512, 512, 4), 512, 512, 4);
+        Assert.True(Jpeg2000Decoder.TryReadInfo(bytes, out var info));
+        Assert.Equal(4, info.Layers);
+        var whole = Jpeg2000Decoder.DecodeRgba(bytes, reduce: 2);
+        var start = Jpeg2000Decoder.DecodeRgba(bytes[..(bytes.Length / 2)], reduce: 2);
+        Assert.Equal((128, 128), (start.Width, start.Height));
+        Assert.True(SignalToNoise(whole.Rgba, start.Rgba) > 30);
+    }
+
     [ReferenceDecoderFact]
     public void OfficialDecoderAgrees()
     {

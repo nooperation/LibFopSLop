@@ -23,8 +23,13 @@
                            AutomationProperties.Name="{Binding TranscriptName}"
                            AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
     </ScrollViewer>
-    <Button x:Name="UnseenAboveButton" Content="New messages begin further up ↑" Click="OnUnseenAboveClick"
-            IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8" />
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8" Spacing="6">
+      <Button x:Name="UnseenAboveButton" Content="New messages begin further up ↑" Click="OnUnseenAboveClick"
+              IsVisible="False" HorizontalAlignment="Center" />
+      <Button x:Name="OlderButton" Content="Show older messages" Click="OnOlderClick"
+              IsVisible="False" HorizontalAlignment="Center"
+              ToolTip.Tip="Reads the 100 messages before these from the grid, which also keeps what was written on other computers." />
+    </StackPanel>
     <Button x:Name="LinesBelowButton" Click="OnLinesBelowClick"
             IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,8" />
     <TextBlock Text="{Binding EmptyState}"

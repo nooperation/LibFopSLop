@@ -119,9 +119,9 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>
         /// The links in the message body, found on first use the way chat history finds them (untrusted text,
-        /// llchathistory.cpp:1190; <see cref="SlUrlMatcher"/>).
+        /// llchathistory.cpp:1190; <see cref="SlUrlMatcher"/>), and the times in Second Life time.
         /// </summary>
-        public IReadOnlyList<SlUrlMatch> Links => _links ??= SlUrlMatcher.FindAll(MessageText);
+        public IReadOnlyList<SlUrlMatch> Links => _links ??= GridTimes.AddTo(SlUrlMatcher.FindAll(MessageText), MessageText, Timestamp);
 
         /// <summary>The resident whose profile should open for this row, or empty for system messages.</summary>
         public Guid ProfileAgentId => SenderKind == ChatSenderKind.Object ? OwnerId : SenderId;
@@ -174,6 +174,39 @@ namespace LibFopSLop.Avalonia.Models
             }
         }
 
+        /// <summary>Second Life did not confirm this own line; it can be sent again.</summary>
+        public bool IsUndelivered { get; private init; }
+
+        public const string UndeliveredText = "This may not have arrived.";
+
+        /// <summary>The same row with the note that it may not have arrived. What is copied or saved stays as it was.</summary>
+        public ChatMessage AsUndelivered()
+        {
+            return new ChatMessage(
+                Timestamp,
+                SenderId,
+                OwnerId,
+                SenderKind,
+                SenderName,
+                SenderLabel,
+                Text,
+                Kind,
+                IsOwn,
+                IsHistory,
+                ContextName,
+                TimestampText,
+                ContextPrefix,
+                SenderSuffix,
+                DisplayText,
+                $"{AccessibleText}. {UndeliveredText}",
+                CopyText)
+            {
+                Translation = Translation,
+                Repeats = Repeats,
+                IsUndelivered = true,
+            };
+        }
+
         /// <summary>How often an object said this in a row; the line stands for all of them.</summary>
         public int Repeats { get; private init; } = 1;
 
@@ -186,18 +219,22 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>
         /// This line of an object as one with <paramref name="earlier"/>, when that is the same said by the same object on the same day, else null.
+        /// A whole sentence also counts when another object of the same owner says it: a crowd of objects, often named after those who are near.
         /// The time is that of the last. Lines of residents are never put together: what a person says twice they say twice.
         /// </summary>
-        public ChatMessage? TryJoin(ChatMessage earlier)
+        /// <param name="selfId">Of one's own objects each keeps its lines: which of them spoke matters to who writes their scripts.</param>
+        public ChatMessage? TryJoin(ChatMessage earlier, Guid selfId = default)
         {
+            const int Sentence = 24;
+            var isSameSpeaker = earlier.SenderId == SenderId && string.Equals(earlier.SenderName, SenderName, StringComparison.Ordinal);
+            var isSameOwner = OwnerId != Guid.Empty && OwnerId != selfId && earlier.OwnerId == OwnerId && Text.Length >= Sentence;
             if (SenderKind != ChatSenderKind.Object
                 || earlier.SenderKind != SenderKind
                 || earlier.Kind != Kind
-                || earlier.SenderId != SenderId
+                || (isSameSpeaker == false && isSameOwner == false)
                 || earlier.IsHistory != IsHistory
                 || earlier.Translation.Length > 0
                 || earlier.Timestamp.ToLocalTime().Date != Timestamp.ToLocalTime().Date
-                || string.Equals(earlier.SenderName, SenderName, StringComparison.Ordinal) == false
                 || string.Equals(earlier.Text, Text, StringComparison.Ordinal) == false)
             {
                 return null;
@@ -230,6 +267,13 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>A spoken form that avoids punctuation-only cues and names the message kind.</summary>
         public string AccessibleText { get; }
+
+        /// <summary>The same for the voice, without the time: it is read as it comes in.</summary>
+        public string TextToHear(ViewerSettings settings)
+        {
+            var time = $"At {FormatSpokenTime(Timestamp, settings)}, ";
+            return AccessibleText.StartsWith(time, StringComparison.Ordinal) ? AccessibleText[time.Length..] : AccessibleText;
+        }
 
         /// <summary>Plain text used by copy-transcript.</summary>
         public string CopyText { get; }

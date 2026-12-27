@@ -31,9 +31,96 @@ public partial class MainWindow
 
     private void OnSitAgainMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.SitAgainAsync() ?? Task.CompletedTask);
 
+    private void OnSitNearestMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.SitOnNearestSeatAsync() ?? Task.CompletedTask);
+
+    private void OnGroupTagPlacesMenuClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestGroupTagPlaces();
+
+    private void OnPlaceSettingsMenuClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestPlaceSettings();
+
+    private void OnPlaceSettingsRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        if (OwnedWindows.OfType<PlaceSettingsWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        new PlaceSettingsWindow(viewModel).Show(this);
+    }
+
+    private void OnAllNoticesMenuClick(object? sender, RoutedEventArgs e) => _viewModel?.RequestAllNotices();
+
+    private void OnAllNoticesRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        if (OwnedWindows.OfType<AllNoticesWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        new AllNoticesWindow(viewModel).Show(this);
+    }
+
+    private void OnGroupTagPlacesRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is not { } viewModel)
+        {
+            return;
+        }
+
+        if (OwnedWindows.OfType<GroupTagPlacesWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Refresh();
+            existing.Activate();
+            return;
+        }
+
+        new GroupTagPlacesWindow(viewModel).Show(this);
+    }
+
+    private void OnTimerDue(object? sender, TimerReminder timer)
+    {
+        if (_viewModel is not { } model)
+        {
+            return;
+        }
+
+        ShowOfferToast(new PendingOffer(
+            "Timer",
+            "Timer",
+            timer.Text.Length == 0 ? "The timer has run out" : timer.Text,
+            $"It was set for {TimedBlock.UntilText(timer.Due, TrueTime.Now)}.",
+            string.Empty,
+            choice =>
+            {
+                if (choice == OfferChoice.Accept)
+                {
+                    model.Snooze(timer, TimeSpan.FromMinutes(5));
+                }
+
+                return Task.CompletedTask;
+            })
+        {
+            AcceptLabel = "5 more minutes",
+            DeclineLabel = "Dismiss",
+        });
+    }
+
     private void OnRandomOutfitMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.WearRandomOutfitAsync() ?? Task.CompletedTask);
 
     private void OnUndoOutfitMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.UndoOutfitChangeAsync() ?? Task.CompletedTask);
+
+    private void OnPutBackMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.PutBackAsync() ?? Task.CompletedTask);
 
     private void OnTouchAgainMenuClick(object? sender, RoutedEventArgs e) => RunInBackground(() => _viewModel?.TouchAgainAsync() ?? Task.CompletedTask);
 
@@ -93,7 +180,7 @@ public partial class MainWindow
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save this chat",
-            SuggestedFileName = Path.ChangeExtension(ChatLogService.BuildLogPath(string.Empty, conversation.Title, DateTime.Now), "txt"),
+            SuggestedFileName = Path.ChangeExtension(ChatLogService.BuildLogPath(string.Empty, conversation.Title, TrueTime.Now.LocalDateTime), "txt"),
             DefaultExtension = "txt",
             FileTypeChoices = [FilePickerFileTypes.TextPlain],
         });

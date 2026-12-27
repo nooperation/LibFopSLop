@@ -90,6 +90,36 @@ namespace LibFopSLop.Tests
             Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
         }
 
+        [Fact]
+        public async Task ConversationListLeavesOutSystemMessagesAndTheAccountItself()
+        {
+            var token = TestContext.Current.CancellationToken;
+            string Row(Guid other) =>
+                $"<map><key>conversation_type</key><string>direct</string><key>conversation_id</key><string>{GridHttp.DirectConversationId(GridFixture.Agent, other)}</string>" +
+                $"<key>other_participant_id</key><string>{other:D}</string><key>last_msg_id</key><string>{Newest:D}</string></map>";
+            var grants = new RegionCapabilities(new Dictionary<string, Uri>
+            {
+                ["PersistentChatConversationsRequest"] = new("https://example.invalid/conversations"),
+            });
+            using var http = new GridHttp(new StubHttpHandler((_, _) => Task.FromResult(GridFixture.Ok(
+                $"<llsd><array>{Row(Guid.Empty)}{Row(GridFixture.Agent)}{Row(Peer)}</array></llsd>"))));
+
+            var conversations = await http.GetPersistentChatConversationsAsync(grants, GridFixture.Agent, token);
+
+            Assert.Equal(Peer, Assert.Single(conversations).OtherParticipantId);
+        }
+
+        [Fact]
+        public void AMessageIdTellsItsTime()
+        {
+            // The example of RFC 9562, appendix A.1
+            Assert.Equal(
+                new DateTimeOffset(2022, 2, 22, 19, 22, 22, TimeSpan.Zero),
+                GridHttp.TimeOfMessageId("c232ab00-9414-11ec-b3c8-9f6bdeced846"));
+            Assert.Null(GridHttp.TimeOfMessageId("11111111-1111-4111-8111-111111111111"));
+            Assert.Null(GridHttp.TimeOfMessageId(string.Empty));
+        }
+
         [Theory]
         [InlineData("other")]
         [InlineData("direct")]

@@ -438,7 +438,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void RequestNameTagDisplayNames(SecondLifeClient client)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (now - _lastNameTagDisplayNameFetch < TimeSpan.FromSeconds(10))
             {
                 return;
@@ -1059,7 +1059,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _selfNameValues = null;
                     _selfSceneEntity = null;
                     ForgetAvatarAnimationState(changed.Entity.Id);
-                    RenderScene.Remove(changed.Entity.Id);
+                    RemoveFromRenderScene(changed.Entity.Id);
                     RefreshNameTagDirectory(changed.Entity.Id);
                     return;
                 }
@@ -1096,7 +1096,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var wasTracked = _avatarPositions.Remove(changed.Entity.Id);
-                RenderScene.Remove(changed.Entity.Id);
+                RemoveFromRenderScene(changed.Entity.Id);
                 if (_avatarMap.Remove(changed.Entity.Id, out var removed))
                 {
                     NearbyAvatars.Remove(removed);
@@ -1151,7 +1151,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                             _avatarPendingSeats[entity.Id] = entity;
                         }
 
-                        RenderScene.Remove(entity.Id);
+                        RemoveFromRenderScene(entity.Id);
                         return;
                     }
                 }
@@ -1229,12 +1229,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _presenceSeeding = true;
             _avatarPresenceInitialized = false;
-            _presenceSeedingDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(4);
+            _presenceSeedingDeadline = TrueTime.UtcNow + TimeSpan.FromSeconds(4);
         }
 
         private void ExpirePresenceSeeding()
         {
-            if (_presenceSeeding == true && DateTimeOffset.UtcNow >= _presenceSeedingDeadline)
+            if (_presenceSeeding == true && TrueTime.UtcNow >= _presenceSeedingDeadline)
             {
                 _presenceSeeding = false;
                 _avatarPresenceInitialized = true;
@@ -1245,7 +1245,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_presenceSeeding == true)
             {
-                _presenceSeedingDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
+                _presenceSeedingDeadline = TrueTime.UtcNow + TimeSpan.FromSeconds(3);
             }
         }
 
@@ -1288,7 +1288,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 contextName: action);
             if (_settings.AnnounceOnlyWhenUnfocused == false || IsWindowActive == false)
             {
-                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite);
+                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
             }
         }
 
@@ -1363,7 +1363,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ResolveRadarNames(SecondLifeClient client)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (now - _lastRadarNameResolution < TimeSpan.FromSeconds(5))
             {
                 return;
@@ -1445,6 +1445,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             FilteredNearbyObjects.Clear();
             SelectedRadarObject = null;
             _activeGroupId = Guid.Empty;
+            _knowsActiveGroup = false;
             _rosterLoaded = false;
             ResetAutoAnswers();
             ResetHeldMessages();
@@ -1572,6 +1573,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (IsConnected && agentId != Guid.Empty && (isKnown || RlvPermitsIdentifying(agentId)))
             {
                 ResidentProfileRequested?.Invoke(this, new ProfileRequest(agentId, name));
+            }
+        }
+
+        public event EventHandler? CreateGroupRequested;
+
+        public void RequestCreateGroup()
+        {
+            if (IsConnected)
+            {
+                CreateGroupRequested?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -1873,8 +1884,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 try
                 {
                     await client.Friends.TrackAsync(agentId, _sessionLifetime.Token).ConfigureAwait(true);
-                    var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(6);
-                    while (friend.GlobalLocation is null && DateTimeOffset.UtcNow < deadline)
+                    var deadline = TrueTime.UtcNow + TimeSpan.FromSeconds(6);
+                    while (friend.GlobalLocation is null && TrueTime.UtcNow < deadline)
                     {
                         await Task.Delay(200, _sessionLifetime.Token).ConfigureAwait(true);
                     }
@@ -1965,6 +1976,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            _friendshipsEndedHere.Add(friend.AgentId);
             try
             {
                 await client.Friends.TerminateAsync(friend.AgentId, _sessionLifetime.Token).ConfigureAwait(true);
@@ -1972,6 +1984,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception)
             {
+                _friendshipsEndedHere.Remove(friend.AgentId);
                 ReportError(exception);
             }
         }
@@ -2627,7 +2640,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         internal static bool IsCompileAction(ObjectScriptAction action) =>
-            action is ObjectScriptAction.CompileMono or ObjectScriptAction.CompileLsl or ObjectScriptAction.CompileLslLuau or ObjectScriptAction.CompileLua;
+            action is ObjectScriptAction.CompileMono or ObjectScriptAction.CompileLsl or ObjectScriptAction.CompileLslLuau or ObjectScriptAction.CompileLua or ObjectScriptAction.CompileSame;
 
         /// <summary>The compile_target the menu passes for each Recompile entry (LLToolsSelectedScriptAction, llviewermenu.cpp:8142-8176).</summary>
         internal static string CompileTarget(ObjectScriptAction action) => action switch
@@ -2732,6 +2745,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // "auto-luau" style: a Lua source recompiles as luau, an LSL source as lsl-luau.
                 target = IsLuaSource(details) ? "luau" : "lsl-luau";
             }
+            else if (action == ObjectScriptAction.CompileSame)
+            {
+                if (string.IsNullOrEmpty(script.Runtime))
+                {
+                    queue.Add($"Skipping: {name} (no registered VM)");
+                    return false;
+                }
+
+                target = EditorLink.EditorLinkScripts.TargetFor(null, IsLuaSource(details), script.Runtime) ?? script.Runtime;
+            }
 
             if (CanModifyAndCopy(details) == false)
             {
@@ -2825,7 +2848,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal static bool IsLuaSource(InventoryItemDetails details) => ((details.Item.Flags ?? 0) & 0xFF) == 1;
 
         /// <summary>allowModifyBy and allowCopyBy for the agent: owner bits when the agent owns it, else group, else everyone.</summary>
-        private bool CanModifyAndCopy(InventoryItemDetails details)
+        internal bool CanModifyAndCopy(InventoryItemDetails details)
         {
             const uint modify = 0x4000;
             const uint copy = 0x8000;
@@ -2854,7 +2877,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ObjectMuteType.Object,
                     0,
                     _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Muted {displayName}.", ChatMessageKind.System);
+                AddSystemMessage($"Blocked {displayName}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -2874,7 +2897,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Chat.RemoveServerMuteAsync(objectId, displayName, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Unmuted {displayName}.", ChatMessageKind.System);
+                AddSystemMessage($"Unblocked {displayName}.", ChatMessageKind.System);
             }
             catch (Exception exception)
             {
@@ -2952,72 +2975,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             return TakeObjectAsync(radarObject.ObjectId, radarObject.DisplayName);
         }
 
-        public async Task TakeObjectAsync(Guid objectId, string displayName)
-        {
-            displayName = NameOrThis(displayName);
-            var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var confirmed = await ConfirmAsync(
-                $"Take {displayName}?",
-                ObjectRemovalWarning.Above(
-                    ObjectRemovalWarning.ForTaking(RootFlagsOf(client, [objectId])),
-                    "Taking transfers the object to your inventory if you have permission. This can remove it from the region.")).ConfigureAwait(true);
-            if (!confirmed)
-            {
-                return;
-            }
-
-            try
-            {
-                EmitDeRezEffects([objectId], ObjectDeRezDestination.TakeIntoAgentInventory);
-                await client.Objects.DeRezAsync(
-                    [objectId],
-                    ObjectDeRezDestination.TakeIntoAgentInventory,
-                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to take {displayName}. Check your inventory.", ChatMessageKind.System);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        public async Task TakeObjectCopyAsync(Guid objectId, string displayName)
-        {
-            displayName = NameOrThis(displayName);
-            var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var confirmed = await ConfirmAsync(
-                $"Take a copy of {displayName}?",
-                "Taking a copy saves the object to your inventory without removing it from the region, if you have permission.").ConfigureAwait(true);
-            if (!confirmed)
-            {
-                return;
-            }
-
-            try
-            {
-                EmitDeRezEffects([objectId], ObjectDeRezDestination.SaveIntoAgentInventory);
-                await client.Objects.DeRezAsync(
-                    [objectId],
-                    ObjectDeRezDestination.SaveIntoAgentInventory,
-                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested a copy of {displayName}. Check your inventory.", ChatMessageKind.System);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
         /// <summary>
         /// ObjectProperties FromTaskID: the prim whose contents this object was rezzed from, or empty. The root's
         /// properties carry it (LLSelectNode::mFromTaskID).
@@ -3066,183 +3023,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private ObjectFlags?[] RootFlagsOf(SecondLifeClient client, IReadOnlyCollection<Guid> objectIds)
         {
             return [.. objectIds.Select(id => client.Objects.FindObserved(id) is { } found ? (RootOf(client, found) ?? found).Flags : (ObjectFlags?)null)];
-        }
-
-        public async Task DeleteObjectAsync(Guid objectId, string displayName)
-        {
-            displayName = NameOrThis(displayName);
-            var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var confirmed = await ConfirmAsync(
-                $"Delete {displayName}?",
-                ObjectRemovalWarning.Above(
-                    ObjectRemovalWarning.ForDeleting(RootFlagsOf(client, [objectId])),
-                    "Deleting moves the object to your Trash if you have permission. This can remove it from the region.")).ConfigureAwait(true);
-            if (!confirmed)
-            {
-                return;
-            }
-
-            try
-            {
-                EmitDeRezEffects([objectId], ObjectDeRezDestination.Trash);
-                await client.Objects.DeRezAsync(
-                    [objectId],
-                    ObjectDeRezDestination.Trash,
-                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to delete {displayName}.", ChatMessageKind.System);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        /// <summary>
-        /// Takes or copies a multi-object selection. Combined sends every selected root in one
-        /// DeRezObject transaction (a single coalesced inventory item); separate sends one transaction
-        /// per root, matching derez_objects_separate (llviewermenu.cpp:5220-5236). Take uses
-        /// TAKE_INTO_AGENT_INVENTORY and copy uses SAVE_INTO_AGENT_INVENTORY like handle_take and
-        /// handle_take_copy.
-        /// </summary>
-        public async Task TakeObjectsAsync(IReadOnlyList<Guid> objectIds, bool copy, bool separate)
-        {
-            var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
-            if (ids.Length == 0)
-            {
-                return;
-            }
-
-            var count = ids.Length;
-            var title = copy
-                ? (separate ? $"Take copies of {count} objects?" : $"Take a copy of {count} objects?")
-                : $"Take {count} objects?";
-            var message = copy
-                ? (separate
-                    ? "Each object is saved separately to your inventory if you have permission. This does not remove them from the region."
-                    : "The objects are saved to your inventory as one item if you have permission. This does not remove them from the region.")
-                : (separate
-                    ? "Every object is transferred to your inventory as its own item if you have permission. This can remove them from the region."
-                    : "The objects are transferred to your inventory as one combined item if you have permission. This can remove them from the region.");
-            if (copy == false)
-            {
-                message = ObjectRemovalWarning.Above(ObjectRemovalWarning.ForTaking(RootFlagsOf(client, ids)), message);
-            }
-
-            var confirmed = await ConfirmAsync(title, message).ConfigureAwait(true);
-            if (!confirmed)
-            {
-                return;
-            }
-
-            var destination = copy
-                ? ObjectDeRezDestination.SaveIntoAgentInventory
-                : ObjectDeRezDestination.TakeIntoAgentInventory;
-            try
-            {
-                if (separate == true)
-                {
-                    var applied = 0;
-                    Exception? firstError = null;
-                    foreach (var id in ids)
-                    {
-                        try
-                        {
-                            EmitDeRezEffects([id], destination);
-                            await client.Objects.DeRezAsync(
-                                [id],
-                                destination,
-                                cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                            applied++;
-                        }
-                        catch (Exception exception)
-                        {
-                            firstError ??= exception;
-                        }
-                    }
-
-                    if (applied > 0)
-                    {
-                        AddSystemMessage(
-                            copy
-                                ? $"Requested copies of {applied} of {count} objects separately. Check your inventory."
-                                : $"Requested to take {applied} of {count} objects separately. Check your inventory.",
-                            ChatMessageKind.System);
-                    }
-
-                    if (firstError is not null)
-                    {
-                        ReportError(firstError);
-                    }
-                }
-                else
-                {
-                    EmitDeRezEffects(ids, destination);
-                    await client.Objects.DeRezAsync(
-                        ids,
-                        destination,
-                        cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                    AddSystemMessage(
-                        copy
-                            ? $"Requested a copy of {count} objects as one item. Check your inventory."
-                            : $"Requested to take {count} objects as one item. Check your inventory.",
-                        ChatMessageKind.System);
-                }
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
-        }
-
-        /// <summary>Deletes every selected root to Trash in one DeRezObject transaction.</summary>
-        public async Task DeleteObjectsAsync(IReadOnlyList<Guid> objectIds)
-        {
-            var client = _session.Client;
-            if (client is null || ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var ids = objectIds.Where(id => id != Guid.Empty).Distinct().ToArray();
-            if (ids.Length == 0)
-            {
-                return;
-            }
-
-            var confirmed = await ConfirmAsync(
-                $"Delete {ids.Length} objects?",
-                ObjectRemovalWarning.Above(
-                    ObjectRemovalWarning.ForDeleting(RootFlagsOf(client, ids)),
-                    "Deleting moves the objects to your Trash if you have permission. This can remove them from the region.")).ConfigureAwait(true);
-            if (!confirmed)
-            {
-                return;
-            }
-
-            try
-            {
-                EmitDeRezEffects(ids, ObjectDeRezDestination.Trash);
-                await client.Objects.DeRezAsync(
-                    ids,
-                    ObjectDeRezDestination.Trash,
-                    cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Requested to delete {ids.Length} objects.", ChatMessageKind.System);
-            }
-            catch (Exception exception)
-            {
-                ReportError(exception);
-            }
         }
 
         /// <summary>Returns every selected root to its owner in one DeRezObject transaction.</summary>
@@ -3678,7 +3458,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 entity.Flags.HasFlag(ObjectFlags.HandlesTouch),
                 entity.ClickAction,
                 sittable,
-                IsSeatedOnObservedObject(entity, observed),
+                // sitting_on_selection (llviewermenu.cpp): any part of the linkset will do
+                client.Avatar.FindSeat(_selfId)?.Id == root.Id,
                 saleType,
                 entity.Properties?.SalePrice ?? 0,
                 WorldObjectOpenRules.CanOpen(root.Flags),
@@ -3785,47 +3566,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             return root;
         }
 
-        /// <summary>
-        /// True when the agent's avatar is parented to the seat or one of its linkset ancestors. The viewer's
-        /// ObjectGrab/sit response parents the avatar to the picked prim, so compare the observed parent local id.
-        /// </summary>
-        private bool IsSeatedOnObservedObject(WorldObjectSnapshot seat, IReadOnlyList<WorldObjectSnapshot> observed)
-        {
-            var self = observed.FirstOrDefault(candidate => candidate.Id == _selfId);
-            if (self is null || self.ParentLocalId == 0)
-            {
-                return false;
-            }
-
-            var byLocalId = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>();
-            foreach (var worldObject in observed)
-            {
-                if (worldObject.LocalId != 0)
-                {
-                    byLocalId[(worldObject.RegionHandle, worldObject.LocalId)] = worldObject;
-                }
-            }
-
-            var current = seat;
-            for (var depth = 0; depth < 64; depth++)
-            {
-                if (self.ParentLocalId == current.LocalId)
-                {
-                    return true;
-                }
-
-                if (current.ParentLocalId == 0
-                    || byLocalId.TryGetValue((current.RegionHandle, current.ParentLocalId), out var parent) == false)
-                {
-                    return false;
-                }
-
-                current = parent;
-            }
-
-            return false;
-        }
-
         private void SetActiveGroup(Guid groupId)
         {
             _activeGroupId = groupId;
@@ -3906,6 +3646,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The login reply and RequestActive race at startup; keep the selection state without
             // adding a duplicate "Active group is now" transcript line every time the viewer signs in.
             SetActiveGroup(active.GroupId);
+            _knowsActiveGroup = true;
         }
 
         private void HandleGroupNotice(GroupNoticeEvent notice)
@@ -3925,7 +3666,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 string.IsNullOrWhiteSpace(notice.Subject) ? "Group notice" : notice.Subject,
                 notice.Text,
                 $"{notice.SenderName}, {groupName}",
-                DateTimeOffset.UtcNow)
+                TrueTime.UtcNow)
             {
                 Notice = notice,
                 GroupId = notice.GroupId,
@@ -3992,7 +3733,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 string.IsNullOrWhiteSpace(invitedGroupName) ? "Group invitation" : invitedGroupName,
                 string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text,
                 invitation.SenderName,
-                DateTimeOffset.UtcNow)
+                TrueTime.UtcNow)
             {
                 Invitation = invitation,
                 GroupId = invitation.GroupId,
@@ -4028,13 +3769,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        // The simulator tells both sides that a friendship ended, also the one who ended it
+        private readonly HashSet<Guid> _friendshipsEndedHere = [];
+
         private void HandleFriendshipTerminated(FriendshipTerminatedEvent ended)
         {
+            var endedHere = _friendshipsEndedHere.Remove(ended.OtherId);
             if (_friendMap.Remove(ended.OtherId, out var friend))
             {
                 Friends.Remove(friend);
-                AddSystemMessage($"{friend.Name} ended your friendship.", ChatMessageKind.Notice);
-                Announcer.Announce($"{friend.Name} ended your friendship.", AnnouncementPriority.Polite);
+                if (endedHere == false)
+                {
+                    AddSystemMessage($"{friend.Name} ended your friendship.", ChatMessageKind.Notice);
+                    Announcer.Announce($"{friend.Name} ended your friendship.", AnnouncementPriority.Polite);
+                }
+
                 NotifyRosterSummaries();
             }
         }
@@ -4074,12 +3823,24 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleFriendRights(FriendRightsChangedEvent rights)
         {
+            if (DescribeRightsChange(rights, ResidentNameFor(rights.AgentId, "A friend")) is { } change)
+            {
+                // GrantedModifyRights, RevokedModifyRights (llcallingcard.cpp:667-682)
+                AddSystemMessage(change, ChatMessageKind.Notice);
+                Announcer.Announce(change, AnnouncementPriority.Polite);
+            }
+
             // The rights push is authoritative only as a whole roster snapshot; re-read the buddy list.
             if (_session.Client is { } client)
             {
                 _ = RefreshFriendsAsync(client, _sessionLifetime.Token);
             }
         }
+
+        internal static string? DescribeRightsChange(FriendRightsChangedEvent rights, string name) =>
+            rights.ModifyObjectsGranted ? $"{name} lets you edit their objects."
+            : rights.ModifyObjectsRevoked ? $"{name} no longer lets you edit their objects."
+            : null;
 
         private void HandleFriendLocation(FriendLocationEvent location)
         {
@@ -4122,7 +3883,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (AutoAccepts(offer) == true)
             {
                 PlayMessageSound(MessageSounds.ItemOffer);
-                _ = RespondToInventoryOfferAsync(offer, accept: true);
+                _ = RespondToInventoryOfferAsync(offer, accept: true, open: _settings.OpenAcceptedItems && CanOpenOffered(offer.AssetType) && _openedItems.TryTake(TrueTime.UtcNow));
                 return;
             }
 
@@ -4248,6 +4009,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         CompileLsl,
         CompileLslLuau,
         CompileLua,
+
+        /// <summary>Each script for the machine it already runs on ("auto", llcompilequeue.cpp:376).</summary>
+        CompileSame,
     }
 
     /// <summary>Result of one bulk script action: parts read, script items found, applied and skipped, plus the first failure.</summary>

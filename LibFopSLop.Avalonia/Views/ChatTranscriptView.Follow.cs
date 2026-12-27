@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -15,6 +16,8 @@ namespace LibFopSLop.Avalonia.Views
     public partial class ChatTranscriptView
     {
         private const double EndTolerance = 4;
+        private const double OlderButtonDistance = 60;
+        private const double OlderButtonRoom = 48;
         private readonly LinesBelow _linesBelow = new();
         private bool _isFollowing = true;
         private int _opening;
@@ -77,6 +80,30 @@ namespace LibFopSLop.Avalonia.Views
             UpdateJumpButtons();
         }
 
+        /// <summary>Draws everything again with more above, and keeps the lines being read where they are.</summary>
+        private void RenderInPlace()
+        {
+            var fromEnd = TranscriptScroller.Extent.Height - TranscriptScroller.Offset.Y;
+            _opening++;
+            Render();
+            TranscriptScroller.UpdateLayout();
+            TranscriptScroller.Offset = TranscriptScroller.Offset.WithY(Math.Max(0, TranscriptScroller.Extent.Height - fromEnd));
+            TranscriptScroller.UpdateLayout();
+            _opening--;
+            _isFollowing = IsAtEnd;
+            UpdateJumpButtons();
+        }
+
+        private async void OnOlderClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is { } viewModel && _conversation is { } conversation)
+            {
+                // Somebody reads up there from now on, also when all of it fits in the view
+                _isFollowing = false;
+                await viewModel.LoadOlderMessagesAsync(conversation);
+            }
+        }
+
         private void NoteLinesBelow(System.Collections.IList? added)
         {
             foreach (var message in added?.OfType<ChatMessage>() ?? [])
@@ -116,13 +143,18 @@ namespace LibFopSLop.Avalonia.Views
 
             var unseen = UnseenPosition();
             var top = TranscriptScroller.Offset.Y;
-            if (unseen >= top && unseen < top + TranscriptScroller.Viewport.Height && TopLevel.GetTopLevel(this) is Window { IsActive: true })
+            if (unseen >= top && unseen < top + TranscriptScroller.Viewport.Height && TopLevel.GetTopLevel(this) is Window window && ForegroundWindow.Is(window))
             {
                 _reachedUnseen = _drawnUnseen;
                 unseen = null;
             }
 
             UnseenAboveButton.IsVisible = unseen < top;
+            var hasOlder = _conversation is { HasOlder: true };
+            OlderButton.IsVisible = hasOlder && top < OlderButtonDistance;
+            // Room for the button above the first line
+            ChatTranscript.Padding = new Thickness(16, hasOlder ? OlderButtonRoom : 10, 16, 10);
+            OlderButton.IsEnabled = _conversation?.IsLoadingOlder != true;
         }
 
         private void OnLinesBelowClick(object? sender, RoutedEventArgs e)
@@ -198,6 +230,7 @@ namespace LibFopSLop.Avalonia.Views
                 following = _isFollowing,
                 below = LinesBelowButton.IsVisible ? LinesBelowButton.Content as string : null,
                 unseenAbove = UnseenAboveButton.IsVisible,
+                older = OlderButton.IsVisible,
                 firstLine = FirstVisibleLine(),
                 lines = _transcriptSpans.Count,
                 layouts = ChatTranscript.LayoutCount,

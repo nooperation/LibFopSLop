@@ -284,6 +284,11 @@ public sealed class ChatMessageTests
         var expectedTime = ChatMessage.FormatTimestamp(timestamp, settings);
         Assert.Equal($"[{expectedTime}] Alex: hi", message.DisplayText);
         Assert.Contains("At ", message.AccessibleText);
+        Assert.Equal(message.AccessibleText[(message.AccessibleText.IndexOf(", ", StringComparison.Ordinal) + 2)..], message.TextToHear(settings));
+        settings.ShowTimestamps = false;
+        var untimed = ChatMessage.Create(timestamp, Guid.Empty, "Alex", "hi", ChatMessageKind.Nearby, false, settings);
+        Assert.Equal(untimed.AccessibleText, untimed.TextToHear(settings));
+        Assert.Equal(untimed.AccessibleText, message.TextToHear(settings));
     }
 
     [Fact]

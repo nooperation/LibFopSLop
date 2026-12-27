@@ -168,6 +168,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _errorMessage = string.Empty;
         private bool _isBusy;
         private GroupNoticeRow? _selectedNotice;
+        private DateTimeOffset? _noticeWrittenAt;
         private GroupNoticeEvent? _selectedNoticeDetail;
         private string _noticeDetailTitle = string.Empty;
         private string _noticeDetail = string.Empty;
@@ -599,6 +600,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public bool HasNoticeDetailTitle => NoticeDetailTitle.Length > 0;
+
+        /// <summary>When the shown notice was sent, for the times in it.</summary>
+        public DateTimeOffset? NoticeWrittenAt
+        {
+            get => _noticeWrittenAt;
+            private set => SetProperty(ref _noticeWrittenAt, value);
+        }
 
         public string NoticeDetail
         {
@@ -1650,6 +1658,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(NoticeAttachmentTypeText));
             ReceiveNoticeAttachmentCommand.RaiseCanExecuteChanged();
             NoticeDetailTitle = $"{notice.Subject} — from {notice.SenderName}";
+            NoticeWrittenAt = SelectedNotice?.Notice.SentAt;
             NoticeDetail = notice.Text;
             Status = "Notice loaded.";
             _owner.Announcer.Announce($"Notice {notice.Subject}. {notice.Text}", AnnouncementPriority.Polite);

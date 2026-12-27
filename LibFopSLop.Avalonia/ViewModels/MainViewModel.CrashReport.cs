@@ -130,7 +130,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void NoteViewerProblem(string name, string title, string text)
         {
-            var entry = new NotificationHistoryEntry(NotificationHistoryTab.System, name, title, text, string.Empty, DateTimeOffset.UtcNow, isCaution: true);
+            var entry = new NotificationHistoryEntry(NotificationHistoryTab.System, name, title, text, string.Empty, TrueTime.UtcNow, isCaution: true);
             if (State == SessionState.Connected && _notificationStorePath is not null)
             {
                 Notifications.Add(entry);
@@ -157,6 +157,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             StatusDetail = $"The settings file could not be read, so defaults are in use. The old file is kept as {path}";
             NoteViewerProblem("ViewerSettingsUnreadable", "Settings not read", StatusDetail);
             DiagnosticsHub.Record("settings", "The settings file could not be read and was moved aside.", new { path });
+        }
+
+        internal void NoteNotCopied(int files)
+        {
+            StatusDetail = $"{(files == 1 ? "1 file" : $"{files:N0} files")} could not be copied to {PortableData.Folder}. The old ones are still in {PortableData.UsualRoot}";
+            NoteViewerProblem("PortableCopyIncomplete", "Not everything was copied", StatusDetail);
         }
 
         /// <summary>The names and identifier that reports must never show. Called when they become known or change.</summary>

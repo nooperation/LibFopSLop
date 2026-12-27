@@ -26,6 +26,11 @@ namespace LibFopSLop.Avalonia.Services
         private char _liveSuffix = '​';
         private char _urgentSuffix = '​';
         private bool _disposed;
+        // SpeakCompleted may come on another thread
+        private readonly Lock _speechGate = new();
+        private readonly SpeechQueue _speech = new();
+        private bool _isSpeaking;
+        private string? _lastSpoken;
 
         public AnnouncementService(ViewerSettings settings)
         {
@@ -48,7 +53,8 @@ namespace LibFopSLop.Avalonia.Services
 
         public event EventHandler<Announcement>? Announced;
 
-        public void Announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite)
+        /// <param name="aloud">What the voice says instead of <paramref name="text"/>.</param>
+        public void Announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite, string? aloud = null)
         {
             if (_disposed || string.IsNullOrWhiteSpace(text))
             {
@@ -70,13 +76,32 @@ namespace LibFopSLop.Avalonia.Services
             Announced?.Invoke(this, new Announcement(normalized, priority));
             if (_settings.SelfVoicing == true)
             {
-                Speak(normalized, priority);
+                Speak(SpokenText.For(aloud is null ? normalized : NormalizeForSpeech(aloud)), priority);
             }
         }
 
-        /// <summary>Stops speech immediately, for example when the session closes.</summary>
+        /// <summary>Takes the last urgent text off the status bar once it no longer holds, such as why a sign-in failed.</summary>
+        public void ClearUrgent() => UrgentLiveText = string.Empty;
+
+        internal object SpeechDiagnostics
+        {
+            get
+            {
+                lock (_speechGate)
+                {
+                    return new { isOn = _settings.SelfVoicing, isSpeaking = _isSpeaking, waiting = _speech.Count, leftOut = _speech.LeftOutTotal, last = _lastSpoken };
+                }
+            }
+        }
+
+        /// <summary>Stops speech immediately, with everything that waits.</summary>
         public void CancelSpeech()
         {
+            lock (_speechGate)
+            {
+                _speech.Clear();
+            }
+
             if (!OperatingSystem.IsWindows() || _synthesizer is null)
             {
                 return;
@@ -145,16 +170,70 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 var synthesizer = GetSynthesizer();
-                if (priority == AnnouncementPriority.Assertive)
+                bool interrupts;
+                lock (_speechGate)
                 {
-                    synthesizer.SpeakAsyncCancelAll();
+                    _speech.Rate = Math.Clamp(_settings.SelfVoicingRate, -10, 10);
+                    _speech.Add(text, priority == AnnouncementPriority.Assertive);
+                    interrupts = _isSpeaking && priority == AnnouncementPriority.Assertive;
                 }
 
-                synthesizer.SpeakAsync(text);
+                if (interrupts)
+                {
+                    // Its end starts the next one, which is this
+                    synthesizer.SpeakAsyncCancelAll();
+                    return;
+                }
+
+                SpeakNext(synthesizer);
             }
             catch (Exception exception) when (exception is PlatformNotSupportedException or InvalidOperationException)
             {
                 Debug.WriteLine($"Self-voicing failed: {exception}");
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void SpeakNext(SpeechSynthesizer synthesizer)
+        {
+            string? text;
+            lock (_speechGate)
+            {
+                if (_isSpeaking || _disposed || (text = _speech.Next()) is null)
+                {
+                    return;
+                }
+
+                _isSpeaking = true;
+                _lastSpoken = text;
+            }
+
+            try
+            {
+                synthesizer.SpeakAsync(text);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+            {
+                lock (_speechGate)
+                {
+                    _isSpeaking = false;
+                }
+
+                Debug.WriteLine($"Self-voicing failed: {exception}");
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void OnSpeakCompleted(object? sender, SpeakCompletedEventArgs e)
+        {
+            lock (_speechGate)
+            {
+                _isSpeaking = false;
+            }
+
+            if (sender is SpeechSynthesizer synthesizer)
+            {
+                SpeakNext(synthesizer);
             }
         }
 
@@ -169,6 +248,7 @@ namespace LibFopSLop.Avalonia.Services
             var synthesizer = new SpeechSynthesizer();
             synthesizer.SetOutputToDefaultAudioDevice();
             ApplySpeechSettings(synthesizer);
+            synthesizer.SpeakCompleted += OnSpeakCompleted;
             _synthesizer = synthesizer;
             return synthesizer;
         }

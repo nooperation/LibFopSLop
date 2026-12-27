@@ -5,6 +5,18 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class AccessibilityTextTests
 {
+    [Theory]
+    [InlineData("nopbot Resident", "Somebody Resident", true)]
+    [InlineData("NopBot", "Somebody Resident", true)]
+    [InlineData("Boop Beep", "Somebody Resident", true)]
+    [InlineData("nopbot Resident", "nopbot Resident", false)]
+    [InlineData("nopbot's hat", "Somebody Resident", false)]
+    [InlineData("", "Somebody Resident", false)]
+    public void AnObjectCalledLikeTheUserIsNoticed(string objectName, string ownerName, bool expected)
+    {
+        Assert.Equal(expected, ScriptPermissionText.BearsOwnName(objectName, ownerName, "Boop Beep", "nopbot"));
+    }
+
     [Fact]
     public void PermissionDescriptionsAreSpoken()
     {

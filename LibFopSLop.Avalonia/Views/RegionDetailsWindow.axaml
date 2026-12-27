@@ -64,6 +64,10 @@
             <TextBlock DockPanel.Dock="Right" Text="{Binding Maturity}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
             <TextBlock Text="Maturity" />
           </DockPanel>
+          <DockPanel AutomationProperties.Name="Chat Distance">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding ChatRanges}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Chat Distance" />
+          </DockPanel>
         </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -135,6 +139,44 @@
           </ItemsControl>
         </StackPanel>
         </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Combat">
+        <StackPanel Spacing="4" Margin="0,8,8,0">
+          <DockPanel AutomationProperties.Name="Region">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding RegionName}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Region" />
+          </DockPanel>
+          <DockPanel AutomationProperties.Name="Damage">
+            <TextBlock DockPanel.Dock="Right" Text="{Binding CombatStatus}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+            <TextBlock Text="Damage" />
+          </DockPanel>
+          <TextBlock Text="This region does not tell its combat settings." Classes="muted" TextWrapping="Wrap" IsVisible="{Binding !HasCombatSettings}" />
+          <StackPanel Spacing="4" IsVisible="{Binding HasCombatSettings}">
+            <CheckBox Content="Restrict Combat Log" IsChecked="{Binding RestrictCombatLog, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+            <CheckBox Content="Allow Damage Adjustments" IsChecked="{Binding AllowDamageAdjust, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+            <CheckBox Content="Restore Health on Death" IsChecked="{Binding RestoreHealth, Mode=OneWay}" IsHitTestVisible="False" Focusable="True" />
+            <DockPanel AutomationProperties.Name="On Death">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding OnDeath}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+              <TextBlock Text="On Death" />
+            </DockPanel>
+            <DockPanel AutomationProperties.Name="Damage Throttle">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding DamageThrottle}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+              <TextBlock Text="Damage Throttle" />
+            </DockPanel>
+            <DockPanel AutomationProperties.Name="Damage Limit">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding DamageLimit}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+              <TextBlock Text="Damage Limit" />
+            </DockPanel>
+            <DockPanel AutomationProperties.Name="Health Regeneration">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding HealthRegeneration}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+              <TextBlock Text="Health Regeneration" />
+            </DockPanel>
+            <DockPanel AutomationProperties.Name="Invulnerability Time">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding InvulnerabilityTime}" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="300" TextAlignment="Right" />
+              <TextBlock Text="Invulnerability Time" />
+            </DockPanel>
+          </StackPanel>
+        </StackPanel>
       </TabItem>
       <TabItem Header="Covenant">
         <DockPanel Margin="0,8,0,0">

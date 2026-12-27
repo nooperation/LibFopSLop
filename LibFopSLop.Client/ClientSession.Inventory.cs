@@ -8,6 +8,9 @@ namespace LibFopSLop.Client
     {
         private const string AgentInventoryCapability = "InventoryAPIv3";
 
+        /// <summary>So that a move fits in one packet.</summary>
+        private const int LostItemsPerMessage = 20;
+
         public InventorySkeleton? GetInventorySkeleton(InventorySource source)
         {
             return LiveFolders(source)?.Snapshot();
@@ -55,7 +58,10 @@ namespace LibFopSLop.Client
             return FetchInventoryContentsAsync(InventoryCapability(source), $"category/{folderId:D}/children?depth={depth}&children={query}", folderId, false, token);
         }
 
-        /// <summary>Reads items the AIS reports without a known local folder (the viewer's /orphans fetch).</summary>
+        /// <summary>
+        /// Reads the items that are in no folder (the viewer's /orphans fetch). They name the null id as their folder, or none.
+        /// One that cannot be read is left out rather than hiding the others.
+        /// </summary>
         public async Task<IReadOnlyList<InventoryItem>> FetchInventoryOrphansAsync(CancellationToken token)
         {
             var reply = await SendCapabilityAsync(AgentInventoryCapability, HttpMethod.Get, token, null, null, "orphans").ConfigureAwait(false);
@@ -69,13 +75,40 @@ namespace LibFopSLop.Client
             var rows = new List<InventoryItem>(items.Entries.Count);
             foreach (var entry in items.Entries)
             {
-                if (entry.Value is LlsdXml.Map item)
+                if (entry.Value is LlsdXml.Map item && InventoryAis.TryId(InventoryAis.Field(item, "item_id"), out _))
                 {
-                    rows.Add(InventoryAis.ReadItem(item));
+                    rows.Add(InventoryAis.ReadItem(item, isLost: true));
                 }
             }
 
             return rows.AsReadOnly();
+        }
+
+        /// <summary>
+        /// Puts the items that are in no folder into Lost And Found, as the official viewer does at every sign-in
+        /// (LLInventoryModelBackgroundFetch::findLostItems, llstartup.cpp:2474; AISUpdate::doUpdate, llaisapi.cpp:1710-1726).
+        /// No folder view can show them before. Returns them with their new folder.
+        /// </summary>
+        public async Task<IReadOnlyList<InventoryItem>> RecoverLostInventoryItemsAsync(CancellationToken token)
+        {
+            if (GetRegionContext().Grants.Contains(AgentInventoryCapability) == false)
+            {
+                return [];
+            }
+
+            var lost = await FetchInventoryOrphansAsync(token).ConfigureAwait(false);
+            if (lost.Count == 0)
+            {
+                return [];
+            }
+
+            var folder = GetSystemFolderId(LostAndFoundFolder);
+            foreach (var part in lost.Chunk(LostItemsPerMessage))
+            {
+                await MoveInventoryItemsAsync([.. part.Select(item => new InventoryMovedItem(item.Id, folder, string.Empty))], stamp: false, token).ConfigureAwait(false);
+            }
+
+            return [.. lost.Select(item => item with { ParentId = folder })];
         }
 
         /// <summary>Reads a folder's links without its ordinary children.</summary>

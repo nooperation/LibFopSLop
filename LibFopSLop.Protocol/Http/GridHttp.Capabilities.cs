@@ -66,6 +66,7 @@ namespace LibFopSLop.Protocol.Http
             }
 
             using var request = new HttpRequestMessage(method, endpoint);
+            WebRetryHandler.Mark(request, name);
             if (body is { } content)
             {
                 request.Content = new ReadOnlyMemoryContent(content);
@@ -451,6 +452,7 @@ namespace LibFopSLop.Protocol.Http
                 Content = new StringContent(body, System.Text.Encoding.UTF8, LlsdXml.MediaType),
             };
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(LlsdXml.MediaType);
+            WebRetryHandler.Mark(request, WebRetry.Never);
             var response = await SendAsync(request, null, ct, headersOnly: false, throwOnHttpFailure: false).ConfigureAwait(false);
             if (response.Status is < 200 or > 299)
             {
@@ -462,7 +464,7 @@ namespace LibFopSLop.Protocol.Http
         {
             var endpoint = grants.Find("EventQueueGet") ?? throw new GridException(GridErrorCode.CapabilityNotGranted);
             var body = WriteMap("ack", ack, "done", new LlsdXml.Scalar<bool>(false));
-            var (document, status) = await PostXmlAsync(endpoint, LlsdXml.MediaType, body, GridErrorCode.InvalidCapabilityResponse, ct).ConfigureAwait(false);
+            var (document, status) = await PostXmlAsync(endpoint, LlsdXml.MediaType, body, GridErrorCode.InvalidCapabilityResponse, WebRetry.Never, ct).ConfigureAwait(false);
             if (ReadCapability(document, status) is not LlsdXml.Map map
                 || Field(map, "id") is not { } id
                 || id is not (LlsdXml.Undefined or LlsdXml.Scalar<int> or LlsdXml.Scalar<string>)

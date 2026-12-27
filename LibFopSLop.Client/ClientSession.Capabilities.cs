@@ -8,7 +8,11 @@ namespace LibFopSLop.Client
 
     public sealed record CapabilitiesRefreshedEvent(IReadOnlyList<string> Names) : ClientEvent;
 
-    public sealed record CapabilityRefreshFailedEvent(string Code, int? HttpStatus = null) : ClientEvent;
+    public sealed record CapabilityRefreshFailedEvent(string Code, int? HttpStatus = null) : ClientEvent
+    {
+        /// <summary>The number of the attempt that follows after a pause; 0 when none does.</summary>
+        public int NextAttempt { get; init; }
+    }
 
     public sealed record EventQueueDiagnosticEvent(string Code, int? HttpStatus = null, HttpRequestError? RequestError = null, int? Count = null) : ClientEvent;
 
@@ -567,7 +571,7 @@ namespace LibFopSLop.Client
                     var started = _services.Time.GetTimestamp();
                     if (ClientTraceSwitches.EventQueue)
                     {
-                        Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] request ack={LlsdNotation.Write(ack, includeHeader: false)} at={DateTime.UtcNow:HH:mm:ss.fff}");
+                        Console.Error.WriteLine($"[eq poll {context.GetHashCode():x}] request ack={LlsdNotation.Write(ack, includeHeader: false)} at={TrueTime.UtcNow.UtcDateTime:HH:mm:ss.fff}");
                     }
 
                     try

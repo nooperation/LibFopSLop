@@ -16,6 +16,7 @@ namespace LibFopSLop.Avalonia.Tests
             using var server = new TestServer(_ => TestServer.Ok("audio/mpeg", Audio));
             var asked = 0;
             using var stream = await GuardedMusicStream.OpenAsync(server.Url("127.0.0.1", "/live"), (_, _, _) => Task.FromResult(++asked > 0), TestContextToken);
+            Assert.True(stream.IsFile);
             Assert.Equal(Audio, await ReadAsync(stream.LocalUrl));
             // A player may connect again.
             Assert.Equal(Audio, await ReadAsync(stream.LocalUrl));
@@ -81,6 +82,7 @@ namespace LibFopSLop.Avalonia.Tests
         {
             using var server = new TestServer(_ => [.. "ICY 200 OK\r\nicy-name: Test\r\ncontent-type: audio/mpeg\r\n\r\n"u8, .. Audio]);
             using var stream = await GuardedMusicStream.OpenAsync(server.Url("127.0.0.1", "/;"), (_, _, _) => Task.FromResult(true), TestContextToken);
+            Assert.False(stream.IsFile);
             Assert.Equal(Audio, await ReadAsync(stream.LocalUrl));
         }
 

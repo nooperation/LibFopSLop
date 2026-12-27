@@ -17,11 +17,11 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public GestureWindow(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public GestureWindow(MainViewModel owner, Guid itemId, string name, InventorySource source, ObjectItemTarget? inObject = null)
             : this()
         {
             _owner = owner;
-            _viewModel = new GestureEditorViewModel(owner, itemId, name, source);
+            _viewModel = new GestureEditorViewModel(owner, itemId, name, source, inObject);
             DataContext = _viewModel;
             Title = $"Gesture — {name}";
             Opened += async (_, _) => await _viewModel.LoadAsync();

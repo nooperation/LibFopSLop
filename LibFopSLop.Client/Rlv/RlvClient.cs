@@ -208,7 +208,7 @@ namespace LibFopSLop.Client
                         }
 
                         all &= succeeded;
-                        CommandProcessed?.Invoke(new RlvCommandResult(DateTimeOffset.Now, senderId, senderName, command, succeeded) { Error = error });
+                        CommandProcessed?.Invoke(new RlvCommandResult(TrueTime.Now, senderId, senderName, command, succeeded) { Error = error });
                     }
 
                     if (ownsLine == true)

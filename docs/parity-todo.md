@@ -11,7 +11,7 @@ No per-frame allocation, no extra full-screen pass and no extra texture sampler 
 reason; prefer changes that only replace arithmetic inside an existing pass.
 
 The audits of 2026-12-15 and 2026-12-16 (sections S, G, A, T, L, R, O, V, X, M and P) are complete
-except the two live checks below. Their findings, fixes and verification notes are in
+except the live check below. Their findings, fixes and verification notes are in
 `docs/archive/todo/parity-todo.md`; check it before reporting a parity gap as new.
 
 ## Open
@@ -25,12 +25,7 @@ except the two live checks below. Their findings, fixes and verification notes a
   never-posed avatars now bypass those gates, and the slot fallback is the default-skeleton rest pose.
   Left: live check with the quadruped.
   *Live 2026-12-16:* 12 first-pose bypasses, no walls seen at the Ahern corner; the quadruped owner was not present, so the specific case is unconfirmed.
-- [~] **M4. Overrides are not restored for objects that come from the object disk cache.**
-  Official stores each override per region and local id, persists it with the object cache and
-  re-applies it when a cached object is created (`OFF/newview/llgltfmateriallist.cpp:205-246`,
-  `llviewerregion.cpp:796,826,3864-3884`).
-  Done: the latest override message is persisted per region/local id with the object cache (`IObjectCacheStore.StoreMaterialOverride`, optional list in the cache file, cleared with the row, on cache-id change and corrupt load) and seeded into the session when `ObjectController` restores a cache hit. Verified by `CacheRestoredObjectsGetTheirPersistedMaterialOverride` and `ObjectDiskCacheMaterialOverrideTests`.
-  Left: live check whether the simulator resends overrides for cache hits (if it does, this only fills the gap until it arrives).
+
 ## FX. Flexible prim audit (2026-12-17; FX1 and FX2 done, see the archive)
 
 Official: `OFF/newview/llflexibleobject.cpp`. Ours: `AV/World/WorldFlexibleSimulator.cs`, cadence constants in

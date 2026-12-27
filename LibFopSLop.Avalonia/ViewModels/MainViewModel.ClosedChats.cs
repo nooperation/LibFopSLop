@@ -17,6 +17,34 @@ namespace LibFopSLop.Avalonia.ViewModels
             RememberClosedChat(conversation);
         }
 
+        /// <summary>
+        /// What closing a chat does. Nobody can come back to a conference by themselves, so it is left, after a question
+        /// (<c>LLFloaterIMSessionTab::onClickCloseBtn</c>, ConfirmLeaveAdhoc).
+        /// </summary>
+        private void CloseOrLeave(ConversationViewModel conversation)
+        {
+            if (conversation.Kind == ConversationKind.Conference)
+            {
+                _ = AskAndLeaveAsync(conversation);
+            }
+            else
+            {
+                CloseChatToReopen(conversation);
+            }
+        }
+
+        /// <summary>Leaves a chat; asks first when it is a conference.</summary>
+        public async Task AskAndLeaveAsync(ConversationViewModel conversation)
+        {
+            if (conversation.Kind == ConversationKind.Conference && IsConnected && ConfirmAsync is { } confirm
+                && await confirm("Leave conference", $"Leave {conversation.Title}? You can only come back when somebody in it invites you.").ConfigureAwait(true) == false)
+            {
+                return;
+            }
+
+            await LeaveConversationAsync(conversation).ConfigureAwait(true);
+        }
+
         /// <summary>A conference is left when it is closed, so only chats with a resident or a group can come back.</summary>
         private void RememberClosedChat(ConversationViewModel conversation)
         {

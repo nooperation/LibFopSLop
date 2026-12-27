@@ -33,21 +33,22 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>One face's material change for the RenderMaterials PUT; a null material clears the face.</summary>
-    public sealed record LegacyFaceMaterialUpdate(uint LocalId, int Face, LegacyMaterial? Material);
+    /// <param name="RegionHandle">The object's region, which alone knows it by <paramref name="LocalId"/>; 0 for the agent's.</param>
+    public sealed record LegacyFaceMaterialUpdate(uint LocalId, int Face, LegacyMaterial? Material, ulong RegionHandle = 0);
 
     internal sealed partial class ClientSession
     {
         private const float MaterialScale = 10000f;
         private readonly Lock _materialsPacingGate = new();
-        private TimeSpan _materialsNextRequestAt;
+        private readonly Dictionary<ulong, TimeSpan> _materialsNextRequestAt = [];
 
         /// <summary>
         /// The viewer throttles RenderMaterials requests to RenderMaterialsRequestsPerSecond (llviewerregion.cpp:3800-3830).
         /// Pacing applies once the region's SimulatorFeatures document is known.
         /// </summary>
-        private async Task PaceMaterialsRequestAsync(CancellationToken token)
+        private async Task PaceMaterialsRequestAsync(ulong regionHandle, CancellationToken token)
         {
-            if (GetRegionFeatures() is not { } features)
+            if (GetMaterialRegionFeatures(regionHandle) is not { } features)
             {
                 return;
             }
@@ -58,8 +59,10 @@ namespace LibFopSLop.Client
             lock (_materialsPacingGate)
             {
                 var now = Now;
-                wait = _materialsNextRequestAt > now ? _materialsNextRequestAt - now : TimeSpan.Zero;
-                _materialsNextRequestAt = (now > _materialsNextRequestAt ? now : _materialsNextRequestAt) + interval;
+                // Each region has its own throttle (materialsCapThrottled is a member of LLViewerRegion)
+                var next = _materialsNextRequestAt.GetValueOrDefault(regionHandle);
+                wait = next > now ? next - now : TimeSpan.Zero;
+                _materialsNextRequestAt[regionHandle] = (now > next ? now : next) + interval;
             }
 
             if (wait > TimeSpan.Zero)
@@ -68,14 +71,55 @@ namespace LibFopSLop.Client
             }
         }
 
+        private SimulatorFeatures? GetMaterialRegionFeatures(ulong regionHandle)
+        {
+            return regionHandle == 0 ? GetRegionFeatures() : GetSimulatorFeaturesForRegion(regionHandle);
+        }
+
+        /// <summary>
+        /// The region to send to: 0 for the agent's, once its capabilities are there, or the neighbour's handle. A material
+        /// is known only to the regions that hold an object with it, so each object's own region is asked (mGetQueue is
+        /// keyed by region, llmaterialmgr.cpp:608-690).
+        /// </summary>
+        private async Task<ulong> ResolveMaterialRegionAsync(ulong regionHandle, CancellationToken token)
+        {
+            if (regionHandle != 0 && _neighbors.TryGetValue(regionHandle, out var link))
+            {
+                return link.Capabilities is not null ? regionHandle : throw new GridException(GridErrorCode.CapabilityNotGranted);
+            }
+
+            await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
+            return regionHandle == 0 || _regionContext?.Movement.RegionHandle == regionHandle
+                ? 0UL
+                : throw new GridException(GridErrorCode.CapabilityNotGranted);
+        }
+
+        private Task<CapabilityResponse> SendMaterialsRequestAsync(ulong regionHandle, HttpMethod method, ReadOnlyMemory<byte>? body, CancellationToken token)
+        {
+            return SendRegionCapabilityAsync(
+                regionHandle,
+                "RenderMaterials",
+                method,
+                token,
+                body,
+                body is null ? null : LlsdXml.MediaType,
+                null,
+                regionUnavailable: () => new GridException(GridErrorCode.CapabilityNotGranted));
+        }
+
         /// <summary>
         /// GETs every material the region knows (LLMaterialMgr::processGetAllQueueCoro, llmaterialmgr.cpp:804-860).
         /// </summary>
-        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetAllLegacyMaterialsAsync(CancellationToken token)
+        /// <param name="regionHandle">0 for the agent's region.</param>
+        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetAllLegacyMaterialsAsync(ulong regionHandle, CancellationToken token)
         {
-            await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
-            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Get, token, null, null, null)
-                .ConfigureAwait(false);
+            if (regionHandle != 0)
+            {
+                regionHandle = await ResolveMaterialRegionAsync(regionHandle, token).ConfigureAwait(false);
+            }
+
+            await PaceMaterialsRequestAsync(regionHandle, token).ConfigureAwait(false);
+            var reply = await SendMaterialsRequestAsync(regionHandle, HttpMethod.Get, null, token).ConfigureAwait(false);
             return ReadLegacyMaterialResponse(reply.ReadLlsdXml(), reply.Status);
         }
 
@@ -83,7 +127,7 @@ namespace LibFopSLop.Client
         /// POSTs material ids to RenderMaterials and returns the matching definitions (LLMaterialMgr::processGetQueue,
         /// llmaterialmgr.cpp:608-690). The ids are sent as a zipped LLSD array of 16-byte binary values.
         /// </summary>
-        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(IReadOnlyList<Guid> materialIds, CancellationToken token)
+        internal async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(ulong regionHandle, IReadOnlyList<Guid> materialIds, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(materialIds);
             if (materialIds.Count == 0)
@@ -91,7 +135,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("At least one material id is required.", nameof(materialIds));
             }
 
-            var maximum = Math.Max(1, GetRegionFeatures()?.MaxMaterialsPerTransaction ?? 50);
+            var maximum = Math.Max(1, GetMaterialRegionFeatures(regionHandle)?.MaxMaterialsPerTransaction ?? 50);
             if (materialIds.Count > maximum)
             {
                 throw new ArgumentOutOfRangeException(nameof(materialIds), materialIds.Count, $"The region accepts at most {maximum} materials per transaction.");
@@ -112,12 +156,12 @@ namespace LibFopSLop.Client
             var content = System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body));
             for (var attempt = 1; ; attempt++)
             {
-                await WaitForRegionCapabilitiesAsync(token).ConfigureAwait(false);
-                await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
+                var target = await ResolveMaterialRegionAsync(regionHandle, token).ConfigureAwait(false);
+                await PaceMaterialsRequestAsync(target, token).ConfigureAwait(false);
                 var context = _regionContext;
                 try
                 {
-                    var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Post, token, content, LlsdXml.MediaType, null).ConfigureAwait(false);
+                    var reply = await SendMaterialsRequestAsync(target, HttpMethod.Post, content, token).ConfigureAwait(false);
                     return ReadLegacyMaterialResponse(reply.ReadLlsdXml(), reply.Status);
                 }
                 catch (Exception error) when (error is OperationCanceledException or InvalidOperationException && attempt < 3
@@ -139,7 +183,13 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("At least one face update is required.", nameof(updates));
             }
 
-            var maximum = Math.Max(1, GetRegionFeatures()?.MaxMaterialsPerTransaction ?? 50);
+            var regionHandle = updates[0].RegionHandle;
+            if (updates.Any(update => update.RegionHandle != regionHandle))
+            {
+                throw new ArgumentException("All faces of one request must be in the same region.", nameof(updates));
+            }
+
+            var maximum = Math.Max(1, GetMaterialRegionFeatures(regionHandle)?.MaxMaterialsPerTransaction ?? 50);
             if (updates.Count > maximum)
             {
                 throw new ArgumentOutOfRangeException(nameof(updates), updates.Count, $"The region accepts at most {maximum} faces per transaction.");
@@ -177,8 +227,13 @@ namespace LibFopSLop.Client
             {
                 ["Zipped"] = new LlsdXml.Scalar<ReadOnlyMemory<byte>>(payload),
             });
-            await PaceMaterialsRequestAsync(token).ConfigureAwait(false);
-            var reply = await SendCapabilityAsync("RenderMaterials", HttpMethod.Put, token, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), LlsdXml.MediaType, null).ConfigureAwait(false);
+            if (regionHandle != 0)
+            {
+                regionHandle = await ResolveMaterialRegionAsync(regionHandle, token).ConfigureAwait(false);
+            }
+
+            await PaceMaterialsRequestAsync(regionHandle, token).ConfigureAwait(false);
+            var reply = await SendMaterialsRequestAsync(regionHandle, HttpMethod.Put, System.Text.Encoding.UTF8.GetBytes(LlsdXml.Write(body)), token).ConfigureAwait(false);
             if (reply.Status is < 200 or >= 300)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, reply.Status);

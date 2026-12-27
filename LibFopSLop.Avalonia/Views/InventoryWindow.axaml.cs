@@ -109,6 +109,7 @@ namespace LibFopSLop.Avalonia.Views
             _viewModel.ItemPropertiesRequested += OnItemPropertiesRequested;
             _viewModel.ItemOpenRequested += OnItemOpenRequested;
             _viewModel.ReplaceLinksRequested += (_, node) => new LinkReplaceWindow(owner, _viewModel, node).Show(this);
+            _viewModel.BulkRenameRequested += (_, rows) => new BulkRenameWindow(_viewModel, rows).Show(this);
             _viewModel.FolderWindowRequested += OnFolderWindowRequested;
             // A thumbnail set or removed anywhere shows in the gallery (and moves the row between combination panes) at once.
             owner.InventoryThumbnailChanged += OnInventoryThumbnailChanged;
@@ -403,6 +404,7 @@ namespace LibFopSLop.Avalonia.Views
                 maintenance.Add(CreateActionItem("Create folder from selected…", () => _ = viewModel.CreateFolderFromSelectionAsync()));
             }
 
+            AddIfCanExecute(maintenance, "Rename them…", _viewModel.RenameSelectedCommand);
             AddIfCanExecute(maintenance, "Give to…", _viewModel.OfferSelectedCommand, _viewModel.IsOfferLocked);
             AddIfCanExecute(maintenance, "Move to Trash", _viewModel.TrashSelectedCommand);
             AddIfCanExecute(maintenance, "Restore Item", _viewModel.RestoreSelectedCommand);
@@ -610,7 +612,8 @@ namespace LibFopSLop.Avalonia.Views
 
             var primaryItems = new List<MenuItem>();
             if (node.IsNotecard || node.IsScript || node.IsTexture || node.IsSound || node.IsGesture
-                || node.IsAnimation || node.IsLandmark || node.IsCallingCard)
+                || node.IsAnimation || node.IsLandmark || node.IsCallingCard
+                || node.Item?.AssetType is 56 or 57)
             {
                 // addOpenRightClickMenuOption (llinventorybridge.cpp:1104-1112): links say Open Original.
                 AddIfCanExecute(primaryItems, node.IsLink ? "Open Original" : "Open", _viewModel.OpenSelectedCommand);
@@ -1171,9 +1174,13 @@ namespace LibFopSLop.Avalonia.Views
         }
 
         /// <summary>Runs a menu entry the way a click would: its command, else its Click handlers.</summary>
-        internal static void InvokeMenuItem(MenuItem item)
+        internal static void InvokeMenuItem(MenuItem item, bool switchMark = true)
         {
-            SwitchCheckMark(item);
+            if (switchMark == true)
+            {
+                SwitchCheckMark(item);
+            }
+
             if (item.Command is { } command)
             {
                 if (command.CanExecute(item.CommandParameter))
@@ -1328,6 +1335,13 @@ namespace LibFopSLop.Avalonia.Views
 
                     return;
                 }
+            }
+
+            if (e.Key == Key.F2 && e.KeyModifiers == KeyModifiers.None && _viewModel.RenameSelectedCommand.CanExecute(null))
+            {
+                e.Handled = true;
+                _viewModel.RenameSelectedCommand.Execute(null);
+                return;
             }
 
             if (e.Key != Key.Enter || _viewModel.SelectedNode is not { } node)
@@ -1512,6 +1526,11 @@ namespace LibFopSLop.Avalonia.Views
                 e.Handled = true;
                 await _viewModel.TrashSearchRowsAsync(rows);
             }
+            else if (e.Key == Key.F2 && _viewModel is not null && ChosenSearchRows() is { Count: > 0 } renamed)
+            {
+                e.Handled = true;
+                _viewModel.RequestBulkRename(renamed);
+            }
         }
 
         private List<InventoryTreeNodeViewModel> ChosenSearchRows() =>
@@ -1546,6 +1565,9 @@ namespace LibFopSLop.Avalonia.Views
                 var several = new ContextMenu();
                 var trash = new MenuItem { Header = $"Move {chosen.Count:N0} rows to Trash…" };
                 trash.Click += async (_, _) => await _viewModel.TrashSearchRowsAsync(chosen);
+                var rename = new MenuItem { Header = $"Rename {chosen.Count:N0} rows…", IsEnabled = chosen.Any(BulkRename.CanRename) };
+                rename.Click += (_, _) => _viewModel.RequestBulkRename(chosen);
+                several.Items.Add(rename);
                 several.Items.Add(trash);
                 several.Open(InventorySearchList);
                 return;

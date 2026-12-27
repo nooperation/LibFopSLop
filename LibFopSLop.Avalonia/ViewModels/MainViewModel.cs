@@ -120,18 +120,26 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _settings = settings;
             _chatLinkNames = new ChatLinkNameSource(this);
+            WatchTrash();
             _liteModeApplied = settings.WorldLiteMode;
             _lipSyncEnabled = settings.LipSyncEnabled;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
             RenderCamera.Preset = (WorldCameraPreset)Math.Clamp(settings.CameraPreset, 0, 2);
             ApplySavedCameraView();
             ApplyViewingPreferences();
+            ApplyGridTimes();
+            ApplySoundOutput();
             Announcer = announcer;
             Login = new LoginViewModel(settings)
             {
                 ForgetAccountRequested = ForgetAccount,
                 ConnectRequested = HandleConnectAsync,
                 CancelRequested = CancelConnect,
+                WorldChosen = (hudOnly, lite) =>
+                {
+                    WorldHudOnly = hudOnly;
+                    WorldLiteMode = lite;
+                },
             };
 
             _nearbyConversation = new ConversationViewModel(ConversationKind.Nearby, Guid.Empty, "Nearby")
@@ -141,7 +149,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             };
             Conversations = new ObservableCollection<ConversationViewModel> { _nearbyConversation };
             _nearbyConversation.PropertyChanged += OnConversationPropertyChanged;
-            Conversations.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasUnreadConversations));
+            Conversations.CollectionChanged += (_, _) =>
+            {
+                OnPropertyChanged(nameof(HasUnreadConversations));
+                OnPropertyChanged(nameof(UnreadForTaskbar));
+            };
             _selectedConversation = _nearbyConversation;
 
             SendCommand = new AsyncRelayCommand(SendCurrentAsync, () => CanSend, ReportError);
@@ -230,6 +242,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Interlocked.Exchange(ref _worldUpdateMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                     // Only schedules the sliced scan; the scan itself records worldLodMs when a
                     // complete pass finishes on the 100 ms timer.
+                    TickWorldRest();
                     RefreshRenderObjectLods();
                     // Jelly-doll set: no-op while the complexity limit is 0 or the scene is unchanged.
                     RefreshJellyAvatars();
@@ -237,12 +250,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RefreshAvatarDrawInfo();
                     TickTeleportHistory();
                     TickEventReminders();
+                    TickTimers();
+                    TickGroupTags();
+                    TickPlaceSettings();
                     TickFloods();
                     TickClock();
                     TickQuietHours();
                     TickDrafts();
                     TickPowerSource();
                     TickDataLimit();
+                    TickSaveData();
                     TickTimedBlocks();
                     TickLastSeen();
                     TickRegionWatch();
@@ -257,11 +274,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                         RefreshTerrainTextures(worldClient);
                         Interlocked.Exchange(ref _worldTerrainTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                         stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                        RefreshMissingTextures(worldClient);
+                        if (IsWorldResting == false)
+                        {
+                            RefreshMissingTextures(worldClient);
+                        }
+
                         Interlocked.Exchange(ref _worldMissingTextureMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                         stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                        RetryMissingWornGeometry(worldClient);
-                        QueueDeferredHudAssets(worldClient);
+                        if (IsWorldResting == false)
+                        {
+                            RetryMissingWornGeometry(worldClient);
+                            RetryLostAssets(worldClient);
+                            QueueDeferredHudAssets(worldClient);
+                        }
+
                         Interlocked.Exchange(ref _worldWornRetryMilliseconds, (long)System.Diagnostics.Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds);
                     }
                 }
@@ -280,6 +306,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _lodScanTimer.Tick += (_, _) =>
             {
                 var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
+                RefreshDressedAvatars();
+                AdvanceWorldWake();
                 AdvanceRenderObjectLodScan();
                 Interlocked.Exchange(ref _lastLodScanAllocatedBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedStart);
             };
@@ -385,6 +413,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             eventCount = Interlocked.Read(ref _clientEventCount),
             isWorldSettling = IsWorldSettling,
             worldViewVisible = IsWorldViewVisible,
+            worldRest = WorldRestDiagnostics,
             windowActive = IsViewerWindowActive,
             avatarAnimationPaused = PauseAvatarAnimation,
             objectUpdates = Interlocked.Read(ref _objectUpdateCount),
@@ -592,7 +621,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsWorldViewVisible
         {
             get => _isWorldViewVisible;
-            set => _isWorldViewVisible = value;
+            set
+            {
+                _isWorldViewVisible = value;
+                TickWorldRest();
+            }
         }
 
         private volatile bool _isWorldViewVisible = true;
@@ -828,6 +861,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     }
 
                     OnPropertyChanged(nameof(BalanceText));
+                    OnPropertyChanged(nameof(ShownBalanceText));
                 }
             }
         }
@@ -835,6 +869,27 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _musicTitle = string.Empty;
 
         public string BalanceText => Balance is { } balance ? $"L${balance:N0}" : "L$—";
+
+        /// <summary>The balance as the main window shows it: covered when the user hides it.</summary>
+        public string ShownBalanceText => HidesBalance ? "L$ hidden" : BalanceText;
+
+        /// <summary>ObscureBalanceInStatusBar (llstatusbar.cpp:656): for screens that others can see.</summary>
+        public bool HidesBalance
+        {
+            get => _settings.HideBalance;
+            set
+            {
+                if (_settings.HideBalance == value)
+                {
+                    return;
+                }
+
+                _settings.HideBalance = value;
+                _settings.Save();
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(ShownBalanceText));
+            }
+        }
 
         /// <summary>The most recently read parcel, including its music URL and media settings.</summary>
         public Protocol.Wire.SimParcelProperties? CurrentParcel
@@ -876,7 +931,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             await RefreshBalanceAsync(client, _sessionLifetime.Token).ConfigureAwait(true);
             Announcer.Announce(
-                Balance is null ? "The balance could not be refreshed." : $"Balance is {BalanceText}.",
+                Balance is null ? "The balance could not be refreshed." : HidesBalance ? "Balance refreshed." : $"Balance is {BalanceText}.",
                 Balance is null ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
         }
 
@@ -907,7 +962,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             StoreDrafts();
             if (_selfId != Guid.Empty)
             {
-                _settings.LastSignedOut[_selfId] = DateTimeOffset.UtcNow;
+                _settings.LastSignedOut[_selfId] = TrueTime.UtcNow;
+                NoteFlyingAtSignOut();
                 _settings.Save();
             }
         }
@@ -917,6 +973,22 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string ParcelMusicText => CurrentParcel is { MusicUrl.Length: > 0 }
             ? $"Parcel music: {CurrentParcel.MusicUrl}"
             : "This parcel has no music stream.";
+
+        /// <summary>Whether the taskbar button has the number of unread messages, buttons and the progress of uploads.</summary>
+        public bool ShowsTaskbarState => _settings.ShowTaskbarState;
+
+        /// <summary>
+        /// Messages nobody has seen, also those in the open chat while another window was in front. Nearby chat counts only
+        /// where it names the user: it never rests in a busy place.
+        /// </summary>
+        public int UnreadForTaskbar => Conversations.Sum(static chat => chat.Kind == ConversationKind.Nearby
+            ? chat.HasUnreadMention || chat.HasMissedMention ? 1 : 0
+            : chat.UnreadCount + chat.MissedCount);
+
+        private double? _longWorkProgress;
+
+        /// <summary>How far the uploads are, from 0 to 1; null without any.</summary>
+        public double? LongWorkProgress { get => _longWorkProgress; internal set => SetProperty(ref _longWorkProgress, value); }
 
         /// <summary>"(3) " while three messages are unread, so the taskbar button shows it.</summary>
         private string UnreadTitlePrefix =>
@@ -1124,11 +1196,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             State = SessionState.Connecting;
             ConnectionStatus = "Connecting";
             StatusDetail = $"Signing in as {accountName}…";
+            // Known before the first textures are asked for
+            _ = CheckConnectionCostAsync();
             if (interactive == true)
             {
                 Login.BeginConnecting();
             }
 
+            Announcer.ClearUrgent();
+            _lossReason = null;
             Announcer.Announce($"Connecting to Second Life as {accountName}.", AnnouncementPriority.Polite);
 
             _connectCancellation = new CancellationTokenSource();
@@ -1151,6 +1227,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     answers)).ConfigureAwait(true);
 
                 _selfId = _session.SelfId;
+                NoteAccount(_selfId);
                 NoteOtherPort();
                 RememberSignIn(accountName, credential);
                 SuspendNotificationStore();
@@ -1161,15 +1238,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : $"{accountName} Resident";
                 _selfDisplayName = string.Empty;
                 UpdateSelfName();
+
+                // Before the first line of chat: what is saved goes into the folder of this account
+                _settings.PathAccountName = _selfLegacyName;
+                InventoryCache.ConfigureAccount(_selfLegacyName);
                 if (interactive || SignedInAt == default)
                 {
-                    SignedInAt = DateTimeOffset.UtcNow;
+                    SignedInAt = TrueTime.UtcNow;
                     LastSignedOutAt = _settings.LastSignedOut.TryGetValue(_selfId, out var signedOut) ? signedOut : null;
                 }
 
                 State = SessionState.Connected;
+                ApplyTalkAnimation();
                 BeginGesturePrefetch();
+                BeginLostItemSearch();
                 ConfigureRlv();
+                FlyAgain(startLocation);
                 OpenPinnedChats();
                 ReopenLastChats();
                 RestoreDrafts();
@@ -1199,6 +1283,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 BeginGroupRosterSync();
 
                 AddSystemMessage(SelfWelcomeText(), ChatMessageKind.System);
+                CheckClock(_session.Client?.Agent.ClockOffset);
                 _worldTimer.Start();
                 _audioTimer.Start();
                 _lodScanTimer.Start();
@@ -1212,8 +1297,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RefreshRenderCamera();
                 RefreshRenderObjects();
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
-                _settings.PathAccountName = _selfLegacyName;
-                InventoryCache.ConfigureAccount(_selfLegacyName);
                 // Per-account files resolve through PathAccountName, so they load only once it is set.
                 _ = LoadNearbyLogHistoryAsync();
                 _ = LoadConversationLogAsync();
@@ -1250,6 +1333,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             catch (Exception exception)
             {
                 _connectFailure = exception;
+                await Task.Run(InternetAccess.Look).ConfigureAwait(true);
                 State = SessionState.Disconnected;
                 ConnectionStatus = "Disconnected";
                 var message = ErrorText.Describe(exception);
@@ -1280,7 +1364,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private Task DisconnectAsync() => DisconnectAsync(null);
 
         /// <param name="reason">Why the viewer signs out by itself; the chats stay and a notice offers to sign in again. Null when the user did it.</param>
-        private async Task DisconnectAsync(string? reason)
+        /// <param name="leaving">The logout, when it is under way already.</param>
+        /// <param name="mayReturn">No notice when the viewer signs in again by itself.</param>
+        private async Task DisconnectAsync(string? reason, Task<LogoutOutcome>? leaving = null, bool mayReturn = false)
         {
             if (State != SessionState.Connected)
             {
@@ -1303,8 +1389,17 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 // Leave voice first (at most 3 s): the break to each voice server needs the region capabilities.
-                await DisposeVoiceAsync();
-                var outcome = await _session.DisconnectAsync(_sessionLifetime.Token);
+                if (leaving is null)
+                {
+                    await DisposeVoiceAsync();
+                }
+
+                var outcome = await (leaving ?? _session.DisconnectAsync(_sessionLifetime.Token));
+                if (leaving is not null)
+                {
+                    await DisposeVoiceAsync();
+                }
+
                 StatusDetail = outcome switch
                 {
                     LogoutOutcome.PeerConfirmed => "Signed out; the region confirmed the logout.",
@@ -1323,7 +1418,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Announcer.Announce("You are signed out.", AnnouncementPriority.Polite);
             }
 
-            if (reason is not null)
+            if (reason is not null && (mayReturn && ReconnectAutomatically && CanReconnect) == false)
             {
                 DisconnectedNoticeRequested?.Invoke(this, reason);
             }
@@ -1331,6 +1426,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void EndSessionState(string detail, bool preserveChat = false)
         {
+            _pendingScriptDialogs.Clear();
+            _pendingScriptPermissions.Clear();
             ForgetFavoritePlaces();
             ForgetAnimationOverrides();
             ForgetMoneyLog();
@@ -1347,6 +1444,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             ForgetRestartEscape();
             SetHoldsStill(false);
             ForgetEventReminders();
+            ForgetGroupTagPlace();
+            ForgetPlaceSettingsPlace();
             if (preserveChat == false)
             {
                 _recentPeople.Clear();
@@ -1420,6 +1519,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _sharedFaceMaterials.Clear();
             _peerRiggedLods.Clear();
             _wornGeometryRetries.Clear();
+            _assetRetries.ClearScene();
+            _worldGeometryAssets.DropWaiting();
+            ForgetFarAvatars();
             _hasRenderObjectLodScan = false;
             _renderObjectLodScanRequested = false;
             _renderObjectLodScanActive = false;
@@ -1469,6 +1571,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _selfDisplayName = string.Empty;
             SelfUsername = string.Empty;
             NoteSignedOut();
+            _editorLink?.Stop();
+            IsFlying = false;
             _recentScriptMenus.Clear();
             WorldChatLines.Clear();
             _lastMessageFrom = Guid.Empty;
@@ -1561,6 +1665,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Asks for the balance again after something was paid.</summary>
+        public void RefreshBalance()
+        {
+            if (_session.Client is { } client)
+            {
+                _ = RefreshBalanceAsync(client, _sessionLifetime.Token);
+            }
+        }
+
         private async Task RefreshBalanceAsync(SecondLifeClient client, CancellationToken token)
         {
             try
@@ -1616,8 +1729,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     || _lastLocation.Value.RegionHandle != cell.RegionHandle
                     || _lastLocation.Value.CellX != cell.CellX
                     || _lastLocation.Value.CellY != cell.CellY
-                    || DateTimeOffset.UtcNow - _lastParcelRefresh > TimeSpan.FromSeconds(30))
-                    && DateTimeOffset.UtcNow >= _parcelRetryNotBefore
+                    || TrueTime.UtcNow - _lastParcelRefresh > TimeSpan.FromSeconds(30))
+                    && TrueTime.UtcNow >= _parcelRetryNotBefore
                     && client.Regions.HasCapabilities() == true
                     // At a border the position runs past the edge until the next region takes over.
                     && location.Position is { X: >= 0 and < 256, Y: >= 0 and < 256 })
@@ -1645,7 +1758,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _parcelRefreshInFlight = true;
-            _lastParcelRefresh = DateTimeOffset.UtcNow;
+            _lastParcelRefresh = TrueTime.UtcNow;
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1670,7 +1783,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 // Retry soon instead of waiting for the next cell change or the 30 s refresh: a request sent while a
                 // teleport is switching circuits can go unanswered and leave the previous region's parcel showing.
                 _lastLocation = null;
-                _parcelRetryNotBefore = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
+                _parcelRetryNotBefore = TrueTime.UtcNow + TimeSpan.FromSeconds(3);
                 DiagnosticsHub.Record("parcel", "Agent parcel refresh failed.", new
                 {
                     location.RegionHandle,
@@ -1841,7 +1954,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (SelectedConversation is { } conversation)
             {
-                CloseChatToReopen(conversation);
+                CloseOrLeave(conversation);
             }
         }
 
@@ -1867,7 +1980,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             MarkAllReadCommand.RaiseCanExecuteChanged();
         }
 
-        /// <summary>Takes the unread count off every chat without opening it.</summary>
         /// <summary>The instant messages there is nothing left to do with: read, nothing typed, not pinned and not in a window of their own.</summary>
         public IReadOnlyList<ConversationViewModel> FinishedMessages(ConversationViewModel? except) =>
             [.. Conversations.Where(chat => chat.Kind == ConversationKind.Direct && ReferenceEquals(chat, except) == false && chat.HasUnread == false
@@ -1885,6 +1997,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             return finished.Count;
         }
 
+        /// <summary>Takes the unread count off every chat without opening it.</summary>
         public void MarkAllRead()
         {
             foreach (var conversation in Conversations.Where(static conversation => conversation.HasUnread).ToArray())
@@ -1920,6 +2033,12 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void OnConversationPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
+            if (e.PropertyName is nameof(ConversationViewModel.UnreadCount) or nameof(ConversationViewModel.HasUnreadMention)
+                or nameof(ConversationViewModel.MissedCount) or nameof(ConversationViewModel.HasMissedMention))
+            {
+                OnPropertyChanged(nameof(UnreadForTaskbar));
+            }
+
             if (e.PropertyName is nameof(ConversationViewModel.UnreadCount)
                 or nameof(ConversationViewModel.TabHeader)
                 or nameof(ConversationViewModel.HasUnread))
@@ -2070,6 +2189,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _settings.Save();
             Announcer.ApplySettings(_settings);
+            OnPropertyChanged(nameof(ReadsAloud));
+            ApplyGridTimes();
             ApplyViewingPreferences();
             ApplyChatAlerts();
             ApplyChatFilter();
@@ -2092,6 +2213,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshChatBubbleDirectory();
             ApplyDoNotDisturbResponse();
             ApplyRlvPreference();
+            ApplyTalkAnimation();
+            OnPropertyChanged(nameof(HidesBalance));
+            OnPropertyChanged(nameof(ShownBalanceText));
+            OnPropertyChanged(nameof(UsesMediaKeys));
+            OnPropertyChanged(nameof(ShowsTaskbarState));
+            ApplySoundOutput();
+            _ = CheckConnectionCostAsync();
             if (IsConnected && _settings.LogChat != (_conversationLogPath is not null))
             {
                 // Logging was switched on or off: start or stop the conversation log with it.
@@ -2148,13 +2276,19 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Adds a viewer notice to the nearby transcript for dialog and menu actions.</summary>
         public void AddSystemNotice(string text, ChatMessageKind kind = ChatMessageKind.Notice)
         {
+            if (IsConnected == false)
+            {
+                // The sign-in form covers the chat
+                StatusDetail = text;
+            }
+
             AddSystemMessage(text, kind);
         }
 
         internal void AddSystemMessage(string text, ChatMessageKind kind, string senderName = "System", bool overWorld = true)
         {
             var message = ChatMessage.Create(
-                DateTimeOffset.Now,
+                TrueTime.Now,
                 Guid.Empty,
                 senderName,
                 text,
@@ -2180,6 +2314,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _disposed = true;
             NoteSignedOut();
+            _editorLink?.Stop();
             _worldTextureAssets.TextureUpgraded -= OnTextureUpgraded;
             RenderScene.TexturePayloadReleased -= _worldTextureAssets.NotePayloadReleased;
             _fixtureEditTimer?.Stop();

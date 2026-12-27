@@ -12,6 +12,7 @@
       <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
                  AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock x:Name="OwnNameText" FontWeight="SemiBold" TextWrapping="Wrap" IsVisible="False" />
       <TextBlock Text="Tick only the permissions you want to grant. Nothing is granted unless you choose Allow checked permissions."
                  Classes="muted"
                  TextWrapping="Wrap"
@@ -21,9 +22,20 @@
     <StackPanel DockPanel.Dock="Bottom" Spacing="10" Margin="0,14,0,0">
       <TextBlock x:Name="ErrorText" Classes="error" IsVisible="False" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
+      <DockPanel x:Name="WaitingPanel" IsVisible="False">
+        <Button DockPanel.Dock="Right" Content="Deny all" Click="OnDenyAllClick" Margin="8,0,0,0"
+                ToolTip.Tip="Gives none of these objects any permission."
+                AutomationProperties.Name="Deny all objects that ask" />
+        <Button DockPanel.Dock="Right" Content="Show all" Click="OnShowAllClick" Margin="8,0,0,0"
+                AutomationProperties.Name="Show all objects that ask" />
+        <TextBlock x:Name="WaitingText" TextWrapping="Wrap" VerticalAlignment="Center"
+                   AutomationProperties.LiveSetting="Polite" />
+      </DockPanel>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-        <Button Content="Mute object" Click="OnMuteClick"
-                AutomationProperties.Name="Mute this object" />
+        <Button x:Name="BlockOwnerButton" Content="Block owner…" Click="OnBlockOwnerClick"
+                ToolTip.Tip="None of their objects can ask you anything any more." />
+        <Button Content="Block object" Click="OnMuteClick"
+                AutomationProperties.Name="Block this object" />
         <Button x:Name="DenyButton" Content="Deny" Click="OnDenyClick" MinWidth="100"
                 AutomationProperties.Name="Deny all permissions"
                 AutomationProperties.HelpText="Denies the request without granting anything." />

@@ -70,10 +70,10 @@ namespace LibFopSLop.Avalonia.Services
                     PlaybackStopped?.Invoke(this, EventArgs.Empty);
                 }
             });
-            var device = VoiceAudioDevices.CreateDefault();
+            var device = VoiceAudioDevices.CreateDefault(isForVoice: false);
             try
             {
-                device.StartPlayback(source);
+                device.StartPlayback(source, SoundOutput.ChosenId);
                 if (device.IsPlaying == false && device.LastError is { } failure)
                 {
                     throw new InvalidOperationException(failure);
@@ -120,7 +120,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 _musicOpening = null;
-                var player = new WaveOutEvent { Volume = _volume };
+                var player = new WaveOutEvent { DeviceNumber = SoundOutput.WaveNumber(), Volume = _volume };
                 output = player;
                 player.Init(reader);
                 player.PlaybackStopped += (_, _) =>

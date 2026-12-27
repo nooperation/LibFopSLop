@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var people = _avatarMap.Values
                 .Where(avatar => avatar.AgentId != _selfId && avatar.Name.Length > 0)
                 .Select(avatar => new ArrivalTracker.Person(avatar.AgentId, avatar.Distance, avatar.RegionHandle == region));
-            var changes = _arrivals.Update(DateTimeOffset.UtcNow, _settings.ArrivalAlertRange, region, people);
+            var changes = _arrivals.Update(TrueTime.UtcNow, _settings.ArrivalAlertRange, region, people);
             foreach (var avatar in _avatarMap.Values)
             {
                 if (avatar.Name.Length > 0)

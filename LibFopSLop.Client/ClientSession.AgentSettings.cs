@@ -176,6 +176,9 @@ namespace LibFopSLop.Client
 
         private int PreferredMaturityValue => MaturityValue(_confirmedMaturity ?? _login?.AgentRegionAccess);
 
+        /// <summary>How far the clock of the grid was ahead of this computer's at the sign-in; null when the grid did not say.</summary>
+        public TimeSpan? ClockOffset => _login?.ClockOffset;
+
         /// <summary>The highest content rating the account may see.</summary>
         public MaturityPreference MaximumContentAccess => ContentAccess(MaturityValue(_login?.AgentAccessMax));
 

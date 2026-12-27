@@ -1,5 +1,6 @@
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -31,6 +32,18 @@ public sealed class ErrorTextTests
             "Blocked from Test Region"));
 
         Assert.Equal("Blocked from Test Region", text);
+    }
+
+    [Fact]
+    public void ARegionThatDoesNotLetYouInIsNotTheLoginService()
+    {
+        var text = ErrorText.Describe(new ConnectionException(
+            ConnectionStage.LoginAccepted,
+            nameof(GridErrorCode.HttpFailure),
+            new GridException(GridErrorCode.HttpFailure, httpStatus: 404)));
+
+        Assert.Contains("another place to start", text);
+        Assert.Contains("404", text);
     }
 
     [Fact]

@@ -178,6 +178,7 @@ namespace LibFopSLop.Client
                     EventNotifications = previous.EventNotifications,
                     ClassifiedCategories = previous.ClassifiedCategories,
                     Buddies = previous.Buddies,
+                    ClockOffset = previous.ClockOffset,
                     AgentAccessMax = previous.AgentAccessMax,
                     AgentRegionAccess = previous.AgentRegionAccess,
                 };
@@ -221,7 +222,8 @@ namespace LibFopSLop.Client
                     KeepDepartedRegion(previous.RegionHandle, stale, staleCircuit, departedObjects);
                 }
 
-                _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now);
+                // There is no way back to the old region, so this is repeated until _regionReadyDeadline decides
+                _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(next.CircuitCode, next.Agent, next.Session), true, false, Now, maxRetries: 30);
                 DrainOutput();
 
                 // The seed is independent of the circuit handshake, matching the viewer's setSeedCapability call.

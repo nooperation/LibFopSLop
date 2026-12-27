@@ -19,6 +19,34 @@ namespace LibFopSLop.Avalonia.Models
                 && string.Equals(LinkSafety.OwnerDomain(LinkSafety.HostOf(entered)), LinkSafety.OwnerDomain(LinkSafety.HostOf(next)), StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// The station before or after the one that plays, around the end of the list; the first or last one when something else
+        /// plays. Null without another station.
+        /// </summary>
+        public static MusicStation? Beside(IReadOnlyList<MusicStation> stations, string? playing, int step)
+        {
+            var place = -1;
+            for (var index = 0; index < stations.Count; index++)
+            {
+                if (stations[index].Url == playing)
+                {
+                    place = index;
+                }
+            }
+
+            if (stations.Count == 0 || (stations.Count == 1 && place == 0))
+            {
+                return null;
+            }
+
+            if (place < 0)
+            {
+                return step > 0 ? stations[0] : stations[^1];
+            }
+
+            return stations[(place + step + stations.Count) % stations.Count];
+        }
+
         /// <summary>Null when the address is no web address. Without a name the station is called after its server.</summary>
         public static MusicStation? Create(string? name, string? url)
         {

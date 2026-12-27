@@ -74,9 +74,15 @@ public partial class App : Application
                 CrashReporter.MarkSeen();
             }
 
+            viewModel.WatchSaving();
             if (ViewerSettings.UnreadableCopyPath is { } unreadable)
             {
                 viewModel.NoteUnreadableSettings(unreadable);
+            }
+
+            if (PortableData.NotCopied > 0)
+            {
+                viewModel.NoteNotCopied(PortableData.NotCopied);
             }
 
             s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
@@ -181,6 +187,7 @@ public partial class App : Application
         budget.Register(viewModel.WorldGeometryAssets);
         budget.Register(viewModel.RenderScene);
         budget.Register(DecoderBufferTrim.Instance);
+        budget.Register(viewModel.SelfWearables);
         budget.Start();
     }
 
@@ -189,11 +196,12 @@ public partial class App : Application
     /// diagnostics server enabled; see <see cref="ViewerTestHooks"/>). The digest is already password-equivalent,
     /// is read from the process environment, is never displayed, and is only present in local test runs.
     /// </summary>
-    private static void TryAutoLogin(MainViewModel viewModel)
+    /// <param name="suffix">"_2" for the second test account (diagnostics action signInAs).</param>
+    internal static void TryAutoLogin(MainViewModel viewModel, string suffix = "", string? startAt = null)
     {
-        var user = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_USER");
-        var digestText = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DIGEST");
-        var start = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_START");
+        var user = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_USER" + suffix);
+        var digestText = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DIGEST" + suffix);
+        var start = startAt ?? Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_START");
         if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(digestText))
         {
             return;

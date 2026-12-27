@@ -727,14 +727,28 @@ namespace LibFopSLop.Avalonia.Controls
 
         private readonly ArenaUploadSplit _arenaUploadSplit = new();
 
-        // Arena ranges are written directly. A staging buffer + glCopyBufferSubData was tried (2026-12-15): the
-        // BufferSubData call itself dropped from 10–32 ms to ~1.3 ms per cell, but ANGLE moved the stall into the
-        // next draw submissions (48–53 ms submit spikes), so it bought nothing and was removed.
+        // Written through a buffer of their own size and copied on the GPU. That works only for an arena that was drawn from
+        // before it was filled (MoveArena); without that ANGLE does it in memory of the processor and stalls the next draw, as
+        // measured on 2026-12-15. Written directly, every range takes the whole arena through a second copy.
         private void WriteArenaRange(OpenGlApi api, uint arenaBuffer, long offsetBytes, long lengthBytes, IntPtr data)
         {
             // The copy-write target leaves the VAO's element binding and ARRAY_BUFFER untouched.
             api.BindBuffer(OpenGlApi.CopyWriteBuffer, arenaBuffer);
-            api.BufferSubData(OpenGlApi.CopyWriteBuffer, new IntPtr(offsetBytes), new IntPtr(lengthBytes), data);
+            if (_stagedArenaWrites == true && lengthBytes > 0 && api.CopyBufferSubData is { } copy)
+            {
+                api.GenBuffers(1, out var staging);
+                api.BindBuffer(OpenGlApi.CopyReadBuffer, staging);
+                api.BufferData(OpenGlApi.CopyReadBuffer, new IntPtr(lengthBytes), data, OpenGlApi.StaticDraw);
+                copy(OpenGlApi.CopyReadBuffer, OpenGlApi.CopyWriteBuffer, IntPtr.Zero, new IntPtr(offsetBytes), new IntPtr(lengthBytes));
+                api.BindBuffer(OpenGlApi.CopyReadBuffer, 0);
+                api.DeleteBuffers(1, ref staging);
+            }
+            else
+            {
+                api.BufferSubData(OpenGlApi.CopyWriteBuffer, new IntPtr(offsetBytes), new IntPtr(lengthBytes), data);
+            }
+
+            (arenaBuffer == _staticArenaVertexBuffer || arenaBuffer == _staticArenaIndexBuffer ? _staticArenaSettling : _remoteArenaSettling).Written(leavesCopy: _stagedArenaWrites == false);
         }
 
         /// <summary>Where arena cell uploads spend their time: vertex BufferSubData, CPU index offset, index BufferSubData.</summary>
@@ -1254,6 +1268,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.GenBuffers(1, out _staticArenaIndexBuffer);
             api.BindBuffer(OpenGlApi.ElementArrayBuffer, _staticArenaIndexBuffer);
             api.BufferData(OpenGlApi.ElementArrayBuffer, new IntPtr(indexCapacity * sizeof(uint)), IntPtr.Zero, OpenGlApi.StaticDraw);
+            _staticArenaFresh = true;
             _staticArenaVertices = new WorldRangeAllocator(vertexCapacity);
             _staticArenaIndices = new WorldRangeAllocator(indexCapacity);
         }
@@ -1291,6 +1306,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _staticArenaGrowths++;
+            _staticArenaFresh = true;
         }
 
         private void FreeStaticArenaCell(GpuStaticCell cell)

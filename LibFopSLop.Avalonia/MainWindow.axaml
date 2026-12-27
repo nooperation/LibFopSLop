@@ -25,6 +25,7 @@
     <KeyBinding Gesture="Ctrl+Shift+Tab" Command="{Binding PreviousChatCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+C" Command="{Binding CopyTranscriptCommand}" />
     <KeyBinding Gesture="Ctrl+Shift+T" Command="{Binding ReopenChatCommand}" />
+    <KeyBinding Gesture="Ctrl+Shift+M" Command="{Binding StopSpeakingCommand}" />
     <KeyBinding Gesture="Ctrl+D" Command="{Binding DisconnectCommand}" />
     <KeyBinding Gesture="Ctrl+," Command="{Binding ShowPreferencesCommand}" />
     <!-- Official menu_viewer.xml aliases: Ctrl+P preferences, Ctrl+Q exit. -->
@@ -65,6 +66,8 @@
         <MenuItem Header="Save my _friends list to a file…" Click="OnSaveFriendListMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Save se_ttings to a file…" Click="OnExportSettingsClick" />
         <MenuItem Header="_Load settings from a file…" Click="OnImportSettingsClick" />
+        <MenuItem Header="Keep e_verything beside the program…" Click="OnPortableClick"
+                  ToolTip.Tip="For a program folder you carry with you, on a USB stick for example." />
         <MenuItem Header="Fil_m…" Click="OnFilmMenuClick" IsEnabled="{Binding IsConnected}"
                   ToolTip.Tip="Records the world view to a video file." />
         <MenuItem Header="_Snapshot…" Command="{Binding ShowSnapshotCommand}" InputGesture="Ctrl+Shift+S" />
@@ -91,6 +94,7 @@
         <MenuItem Header="N_otes…" Click="OnNotesMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Copy this chat" Command="{Binding CopyTranscriptCommand}" InputGesture="Ctrl+Shift+C" />
         <MenuItem Header="Save this chat…" Click="OnSaveChatMenuClick" />
+        <MenuItem Header="_Read saved chats…" Click="OnSavedChatsMenuClick" />
         <MenuItem Header="Search saved c_hat…" Click="OnChatLogSearchMenuClick" />
         <MenuItem Header="_What is this ID?…" Click="OnIdLookupMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="_Search directory" Command="{Binding ShowSearchCommand}" InputGesture="Ctrl+Shift+F" />
@@ -151,6 +155,13 @@
         <MenuItem Header="Chat in its o_wn window" Click="OnChatWindowMenuClick" />
         <MenuItem Header="Close conversation" Command="{Binding CloseConversationCommand}" />
         <MenuItem Header="Reopen the last closed chat" Command="{Binding ReopenChatCommand}" InputGesture="Ctrl+Shift+T" />
+        <MenuItem Header="Read messages aloud"
+                  ToggleType="CheckBox"
+                  IsChecked="{Binding ReadsAloud, Mode=TwoWay}"
+                  ToolTip.Tip="With a voice of Windows. Which messages, which voice and how fast: Preferences."
+                  AutomationProperties.HelpText="With a voice of Windows. Which messages, which voice and how fast: Preferences. Not needed with a screen reader." />
+        <MenuItem Header="Stop talking" Command="{Binding StopSpeakingCommand}" IsEnabled="{Binding ReadsAloud}" InputGesture="Ctrl+Shift+M"
+                  AutomationProperties.HelpText="Silences the voice and everything that waits. The next message is read again." />
         <Separator />
         <MenuItem Header="P_references" Command="{Binding ShowPreferencesCommand}" InputGesture="Ctrl+," />
       </MenuItem>
@@ -174,6 +185,10 @@
                   IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="_Gestures…" Click="OnGesturesMenuClick" InputGesture="Ctrl+G" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="E_xperiences…" Command="{Binding ShowExperiencesCommand}" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Notices of all gro_ups…" Click="OnAllNoticesMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="The recent notices of all your groups in one list." />
+        <MenuItem Header="Group tags b_y place…" Click="OnGroupTagPlacesMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Wears the tag of a group by itself on a parcel or in a region, and the one from before when you leave." />
         <MenuItem Header="_Playing animations…" Click="OnPlayingAnimationsMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Hold sti_ll" ToggleType="CheckBox" IsChecked="{Binding HoldsStill, Mode=TwoWay}" IsEnabled="{Binding IsConnected}"
                   ToolTip.Tip="A still pose with the arms away from the body, to fit what you wear. Others see it too." />
@@ -194,6 +209,8 @@
           <MenuItem Header="North_west" Tag="315" Click="OnTurnToHeadingClick" />
         </MenuItem>
         <MenuItem Header="_Sit where I last sat" Click="OnSitAgainMenuClick" IsEnabled="{Binding IsConnected}" />
+        <MenuItem Header="Sit on the nearest seat" Click="OnSitNearestMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Sits on the nearest free thing within ten metres that one sits on with a click. Again takes the next one." />
         <MenuItem Header="Touch the last object a_gain" Click="OnTouchAgainMenuClick" InputGesture="Alt+Shift+T" IsEnabled="{Binding IsConnected}" />
         <MenuItem x:Name="RecentScriptMenusMenu" Header="Recent script men_us" SubmenuOpened="OnRecentScriptMenusOpened" IsEnabled="{Binding IsConnected}"
                   AutomationProperties.HelpText="Opens a menu again that a script showed you, also when you closed it or it was answered.">
@@ -235,6 +252,8 @@
         <MenuItem Header="About _land…" Click="OnRegionClick" />
         <MenuItem Header="_Region details…" Click="OnRegionDetailsMenuClick" />
         <MenuItem Header="Region _watch…" Click="OnRegionWatchMenuClick" />
+        <MenuItem Header="Se_ttings by place…" Click="OnPlaceSettingsMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="A draw distance, volumes and who is drawn for a parcel or region. Your usual settings come back when you leave." />
         <MenuItem Header="Path_finding" IsEnabled="{Binding IsConnected}">
           <MenuItem Header="_Objects…" Click="OnPathfindingObjectsMenuClick" />
           <MenuItem Header="_Characters…" Click="OnPathfindingCharactersMenuClick" />
@@ -253,12 +272,23 @@
         <MenuItem Header="Recent _people…" Click="OnRecentPeopleMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="Who was _here…" Click="OnVisitorsMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="My stat_ions…" Click="OnStationsMenuClick" />
+        <MenuItem Header="{Binding SleepTimerHeader}">
+          <MenuItem Header="_15 minutes" Tag="15" Click="OnSleepTimerClick" />
+          <MenuItem Header="_30 minutes" Tag="30" Click="OnSleepTimerClick" />
+          <MenuItem Header="_1 hour" Tag="60" Click="OnSleepTimerClick" />
+          <MenuItem Header="_2 hours" Tag="120" Click="OnSleepTimerClick" />
+          <Separator />
+          <MenuItem Header="Sign _out too, not only stop the music" ToggleType="CheckBox" IsChecked="{Binding SleepTimerSignsOut, Mode=TwoWay}" />
+          <MenuItem Header="_Stop the timer" Tag="0" Click="OnSleepTimerClick" IsEnabled="{Binding HasSleepTimer}" />
+        </MenuItem>
         <MenuItem Header="Recen_t songs…" Click="OnSongHistoryMenuClick" />
         <MenuItem Header="Pa_yments…" Click="OnMoneyLogMenuClick" IsEnabled="{Binding IsConnected}" />
         <MenuItem Header="_My land…" Click="OnLandHoldingsMenuClick" IsEnabled="{Binding IsConnected}" />
         <Separator />
         <MenuItem Header="Set _default permissions…" Click="OnDefaultPermissionsMenuClick" />
         <MenuItem Header="Use selection for _grid" Click="OnUseSelectionForGridClick" InputGesture="Shift+G" />
+        <MenuItem x:Name="PutBackMenuItem" Header="Put _back what was taken or deleted" Click="OnPutBackMenuClick" IsEnabled="{Binding IsConnected}"
+                  ToolTip.Tip="Puts the object you took or deleted last in this region back where it stood. Again takes the one before, up to ten." />
         <MenuItem Header="_New objects…" Click="OnNewObjectsMenuClick" />
         <MenuItem Header="Grid _options…" Click="OnGridOptionsMenuClick" InputGesture="Ctrl+Shift+B" />
         <MenuItem Header="Select _elements" SubmenuOpened="OnSelectElementsMenuOpened">
@@ -327,9 +357,15 @@
         </ItemsControl>
         <Button Classes="compact"
                 Click="OnBalanceClick"
-                ToolTip.Tip="Refresh balance"
-                AutomationProperties.Name="{Binding BalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
-          <TextBlock Text="{Binding BalanceText}" FontWeight="SemiBold" />
+                ToolTip.Tip="Refresh balance. Right-click to hide it."
+                AutomationProperties.Name="{Binding ShownBalanceText, StringFormat='Money balance {0}. Activate to refresh.'}">
+          <Button.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="_Hide the balance" ToggleType="CheckBox" IsChecked="{Binding HidesBalance, Mode=TwoWay}" />
+              <MenuItem Header="_Payments…" Click="OnMoneyLogMenuClick" IsEnabled="{Binding IsConnected}" />
+            </ContextMenu>
+          </Button.ContextMenu>
+          <TextBlock Text="{Binding ShownBalanceText}" FontWeight="SemiBold" />
         </Button>
         <Button Classes="compact" Click="OnNotificationsMenuClick"
                 Content="{Binding Notifications.ChicletText}"
@@ -680,6 +716,28 @@
                     Margin="0,8,0,8"
                     SelectedIndex="0"
                     AutomationProperties.Name="Center view">
+          <TabControl.Template>
+            <!-- The theme's template and a panel over the content that keeps the 3D view (MainWindow.WorldView.cs) -->
+            <ControlTemplate TargetType="TabControl">
+              <Border Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}"
+                      CornerRadius="{TemplateBinding CornerRadius}">
+                <DockPanel>
+                  <ItemsPresenter Name="PART_ItemsPresenter" DockPanel.Dock="Top" ItemsPanel="{TemplateBinding ItemsPanel}" />
+                  <Panel>
+                    <ContentPresenter Name="PART_SelectedContentHost"
+                                      Margin="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding SelectedContent}"
+                                      ContentTemplate="{TemplateBinding SelectedContentTemplate}" />
+                    <Panel Name="PART_KeptView" Margin="{TemplateBinding Padding}" />
+                  </Panel>
+                </DockPanel>
+              </Border>
+            </ControlTemplate>
+          </TabControl.Template>
           <TabItem Header="Chat" AutomationProperties.Name="Chat view">
             <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
               <Border Grid.Row="0"
@@ -991,6 +1049,7 @@
                              Foreground="#DDE7F0"
                              FontSize="12"
                              TextWrapping="Wrap" />
+                  <Button Name="RetryGraphicsButton" Content="Try again" Click="OnRetryGraphicsClick" HorizontalAlignment="Left" Margin="0,4,0,0" />
                 </StackPanel>
               </Border>
               <ComboBox SelectedIndex="{Binding QualityLevel, ElementName=WorldViewport, Mode=TwoWay}" IsVisible="{Binding UiControlsVisible}"
@@ -1066,7 +1125,7 @@
                             VerticalAlignment="Top"
                             AutomationProperties.Name="World view options"
                             ToolTip.Tip="Build tools, selection highlights, parcel overlays and performance diagnostics." />
-              <Border IsVisible="{Binding IsChecked, ElementName=WorldViewMenuButton}"
+              <Border x:Name="WorldViewOptions" IsVisible="{Binding IsChecked, ElementName=WorldViewMenuButton}"
                       Background="#F21F2933"
                       BorderBrush="#55606C"
                       BorderThickness="1"
@@ -1512,6 +1571,7 @@
                                    MaxWidth="200"
                                    TextTrimming="CharacterEllipsis" />
                         <TextBlock Grid.Column="1"
+                                   views:LinkText.WrittenAt="{Binding Message.Timestamp}"
                                    views:LinkText.Text="{Binding Text}"
                                    Foreground="White"
                                    FontSize="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).WorldChatFontSize}"
@@ -1626,6 +1686,17 @@
             <Button Grid.Column="2" Classes="compact" Content="{Binding TeleportRetryDismissText}"
                     Click="OnStopTeleportRetryClick" />
           </Grid>
+        </Border>
+
+        <Border Grid.Column="2"
+                IsVisible="{Binding IsConnectionSilent}"
+                Classes="panel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Margin="12,106,12,0"
+                Padding="12,8"
+                CornerRadius="6">
+          <TextBlock Text="{Binding ConnectionSilenceText}" TextWrapping="Wrap" AutomationProperties.Name="Connection" />
         </Border>
 
         <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding PeoplePanelVisible}" />

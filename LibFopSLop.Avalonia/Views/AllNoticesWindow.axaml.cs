@@ -1,0 +1,34 @@
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.ViewModels;
+
+namespace LibFopSLop.Avalonia.Views
+{
+    /// <summary>The recent notices of all groups in one list.</summary>
+    public partial class AllNoticesWindow : Window
+    {
+        private readonly AllNoticesViewModel? _notices;
+
+        public AllNoticesWindow()
+        {
+            InitializeComponent();
+        }
+
+        public AllNoticesWindow(MainViewModel owner)
+            : this()
+        {
+            _notices = new AllNoticesViewModel(owner);
+            DataContext = _notices;
+            Closed += (_, _) => _notices.Dispose();
+            _ = _notices.ReadAsync();
+        }
+
+        private void OnReadClick(object? sender, RoutedEventArgs e) => _ = _notices?.ReadAsync();
+
+        private void OnItemClick(object? sender, RoutedEventArgs e) => _notices?.ReceiveItem();
+
+        private void OnGroupClick(object? sender, RoutedEventArgs e) => _notices?.OpenGroup();
+
+        private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
+    }
+}

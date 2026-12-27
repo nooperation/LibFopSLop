@@ -56,7 +56,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TickEventReminders()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (now - _eventRemindersChecked < EventReminderInterval || Client is not { } client)
             {
                 return;

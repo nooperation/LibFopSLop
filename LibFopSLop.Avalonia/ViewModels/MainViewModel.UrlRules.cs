@@ -59,13 +59,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Plays the alert sound when an incoming line shows one of the alert texts. Like the other chat sounds it stays quiet
         /// during Do Not Disturb, and a burst of lines gives one sound.
         /// </summary>
-        private void CheckChatAlert(ChatMessage message)
+        private bool CheckChatAlert(ChatMessage message)
         {
             if (ChatAlerts.IsEmpty == true || message.IsOwn == true || message.IsHistory == true
                 || (message.SenderId == _selfId && _selfId != Guid.Empty)
                 || ChatAlerts.FindInMessage(message.MessageText, message.Links, ChatLinkNames) is not { } found)
             {
-                return;
+                return false;
             }
 
             var quiet = _settings.ChatAlertSoundEnabled == false || IsDoNotDisturbOn();
@@ -78,6 +78,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             RequestAttention("alert text");
             DiagnosticsHub.Record("chat-alert", "Chat alert text found.", new { found, quiet });
+            return true;
         }
 
         /// <summary>Diagnostics: an llLoadURL as if it had arrived.</summary>

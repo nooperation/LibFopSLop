@@ -31,6 +31,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             rows.Count is > 0 and <= MostGiftsAtOnce
             && rows.All(static row => InventoryWorldDrop.Plan([row], WorldDropTargetKind.Avatar, null, default).CanDrop);
 
+        /// <summary>Whether the item can be given; what is worn cannot (<see cref="RefreshOutfitAsync"/> comes first).</summary>
+        internal bool CanGiveItem(InventoryItem item) => InventoryGifts.CanGive(item, WornItemIds());
+
+        internal Task<bool> GiveItemsAsync(IReadOnlyList<InventoryItem> items, Guid agentId, string name)
+        {
+            var rows = items.Select(item => InventoryTreeNodeViewModel.ItemNode(this, item, InventorySource.Personal, isLink: false, Guid.Empty)).ToArray();
+            return GiveAsync(rows, [(agentId, name)]);
+        }
+
         private async Task OfferSelectedAsync()
         {
             var rows = RowsToGive();

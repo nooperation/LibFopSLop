@@ -49,7 +49,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void PruneExpiredScriptPrompts()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             foreach (var id in _pendingScriptDialogs.Where(entry => entry.Value.ExpiresAt <= now).Select(entry => entry.Key).ToArray())
             {
                 _pendingScriptDialogs.Remove(id);
@@ -85,7 +85,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TrackFriendshipOffer(FriendshipOfferEvent offer)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             foreach (var id in _pendingFriendshipOffers
                 .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
                 .Select(entry => entry.Key)
@@ -139,7 +139,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TrackInventoryOffer(InventoryOfferEvent offer)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             foreach (var id in _pendingInventoryOffers
                 .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
                 .Select(entry => entry.Key)
@@ -162,7 +162,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             foreach (var id in _pendingTeleportOffers
                 .Where(entry => now - entry.Value.ReceivedAt > FriendshipOfferLifetime)
                 .Select(entry => entry.Key)
@@ -185,7 +185,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private async Task NotifyPaymentAsync(MoneyBalance balance, MoneyTransaction transaction)
         {
-            var when = DateTimeOffset.Now;
+            var when = TrueTime.Now;
             var success = balance.Success;
             if (_session.Client is not { } client
                 || (transaction.SourceId == Guid.Empty && transaction.DestinationId == Guid.Empty))
@@ -247,7 +247,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 title,
                 payment.Message,
                 partyId == Guid.Empty ? string.Empty : partyName,
-                DateTimeOffset.UtcNow,
+                TrueTime.UtcNow,
                 isCaution: success == false)
             {
                 PartyId = payment.PartyId,
@@ -330,7 +330,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Scripts.MuteDialogAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
                 _pendingScriptDialogs.Remove(request.Id);
-                AddSystemMessage($"Muted dialogs from \"{request.ObjectName}\".", ChatMessageKind.Notice);
+                AddSystemMessage($"Blocked the object \"{request.ObjectName}\".", ChatMessageKind.Notice);
             }
             catch (Exception exception)
             {
@@ -410,12 +410,48 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 await client.Scripts.MuteRequestAsync(request.Id, _sessionLifetime.Token).ConfigureAwait(true);
                 _pendingScriptPermissions.Remove(request.Id);
-                AddSystemMessage($"Muted permission requests from \"{request.ObjectName}\".", ChatMessageKind.Notice);
+                AddSystemMessage($"Blocked the object \"{request.ObjectName}\".", ChatMessageKind.Notice);
             }
             catch (Exception exception)
             {
                 ReportError(exception);
             }
+        }
+
+        /// <summary>Whether the owner of the asking object can be blocked: somebody else, whose name RLV does not hide.</summary>
+        internal bool CanBlockOwner(ScriptPermissionRequest request)
+        {
+            return request.OwnerName.Trim().Length > 0
+                && ScriptPermissionText.IsOneOf(request.OwnerName, SelfName, SelfUsername) == false
+                && RlvFilterText(request.OwnerName, filterLocation: false) == request.OwnerName
+                && _session.Client?.Scripts.PendingPermissions.FirstOrDefault(pending => pending.Id == request.Id)?.OwnerName == request.OwnerName;
+        }
+
+        /// <summary>
+        /// Blocks who owns the asking object, after a question. That ends what all their objects ask, which blocking one object
+        /// does not when they make new ones.
+        /// </summary>
+        public async Task BlockOwnerAsync(ScriptPermissionRequest request)
+        {
+            if (_session.Client is not { } client || CanBlockOwner(request) == false)
+            {
+                return;
+            }
+
+            // The request has only the name; the object, once its properties were read, has the id
+            var owner = client.Objects.FindObserved(request.ObjectId)?.Properties?.OwnerId ?? Guid.Empty;
+            if (owner == Guid.Empty)
+            {
+                owner = (await ResolveResidentAsync(request.OwnerName).ConfigureAwait(true))?.Id ?? Guid.Empty;
+            }
+
+            if (owner == Guid.Empty)
+            {
+                AddSystemMessage($"{request.OwnerName} could not be found to block. It may be a group.", ChatMessageKind.Notice);
+                return;
+            }
+
+            await BlockResidentAsync(owner, request.OwnerName).ConfigureAwait(true);
         }
 
         public async Task AcceptConferenceInvitationAsync(ConferenceInvitationEvent invitation)
@@ -738,6 +774,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>Diagnostics only: a made-up object asks to animate the avatar.</summary>
+        internal void InjectScriptQuestion(string objectName, string ownerName)
+        {
+            HandleScriptPermissionRequest(new ScriptPermissionRequestEvent(new ScriptPermissionRequest(
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), objectName, ownerName, ScriptPermissions.TriggerAnimation, Guid.Empty, TrueTime.UtcNow.AddMinutes(5))));
+        }
+
         private void HandleScriptPermissionRequest(ScriptPermissionRequestEvent permission)
         {
             var request = permission.Request;
@@ -911,7 +954,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 alert.Modal ? "Alert" : "Second Life",
                 alert.Message,
                 string.Empty,
-                DateTimeOffset.UtcNow,
+                TrueTime.UtcNow,
                 isCaution: alert.Modal));
             Announcer.Announce(alert.Message, alert.Modal ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
             if (alert.Modal)

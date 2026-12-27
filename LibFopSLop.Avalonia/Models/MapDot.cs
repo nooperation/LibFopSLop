@@ -25,6 +25,9 @@ namespace LibFopSLop.Avalonia.Models
 
         /// <summary>A place of the teleport history.</summary>
         Visited,
+
+        /// <summary>A place the user wrote a note about.</summary>
+        Note,
     }
 
     /// <summary>A map layer marker such as an infohub, land sale, or event.</summary>

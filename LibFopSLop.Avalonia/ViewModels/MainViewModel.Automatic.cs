@@ -29,7 +29,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Between two regions nothing can be sent; the next second will do
             if (State == SessionState.Connected && IsTeleporting == false)
             {
-                FollowQuietHours(TimeOnly.FromDateTime(DateTime.Now));
+                FollowQuietHours(TimeOnly.FromDateTime(TrueTime.Now.LocalDateTime));
             }
         }
 

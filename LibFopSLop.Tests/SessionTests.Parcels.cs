@@ -495,10 +495,10 @@ namespace LibFopSLop.Tests
                 Assert.Equal(1.5f, command.Time);
                 Assert.Equal(1234, command.LocalId);
 
-                grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 109, ParcelCommandBody(1u << 0, 0, 0), PacketFlags.None);
-                grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 110, ParcelCommandBody(1u << 2, 2, 0), PacketFlags.None);
                 using var playback = client.Subscribe<ParcelMediaPlaybackUpdatedEvent>();
                 await using var playbackReader = playback.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 109, ParcelCommandBody(1u << 0, 0, 0), PacketFlags.None);
+                grid.Simulator.Send(MessageId.ParcelMediaCommandMessage, 110, ParcelCommandBody(1u << 2, 2, 0), PacketFlags.None);
                 var playing = await ExpectEventAsync<ParcelMediaPlaybackUpdatedEvent>(playbackReader, item => item.State.Mode == ParcelMediaPlaybackMode.Playing);
                 Assert.Equal(new ParcelMediaPlaybackState(ParcelMediaPlaybackMode.Playing, "https://media.example/new", 1234, 0, 1),
                     playing.State);

@@ -64,8 +64,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var directory = ViewerPaths.AccountDirectory(_emojiUsageAccount);
-                Directory.CreateDirectory(directory);
-                File.WriteAllText(Path.Combine(directory, EmojiUsageState.FileName), _emojiUsage.Serialize());
+                OwnFiles.Write(Path.Combine(directory, EmojiUsageState.FileName), _emojiUsage.Serialize());
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

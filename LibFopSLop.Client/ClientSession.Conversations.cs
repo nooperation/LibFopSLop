@@ -636,8 +636,8 @@ namespace LibFopSLop.Client
             }
 
             var body = SimMessages.GenericMessage(login.Agent, login.Session, "requestonlinenotification", [fromAgent.ToString("D")]);
-            var sequence = _circuit.Send(MessageId.GenericMessage, body, reliable: true, zeroCode: true, Now);
-            _chatInFlight.Add(sequence);
+            // Not kept as chat in flight: nobody sent it, so nobody needs to hear that it was lost
+            _ = _circuit.Send(MessageId.GenericMessage, body, reliable: true, zeroCode: true, Now);
         }
 
         /// <summary>

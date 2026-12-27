@@ -7,8 +7,10 @@ namespace LibFopSLop.Avalonia.Audio.Voice
     /// <summary>
     /// Windows voice endpoint over WASAPI shared mode (COM interop, no packages). Each stream runs on its own MTA thread
     /// registered with MMCSS ("Pro Audio"). Streams are event driven, ask Windows to convert from 48 kHz float
-    /// (AUTOCONVERTPCM), and use ~20 ms buffers. Voice uses the communications role by default, as VoIP clients do.
-    /// An invalidated device (unplugged, default changed away) is reopened on the default endpoint after 500 ms.
+    /// (AUTOCONVERTPCM), and use ~20 ms buffers. Voice uses the communications role by default, as VoIP clients do; the
+    /// sounds of the world use the ordinary one. An invalidated device (unplugged) is reopened on the default endpoint
+    /// after 500 ms. A stream on the default endpoint moves along when Windows gets another one, and a stream whose chosen
+    /// endpoint was missing goes there as soon as it is back.
     /// </summary>
     [SupportedOSPlatform("windows")]
     public sealed class WasapiVoiceDevice : IVoiceAudioDevice
@@ -37,6 +39,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         private const int StgmRead = 0;
         private const int EDataFlowRender = 0;
         private const int EDataFlowCapture = 1;
+        private const int ERoleConsole = 0;
         private const int ERoleCommunications = 2;
 
         private static readonly Guid IidAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
@@ -45,8 +48,14 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         private static readonly Guid SubtypeIeeeFloat = new("00000003-0000-0010-8000-00aa00389b71");
 
         private readonly object _gate = new();
+        private readonly int _role;
         private StreamWorker? _render;
         private StreamWorker? _capture;
+
+        public WasapiVoiceDevice(bool isForVoice = true)
+        {
+            _role = isForVoice ? ERoleCommunications : ERoleConsole;
+        }
 
         public string OutputName => _render?.EndpointName ?? string.Empty;
         public string InputName => _capture?.EndpointName ?? string.Empty;
@@ -55,6 +64,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         public string? LastError => _render?.LastError ?? _capture?.LastError;
         public long RenderStarvations => _render?.Starvations ?? 0;
         public long RenderLateWakes => _render?.LateWakes ?? 0;
+        public int RenderMoves => _render?.Moves ?? 0;
         public double TakeMaxRenderFillMs() => _render?.TakeMaxFillMs() ?? 0;
 
         /// <summary>Audio the render loop currently keeps queued in the device, in milliseconds (adaptive, V14).</summary>
@@ -65,7 +75,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
             lock (_gate)
             {
                 _render?.Stop();
-                _render = new StreamWorker(EDataFlowRender, outputId, 2, source, null);
+                _render = new StreamWorker(EDataFlowRender, _role, outputId, 2, source, null);
                 _render.Start();
             }
         }
@@ -84,7 +94,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
             lock (_gate)
             {
                 _capture?.Stop();
-                _capture = new StreamWorker(EDataFlowCapture, inputId, 1, null, onSamples);
+                _capture = new StreamWorker(EDataFlowCapture, _role, inputId, 1, null, onSamples);
                 _capture.Start();
             }
         }
@@ -98,9 +108,12 @@ namespace LibFopSLop.Avalonia.Audio.Voice
             }
         }
 
-        public IReadOnlyList<VoiceAudioEndpoint> ListOutputs() => ListEndpoints(EDataFlowRender);
+        public IReadOnlyList<VoiceAudioEndpoint> ListOutputs() => ListEndpoints(EDataFlowRender, _role);
 
-        public IReadOnlyList<VoiceAudioEndpoint> ListInputs() => ListEndpoints(EDataFlowCapture);
+        public IReadOnlyList<VoiceAudioEndpoint> ListInputs() => ListEndpoints(EDataFlowCapture, _role);
+
+        /// <summary>Diagnostics: as if Windows had said that the default output is another one now.</summary>
+        internal void PretendDefaultChanged() => _render?.OnDefaultDeviceChanged(EDataFlowRender, _role, "pretended");
 
         public void Dispose()
         {
@@ -108,14 +121,14 @@ namespace LibFopSLop.Avalonia.Audio.Voice
             StopCapture();
         }
 
-        private static IReadOnlyList<VoiceAudioEndpoint> ListEndpoints(int flow)
+        private static IReadOnlyList<VoiceAudioEndpoint> ListEndpoints(int flow, int role)
         {
             var result = new List<VoiceAudioEndpoint>();
             try
             {
                 var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 string? defaultId = null;
-                if (enumerator.GetDefaultAudioEndpoint(flow, ERoleCommunications, out var defaultDevice) == 0)
+                if (enumerator.GetDefaultAudioEndpoint(flow, role, out var defaultDevice) == 0)
                 {
                     defaultDevice.GetId(out defaultId);
                 }
@@ -184,19 +197,24 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         };
 
         /// <summary>One render or capture stream and its thread.</summary>
-        private sealed class StreamWorker
+        private sealed class StreamWorker : IMMNotificationClient
         {
             private readonly int _flow;
+            private readonly int _role;
             private readonly string? _deviceId;
             private readonly int _channels;
             private readonly IVoiceAudioSource? _source;
             private readonly Action<ReadOnlySpan<float>>? _sink;
             private readonly Thread _thread;
             private volatile bool _stop;
+            // The endpoint in use, and whether Windows said since that the stream belongs on another one
+            private volatile string? _endpointId;
+            private volatile bool _move;
 
-            public StreamWorker(int flow, string? deviceId, int channels, IVoiceAudioSource? source, Action<ReadOnlySpan<float>>? sink)
+            public StreamWorker(int flow, int role, string? deviceId, int channels, IVoiceAudioSource? source, Action<ReadOnlySpan<float>>? sink)
             {
                 _flow = flow;
+                _role = role;
                 _deviceId = deviceId;
                 _channels = channels;
                 _source = source;
@@ -212,6 +230,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
 
             public string EndpointName { get; private set; } = string.Empty;
             public bool Running { get; private set; }
+            public int Moves { get; private set; }
             public long Starvations => Interlocked.Read(ref _starvations);
             public long LateWakes => Interlocked.Read(ref _lateWakes);
             public int QueueMs => Volatile.Read(ref _queueMs);
@@ -235,10 +254,38 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                 }
             }
 
+            // Windows calls these on a thread of its own and must not be kept waiting
+            public int OnDefaultDeviceChanged(int flow, int role, string? id)
+            {
+                if (flow == _flow && role == _role && _endpointId is { } current && current != id && current != _deviceId)
+                {
+                    _move = true;
+                }
+
+                return 0;
+            }
+
+            public int OnDeviceStateChanged(string? id, int state)
+            {
+                if (state == DeviceStateActive && _deviceId is not null && id == _deviceId && _endpointId is { } current && current != id)
+                {
+                    _move = true;
+                }
+
+                return 0;
+            }
+
+            public int OnDeviceAdded(string? id) => 0;
+
+            public int OnDeviceRemoved(string? id) => 0;
+
+            public int OnPropertyValueChanged(string? id, PropertyKey key) => 0;
+
             private void Run()
             {
                 var taskIndex = 0;
                 var mmcss = AvSetMmThreadCharacteristicsW("Pro Audio", ref taskIndex);
+                var watched = Watch();
                 try
                 {
                     var useRequested = true;
@@ -254,6 +301,13 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                         }
 
                         Running = false;
+                        if (_move)
+                        {
+                            Moves++;
+                            useRequested = true;
+                            continue;
+                        }
+
                         useRequested = false;
                         for (var waited = 0; waited < 500 && !_stop; waited += 50)
                         {
@@ -263,6 +317,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                 }
                 finally
                 {
+                    watched?.UnregisterEndpointNotificationCallback(this);
                     if (mmcss != IntPtr.Zero)
                     {
                         AvRevertMmThreadCharacteristics(mmcss);
@@ -270,8 +325,23 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                 }
             }
 
+            /// <summary>Asks to be told about other endpoints. Without that the stream only moves when its own one is gone.</summary>
+            private IMMDeviceEnumerator? Watch()
+            {
+                try
+                {
+                    var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                    return enumerator.RegisterEndpointNotificationCallback(this) == 0 ? enumerator : null;
+                }
+                catch (Exception exception) when (exception is COMException or InvalidCastException)
+                {
+                    return null;
+                }
+            }
+
             private void RunStream(string? deviceId)
             {
+                _move = false;
                 var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
                 IMMDevice device;
                 if (deviceId != null)
@@ -280,9 +350,11 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                 }
                 else
                 {
-                    Check(enumerator.GetDefaultAudioEndpoint(_flow, ERoleCommunications, out device));
+                    Check(enumerator.GetDefaultAudioEndpoint(_flow, _role, out device));
                 }
 
+                Check(device.GetId(out var endpointId));
+                _endpointId = endpointId;
                 EndpointName = FriendlyName(device);
                 var iid = IidAudioClient;
                 Check(device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out var clientObject));
@@ -315,7 +387,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                         var lastWake = System.Diagnostics.Stopwatch.GetTimestamp();
                         var lastQueueChange = lastWake;
                         var lateTicks = System.Diagnostics.Stopwatch.Frequency * 20 / 1000;
-                        while (!_stop)
+                        while (!_stop && !_move)
                         {
                             wake.WaitOne(100);
                             var woke = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -375,7 +447,7 @@ namespace LibFopSLop.Avalonia.Audio.Voice
                     LastError = null;
                     try
                     {
-                        while (!_stop)
+                        while (!_stop && !_move)
                         {
                             wake.WaitOne(100);
                             Capture(capture, ref scratch);
@@ -499,10 +571,31 @@ namespace LibFopSLop.Avalonia.Audio.Voice
             int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
 
             [PreserveSig]
-            int RegisterEndpointNotificationCallback(IntPtr client);
+            int RegisterEndpointNotificationCallback(IMMNotificationClient client);
 
             [PreserveSig]
-            int UnregisterEndpointNotificationCallback(IntPtr client);
+            int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
+        }
+
+        [ComImport]
+        [Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMNotificationClient
+        {
+            [PreserveSig]
+            int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string? id, int state);
+
+            [PreserveSig]
+            int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string? id);
+
+            [PreserveSig]
+            int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string? id);
+
+            [PreserveSig]
+            int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string? id);
+
+            [PreserveSig]
+            int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string? id, PropertyKey key);
         }
 
         [ComImport]
@@ -629,7 +722,8 @@ namespace LibFopSLop.Avalonia.Audio.Voice
     /// <summary>Creates the platform voice device: WASAPI on Windows, a silent pull-clock elsewhere until other backends land.</summary>
     public static class VoiceAudioDevices
     {
-        public static IVoiceAudioDevice CreateDefault() =>
-            OperatingSystem.IsWindows() ? new WasapiVoiceDevice() : new NullVoiceAudioDevice();
+        /// <param name="isForVoice">Windows can have one default for calls and another for everything else.</param>
+        public static IVoiceAudioDevice CreateDefault(bool isForVoice = true) =>
+            OperatingSystem.IsWindows() ? new WasapiVoiceDevice(isForVoice) : new NullVoiceAudioDevice();
     }
 }

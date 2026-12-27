@@ -12,6 +12,23 @@ namespace LibFopSLop.Avalonia.Services
             return s_pacific is null ? time.ToOffset(TimeSpan.FromHours(-8)) : TimeZoneInfo.ConvertTime(time, s_pacific);
         }
 
+        /// <summary>The local time of a wall clock time in Second Life. An hour the clock skipped in spring counts as the one after.</summary>
+        public static DateTime ToLocal(DateTime gridTime)
+        {
+            var time = DateTime.SpecifyKind(gridTime, DateTimeKind.Unspecified);
+            if (s_pacific is null)
+            {
+                return new DateTimeOffset(time, TimeSpan.FromHours(-8)).LocalDateTime;
+            }
+
+            if (s_pacific.IsInvalidTime(time))
+            {
+                time = time.AddHours(1);
+            }
+
+            return TimeZoneInfo.ConvertTimeToUtc(time, s_pacific).ToLocalTime();
+        }
+
         /// <summary>"8:05 AM PST" or "08:05 PST".</summary>
         public static string Describe(DateTimeOffset time, bool use24Hours)
         {

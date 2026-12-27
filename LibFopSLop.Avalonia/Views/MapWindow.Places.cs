@@ -33,7 +33,9 @@ namespace LibFopSLop.Avalonia.Views
                 return menu;
             }
 
-            var visit = WorldMap.FindMarker(regionX, regionY) is { } marker ? viewModel.VisitAt(marker) : null;
+            var marker = owner.RlvHidesLocation ? null : WorldMap.FindMarker(regionX, regionY);
+            var visit = marker is null ? null : viewModel.VisitAt(marker);
+            var note = marker is null ? null : viewModel.NoteAt(marker);
             viewModel.SelectMapPoint(regionX, regionY);
             Add(menu, "Teleport here", () => viewModel.TeleportCommand.Execute(null), viewModel.TeleportCommand.CanExecute(null));
             if (visit is not null)
@@ -41,6 +43,13 @@ namespace LibFopSLop.Avalonia.Views
                 Add(menu, $"Teleport to {visit.Title}", () => _ = owner.TeleportToHistoryEntryAsync(visit), viewModel.TeleportCommand.CanExecute(null));
             }
 
+            if (note is { Place: { } place })
+            {
+                Add(menu, "Teleport to the place of the note", () => _ = owner.TeleportToRegionPointAsync(place.Region, place.X, place.Y, place.Z), viewModel.TeleportCommand.CanExecute(null));
+                Add(menu, "Open the note", () => (Owner as MainWindow)?.ShowNotes(note.Id));
+            }
+
+            Add(menu, "Write a note about this place…", () => _ = WriteNoteAsync(), owner.RlvHidesLocation == false);
             Add(menu, "What is here…", () => _ = ShowSelectedPlaceAsync(), owner.RlvHidesLocation == false);
             Add(menu, "Copy the address", () => _ = CopyAddressAsync(), owner.RlvHidesLocation == false);
             Add(menu, "Tell me when this region goes down or comes back", () => _ = WatchSelectedRegionAsync(), owner.RlvHidesLocation == false);
@@ -54,6 +63,14 @@ namespace LibFopSLop.Avalonia.Views
             AutomationProperties.SetName(item, text);
             item.Click += (_, _) => action();
             menu.Items.Add(item);
+        }
+
+        private async Task WriteNoteAsync()
+        {
+            if (_viewModel is { } viewModel && await viewModel.AddNoteAtSelectionAsync() is { } note)
+            {
+                (Owner as MainWindow)?.ShowNotes(note.Id);
+            }
         }
 
         private async Task ShowSelectedPlaceAsync()

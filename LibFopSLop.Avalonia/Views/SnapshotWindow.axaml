@@ -37,6 +37,10 @@
     </DockPanel>
     <TextBlock x:Name="Status" TextWrapping="Wrap" Classes="muted" AutomationProperties.LiveSetting="Polite" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="InventoryButton" Content="To inventory…" AutomationProperties.Name="Save snapshot to inventory" AutomationProperties.HelpText="Uploads the picture as a texture, which costs L$." />
+      <Button x:Name="EmailButton" Content="Email…" AutomationProperties.Name="Send snapshot by email" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
       <Button x:Name="TimerButton" Content="In 10 seconds" MinWidth="110" HorizontalContentAlignment="Center"
               AutomationProperties.HelpText="Takes the picture after ten seconds, so that you can start a dance or a gesture, or take your place." />
       <Button x:Name="RefreshButton" Content="Refresh preview" />

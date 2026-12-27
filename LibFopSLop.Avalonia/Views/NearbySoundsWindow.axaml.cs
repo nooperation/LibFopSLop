@@ -9,7 +9,9 @@ namespace LibFopSLop.Avalonia.Views
     /// <summary>Lists what sounds nearby, and silences a sound or blocks its object.</summary>
     public partial class NearbySoundsWindow : Window
     {
+        private static readonly int[] s_percents = [100, 75, 50, 25, 10, 0];
         private readonly MainViewModel? _owner;
+        private bool _isUpdating;
         private readonly ObservableCollection<NearbySoundRow> _rows = [];
         private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
 
@@ -23,6 +25,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             _owner = owner;
             SoundList.ItemsSource = _rows;
+            VolumeBox.ItemsSource = s_percents.Select(static percent => percent switch { 100 => "Full volume", 0 => "Silent", _ => $"Volume {percent}%" }).ToArray();
             SoundList.SelectionChanged += (_, _) => UpdateButtons();
             _timer.Tick += (_, _) => Refresh();
             Closed += (_, _) => _timer.Stop();
@@ -68,8 +71,10 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var silenced = owner.SilencedSoundCount;
+            var quieter = owner.QuieterSoundCount;
             StatusText.Text = (_rows.Count == 0 ? "Nothing has made a sound here yet." : "What you heard here, the newest source first.")
-                + (silenced == 0 ? string.Empty : $" {silenced} {(silenced == 1 ? "sound is" : "sounds are")} silenced.");
+                + (silenced == 0 ? string.Empty : $" {silenced} {(silenced == 1 ? "sound is" : "sounds are")} silenced.")
+                + (quieter == 0 ? string.Empty : $" {quieter} {(quieter == 1 ? "sound is" : "sounds are")} turned down.");
             UpdateButtons();
         }
 
@@ -82,7 +87,21 @@ namespace LibFopSLop.Avalonia.Views
             BlockButton.IsEnabled = row is { Entry.IsAvatar: false } && row.Entry.OwnerId != _owner?.SelfId;
             OwnerButton.IsEnabled = row is not null && row.Entry.OwnerId != Guid.Empty && _owner?.RlvHidesName(row.Entry.OwnerId) == false;
             OwnerButton.Content = row?.Entry.IsAvatar == true ? "Profile" : "Owner's profile";
-            HearAllButton.IsEnabled = _owner?.SilencedSoundCount > 0;
+            HearAllButton.IsEnabled = _owner is { } owner && owner.SilencedSoundCount + owner.QuieterSoundCount > 0;
+            VolumeBox.IsEnabled = row is not null;
+            _isUpdating = true;
+            var percent = row is null || _owner is null ? 100 : _owner.SoundPercent(row.Entry.SoundId);
+            VolumeBox.SelectedIndex = Array.FindIndex(s_percents, step => step <= percent);
+            _isUpdating = false;
+        }
+
+        private void OnVolumeChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            if (_isUpdating == false && Selected is { } row && VolumeBox.SelectedIndex is >= 0 and var index)
+            {
+                _owner?.SetSoundPercent(row.Entry.SoundId, row.Name, s_percents[index]);
+                Refresh();
+            }
         }
 
         private void OnPlayClick(object? sender, RoutedEventArgs e)

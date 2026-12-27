@@ -329,6 +329,9 @@ namespace LibFopSLop.Tests
                         case "/classified-stats":
                             var statsHandler = ClassifiedStatsHandler ?? throw new InvalidOperationException("No classified stats handler.");
                             return await statsHandler(request, token);
+                        case "/remote-parcel":
+                            var parcelHandler = ParcelHandler ?? throw new InvalidOperationException("No parcel handler.");
+                            return await parcelHandler(request, token);
                         case "/classified-track":
                             var trackHandler = ClassifiedTrackingHandler ?? throw new InvalidOperationException("No classified tracking handler.");
                             return await trackHandler(request, token);
@@ -566,7 +569,9 @@ namespace LibFopSLop.Tests
                                 <key>SimulatorFeatures</key><uri>https://example.invalid/neighbor-features</uri>
                                 <key>ExtEnvironment</key><uri>https://example.invalid/neighbor-environment</uri>
                                 <key>ModifyRegion</key><uri>https://example.invalid/neighbor-modify-region</uri>
+                                <key>RenderMaterials</key><uri>https://example.invalid/neighbor-render-materials</uri>
                                 <key>RequestTaskInventory</key><uri>https://example.invalid/neighbor-task-inventory</uri>
+                                <key>GetMetadata</key><uri>https://example.invalid/neighbor-metadata</uri>
                                 <key>UpdateNotecardTaskInventory</key><uri>https://example.invalid/neighbor-note</uri></map></llsd>
                                 """);
                         case "/neighbor-task-inventory":
@@ -576,6 +581,10 @@ namespace LibFopSLop.Tests
                             Interlocked.Increment(ref _neighborTaskInventoryRequests);
                             return GridFixture.Ok(NotecardInventoryXml(
                                 NotecardItemMap(s_notecardTask, s_objectId, NeighborTaskAsset)));
+                        case "/neighbor-metadata":
+                            // The active region grants no GetMetadata at all.
+                            Assert.Equal(HttpMethod.Post, request.Method);
+                            return GridFixture.Ok($"<llsd><map><key>experience</key><uuid>{GridFixture.Session:D}</uuid></map></llsd>");
                         case "/neighbor-note":
                             Assert.Equal(HttpMethod.Post, request.Method);
                             Interlocked.Increment(ref _neighborNotecardUploadRequests);
@@ -586,6 +595,8 @@ namespace LibFopSLop.Tests
                             NeighborTaskAsset = NeighborNewAsset;
                             return GridFixture.Ok(
                                 $"<llsd><map><key>state</key><string>complete</string><key>new_asset</key><uuid>{NeighborNewAsset:D}</uuid></map></llsd>");
+                        case "/neighbor-render-materials":
+                            return await (NeighborRenderMaterialsHandler ?? throw new InvalidOperationException("No handler for the neighbour's materials.")).Invoke(request, token);
                         case "/neighbor-modify-region":
                             Assert.Equal(HttpMethod.Get, request.Method);
                             Interlocked.Increment(ref _neighborModifyRegionRequests);
@@ -637,7 +648,7 @@ namespace LibFopSLop.Tests
                         default:
                             Assert.Equal(GridFixture.Seed, request.RequestUri);
                             Interlocked.Increment(ref _seedRequests);
-                            if (_seedRequests == FailSeedRequestNumber)
+                            if (_seedRequests == FailSeedRequestNumber || FailEverySeedRequest)
                             {
                                 return new HttpResponseMessage(HttpStatusCode.InternalServerError);
                             }
@@ -696,6 +707,7 @@ namespace LibFopSLop.Tests
                             var userReportScreenshotCapability = UserReportScreenshotHandler is null ? "" : "<key>SendUserReportWithScreenshot</key><uri>https://example.invalid/user-report-screenshot</uri>";
                             var classifiedStatsCapability = ClassifiedStatsHandler is null ? "" : "<key>SearchStatRequest</key><uri>https://example.invalid/classified-stats</uri>";
                             var classifiedTrackingCapability = ClassifiedTrackingHandler is null ? "" : "<key>SearchStatTracking</key><uri>https://example.invalid/classified-track</uri>";
+                            var parcelCapability = ParcelHandler is null ? "" : "<key>RemoteParcelRequest</key><uri>https://example.invalid/remote-parcel</uri>";
                             var experienceUpdateCapability = ExperienceUpdateHandler is null ? "" : "<key>UpdateExperience</key><uri>https://example.invalid/experience-update</uri>";
                             var experiencePreferencesCapability = ExperiencePreferencesHandler is null ? "" : "<key>ExperiencePreferences</key><uri>https://example.invalid/experience-preferences</uri>";
                             return GridFixture.Ok($"""
@@ -754,7 +766,7 @@ namespace LibFopSLop.Tests
                                 {userReportCapability}
                                 {userReportScreenshotCapability}
                                 {classifiedStatsCapability}
-                                {classifiedTrackingCapability}
+                                {classifiedTrackingCapability}{parcelCapability}
                                 {experienceUpdateCapability}
                                 {experiencePreferencesCapability}
                                 <key>InsecureCapability</key><uri>http://example.invalid/insecure</uri></map></llsd>
@@ -799,6 +811,7 @@ namespace LibFopSLop.Tests
             public int Lookups => Volatile.Read(ref _lookupCount);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
+            public bool FailEverySeedRequest { get; set; }
 
             /// <summary>The seed request answered without InventoryAPIv3, as a simulator can right after a handover.</summary>
             public int SeedRequestWithoutInventory { get; set; }
@@ -811,6 +824,8 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? AbuseScreenshotUploaderHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedStatsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ClassifiedTrackingHandler { get; set; }
+
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ParcelHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperienceUpdateHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ExperiencePreferencesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? LookupHandler { get; set; }
@@ -850,6 +865,8 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? TerrainNavMeshPropertiesHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? NavMeshGenerationStatusHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RenderMaterialsHandler { get; set; }
+
+            public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? NeighborRenderMaterialsHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? SendPostcardHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? PostcardUploaderHandler { get; set; }
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? ProfileImageHandler { get; set; }

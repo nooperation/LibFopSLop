@@ -287,7 +287,20 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Attachment.Drop (llviewermenu.cpp:7708-7728): ObjectDrop puts the worn linkset down in front of the avatar.</summary>
         public async Task DropAttachmentAsync(Guid attachmentObjectId, string name)
         {
-            if (_session.Client is not { } client || attachmentObjectId == Guid.Empty)
+            if (_session.Client is not { } client || attachmentObjectId == Guid.Empty || ConfirmAsync is not { } confirm)
+            {
+                return;
+            }
+
+            // The click may know no more than whose avatar it hit
+            name = NameOrThis(InventoryCache.TryGetItem(InventorySource.Personal, ResolveAttachmentItem(attachmentObjectId).ItemId, out var item)
+                ? item.Name
+                : ResolveObjectDisplayName(attachmentObjectId));
+            // AttachmentDrop (notifications.xml:923); worse with something that exists only once
+            var question = ObjectRemovalWarning.Above(
+                ObjectRemovalWarning.ForDeleting(RootFlagsOf(client, [attachmentObjectId])),
+                "You will no longer wear it. It will lie on the ground in front of you until you take it back or the land returns it.");
+            if (await confirm($"Drop {name}?", question).ConfigureAwait(true) == false)
             {
                 return;
             }

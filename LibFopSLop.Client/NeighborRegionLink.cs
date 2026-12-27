@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
 using LibFopSLop.Protocol.Udp;
@@ -88,7 +89,7 @@ namespace LibFopSLop.Client
             _closed = closed;
             _hasObjectCache = hasObjectCache;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(circuitCode, agent, session), true, false, Now);
+            _useCircuit = _circuit.Send(MessageId.UseCircuitCode, SimMessages.UseCircuit(circuitCode, agent, session), true, false, Now, maxRetries: 30);
         }
 
         public IPEndPoint EndPoint { get; }
@@ -388,7 +389,14 @@ namespace LibFopSLop.Client
             {
                 await foreach (var datagram in _outbox.Reader.ReadAllAsync(token).ConfigureAwait(false))
                 {
-                    await _transport.SendAsync(datagram, token).ConfigureAwait(false);
+                    try
+                    {
+                        await _transport.SendAsync(datagram, token).ConfigureAwait(false);
+                    }
+                    catch (SocketException) when (token.IsCancellationRequested == false)
+                    {
+                        // Lost like any other packet; without this the link stayed open and never sent again
+                    }
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -409,14 +417,29 @@ namespace LibFopSLop.Client
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(100), _time, token).ConfigureAwait(false);
                     var now = Now;
+                    var isUnanswered = false;
                     lock (_circuitGate)
                     {
                         _circuit.Tick(now);
+
+                        // Undelivered packets count against the send window until they are taken; left there, 256 of them ended all sending
+                        while (_circuit.TryGetExpired(out var sequence))
+                        {
+                            isUnanswered |= sequence == _useCircuit;
+                        }
+
                         if (HandshakeReceived == true && now - _lastPing >= s_pingInterval)
                         {
                             _lastPing = now;
                             _circuit.Ping(_pingId++, now);
                         }
+                    }
+
+                    if (isUnanswered && HandshakeReceived == false)
+                    {
+                        // Closed, a later announcement of the region can open it again
+                        _closed(RegionHandle, "NeighborCircuitTimeout");
+                        return;
                     }
 
                     Drain();

@@ -166,22 +166,19 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
     thermal state (36 to 140 s for the same ~460-570 decodes). Compare `textureDecodeAllocatedBytes` per decode
     (0.45 MB now, 0.70 before the scan wait and the half scale) and upgrade counts, not seconds.
   Demanding normal/specular/occlusion maps at a quarter resolution was tried and removed (archive).
-- **LM3b. Draw-driven texture loading outside lite.** The same deferral would apply in every mode (London City:
-  10,538 textures demanded, 1,286 drawn; here 3,281 decoded with 427 in the active set). It is lite-only because surfaces
-  entering the draw distance then show plain colour until their texture arrives, where the official viewer
-  pre-fetches by priority. Try it with a wider trigger (cells built one ring beyond the draw distance).
 - **LM4. Tier changes while walking.** Each avatar re-clusters its attachments when the camera distance moves
   it to another cell tier (1.5x apart). The cache makes returning to a tier free, but a first visit costs a
   fragment rebuild; watch `renderer.liteMode.simplify.milliseconds` while flying through a crowd.
-- **LM5. Preferences entry.** The switch is in the View menu and Debug settings only.
 - **LM6. Flexible and animated attachments are not clustered** and count against the avatar budgets at full
   detail.
-- **LM7. A colour-animated attachment rebuilds its avatar's whole fragment.** With morphs off the remaining
-  remote overlay builds in Bonifacio (0.5-1.3 a second, capped by the stretched cadence) come from one worn
-  prim whose script fades a face's alpha (`scene.updates.LastAvatarGeometryUpdateDetail`: `faceMaterials ...
-  Color`). A colour-only change could patch the fragment's vertex colours, or, in lite, be dropped for carded
-  avatars until their next bake.
-- **LM8. Memory in lite.** Working set 2.7 GB, GC heap 0.85 GB live (1.2-1.4 GB before a gen2), in a lite session
+- **AR16. A body that keeps changing rebuilds the whole outfit.** When only the body geometry of a remote avatar changes
+  (physics jiggle, blink, lip-sync, hand pose, LOD), `TryRefreshFragmentMaterials` refuses with `body` and all worn objects
+  are tessellated again, ~7 MB allocated each time. Ahern, 2026-12-26: 0-6 refusals per 5 min, once 139. Copying the kept
+  arrays and replacing the body's part would do. Nobody present caused it when looked for; needs a trigger first.
+- **LM8. Memory in lite.** (*2026-12-26:* a viewer left alone tidies its heap now, archive round 112; old scenes are let go of, archive "Long run and what kept old scenes alive". The
+  pooled build scratch is trimmed and unused committed memory given back at a quiet moment, archive "Avatar build scratch and unused committed memory"; the own clothing's
+  textures and the decoder's buffers go when unused, archive "Clothing textures and the chat-only mode";
+  the geometry arenas are held once and in their size, archive "Geometry arenas held twice".) Working set 2.7 GB, GC heap 0.85 GB live (1.2-1.4 GB before a gen2), in a lite session
   at 64 m. `tools/heapwalk` owners: pooled overlay build scratch 165 MB (6 `OverlayBuild` of ~330k vertices,
   sized by the attachments before clustering; `UnitScratchTrimVertices` 262,144), compressed texture payloads
   kept beside the GPU copy 70 MB, mesh assets on scene objects 50 MB, `WorldMeshSimplifyCache` 45 MB, array
@@ -198,21 +195,20 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
   Census after two London City traverses on two processors (2026-12-23, `tools/heapwalk --types`, after the
   evicted-chain release, archive sixteenth round): 1,027 MB live in a ~2.0 GB committed heap, working set
   3.6-3.7 GB. What is left, largest first:
-  - `WorldSurfaceMaterial` 95-125 MB (235-296 thousand instances of ~404 bytes on 59 thousand scene objects,
-    plus 16 MB of arrays; `WorldSurfaceMaterialInterner` already shares equal ones, so either most differ or
-    most do not go through it: count hits by caller before changing anything; a slimmer record is the other
-    route).
-  - Object cache rows ~110 MB: `ObjectDiskCache+RegionCache` keeps 130 thousand parsed `WorldObjectSnapshot`
-    rows (48 MB) with their byte arrays (22 MB), extra-parameter and shape objects (~20 MB) and dictionaries,
-    beside the 50 thousand live ones in `ObjectController`. Keeping a row as its serialized bytes until it is
-    hit would roughly halve this; it is library code (`LibFopSLop.Client`).
+  - Surface materials (~100 MB), object cache rows (~110 MB) and held textures (~180 MB on a machine behind its frame
+    rate) are fixed (2026-12-25, archive "Object cache clean-up" and "Lite memory, materials and held textures"): 618 MB
+    live after two minutes in London City. The numbers below are older than that.
+  - Small and fixed: the wearable textures kept for the appearance editor 31 MB, the character's TGA files 18 MB.
   - Decoded mesh arrays on scene objects ~130 MB (`Vector3[]` 55, indices 40, skin weights 19, `Vector2[]` 18):
-    working data for objects in range, not checked for stale holders (`_textureDemandPositions` keeps a
-    record per object id and is never pruned of removed objects; its entry array was 5.8 MB).
+    working data for objects in range (stale holders fixed 2026-12-26).
   - Sound clips 33 MB of `Int16[]` (34 cached, 20 playing); pooled `Int32[]` 30 MB in one configurable pool
-    (35 arrays, owner not looked up); static cell buffer pool 33-42 MB; RGBA-only texture records 27 MB in old
+    (the JPEG 2000 decoder's, dropped after 15 s without a decode); static cell buffer pool 33-42 MB; RGBA-only texture records 27 MB in old
     mesh texture maps (cannot be released in place: the record is immutable).
   - The large object heap is 1.06-1.3 GB for roughly half that live, 0.41 GB of it free-list fragmentation.
+  - `/nativememory?blocks=1` lists that heap by block size (2026-12-26). At the sign-in form it holds 250 MB, 185 MB of it in 1,700 blocks of 64-256 KB: the Intel driver's shader cache again (72 MB on the
+    disk after ten days of shader edits, archive D6). A player has the shaders of one version, so nothing to do.
+  - Of the other private commit 16-18 blocks of 16,576,512 bytes (300 MB) appear within seconds of the first frame, whatever the scene. Not ours by the texture and buffer census
+    (`/nativememory`: 207 MB textures and targets, 100 MB buffers in Ahern), so probably pools of the driver; not looked into.
   - Native: one Win32 heap holds 743 MB allocated and another 0.98 GB is other private commit
     (`/nativememory`); neither is attributed. A block-size histogram of that heap would say whether it is
     the driver's system-memory copies of textures and buffers.
@@ -286,11 +282,6 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
   sorted opaque calls 118 against 57). Render callback time is unchanged on eight processors at full clock
   (2.2-2.6 ms); not measured on two. If it shows there, merge same-material batches of adjacent small cells or
   use 64 m cells in the neighbour ring.
-- **LM14. The detail level needs the dynamic resolution setting.** `LiteDetailController` is fed from
-  `AdaptDynamicRenderScale`, so with the setting off the level stays at 1. A machine whose GPU has no timer
-  queries only has the render-callback rule (over 90% of the frame), which a GPU-bound frame does not trip:
-  give the fallback the frame interval as well, as the resolution controller's CPU mode does. The leaf thinning
-  governor (seventh round) is fed from the same place and has the same limitation.
 - **LM10. Transparent batches are half of the lite scene's draw CPU.** UI thread samples in lite Bonifacio:
   `DrawSceneBatches` 18.9% of the thread, `DrawTransparentList` 9.2% for 92 blended batches against 7.5% for all
   opaque and deferred static draws. Looked at in the twelfth round (archive): the blended draws are real
@@ -327,7 +318,11 @@ time per triangle before skinning (4-5 ms) and shading (1-2 ms). Measure with ut
   at the default tier in the Bonifacio view. Re-measure before starting any of these. The shadow program has
   no flat varying, but its vertex stage still reads all four texture coordinate sets behind a uniform select
   and is not specialised (`GetShadowShaderSources`): a set-0 variant is the same cut the world program got
-  (`PlainCoordinatesBit`), for shadow passes outside lite. In size order, none started: (a) the shadow pass
+  (`PlainCoordinatesBit`), for shadow passes outside lite. Tried 2026-12-26 and taken out again: a program of its own
+  for solid casters (position and skin only, empty fragment stage, as `gDeferredShadowProgram`). Bonifacio crowd,
+  320,000-640,000 shadow triangles, `gpuTiming` under ballast 6, alternating 10 times: 0.41 > 0.42 ms GPU a frame with
+  the static shadow cache, 0.84-0.85 > 0.75 ms without it, for 0.05-0.09 ms more CPU (program switches). The pictures
+  were identical. In size order, none started: (a) the shadow pass
   resubmits 0.40-0.42 M avatar triangles a frame (15 % of the total; upstream has no directional shadows below
   High); a lower rigged LOD or a triangle budget for casters would cut it. (b) The skinned vertex is 60 bytes
   and every vertex reads 15 palette texels (4 influences x 3 + 3 root rows); folding the root matrix into the
@@ -353,7 +348,9 @@ time per triangle before skinning (4-5 ms) and shading (1-2 ms). Measure with ut
   a classic-body blink (`UpdateAvatarBlink` swaps the body geometry at 20 ms steps) fails the refresh's body check
   and rebuilds the avatar's fragment, attachments included (Ahern f94d59cf ~30 a minute; none in the Bonifacio
   crowd, which wears mesh bodies). Upstream morphs only the head mesh. Refresh only the body's vertex range (same
-  topology) and repack those bytes, or split the classic body into its own cached unit.
+  topology) and repack those bytes, or split the classic body into its own cached unit. Counted 2026-12-26 in 43
+  minutes at Ahern (`/memory` `avatarFragmentRefreshRefused`): body 9, against 1601 material refreshes. Mesh bodies
+  do not blink this way, so do this only when `body` grows by tens a minute.
 
 ## Performance audit 2026-12-16 (measured; do these first)
 

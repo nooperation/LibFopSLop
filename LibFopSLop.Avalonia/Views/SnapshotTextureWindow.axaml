@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.SnapshotTextureWindow"
+        Title="Snapshot to inventory"
+        Width="440"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Snapshot to inventory">
+  <StackPanel Margin="14" Spacing="10">
+    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" RowSpacing="8" ColumnSpacing="10">
+      <TextBlock Text="Name" VerticalAlignment="Center" />
+      <TextBox x:Name="NameBox" Grid.Column="1" MaxLength="63" AutomationProperties.Name="Name of the texture" />
+      <TextBlock Grid.Row="1" Text="Size" VerticalAlignment="Center" />
+      <ComboBox x:Name="SizeChoice" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Size of the texture" />
+    </Grid>
+    <CheckBox x:Name="CutBox" Content="Cut to this shape instead of squeezing the picture" AutomationProperties.Name="Cut to this shape" />
+    <TextBlock x:Name="Status" TextWrapping="Wrap" Classes="muted" AutomationProperties.LiveSetting="Polite" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" />
+      <Button x:Name="SaveButton" Content="Save" Classes="accent" />
+    </StackPanel>
+  </StackPanel>
+</Window>

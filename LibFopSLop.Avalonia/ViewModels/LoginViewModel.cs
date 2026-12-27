@@ -37,6 +37,47 @@ namespace LibFopSLop.Avalonia.ViewModels
             CancelCommand = new RelayCommand(() => CancelRequested?.Invoke(), () => IsBusy);
         }
 
+        public IReadOnlyList<string> WorldOptions { get; } = ["Everything", "Lite: less detail, for weak computers", "Chat only: no 3D world, just your worn HUDs"];
+
+        /// <summary>
+        /// How much of the 3D world is loaded, as an index of <see cref="WorldOptions"/>. Asked for here because after the
+        /// sign-in it is too late: a busy region is loaded within seconds.
+        /// </summary>
+        public int WorldIndex
+        {
+            get => _settings.WorldHudOnly ? 2 : _settings.WorldLiteMode ? 1 : 0;
+            set
+            {
+                if (value is < 0 or > 2 || value == WorldIndex)
+                {
+                    return;
+                }
+
+                WorldChosen?.Invoke(value == 2, value == 2 ? _settings.WorldLiteMode : value == 1);
+                RefreshWorld();
+            }
+        }
+
+        public string WorldHelp => WorldIndex switch
+        {
+            2 => "Less than half the memory in a busy region. To change it later: View > HUD-only world view.",
+            1 => "Shorter draw distance, simpler avatars. To change it later: View > Lite mode.",
+            _ => string.Empty,
+        };
+
+        public bool HasWorldHelp => WorldHelp.Length > 0;
+
+        /// <summary>Applies "HUDs only" and "lite".</summary>
+        internal Action<bool, bool>? WorldChosen { get; init; }
+
+        /// <summary>After either was changed in the menu or the settings.</summary>
+        internal void RefreshWorld()
+        {
+            OnPropertyChanged(nameof(WorldIndex));
+            OnPropertyChanged(nameof(WorldHelp));
+            OnPropertyChanged(nameof(HasWorldHelp));
+        }
+
         /// <summary>The names of the saved accounts, the last used first.</summary>
         public ObservableCollection<string> SavedAccounts { get; } = [];
 
@@ -303,6 +344,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshSavedAccounts();
         }
 
+        /// <summary>The account whose other session the user agreed to end, by signing in after the warning.</summary>
+        private string? _endsSessionOf;
+
+        /// <summary>Whether another window of the viewer is signed in to an account; replaced in tests.</summary>
+        internal Func<string, bool> IsOpenElsewhere { get; set; } = static account => OperatingSystem.IsWindows() && SignedInAccount.IsOpen(account);
+
+        /// <summary>True when the user has to be told first that the grid will end the account's other session.</summary>
+        private bool WarnsAboutOtherSession(string account)
+        {
+            var agreed = _endsSessionOf is { } warned && SavedAccount.IsSame(warned, account);
+            _endsSessionOf = null;
+            if (agreed || IsOpenElsewhere(account) == false)
+            {
+                return false;
+            }
+
+            _endsSessionOf = account;
+            DiagnosticsHub.Record("sign-in", "The account is open in another window.");
+            ShowError($"{account} is already signed in, in another window of this viewer. Connecting here ends that session. Press Connect again to do so.");
+            return true;
+        }
+
         private async Task ConnectAsync()
         {
             if (ConnectRequested is null)
@@ -320,6 +383,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (string.IsNullOrEmpty(Password))
             {
                 ShowError("Enter the account password.");
+                return;
+            }
+
+            if (WarnsAboutOtherSession(AccountName.Trim()))
+            {
                 return;
             }
 

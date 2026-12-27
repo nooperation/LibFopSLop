@@ -98,6 +98,12 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>A block that lies whole within the asset's first bytes, or null.</summary>
+        internal static byte[]? TakeBlock(ReadOnlySpan<byte> firstBytes, SecondLifeMeshLayout layout, string name) =>
+            layout.Blocks.TryGetValue(name, out var block) && (long)layout.HeaderSize + block.Offset + block.Size <= firstBytes.Length
+                ? firstBytes.Slice(layout.HeaderSize + block.Offset, block.Size).ToArray()
+                : null;
+
         /// <summary>
         /// Decodes a mesh from its header plus the fetched block bytes. Missing skin data falls back to
         /// the full-asset path rather than silently decoding an unskinned rigged mesh.

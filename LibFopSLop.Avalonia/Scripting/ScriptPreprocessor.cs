@@ -13,7 +13,7 @@ namespace LibFopSLop.Avalonia.Scripting
         public string ScriptName { get; init; } = "script";
         public Guid AgentId { get; init; }
         public string AgentName { get; init; } = string.Empty;
-        public DateTimeOffset Now { get; init; } = DateTimeOffset.Now;
+        public DateTimeOffset Now { get; init; } = TrueTime.Now;
 
         /// <summary>switch / case / break; a script can ask for it with #define USE_SWITCHES.</summary>
         public bool Switches { get; init; } = true;

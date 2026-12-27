@@ -32,6 +32,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private WorldDayCycleDocument? _day;
         private InventoryItem? _item;
         private InventorySource _source;
+        private ObjectItemTarget? _inObject;
         private string _name;
         private string _status = string.Empty;
         private int _track = WorldDayCycleDocument.GroundTrack;
@@ -48,11 +49,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The session, for the pickers of the window.</summary>
         internal MainViewModel Session => _owner;
 
-        public DayCycleEditorViewModel(MainViewModel owner, InventoryItem? item = null, InventorySource source = InventorySource.Personal)
+        public DayCycleEditorViewModel(MainViewModel owner, InventoryItem? item = null, InventorySource source = InventorySource.Personal, ObjectItemTarget? inObject = null)
         {
             _owner = owner;
             _item = item;
             _source = source;
+            _inObject = inObject;
             _name = item?.Name ?? "New Day Cycle";
             SkyFields = new EnvironmentFieldSet(SettingsEditorKind.Sky, OnFieldChanged, OnTextureChanged);
             WaterFields = new EnvironmentFieldSet(SettingsEditorKind.Water, OnFieldChanged, OnTextureChanged);
@@ -186,16 +188,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Status = $"Loading {item.Name}…";
                 try
                 {
-                    var root = await _owner.LoadEnvironmentSettingsAsync(item, _source).ConfigureAwait(true);
+                    var root = await _owner.LoadEnvironmentSettingsAsync(item, _source, _inObject).ConfigureAwait(true);
                     day = root is null
                         ? null
                         : EnvironmentSettings.ReadDayCycle(root, _owner.EnvironmentDayLength, EnvironmentSettings.DefaultDayOffset) is { } settings
                             ? WorldDayCycleDocument.FromEnvironment(settings, item.Name)
                             : null;
                 }
-                catch (Exception exception) when (exception is GridException or FormatException or InvalidOperationException)
+                catch (Exception exception) when (exception is GridException or ObjectException or FormatException or InvalidOperationException or HttpRequestException or OperationCanceledException)
                 {
-                    Status = $"Could not load {item.Name}: {exception.Message}";
+                    Status = $"Could not load {item.Name}: {ErrorText.Describe(exception)}";
                     return false;
                 }
 
@@ -335,7 +337,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             _playTimer ??= CreatePlayTimer();
-            _playStarted = DateTime.UtcNow;
+            _playStarted = TrueTime.UtcNow.UtcDateTime;
             _playStartTime = _time;
             _selected = null;
             CurrentFields.IsEditable = false;
@@ -434,9 +436,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 _day.Name = name;
-                var item = await _owner.SaveSettingsDocumentAsync(2, _day.ToDocument(), name, saveAs ? null : _item).ConfigureAwait(true);
+                var item = await _owner.SaveSettingsDocumentAsync(2, _day.ToDocument(), name, saveAs ? null : _item, _inObject).ConfigureAwait(true);
                 _item = item;
                 _source = InventorySource.Personal;
+                _inObject = saveAs ? null : _inObject;
                 _name = item.Name;
                 _owner.RenameEditedEnvironment(_name);
                 OnPropertyChanged(nameof(Name));
@@ -447,9 +450,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 DiagnosticsHub.Record("day-cycle-editor", Status, new { item.Name, itemId = item.Id, item.AssetId });
                 return true;
             }
-            catch (Exception exception) when (exception is GridException or InvalidOperationException or HttpRequestException or TimeoutException)
+            catch (Exception exception) when (exception is GridException or ObjectException or InvalidOperationException or HttpRequestException or TimeoutException or OperationCanceledException)
             {
-                Status = $"Could not save {name}: {exception.Message}";
+                Status = $"Could not save {name}: {ErrorText.Describe(exception)}";
                 return false;
             }
             finally
@@ -492,7 +495,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var timer = new global::Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
             timer.Tick += (_, _) =>
             {
-                var played = (float)((DateTime.UtcNow - _playStarted).TotalSeconds / PlayDaySeconds);
+                var played = (float)((TrueTime.UtcNow.UtcDateTime - _playStarted).TotalSeconds / PlayDaySeconds);
                 _time = WorldDayCycleDocument.Snap((_playStartTime + played) % 1f);
                 RefreshPanels();
                 UpdatePreview();

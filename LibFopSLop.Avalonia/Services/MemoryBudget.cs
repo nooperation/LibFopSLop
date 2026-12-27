@@ -38,6 +38,14 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>Releases entries appropriate for <paramref name="level"/>; returns the bytes released.</summary>
         long Trim(MemoryPressure level);
+
+        /// <summary>
+        /// Called every <see cref="MemoryBudget.TidyInterval"/> whatever the pressure: lets go of what was not used for a
+        /// while and is soon rebuilt. From the budget's timer thread, like <see cref="Trim"/>.
+        /// </summary>
+        void TidyIdle()
+        {
+        }
     }
 
     /// <summary>One sample of the process and machine memory state.</summary>
@@ -47,7 +55,9 @@ namespace LibFopSLop.Avalonia.Services
         long HighMemoryLoadThresholdBytes,
         long ProcessBytes,
         int Gen2Collections,
-        long LargeObjectFragmentedBytes = 0);
+        long LargeObjectFragmentedBytes = 0,
+        long UnusedCommittedBytes = 0,
+        long HeapBytes = 0);
 
     /// <summary>Supplies <see cref="MemoryStatus"/> samples; replaced in tests.</summary>
     public interface IMemoryStatusProvider
@@ -77,7 +87,10 @@ namespace LibFopSLop.Avalonia.Services
                 GC.CollectionCount(2),
                 // GenerationInfo[3] is the large object heap: free space left by released mesh/overlay arrays
                 // that only a compacting collection returns.
-                info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].FragmentationAfterBytes : 0);
+                info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].FragmentationAfterBytes : 0,
+                // Whole regions the collector emptied and keeps: not in the figure above
+                Math.Max(0, info.TotalCommittedBytes - info.HeapSizeBytes),
+                info.HeapSizeBytes);
         }
     }
 
@@ -139,6 +152,15 @@ namespace LibFopSLop.Avalonia.Services
         /// pressure compaction in the middle of a walk. Zero disables it.
         /// </summary>
         public TimeSpan IdleCompactionDelay { get; init; } = TimeSpan.FromSeconds(20);
+
+        /// <summary>
+        /// After this long without user input the heap is tidied whatever its size: a background collection, then a
+        /// compaction (0.3-0.7 s) when that leaves enough free space. Zero disables it.
+        /// </summary>
+        public TimeSpan QuietDelay { get; init; } = TimeSpan.FromMinutes(2);
+
+        /// <summary>Spacing of these rounds while the user stays away; doubles, to an hour, after one that was not worth it.</summary>
+        public TimeSpan QuietInterval { get; init; } = TimeSpan.FromMinutes(10);
 
         /// <summary>
         /// Environment overrides: <c>LIBFOPSLOP_MEMORY_BUDGET_MB</c> (absolute budget in MB),
@@ -245,7 +267,7 @@ namespace LibFopSLop.Avalonia.Services
         internal const double EffectiveCompactionRatio = 0.05;
 
         private static readonly Lazy<MemoryBudget> s_shared = new(
-            () => new MemoryBudget(MemoryBudgetOptions.FromEnvironment(), RuntimeMemoryStatusProvider.Instance, TimeProvider.System, compact: null),
+            () => new MemoryBudget(MemoryBudgetOptions.FromEnvironment(), RuntimeMemoryStatusProvider.Instance, TrueTime.Provider, compact: null),
             LazyThreadSafetyMode.ExecutionAndPublication);
 
         private readonly Lock _gate = new();
@@ -254,6 +276,7 @@ namespace LibFopSLop.Avalonia.Services
         private readonly IMemoryStatusProvider _provider;
         private readonly TimeProvider _time;
         private readonly Action _compact;
+        private readonly Action _collectInBackground;
         private ITimer? _timer;
         private int _ticking;
         private int _registrationsSincePrune;
@@ -278,6 +301,23 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompactionAfterBytes;
         private long _levelChanges;
         private string? _requestedCompactionReason;
+        internal const long QuietCompactionWorthwhileBytes = 128L * 1024 * 1024;
+        // Much more than the collector needs between two collections (250 MB with a crowd in view), or every round would compact
+        internal const long QuietUnusedWorthwhileBytes = 512L * 1024 * 1024;
+        private static readonly TimeSpan s_backgroundCollectionTime = TimeSpan.FromSeconds(15);
+        internal static readonly TimeSpan TidyInterval = TimeSpan.FromSeconds(10);
+        private long _lastTidy;
+        internal static readonly TimeSpan ReleaseCollectionDelay = TimeSpan.FromSeconds(30);
+        private long _releasedAt;
+        private bool _isReleaseOpen;
+        private long _releaseCollections;
+        private static readonly TimeSpan s_maximumQuietInterval = TimeSpan.FromHours(1);
+        private TimeSpan _quietInterval;
+        private long _lastQuietRound;
+        private bool _hasQuietRound;
+        private bool _isQuietRoundOpen;
+        private long _quietRounds;
+        private long _requestedCompactionWorthwhileBytes;
         private long _requestedCompactions;
         private long _lastUserActivity;
         private long _idleCompactionActivity = long.MinValue;
@@ -288,11 +328,13 @@ namespace LibFopSLop.Avalonia.Services
         public static MemoryBudget Shared => s_shared.Value;
 
         /// <param name="compact">Compaction callback; null uses the runtime's forced compacting collection.</param>
+        /// <param name="collectInBackground">Callback that starts a background collection; null uses the runtime's.</param>
         public MemoryBudget(
             MemoryBudgetOptions options,
             IMemoryStatusProvider provider,
             TimeProvider time,
-            Action? compact)
+            Action? compact,
+            Action? collectInBackground = null)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(provider);
@@ -302,6 +344,8 @@ namespace LibFopSLop.Avalonia.Services
             _time = time;
             _lastUserActivity = time.GetTimestamp();
             _compact = compact ?? CompactHeap;
+            _collectInBackground = collectInBackground ?? CollectInBackground;
+            _quietInterval = options.QuietInterval;
             _compactionInterval = options.CompactionInterval;
         }
 
@@ -453,7 +497,10 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 Evaluate();
+                TidyCaches();
                 RequestIdleCompaction();
+                CollectReleased();
+                TidyWhileQuiet();
                 RunRequestedCompaction();
             }
             catch (Exception exception)
@@ -463,6 +510,34 @@ namespace LibFopSLop.Avalonia.Services
             finally
             {
                 Volatile.Write(ref _ticking, 0);
+            }
+        }
+
+        private void TidyCaches()
+        {
+            List<(Registration Registration, ITrimmableCache Cache)> caches;
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                if (_options.TrimmingEnabled == false || _time.GetElapsedTime(_lastTidy, now) < TidyInterval)
+                {
+                    return;
+                }
+
+                _lastTidy = now;
+                caches = CollectTargetsLocked();
+            }
+
+            foreach (var (_, cache) in caches)
+            {
+                try
+                {
+                    cache.TidyIdle();
+                }
+                catch (Exception exception)
+                {
+                    Debug.WriteLine($"Tidying {cache.Name} failed: {exception.Message}");
+                }
             }
         }
 
@@ -597,13 +672,78 @@ namespace LibFopSLop.Avalonia.Services
         /// compaction ran within <see cref="MemoryBudgetOptions.RequestedCompactionInterval"/>. Safe from
         /// any thread; repeated requests before the next sample collapse into one.
         /// </summary>
-        public void RequestCompaction(string reason)
+        public void RequestCompaction(string reason) => RequestCompaction(reason, _options.RequestedCompactionFragmentationBytes);
+
+        /// <param name="reason">For the diagnostics.</param>
+        /// <param name="worthwhileBytes">The free space in the large object heap that is worth the pause.</param>
+        private void RequestCompaction(string reason, long worthwhileBytes)
         {
             ArgumentException.ThrowIfNullOrEmpty(reason);
             lock (_gate)
             {
                 _requestedCompactionReason = reason;
+                _requestedCompactionWorthwhileBytes = worthwhileBytes;
             }
+        }
+
+        /// <summary>
+        /// A whole region was let go of. The compaction this asks for is mostly skipped, because what was released counts as
+        /// free space only after a full collection, and none came for a long time: 1.6 GB of heap with 0.5 GB of it alive.
+        /// So one follows in the background, when the renderer and the caches have let go too.
+        /// </summary>
+        public void NoteRegionReleased()
+        {
+            RequestCompaction("region-change");
+            lock (_gate)
+            {
+                _releasedAt = _time.GetTimestamp();
+                _isReleaseOpen = true;
+            }
+        }
+
+        private void CollectReleased()
+        {
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                if (_isReleaseOpen == false || _time.GetElapsedTime(_releasedAt, now) < ReleaseCollectionDelay)
+                {
+                    return;
+                }
+
+                _isReleaseOpen = false;
+                if (_options.TrimmingEnabled == false)
+                {
+                    return;
+                }
+
+                // The next quiet moment is worth a round again, however little the last one found
+                _hasQuietRound = false;
+                _isQuietRoundOpen = false;
+                if (_options.QuietDelay > TimeSpan.Zero && _time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) >= _options.QuietDelay)
+                {
+                    // It is now: that round starts with the same collection
+                    return;
+                }
+
+                _releaseCollections++;
+            }
+
+            _collectInBackground();
+        }
+
+        /// <summary>
+        /// After a large release at a quiet moment: a background collection finds what is free, and a compaction, asked for
+        /// when that is over, gives it back to the system.
+        /// </summary>
+        public void CollectSoon(string reason)
+        {
+            _ = Task.Run(async () =>
+            {
+                _collectInBackground();
+                await Task.Delay(s_backgroundCollectionTime).ConfigureAwait(false);
+                RequestCompaction(reason, QuietCompactionWorthwhileBytes);
+            });
         }
 
         /// <summary>
@@ -638,7 +778,73 @@ namespace LibFopSLop.Avalonia.Services
                 // One attempt per idle period: new input is needed before the next one.
                 _idleCompactionActivity = activity;
                 _requestedCompactionReason = "idle";
+                _requestedCompactionWorthwhileBytes = _options.RequestedCompactionFragmentationBytes;
             }
+        }
+
+        /// <summary>
+        /// Tidies the heap while the user is away, again and again: a viewer left alone in a crowd grew by a third with the
+        /// free space between the avatars' arrays, far below what <see cref="RequestIdleCompaction"/> waits for.
+        /// </summary>
+        private void TidyWhileQuiet()
+        {
+            if (_options.QuietDelay <= TimeSpan.Zero || _options.TrimmingEnabled == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                if (_time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) < _options.QuietDelay)
+                {
+                    _isQuietRoundOpen = false;
+                    _quietInterval = _options.QuietInterval;
+                    return;
+                }
+
+                if (_isQuietRoundOpen)
+                {
+                    if (_time.GetElapsedTime(_lastQuietRound, now) < s_backgroundCollectionTime)
+                    {
+                        return;
+                    }
+
+                    _isQuietRoundOpen = false;
+                    if (IsWorthCompacting(_lastStatus, QuietCompactionWorthwhileBytes) == false)
+                    {
+                        _quietInterval = TimeSpan.FromTicks(Math.Min(_quietInterval.Ticks * 2, s_maximumQuietInterval.Ticks));
+                        return;
+                    }
+
+                    _quietInterval = _options.QuietInterval;
+                    _requestedCompactionReason ??= "quiet";
+                    _requestedCompactionWorthwhileBytes = QuietCompactionWorthwhileBytes;
+                    return;
+                }
+
+                if (_hasQuietRound && _time.GetElapsedTime(_lastQuietRound, now) < _quietInterval)
+                {
+                    return;
+                }
+
+                _hasQuietRound = true;
+                _isQuietRoundOpen = true;
+                _lastQuietRound = now;
+                _quietRounds++;
+            }
+
+            _collectInBackground();
+        }
+
+        /// <param name="worthwhileBytes">In the large object heap. What the collector keeps unused counts only for a quiet moment.</param>
+        private static bool IsWorthCompacting(MemoryStatus status, long worthwhileBytes)
+        {
+            return status.LargeObjectFragmentedBytes >= worthwhileBytes
+                || (worthwhileBytes == QuietCompactionWorthwhileBytes
+                    && (status.UnusedCommittedBytes >= QuietUnusedWorthwhileBytes
+                        // A small heap, as without the 3D world: more kept than used
+                        || (status.UnusedCommittedBytes >= QuietCompactionWorthwhileBytes && status.UnusedCommittedBytes >= status.HeapBytes)));
         }
 
         private void RunRequestedCompaction()
@@ -661,7 +867,7 @@ namespace LibFopSLop.Avalonia.Services
                     && _time.GetElapsedTime(_lastCompactionTimestamp, now) < _options.RequestedCompactionInterval;
                 var worthwhile = (_budgetBytes > 0
                         && status.ProcessBytes >= _budgetBytes * _options.RequestedCompactionMinimumRatio)
-                    || status.LargeObjectFragmentedBytes >= _options.RequestedCompactionFragmentationBytes;
+                    || IsWorthCompacting(status, _requestedCompactionWorthwhileBytes);
                 if (_options.TrimmingEnabled == false || recent == true || worthwhile == false)
                 {
                     _requestedCompactionsSkipped++;
@@ -687,7 +893,7 @@ namespace LibFopSLop.Avalonia.Services
                 _hasCompacted = true;
                 _lastCompactionTimestamp = now;
                 _compactions++;
-                _lastCompactionUtc = DateTime.UtcNow;
+                _lastCompactionUtc = TrueTime.UtcNow.UtcDateTime;
                 _lastCompactionMilliseconds = elapsed.TotalMilliseconds;
                 _lastCompactionBeforeBytes = before.ProcessBytes;
                 _lastCompactionAfterBytes = after.ProcessBytes;
@@ -729,6 +935,11 @@ namespace LibFopSLop.Avalonia.Services
         {
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        }
+
+        private static void CollectInBackground()
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
         }
 
         /// <summary>Live caches in trim order. Caller holds <see cref="_gate"/>.</summary>
@@ -826,6 +1037,9 @@ namespace LibFopSLop.Avalonia.Services
                     requestedCompactions = _requestedCompactions,
                     requestedCompactionsSkipped = _requestedCompactionsSkipped,
                     requestedCompactionPending = _requestedCompactionReason,
+                    quietRounds = _quietRounds,
+                    releaseCollections = _releaseCollections,
+                    quietIntervalSeconds = _quietInterval.TotalSeconds,
                     lastCompaction = _lastCompactionUtc is { } at
                         ? new
                         {

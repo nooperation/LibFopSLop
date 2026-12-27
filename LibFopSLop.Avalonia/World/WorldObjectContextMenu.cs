@@ -58,6 +58,8 @@ namespace LibFopSLop.Avalonia.World
         InstantMessage,
         AddFriend,
         Block,
+        Unblock,
+        GiveItem,
         Report,
         SitStand,
         FlyLand,
@@ -109,6 +111,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Put a copy of what was remembered at the clicked surface (LLToolPlacer::addDuplicate); the second one turns it like the clicked object ("Rotate Copy").</summary>
         PlaceCopies,
         PlaceCopiesTurned,
+
+        /// <summary>Puts back what was taken or deleted last, where it stood.</summary>
+        PutBack,
         /// <summary>menu_object.xml "Edit PBR material": the Edit window on its PBR tab.</summary>
         EditPbrMaterial,
         /// <summary>menu_avatar_other.xml "Invite to Group": the group is <see cref="WorldContextMenuItem.TargetId"/>.</summary>
@@ -223,6 +228,8 @@ namespace LibFopSLop.Avalonia.World
         bool CanSaveBackToContents = false,
         // Round 19 (world menus). enable_freeze_eject from cached overlay/parcel data.
         bool CanModerate = false,
+        // Whether items may be given to this resident (RLV @share).
+        bool CanGive = true,
         // Groups where the agent holds GP_MEMBER_INVITE (LLFloaterGroupPicker's invite filter).
         IReadOnlyList<WorldContextMenuGroup>? InviteGroups = null,
         // menu_attachment_other.xml: the pick was another resident's attachment.
@@ -251,7 +258,9 @@ namespace LibFopSLop.Avalonia.World
         // Greys the edit entries: RLV @edit and its variants (enable_object_edit)
         bool EditPermitted = true,
         // What was remembered for copies and is still here; null hides the entries.
-        string? CopySourceName = null);
+        string? CopySourceName = null,
+        // What was taken or deleted last in this region; null hides the entry.
+        string? PutBackName = null);
 
     /// <summary>A group offered under Invite to Group.</summary>
     public readonly record struct WorldContextMenuGroup(Guid Id, string Name);
@@ -501,6 +510,7 @@ namespace LibFopSLop.Avalonia.World
                     Children: inviteChildren));
                 // menu_avatar_other.xml Pay: pays the resident through the same money dialog.
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Pay, "Pay…", info.CanPayResidents));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.GiveItem, "Give Item…", info.CanGive));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.ZoomIn, "Zoom In", info.CanFocus));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.TurnToward, "Turn Towards"));
@@ -522,7 +532,9 @@ namespace LibFopSLop.Avalonia.World
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.DumpAvatarXml, "Dump XML"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
                 // Social actions from menu_avatar_other.xml (Block/Report open the existing flows).
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Block, "Block"));
+                items.Add(info.IsMuted
+                    ? new WorldContextMenuItem(WorldContextMenuAction.Unblock, "Unblock")
+                    : new WorldContextMenuItem(WorldContextMenuAction.Block, "Block"));
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.Report, "Report…"));
                 // Avatar.Freeze / Avatar.Eject, enabled by enable_freeze_eject (llviewermenu.cpp:4078-4109).
                 items.Add(new WorldContextMenuItem(WorldContextMenuAction.FreezeAvatar, "Freeze…", info.CanModerate));
@@ -990,18 +1002,26 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         private static IReadOnlyList<WorldContextMenuItem> BuildItems(WorldObjectContextMenuInfo info)
         {
-            if (info.CopySourceName is not { } name)
+            var items = new List<WorldContextMenuItem>();
+            if (info.PutBackName is { } removed)
             {
-                return BuildPrimitiveItems();
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.PutBack, $"Put back {removed}"));
             }
 
-            var items = new List<WorldContextMenuItem> { new(WorldContextMenuAction.PlaceCopies, $"Copy of {name}") };
-            if (info.HasObject)
+            if (info.CopySourceName is { } name)
             {
-                items.Add(new WorldContextMenuItem(WorldContextMenuAction.PlaceCopiesTurned, $"Copy of {name}, turned like this object"));
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.PlaceCopies, $"Copy of {name}"));
+                if (info.HasObject)
+                {
+                    items.Add(new WorldContextMenuItem(WorldContextMenuAction.PlaceCopiesTurned, $"Copy of {name}, turned like this object"));
+                }
             }
 
-            items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+            if (items.Count > 0)
+            {
+                items.Add(new WorldContextMenuItem(WorldContextMenuAction.Separator, string.Empty));
+            }
+
             items.AddRange(BuildPrimitiveItems());
             return items;
         }

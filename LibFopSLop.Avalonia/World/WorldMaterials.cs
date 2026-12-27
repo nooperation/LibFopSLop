@@ -239,6 +239,42 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>
+        /// The faces after a change, as shared instances. Most faces of an object are one instance, so a run of it is changed once;
+        /// <paramref name="isOwn"/> names the faces whose change is their own.
+        /// </summary>
+        public static WorldSurfaceMaterial[] Map(
+            IReadOnlyList<WorldSurfaceMaterial> materials,
+            Func<WorldSurfaceMaterial, int, WorldSurfaceMaterial> change,
+            Func<int, bool>? isOwn = null)
+        {
+            ArgumentNullException.ThrowIfNull(materials);
+            ArgumentNullException.ThrowIfNull(change);
+            var changed = new WorldSurfaceMaterial[materials.Count];
+            WorldSurfaceMaterial? previousSource = null;
+            WorldSurfaceMaterial? previousChanged = null;
+            for (var face = 0; face < changed.Length; face++)
+            {
+                var source = materials[face];
+                if (isOwn?.Invoke(face) == true)
+                {
+                    changed[face] = change(source, face);
+                    continue;
+                }
+
+                if (previousChanged is null || ReferenceEquals(source, previousSource) == false)
+                {
+                    previousSource = source;
+                    previousChanged = change(source, face);
+                }
+
+                changed[face] = previousChanged;
+            }
+
+            InternInPlace(changed);
+            return changed;
+        }
+
         private static WorldSurfaceMaterial InternLocked(WorldSurfaceMaterial material)
         {
             if (s_table.TryGetValue(material, out var canonical) == true)
@@ -261,6 +297,17 @@ namespace LibFopSLop.Avalonia.World
 
     public sealed record WorldSurfaceMaterial
     {
+        private static readonly WorldSurfaceMaterial s_plain = new();
+
+        /// <summary>Gives every face without a material the plain one.</summary>
+        internal static void FillGaps(WorldSurfaceMaterial?[] materials)
+        {
+            for (var index = 0; index < materials.Length; index++)
+            {
+                materials[index] ??= s_plain;
+            }
+        }
+
         public Guid TextureId { get; init; }
 
         public Vector4 Color { get; init; } = Vector4.One;

@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Tests
 {
@@ -74,6 +75,66 @@ namespace LibFopSLop.Tests
             finally
             {
                 grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task SigningInAsksAgainWhenTheRegionDoesNotGrantCapabilities()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.FailSeedRequestNumber = 1;
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var failures = client.Subscribe<CapabilityRefreshFailedEvent>();
+            await using var reader = failures.ReadAllAsync(token).GetAsyncEnumerator(token);
+            try
+            {
+                var connecting = grid.ConnectAsync(client, token);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal(2, reader.Current.NextAttempt);
+                await AdvanceUntilAsync(grid, 2, token);
+                await connecting;
+                Assert.Equal(2, grid.SeedRequests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ASessionThatGetsNoCapabilitiesIsSignedOut()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            grid.FailEverySeedRequest = true;
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                var connecting = client.ConnectAsync("Fixture", "fixture-password", cancellationToken: token);
+                // MAX_SEED_CAP_ATTEMPTS_BEFORE_ABORT (llstartup.cpp:328,1586-1614)
+                await AdvanceUntilAsync(grid, 5, token);
+                // The grid has made a session, so it is told
+                await grid.Simulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                await grid.Simulator.ExpectAsync(MessageId.LogoutRequest, token);
+                var error = await Assert.ThrowsAsync<ConnectionException>(() => connecting);
+                Assert.Equal("HttpFailure", error.Code);
+                Assert.Equal(5, grid.SeedRequests);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        private static async Task AdvanceUntilAsync(NameGrid grid, int seedRequests, CancellationToken token)
+        {
+            while (grid.SeedRequests < seedRequests)
+            {
+                grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                await Task.Delay(10, token);
             }
         }
 

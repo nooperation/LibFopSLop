@@ -17,11 +17,11 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public AnimationWindow(MainViewModel owner, Guid itemId, string name, InventorySource source, bool? autoPlayLocally = null)
+        public AnimationWindow(MainViewModel owner, Guid itemId, string name, InventorySource source, bool? autoPlayLocally = null, ObjectItemTarget? inObject = null)
             : this()
         {
             _owner = owner;
-            _viewModel = new AnimationWindowViewModel(owner, itemId, name, source);
+            _viewModel = new AnimationWindowViewModel(owner, itemId, name, source, inObject);
             DataContext = _viewModel;
             Title = $"Animation — {name}";
             Opened += async (_, _) =>

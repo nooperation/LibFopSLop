@@ -63,8 +63,32 @@ public sealed class ObjectContentsRulesTests
         Assert.True(ObjectContentsRules.CanOpen(0, asset));
         Assert.False(ObjectContentsRules.CanOpen(0, null));
         Assert.False(ObjectContentsRules.CanOpen(6, asset));
+        foreach (var made in new[] { 21, 56, 57 })
+        {
+            // A new one has no asset until it is saved
+            Assert.True(ObjectContentsRules.CanOpen(made, null));
+        }
+
+        Assert.True(ObjectContentsRules.CanOpen(20, asset));
+        Assert.True(ObjectContentsRules.CanOpen(1, asset));
+        Assert.False(ObjectContentsRules.CanOpen(1, Guid.Empty));
+        Assert.False(ObjectContentsRules.CanOpen(3, asset));
         Assert.True(ObjectContentsRules.CanPlay(1, asset));
         Assert.False(ObjectContentsRules.CanPlay(1, Guid.Empty));
+    }
+
+    [Theory]
+    [InlineData(Move | Copy | Modify, true, true)]
+    [InlineData(Move | Copy | Modify, false, false)]
+    [InlineData(Move | Copy, true, false)]
+    public void SavingInAnObjectNeedsTheRightToChangeBoth(uint rights, bool canChangeObject, bool canSave)
+    {
+        var details = Item(s_self, All);
+        var target = new ObjectItemTarget(Guid.NewGuid(), "Box", details) { Rights = rights, CanChangeObject = canChangeObject };
+        Assert.Equal(canSave, target.CanSave);
+        Assert.Equal(canSave, (target.Item.OwnerMask & Modify) != 0);
+        Assert.Equal(rights & Copy, target.Item.OwnerMask & Copy);
+        Assert.Equal(details.AssetId, target.Item.AssetId);
     }
 
     [Fact]

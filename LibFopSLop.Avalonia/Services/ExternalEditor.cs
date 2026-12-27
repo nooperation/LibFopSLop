@@ -112,7 +112,7 @@ namespace LibFopSLop.Avalonia.Services
         public static string FileNameFor(string scriptName, Guid objectId, Guid itemId, bool luau)
         {
             var name = new string(scriptName.Where(static letter => char.IsAsciiLetterOrDigit(letter) || letter is ' ' or '.' or '-' or '_').Take(MostNameLength).ToArray()).Trim(' ', '.');
-            var id = objectId == Guid.Empty ? $"{itemId:N}" : $"{objectId.ToString("N")[..8]}{itemId:N}";
+            var id = EditorLink.EditorLinkScripts.SubscriptionId(objectId, itemId);
             return $"sl_script_{(name.Length > 0 ? name + "_" : string.Empty)}{id}{(luau ? ".luau" : ".lsl")}";
         }
 

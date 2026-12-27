@@ -110,9 +110,7 @@ namespace LibFopSLop.Avalonia.Services
         private static void Write(string folder, DateTime time, string ending, string text)
         {
             var path = Path.Combine(folder, time.ToString(TimeFormat, CultureInfo.InvariantCulture) + ending);
-            var temporary = path + ".tmp";
-            File.WriteAllText(temporary, text, Encoding.UTF8);
-            File.Move(temporary, path, overwrite: true);
+            OwnFiles.Replace(path, text, Encoding.UTF8);
         }
 
         private static TextVersion? Parse(string path)

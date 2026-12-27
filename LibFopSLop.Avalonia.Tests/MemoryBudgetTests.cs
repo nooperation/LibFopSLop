@@ -495,6 +495,152 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void AViewerLeftAloneTidiesItsHeapAgainAndAgain()
+    {
+        const long Worthwhile = MemoryBudget.QuietCompactionWorthwhileBytes;
+        var status = new FixedStatus { Status = Process(300) with { LargeObjectFragmentedBytes = Worthwhile } };
+        var time = new ManualTime();
+        var collections = 0;
+        var compactions = 0;
+        using var budget = new MemoryBudget(
+            new MemoryBudgetOptions { OverrideBytes = 1000 }, status, time, () => compactions++, () => collections++);
+        void TickAt(double minutes)
+        {
+            time.Now = TimeSpan.FromMinutes(minutes);
+            budget.Tick();
+        }
+
+        TickAt(1.9);
+        Assert.Equal((0, 0), (collections, compactions));
+
+        // First the background collection, which finds the free space; the compaction when it is over
+        TickAt(2);
+        TickAt(2.1);
+        Assert.Equal((1, 0), (collections, compactions));
+        TickAt(2.3);
+        Assert.Equal((1, 1), (collections, compactions));
+
+        // Again after ten minutes, without any input. Nothing to gain this time: the next one waits twice as long
+        TickAt(11.9);
+        Assert.Equal(1, collections);
+        status.Status = Process(300);
+        TickAt(12);
+        TickAt(12.3);
+        Assert.Equal((2, 1), (collections, compactions));
+        TickAt(31);
+        Assert.Equal(2, collections);
+        TickAt(32);
+        Assert.Equal(3, collections);
+
+        // The user is back before the compaction: no pause
+        status.Status = Process(300) with { LargeObjectFragmentedBytes = Worthwhile };
+        budget.NotifyUserActivity();
+        TickAt(32.3);
+        Assert.Equal((3, 1), (collections, compactions));
+    }
+
+    [Fact]
+    public void ARegionLetGoOfIsCollectedSoonAndTidiedAtTheNextQuietMoment()
+    {
+        var status = new FixedStatus { Status = Process(300) };
+        var time = new ManualTime();
+        var collections = 0;
+        var compactions = 0;
+        using var budget = new MemoryBudget(
+            new MemoryBudgetOptions { OverrideBytes = 1000 }, status, time, () => compactions++, () => collections++);
+        void TickAt(double minutes)
+        {
+            time.Now = TimeSpan.FromMinutes(minutes);
+            budget.Tick();
+        }
+
+        // Someone is steering: only the collection in the background, once
+        TickAt(1);
+        budget.NotifyUserActivity();
+        budget.NoteRegionReleased();
+        TickAt(1.4);
+        Assert.Equal(0, collections);
+        TickAt(1.5);
+        TickAt(2);
+        Assert.Equal((1, 0), (collections, compactions));
+
+        // Nobody for two minutes: the round, which finds nothing, so the next one is far off
+        TickAt(3);
+        TickAt(3.3);
+        Assert.Equal((2, 0), (collections, compactions));
+
+        // A script teleports them on: one round, not a collection and a round
+        budget.NoteRegionReleased();
+        status.Status = Process(300) with { LargeObjectFragmentedBytes = MemoryBudget.QuietCompactionWorthwhileBytes };
+        TickAt(3.8);
+        Assert.Equal((3, 0), (collections, compactions));
+        TickAt(4.1);
+        Assert.Equal((3, 1), (collections, compactions));
+    }
+
+    [Fact]
+    public void CachesAreTidiedEveryTenSecondsWithoutAnyPressure()
+    {
+        var time = new ManualTime();
+        using var budget = CreateBudget(new FixedStatus { Status = Process(300) }, time, 1000, () => { });
+        var cache = new TidiedCache();
+        budget.Register(cache);
+        foreach (var seconds in (int[])[2, 10, 12, 19, 20])
+        {
+            time.Now = TimeSpan.FromSeconds(seconds);
+            budget.Tick();
+        }
+
+        Assert.Equal((2, 0), (cache.Tidied, cache.Trimmed));
+    }
+
+    private sealed class TidiedCache : ITrimmableCache
+    {
+        public int Tidied { get; private set; }
+
+        public int Trimmed { get; private set; }
+
+        public string Name => "tidied";
+
+        public int TrimPriority => 0;
+
+        public long EstimatedBytes => 0;
+
+        public long Trim(MemoryPressure level)
+        {
+            Trimmed++;
+            return 0;
+        }
+
+        public void TidyIdle() => Tidied++;
+    }
+
+    [Theory]
+    [InlineData(512, 900, 1)]
+    [InlineData(300, 600, 0)]
+    [InlineData(150, 130, 1)]
+    [InlineData(100, 50, 0)]
+    public void WhatTheCollectorKeepsUnusedIsGivenBackAtAQuietMomentOnly(long unusedMegabytes, long heapMegabytes, int expected)
+    {
+        var status = new FixedStatus { Status = Process(300) with { UnusedCommittedBytes = unusedMegabytes << 20, HeapBytes = heapMegabytes << 20 } };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = new MemoryBudget(
+            new MemoryBudgetOptions { OverrideBytes = 1000 }, status, time, () => compactions++, () => { });
+        time.Now = TimeSpan.FromMinutes(1);
+        budget.NotifyUserActivity();
+        budget.RequestCompaction("region-change");
+        budget.Tick();
+        Assert.Equal(0, compactions);
+
+        time.Now = TimeSpan.FromMinutes(3);
+        budget.Tick();
+        time.Now = TimeSpan.FromMinutes(3.3);
+        budget.Tick();
+        Assert.Equal(expected, compactions);
+    }
+
+    [Fact]
     public void RequestedCompactionDoesNotChangeThePressureBackOff()
     {
         // Critical pressure compacts at 0 s; a requested compaction at 125 s recovers nothing, but the
@@ -649,6 +795,45 @@ public sealed class MemoryBudgetTests
         Assert.Equal(release ? [offscreen] : [], notified);
         Assert.Equal(release ? (1, 40) : (0, 0), scene.IdleInactiveChainsReleased);
         Assert.False(keptChain.IsReleased);
+    }
+
+    [Fact]
+    public void AViewLongOutOfSightKeepsOnlyWhatCannotBeLoadedAgain()
+    {
+        var scene = new WorldScene();
+        var compressed = Guid.NewGuid();
+        var plain = Guid.NewGuid();
+        var bake = Guid.NewGuid();
+        scene.ApplyTexture(new WorldTextureAsset(compressed, 8, 8, new byte[256], true)
+        {
+            Compressed = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]),
+        });
+        scene.ApplyTexture(new WorldTextureAsset(plain, 4, 4, new byte[64], false));
+        scene.ApplyTexture(new WorldTextureAsset(bake, 4, 4, new byte[64], false));
+        scene.MarkTextureReloadable(compressed);
+        scene.MarkTextureReloadable(plain);
+        // Drawn before the view went: that does not keep them
+        scene.SetActiveTextureIds(new HashSet<Guid> { compressed, plain, bake });
+        Assert.True(scene.TryGetTexture(bake, out var bakeAsset));
+
+        var (count, bytes) = scene.ReleaseUnseenTextures();
+
+        Assert.Equal(2, count);
+        Assert.True(bytes >= 256 + 40 + 64);
+        Assert.True(scene.TryGetTexture(compressed, out var kept));
+        Assert.Empty(kept!.Rgba);
+        Assert.True(kept.HasAlpha);
+        Assert.True(scene.IsTextureUploaded(compressed));
+        Assert.False(scene.TryGetTexture(plain, out _));
+        Assert.Equal(bakeAsset!.RetainedByteCount + kept.RetainedByteCount, scene.TextureBytes);
+        Assert.Same(bakeAsset, scene.Capture().Textures[bake]);
+
+        // The renderer asks for what it draws
+        scene.RequestTextureReload(compressed);
+        var reloads = new List<Guid>();
+        scene.DrainTextureReloadRequests(reloads);
+        Assert.Equal([compressed], reloads);
+        Assert.Equal((0, 0L), scene.ReleaseUnseenTextures());
     }
 
     [Fact]

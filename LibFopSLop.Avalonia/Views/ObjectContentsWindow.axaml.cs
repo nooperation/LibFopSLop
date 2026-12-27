@@ -37,6 +37,9 @@ namespace LibFopSLop.Avalonia.Views
                     ShowWhatIsPossible();
                 }
             };
+            void ShowSharing(object? sender, EventArgs e) => ShowWhatIsPossible();
+            owner.EditorSharing.Changed += ShowSharing;
+            Closed += (_, _) => owner.EditorSharing.Changed -= ShowSharing;
             ShowWhatIsPossible();
             Opened += async (_, _) => await _viewModel.LoadAsync();
         }
@@ -97,12 +100,43 @@ namespace LibFopSLop.Avalonia.Views
             NewScriptButton.IsEnabled = NewLuaScriptButton.IsEnabled = NewNotecardButton.IsEnabled = AddButton.IsEnabled = change;
             NewLuaScriptButton.IsVisible = view.CanCreateLua;
             TakeAllButton.IsEnabled = idle && view.All.Count > 0;
+            var isShared = _owner?.EditorSharing.IsShared(view.ObjectId) == true;
+            CodeButton.Content = isShared ? "Stop editing in Visual Studio Code" : "Edit in Visual Studio Code";
+            CodeButton.IsEnabled = isShared || change;
             OpenButton.IsEnabled = OpenMenu.IsEnabled = one?.CanOpen == true;
             PlayButton.IsVisible = PlayMenu.IsVisible = one?.CanPlay == true;
             PropertiesButton.IsEnabled = PropertiesMenu.IsEnabled = one is not null;
             RenameButton.IsEnabled = RenameMenu.IsEnabled = change && one is not null && ObjectContentsRules.AllowsModify(one.Rights);
             TakeButton.IsEnabled = TakeMenu.IsEnabled = idle && selected.Length > 0;
             DeleteButton.IsEnabled = DeleteMenu.IsEnabled = change && selected.Length > 0;
+        }
+
+        private async void OnCodeClick(object? sender, RoutedEventArgs e)
+        {
+            if (_viewModel is not { } view || _owner?.EditorSharing is not { } sharing)
+            {
+                return;
+            }
+
+            if (sharing.IsShared(view.ObjectId))
+            {
+                sharing.Unshare(view.ObjectId);
+                view.ReportSharing("Visual Studio Code no longer sees this object.");
+                return;
+            }
+
+            view.ReportSharing("Reading the object for Visual Studio Code…");
+            var error = await sharing.ShareObjectAsync(view.ObjectId);
+            if (error.Length == 0)
+            {
+                error = EditorLink.EditorLinkLauncher.Open(EditorLink.EditorLinkLauncher.AddressFor(sharing.Port, sharing.RootOfShared(view.ObjectId), string.Empty));
+                if (error.Length > 0)
+                {
+                    sharing.Unshare(view.ObjectId);
+                }
+            }
+
+            view.ReportSharing(error.Length > 0 ? error : "Open in Visual Studio Code. It sees this object until you stop it here or sign out.");
         }
 
         private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e) => ShowWhatIsPossible();
@@ -160,7 +194,24 @@ namespace LibFopSLop.Avalonia.Views
             }
             else
             {
-                _ = InventoryItemOpener.OpenAsync(Owner as Window ?? this, _owner, new InventoryItemOpenRequest(item.ItemId, item.Name, InventorySource.Personal, item.AssetId, item.AssetType, item.Details.Item.InventoryType));
+                var view = _viewModel;
+                var objectId = view.ObjectId;
+                var request = new InventoryItemOpenRequest(item.ItemId, item.Name, InventorySource.Personal, item.AssetId, item.AssetType, item.Details.Item.InventoryType)
+                {
+                    InObject = new ObjectItemTarget(objectId, view.ObjectName, item.Details)
+                    {
+                        Rights = item.Rights,
+                        CanChangeObject = view.CanChange,
+                        Saved = () =>
+                        {
+                            if (IsVisible && view.ObjectId == objectId)
+                            {
+                                _ = view.LoadAsync();
+                            }
+                        },
+                    },
+                };
+                _ = InventoryItemOpener.OpenAsync(Owner as Window ?? this, _owner, request);
             }
 
             return true;

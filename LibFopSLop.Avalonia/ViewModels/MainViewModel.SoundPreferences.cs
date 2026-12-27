@@ -15,7 +15,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Raised when the effective parcel music gain changes; the window applies it to the stream.</summary>
         public event EventHandler<float>? ParcelMusicGainChanged;
 
-        public float ParcelMusicGain => Math.Max(_parcelMusicGain, 0f);
+        public float ParcelMusicGain => Math.Max(_parcelMusicGain, 0f) * (SleepTimer?.LoudnessAt(TrueTime.Now) ?? 1f);
 
         /// <summary>AudioLevelMaster as 0-100, applied at once (the status bar volume control).</summary>
         public double MasterVolumePercent
@@ -127,23 +127,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private Vector3 ListenerVelocity(SecondLifeClient client)
         {
-            if (client.Objects.FindObserved(SelfId) is { ParentLocalId: not 0 } self)
+            if (client.Avatar.FindSeat(SelfId) is { } seat)
             {
-                var current = self;
-                for (var depth = 0; depth < 16 && current.ParentLocalId != 0; depth++)
-                {
-                    if (client.Objects.TryGetObservedByLocalId(current.RegionHandle, current.ParentLocalId, out var parent) == false)
-                    {
-                        break;
-                    }
-
-                    current = parent;
-                }
-
-                if (current.LocalId != self.LocalId)
-                {
-                    return current.Velocity ?? Vector3.Zero;
-                }
+                return seat.Velocity ?? Vector3.Zero;
             }
 
             return client.Avatar.Motion?.Velocity ?? Vector3.Zero;

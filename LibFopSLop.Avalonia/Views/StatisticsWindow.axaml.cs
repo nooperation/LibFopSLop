@@ -149,6 +149,10 @@ namespace LibFopSLop.Avalonia.Views
                 var month = data.ThisMonth;
                 var limit = _owner.Settings.MonthlyDataLimitGigabytes;
                 DataMonthText.Text = limit > 0 ? $"{month} ({DataAmount.Format(month.Total)} of {limit} GB)" : month.ToString();
+                if (_owner.SavesData)
+                {
+                    DataSessionText.Text += ", saving data";
+                }
             }
 
             var viewport = _viewport?.Invoke();

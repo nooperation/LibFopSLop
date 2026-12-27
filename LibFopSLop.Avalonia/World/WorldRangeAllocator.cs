@@ -138,6 +138,31 @@ namespace LibFopSLop.Avalonia.World
             Capacity = capacity;
         }
 
+        /// <summary>Where the last allocation ends.</summary>
+        public long End => _free.Count > 0 && _free[^1].Start + _free[^1].Length == Capacity ? _free[^1].Start : Capacity;
+
+        /// <summary>Gives free space at the end back; allocations never move.</summary>
+        public void Shrink(long capacity)
+        {
+            var end = End;
+            capacity = Math.Max(capacity, end);
+            if (capacity >= Capacity)
+            {
+                return;
+            }
+
+            if (capacity == end)
+            {
+                _free.RemoveAt(_free.Count - 1);
+            }
+            else
+            {
+                _free[^1] = (end, capacity - end);
+            }
+
+            Capacity = capacity;
+        }
+
         /// <summary>Forgets every allocation (the arena was cleared).</summary>
         public void Reset()
         {

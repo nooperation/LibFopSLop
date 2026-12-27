@@ -245,6 +245,11 @@ namespace LibFopSLop.Client
         {
             _departedRegions.Remove(departed);
             RetireTransport(departed.Transport);
+            if (code != "Returned")
+            {
+                _services.ObjectCache?.Release(departed.RegionHandle);
+            }
+
             if (departed.Link is { } link)
             {
                 _ = link.DisposeAsync();

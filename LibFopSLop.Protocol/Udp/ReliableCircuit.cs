@@ -8,7 +8,9 @@ namespace LibFopSLop.Protocol.Udp
     /// </summary>
     /// <remarks>
     /// The send window holds 256 reliable packets, including undrained expirations. Each packet can be retried
-    /// three times before expiring: at five-second intervals for the startup exchanges, one second otherwise.
+    /// three times before expiring, after five times the measured ping but at least a second (llcircuit.cpp:354-357). The
+    /// startup exchanges are repeated nine times at two-second intervals: four tries in the official twenty seconds are too
+    /// few on a poor network, and the simulator ignores the repeats it does not need.
     /// The receive history remembers the last 4096 distinct
     /// reliable packets. Up to 4096 distinct ACKs and 1024 outgoing datagrams can be queued; application sends
     /// are limited to the first 768 output slots to leave room for protocol traffic. An overloaded ACK queue
@@ -25,8 +27,10 @@ namespace LibFopSLop.Protocol.Udp
         private const int MaxAcksPerPacket = 250;
         private const int AckMtu = 1200;
         private const int MaxRetries = 3;
+        private const int MaxStartupRetries = 9;
+        private const int RetryPingFactor = 5;
         private static readonly TimeSpan s_retryInterval = TimeSpan.FromSeconds(1);
-        private static readonly TimeSpan s_startupRetryInterval = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan s_startupRetryInterval = TimeSpan.FromSeconds(2);
 
         private readonly Dictionary<uint, LinkedListNode<PendingSend>> _pending = [];
         private readonly LinkedList<PendingSend> _sendOrder = new();
@@ -53,9 +57,9 @@ namespace LibFopSLop.Protocol.Udp
         private TimeSpan? _pingDelayAveraged;
         private bool _pingInTransit;
 
-        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now, int maxRetries = MaxRetries)
+        public uint Send(MessageId message, byte[] body, bool reliable, bool zeroCode, TimeSpan now, int? maxRetries = null)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(maxRetries);
+            ArgumentOutOfRangeException.ThrowIfNegative(maxRetries ?? 0);
             ArgumentNullException.ThrowIfNull(body);
             if (_output.Count >= ApplicationQueueSize)
             {
@@ -76,8 +80,8 @@ namespace LibFopSLop.Protocol.Udp
             if (reliable)
             {
                 var isStartupMessage = message is MessageId.UseCircuitCode or MessageId.RegionHandshakeReply or MessageId.CompleteAgentMovement;
-                var interval = isStartupMessage ? s_startupRetryInterval : s_retryInterval;
-                pending = new PendingSend(sequence, datagram, now, interval, maxRetries);
+                var retries = maxRetries ?? (isStartupMessage ? MaxStartupRetries : MaxRetries);
+                pending = new PendingSend(sequence, datagram, now, isStartupMessage ? s_startupRetryInterval : null, retries);
                 _pending.Add(sequence, _sendOrder.AddLast(pending));
             }
 
@@ -258,11 +262,18 @@ namespace LibFopSLop.Protocol.Udp
             _lastNow = now;
             FlushAcks();
 
+            // The average alone: a ping whose answer was lost would otherwise slow every repeat down
+            var retryInterval = (_pingDelayAveraged ?? TimeSpan.Zero) * RetryPingFactor;
+            if (retryInterval < s_retryInterval)
+            {
+                retryInterval = s_retryInterval;
+            }
+
             for (var node = _sendOrder.First; node is not null;)
             {
                 var pending = node.Value;
                 node = node.Next;
-                if (now - pending.LastQueued < pending.RetryAfter)
+                if (now - pending.LastQueued < (pending.RetryAfter ?? retryInterval))
                 {
                     continue;
                 }
@@ -399,11 +410,12 @@ namespace LibFopSLop.Protocol.Udp
 
         private readonly record struct Outgoing(byte[] Datagram, PendingSend? Pending, bool HasAppendedAcks);
 
-        private sealed class PendingSend(uint sequence, byte[] datagram, TimeSpan now, TimeSpan retryAfter, int maxRetries)
+        private sealed class PendingSend(uint sequence, byte[] datagram, TimeSpan now, TimeSpan? retryAfter, int maxRetries)
         {
             public uint Sequence { get; } = sequence;
             public byte[] Datagram { get; } = datagram;
-            public TimeSpan RetryAfter { get; } = retryAfter;
+            /// <summary>Null for the interval that follows the ping.</summary>
+            public TimeSpan? RetryAfter { get; } = retryAfter;
             public TimeSpan LastQueued { get; set; } = now;
             public int MaxRetries { get; } = maxRetries;
             public int Retries { get; set; }

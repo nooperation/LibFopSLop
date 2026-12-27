@@ -481,7 +481,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void AskForProperties(SecondLifeClient client, List<FoundObject> all)
         {
             var found = all.Where(item => (item.IsWorn == false || _withWorn) && (item.IsPart == false || _withParts)).ToArray();
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var asked = 0;
             var waiting = 0;
             var open = new List<FoundObject>();
@@ -552,7 +552,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void ReadPeople(SecondLifeClient client, List<FoundObject> found)
         {
-            if (_isReadingNames || DateTimeOffset.UtcNow < _noNamesBefore)
+            if (_isReadingNames || TrueTime.UtcNow < _noNamesBefore)
             {
                 return;
             }
@@ -632,7 +632,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             catch (Exception exception)
             {
-                _noNamesBefore = DateTimeOffset.UtcNow + s_nameRetry;
+                _noNamesBefore = TrueTime.UtcNow + s_nameRetry;
                 ForgetUnansweredNames();
                 DiagnosticsHub.Record("object-search", "Reading names failed.", new { error = exception.Message });
             }

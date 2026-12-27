@@ -96,7 +96,7 @@ namespace LibFopSLop.Avalonia.Services
             return true;
         }
 
-        private static IEnumerable<string> ReadLines(string path)
+        internal static IEnumerable<string> ReadLines(string path)
         {
             // The log writer keeps today's files open
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);

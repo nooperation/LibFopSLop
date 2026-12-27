@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace LibFopSLop.Avalonia.World
@@ -92,33 +93,41 @@ namespace LibFopSLop.Avalonia.World
             while (true)
             {
                 helper.Signal.Wait();
-                LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
-                var work = helper.Work;
-                var batch = helper.Batch;
-                helper.Work = null;
-                helper.Batch = null;
-                try
-                {
-                    work?.Invoke();
-                }
-                catch (Exception exception)
-                {
-                    LibFopSLop.Avalonia.Services.DiagnosticsHub.Record("renderer", "World helper work failed.", new
-                    {
-                        type = exception.GetType().Name,
-                        message = exception.Message,
-                    });
-                }
-                finally
-                {
-                    // Park before signalling, so the caller's next batch finds this helper idle.
-                    lock (s_gate)
-                    {
-                        s_idle.Push(helper);
-                    }
+                RunOnce(helper);
+            }
+        }
 
-                    batch?.Complete();
+        // A method of its own: in the loop, which never ends, the last work stays in a local variable while the helper is
+        // idle, and with it the whole scene and avatar build it was for. The least used helper kept them for hours.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunOnce(Helper helper)
+        {
+            LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
+            var work = helper.Work;
+            var batch = helper.Batch;
+            helper.Work = null;
+            helper.Batch = null;
+            try
+            {
+                work?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                LibFopSLop.Avalonia.Services.DiagnosticsHub.Record("renderer", "World helper work failed.", new
+                {
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+            }
+            finally
+            {
+                // Park before signalling, so the caller's next batch finds this helper idle.
+                lock (s_gate)
+                {
+                    s_idle.Push(helper);
                 }
+
+                batch?.Complete();
             }
         }
     }

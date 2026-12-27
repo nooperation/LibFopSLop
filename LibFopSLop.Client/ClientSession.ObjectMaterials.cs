@@ -36,6 +36,12 @@ namespace LibFopSLop.Client
         public string? Detail { get; }
     }
 
+    /// <summary>
+    /// How this session's glTF overrides arrived: messages from the simulator, overrides put on objects that came from
+    /// the object cache, and of those the ones the simulator then sent as well, the same or changed.
+    /// </summary>
+    public readonly record struct MaterialOverrideStatistics(long Messages, long Restored, long SentAgain, long SentChanged);
+
     /// <summary>One glTF override update in a batched ModifyMaterialParams request.</summary>
     public sealed record ObjectMaterialFaceUpdate(Guid ObjectId, int Face, string GltfJson);
 
@@ -187,6 +193,16 @@ namespace LibFopSLop.Client
 
         private readonly System.Collections.Concurrent.ConcurrentDictionary<(ulong Region, uint LocalId), MaterialOverrideState>
             _materialOverrides = new();
+        private long _overrideMessages;
+        private long _overridesRestored;
+        private long _overridesSentAgain;
+        private long _overridesSentChanged;
+
+        public MaterialOverrideStatistics MaterialOverrideStatistics => new(
+            Interlocked.Read(ref _overrideMessages),
+            Interlocked.Read(ref _overridesRestored),
+            Interlocked.Read(ref _overridesSentAgain),
+            Interlocked.Read(ref _overridesSentChanged));
 
         private void ObserveGenericStreamingMessage(Packet packet, ulong regionHandle)
         {
@@ -202,6 +218,16 @@ namespace LibFopSLop.Client
             }
 
             var state = _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState());
+            Interlocked.Increment(ref _overrideMessages);
+            if (Interlocked.Exchange(ref state.RestoredFrom, null) is { } restored)
+            {
+                Interlocked.Increment(ref _overridesSentAgain);
+                if (data.SequenceEqual(restored) == false)
+                {
+                    Interlocked.Increment(ref _overridesSentChanged);
+                }
+            }
+
             state.Apply(faces);
             // Persist the latest message with the object cache so a cache-hit object gets its override
             // back next session (llgltfmateriallist.cpp cacheFullUpdateGLTFOverride).
@@ -260,7 +286,10 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState()).Apply(faces);
+            var state = _materialOverrides.GetOrAdd((regionHandle, localId), static _ => new MaterialOverrideState());
+            state.RestoredFrom = message;
+            state.Apply(faces);
+            Interlocked.Increment(ref _overridesRestored);
         }
 
         /// <summary>Test seam: the number of stored override rows.</summary>
@@ -276,6 +305,9 @@ namespace LibFopSLop.Client
             private readonly object _gate = new();
             private readonly Dictionary<int, ObjectMaterialFaceOverride> _faces = [];
             private ObjectMaterialOverrideEvent? _event;
+
+            /// <summary>The message from the object cache, until the simulator sends one of its own.</summary>
+            public byte[]? RestoredFrom;
 
             /// <summary>The cached merged event; rebuilt only after <see cref="Apply"/> or when the object id resolves.</summary>
             public ObjectMaterialOverrideEvent? GetEvent(ulong regionHandle, uint localId, Guid? objectId)

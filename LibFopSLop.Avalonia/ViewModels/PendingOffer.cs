@@ -34,7 +34,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Message = message;
             Detail = detail;
             _respond = respond;
-            ReceivedAt = DateTimeOffset.Now;
+            ReceivedAt = TrueTime.Now;
         }
 
         /// <summary>The official notification name, for the well and diagnostics.</summary>

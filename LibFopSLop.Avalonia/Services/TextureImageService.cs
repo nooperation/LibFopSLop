@@ -463,7 +463,7 @@ namespace LibFopSLop.Avalonia.Services
             MaximumBytes = maximumBytes;
             _measure = measure;
             Name = name;
-            _time = time ?? TimeProvider.System;
+            _time = time ?? TrueTime.Provider;
         }
 
         public string Name { get; }

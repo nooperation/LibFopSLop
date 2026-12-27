@@ -33,7 +33,6 @@ public partial class MainWindow : Window
     private bool _allowClose;
     private bool _interactionRunning;
     private readonly Dictionary<Guid, ScriptDialogWindow> _scriptDialogWindows = [];
-    private readonly Dictionary<Guid, ScriptPermissionWindow> _scriptPermissionWindows = [];
     private InventoryWindow? _inventoryWindow;
 
     /// <summary>Inventory windows opened beside the first one.</summary>
@@ -127,8 +126,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        TakeWorldViewOutOfItsTab();
         PropertyChanged += OnWindowStateChanged;
         _parcelMusic.MusicTitleChanged += OnMusicTitleChanged;
+        _parcelMusic.PlaybackStopped += OnMusicEnded;
         StartForegroundWatch();
         StartLagHistory();
         _hoverTipRefreshTimer = new DispatcherTimer(DispatcherPriority.Default)
@@ -186,7 +187,8 @@ public partial class MainWindow : Window
         var heldKeyActivityTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
         heldKeyActivityTimer.Tick += (_, _) =>
         {
-            if (_worldHeldKeys.Count > 0)
+            // A pause would also show in a film, and be heard in voice
+            if (_worldHeldKeys.Count > 0 || _film is not null || _viewModel?.IsAnyoneSpeaking == true)
             {
                 MemoryBudget.Shared.NotifyUserActivity();
             }
@@ -216,8 +218,10 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             CloseChatWindows();
+            CloseReadMessagePopups(isInFront: true);
             ChatLogService.Flush();
             (DataContext as MainViewModel)?.SaveConversationLogNow();
+            (DataContext as MainViewModel)?.FinishSavesBeforeExit();
             // Inventory cache saves are debounced (5 s quiet / 30 s max); write any pending changes on exit.
             (DataContext as MainViewModel)?.InventoryCache.Dispose();
         };
@@ -293,6 +297,15 @@ public partial class MainWindow : Window
             _ = _viewModel?.SendScriptMouseButtonAsync(request.Down);
         };
         StartAwayWatch();
+        Opened += (_, _) =>
+        {
+            _viewModel?.SetWindowActive(ForegroundWindow.Is(this));
+            StartTaskbarButton();
+            if (_viewModel is { } accounts)
+            {
+                StartAccounts(accounts);
+            }
+        };
         StartCameraReports();
         WorldViewport.MouselookZoomInRequested += (_, _) =>
         {
@@ -349,6 +362,19 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Turns the camera to something. The world comes to the front first: its view has no camera before it is shown.</summary>
+    private void FrameInWorld(Guid objectId, System.Numerics.Vector3 position)
+    {
+        if (ReferenceEquals(CenterTabs.SelectedItem, WorldTab))
+        {
+            WorldViewport.FrameObjectAt(objectId, position);
+            return;
+        }
+
+        SelectCenterTab("world");
+        Dispatcher.UIThread.Post(() => WorldViewport.FrameObjectAt(objectId, position), DispatcherPriority.Background);
+    }
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
@@ -400,7 +426,7 @@ public partial class MainWindow : Window
         viewModel.DebugBeaconsRequested += (_, beacons) =>
             WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
         viewModel.FoundObjectBeaconsRequested += (_, beacons) => WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.ObjectSearch);
-        viewModel.ZoomToObjectRequested += (_, target) => WorldViewport.FrameObjectAt(target.ObjectId, target.Position);
+        viewModel.ZoomToObjectRequested += (_, target) => FrameInWorld(target.ObjectId, target.Position);
         viewModel.CategoryBeaconsRequested += (_, beacons) =>
         {
             WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Categories);
@@ -419,13 +445,21 @@ public partial class MainWindow : Window
         viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;
         viewModel.EventReminderDue += OnEventReminderDue;
+        viewModel.TimerDue += OnTimerDue;
+        viewModel.SleepTimerNear += OnSleepTimerNear;
+        viewModel.SleepTimerDue += (_, _) => StopParcelMusic();
+        viewModel.GroupTagPlacesRequested += OnGroupTagPlacesRequested;
+        viewModel.AllNoticesRequested += OnAllNoticesRequested;
+        viewModel.PlaceSettingsRequested += OnPlaceSettingsRequested;
         viewModel.MutesRequested += OnMutesRequested;
         viewModel.ConversationLogRequested += OnConversationLogRequested;
         viewModel.AttentionRequested += OnAttentionRequested;
+        viewModel.MessagePopupRequested += OnMessagePopupRequested;
         viewModel.RegionRestartWarned += OnRegionRestartWarned;
         viewModel.ParcelMusicGainChanged += (_, _) => FadeParcelMusic();
         viewModel.ObjectInspectRequested += OnObjectInspectRequested;
         viewModel.WornListRequested += OnWornListRequested;
+        viewModel.SavedChatsOfRequested += (_, account) => ShowSavedChats()?.ShowChatWith(account);
         viewModel.TeleportHistoryRequested += OnTeleportHistoryRequested;
         viewModel.BumpsRequested += OnBumpsRequested;
         viewModel.ScriptInfoRequested += OnScriptInfoRequested;
@@ -435,8 +469,8 @@ public partial class MainWindow : Window
         viewModel.StatisticsRequested += OnStatisticsRequested;
         viewModel.ExperiencesRequested += OnExperiencesRequested;
         viewModel.MyEnvironmentsRequested += OnMyEnvironmentsRequested;
-        viewModel.EnvironmentEditorRequested += (_, request) => ShowEnvironmentEditor(request.Kind, request.Item, request.Source);
-        viewModel.DayCycleEditorRequested += (_, request) => ShowDayCycleEditor(request.Item, request.Source);
+        viewModel.EnvironmentEditorRequested += (_, request) => ShowEnvironmentEditor(request.Kind, request.Item, request.Source, request.InObject);
+        viewModel.DayCycleEditorRequested += (_, request) => ShowDayCycleEditor(request.Item, request.Source, request.InObject);
         viewModel.ScriptQueueStarted += OnScriptQueueStarted;
         viewModel.ExperienceProfileRequested += OnExperienceProfileRequested;
         viewModel.PerformanceRequested += OnPerformanceRequested;
@@ -453,6 +487,7 @@ public partial class MainWindow : Window
         viewModel.BulkUploadRequested += OnBulkUploadRequested;
         viewModel.AddFriendRequested += OnAddFriendRequested;
         viewModel.GroupInfoRequested += OnGroupInfoRequested;
+        viewModel.CreateGroupRequested += OnCreateGroupRequested;
         viewModel.GroupNoticesRequested += OnGroupNoticesRequested;
         viewModel.PayRequested += OnPayRequested;
         viewModel.BuyRequested += OnBuyRequested;
@@ -464,12 +499,14 @@ public partial class MainWindow : Window
         viewModel.FriendshipOfferReceived += OnFriendshipOfferReceived;
         viewModel.GroupInvitationReceived += OnGroupInvitationReceived;
         viewModel.InventoryOfferReceived += OnInventoryOfferReceived;
+        viewModel.EditsLinkedParts = () => WorldViewport.EditLinkedParts;
         viewModel.AcceptedItemOpenRequested += (_, request) => Dispatcher.UIThread.Post(() => _ = InventoryItemOpener.OpenAsync(this, viewModel, request));
         viewModel.CallingCardOfferReceived += OnCallingCardOfferReceived;
         viewModel.ConferenceInvitationReceived += OnConferenceInvitationReceived;
         viewModel.TeleportOfferReceived += OnTeleportOfferReceived;
         viewModel.SimulatorAlertReceived += OnSimulatorAlertReceived;
         viewModel.DisconnectedNoticeRequested += OnDisconnectedNoticeRequested;
+        viewModel.AccountChanged += OnAccountChanged;
         viewModel.LoadUrlReceived += OnLoadUrlReceived;
         viewModel.UrlFloaterReceived += OnUrlFloaterReceived;
         viewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -527,6 +564,32 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(MainViewModel.VoiceVisualizerEnabled) && _viewModel is { } voiceModel)
         {
             WorldViewport.ShowVoiceDots = voiceModel.VoiceVisualizerEnabled;
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.SoundOutputId))
+        {
+            MoveMusic();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.UsesMediaKeys))
+        {
+            UpdateMediaKeys();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.SleepTimerHeader))
+        {
+            CloseSleepNotice();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.IsConnected) && _viewModel is { } account)
+        {
+            MarkAccount(account.IsConnected ? account.SelfLegacyName : null);
+        }
+
+        if (e.PropertyName is nameof(MainViewModel.UnreadForTaskbar) or nameof(MainViewModel.ShowsTaskbarState) or nameof(MainViewModel.LongWorkProgress)
+            or nameof(MainViewModel.IsConnected) or nameof(MainViewModel.MuteAllAudio) or nameof(MainViewModel.IsDoNotDisturb))
+        {
+            RefreshTaskbarButton();
         }
 
         // Mouselook left or refused by the view model (an RLV restriction, a script) keeps the viewport in step.
@@ -657,27 +720,18 @@ public partial class MainWindow : Window
                 () => _viewModel.SetChatPinned(conversation, conversation.IsPinned == false)));
         }
 
-        if (conversation.Kind == ConversationKind.Group)
-        {
-            var isQuiet = _viewModel.IsGroupQuiet(conversation.TargetId);
-            menu.Items.Add(CreateMenuItem(
-                isQuiet ? "Hear this group again" : "Quiet this group",
-                () => _viewModel.SetGroupQuiet(conversation.TargetId, conversation.Title, isQuiet == false)));
-            if (isQuiet == false)
-            {
-                foreach (var pause in MainViewModel.GroupPauses)
-                {
-                    menu.Items.Add(CreateMenuItem(
-                        $"Quiet this group for {pause.Label}",
-                        () => _viewModel.PauseGroup(conversation.TargetId, conversation.Title, pause.Length)));
-                }
-            }
-        }
-
         if (conversation.IsNearby)
         {
             var hides = conversation.HidesSenders;
             menu.Items.Add(CreateMenuItem(hides ? "Show everything" : "Hide what objects say", () => _viewModel.NearbyChatShows = hides ? 0 : (int)ShownSenders.People));
+        }
+
+        if (_viewModel.CanKeepOutOfLog(conversation))
+        {
+            var isSaved = _viewModel.IsChatSaved(conversation);
+            menu.Items.Add(CreateMenuItem(
+                isSaved ? "Do not save this chat on this computer" : "Save this chat on this computer again",
+                () => _viewModel.SetChatSaved(conversation, isSaved == false)));
         }
 
         if (_viewModel.HasUnreadConversations)
@@ -696,7 +750,23 @@ public partial class MainWindow : Window
         {
             menu.Items.Add(CreateMenuItem(
                 label,
-                () => RunInBackground(() => _viewModel.LeaveConversationAsync(conversation))));
+                () => RunInBackground(() => _viewModel.AskAndLeaveAsync(conversation))));
+        }
+
+        if (conversation.Kind == ConversationKind.Direct && conversation.TargetId != Guid.Empty)
+        {
+            // menu_conversation.xml has the entries of the person too; one submenu keeps this one short
+            var person = new MenuItem { Header = ResidentMenu.WithoutAccessKey(conversation.Title) };
+            ResidentMenu.AddTo(person.Items, _viewModel, this, conversation.TargetId, conversation.Title);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(person);
+        }
+        else if (conversation.Kind == ConversationKind.Group)
+        {
+            var group = new MenuItem { Header = ResidentMenu.WithoutAccessKey(conversation.Title) };
+            GroupMenu.AddTo(group.Items, _viewModel, this, conversation.TargetId, conversation.Title);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(group);
         }
 
         menu.Open(list);
@@ -746,7 +816,7 @@ public partial class MainWindow : Window
         }
 
         var menu = new ContextMenu();
-        AddResidentActions(menu, participant.AgentId, participant.Name, isObject: false);
+        ResidentMenu.AddTo(menu.Items, _viewModel, this, participant.AgentId, participant.Name);
         if (conversation.Kind == ConversationKind.Group && _viewModel is { } viewModel)
         {
             var groupId = conversation.TargetId;
@@ -813,12 +883,6 @@ public partial class MainWindow : Window
             "Turn towards",
             () => RunInBackground(() => _viewModel!.TurnTowardResidentAsync(person.AgentId, person.FormattedName))));
         menu.Items.Add(CreateMenuItem("What they wear…", () => _viewModel?.RequestWornList(person.AgentId, person.FormattedName)));
-        if (_viewModel?.VoiceConnected == true && _viewModel.InVoiceCall == false)
-        {
-            // menu_people_nearby "Call" (LLAvatarActions::startCall, enabled by canCall: voice on and working).
-            menu.Items.Add(CreateMenuItem("Voice call", () => RunInBackground(() => _viewModel!.StartVoiceCallAsync(person.AgentId, person.FormattedName))));
-        }
-
         if (person.InVoice)
         {
             // menu_people_nearby / inspect_avatar: the voice volume floater and Mute voice (LLAvatarActions::toggleMuteVoice).
@@ -829,7 +893,7 @@ public partial class MainWindow : Window
         }
 
         menu.Items.Add(new Separator());
-        AddResidentActions(menu, person.AgentId, person.Name, isObject: false);
+        ResidentMenu.AddTo(menu.Items, _viewModel!, this, person.AgentId, person.Name);
         menu.Items.Add(CreateMenuItem("Copy this list of people", CopyNearbyPeople));
         menu.Open(NearbyList);
         e.Handled = true;
@@ -909,65 +973,54 @@ public partial class MainWindow : Window
 
     internal void AddChatSenderActions(ContextMenu menu, ChatMessage message)
     {
-        AddResidentActions(
-            menu,
-            message.ProfileAgentId,
-            message.SenderLabel,
-            message.SenderKind == ChatSenderKind.Object);
+        if (message.SenderKind == ChatSenderKind.Object && message.SenderId != Guid.Empty)
+        {
+            AddObjectOwnerActions(menu, message.ProfileAgentId, message.SenderLabel, message.SenderId);
+        }
+        else
+        {
+            ResidentMenu.AddTo(menu.Items, _viewModel!, this, message.ProfileAgentId, message.SenderLabel);
+        }
     }
 
-    private void AddResidentActions(ContextMenu menu, Guid agentId, string name, bool isObject)
+    /// <param name="objectId">The object that spoke, of which <paramref name="agentId"/> is the owner and <paramref name="name"/> the name.</param>
+    private void AddObjectOwnerActions(ContextMenu menu, Guid agentId, string name, Guid objectId)
     {
+        // Who is asked about, written to or blocked is the owner, and must not get the name of the object
+        void WithOwner(Func<string, Task> action) => RunInBackground(async () => await action(await _viewModel!.OwnerNameAsync(agentId, name)));
+
         menu.Items.Add(CreateMenuItem(
-            isObject ? "View owner's profile" : "View profile",
+            "View owner's profile",
             () => Dispatcher.UIThread.Post(
-                () => _viewModel?.RequestResidentProfile(agentId, name),
+                () => WithOwner(owner =>
+                {
+                    _viewModel?.RequestResidentProfile(agentId, owner);
+                    return Task.CompletedTask;
+                }),
                 DispatcherPriority.Background)));
         var message = CreateMenuItem(
-            isObject ? "Send IM to owner…" : "Send IM…",
-            () => _viewModel?.OpenDirectMessage(agentId, name));
+            "Send IM to owner…",
+            () => WithOwner(owner =>
+            {
+                _viewModel?.OpenDirectMessage(agentId, owner);
+                return Task.CompletedTask;
+            }));
         message.IsEnabled = _viewModel?.RlvAllowsConversation(agentId) != false;
         menu.Items.Add(message);
-        menu.Items.Add(CreateMenuItem(
-            isObject ? "Add owner as friend…" : "Add friend…",
-            () => RunInBackground(() => RequestPrompts.OfferFriendshipAsync(_viewModel!, this, agentId, name))));
-        menu.Items.Add(CreateMenuItem(
-            "Teleport to…",
-            () => RunInBackground(() => _viewModel!.TeleportToAgentAsync(agentId, name))));
-        menu.Items.Add(CreateMenuItem(
-            "Offer teleport",
-            () => RunInBackground(() => RequestPrompts.OfferTeleportAsync(_viewModel!, this, agentId, name))));
-        menu.Items.Add(CreateMenuItem(
-            "Request teleport",
-            () => RunInBackground(() => RequestPrompts.RequestTeleportAsync(_viewModel!, this, agentId, name))));
+        menu.Items.Add(CreateMenuItem("Add owner as friend…", () => WithOwner(owner => RequestPrompts.OfferFriendshipAsync(_viewModel!, this, agentId, owner))));
+        menu.Items.Add(CreateMenuItem("Teleport to owner…", () => WithOwner(owner => _viewModel!.TeleportToAgentAsync(agentId, owner))));
+        menu.Items.Add(CreateMenuItem("Offer owner a teleport", () => WithOwner(owner => RequestPrompts.OfferTeleportAsync(_viewModel!, this, agentId, owner))));
+        menu.Items.Add(CreateMenuItem("Request teleport from owner", () => WithOwner(owner => RequestPrompts.RequestTeleportAsync(_viewModel!, this, agentId, owner))));
         menu.Items.Add(new Separator());
         menu.Items.Add(CreateMenuItem(
             "Report abuse…",
-            () => Dispatcher.UIThread.Post(
-                () => _ = ShowAbuseReportAsync(agentId, name),
-                DispatcherPriority.Background)));
-        menu.Items.Add(CreateMenuItem(
-            "Block",
-            () => RunInBackground(() => _viewModel!.BlockResidentAsync(agentId, name))));
-        if (isObject == false)
-        {
-            menu.Items.Add(ResidentMenu.CreateBlockForItem(_viewModel!, agentId, name));
-        }
-
+            () => Dispatcher.UIThread.Post(() => _ = ShowAbuseReportAsync(objectId, name, isObject: true), DispatcherPriority.Background)));
+        menu.Items.Add(CreateMenuItem("Block object", () => RunInBackground(() => _viewModel!.MuteObjectAsync(objectId, name))));
+        menu.Items.Add(CreateMenuItem("Block owner…", () => WithOwner(owner => _viewModel!.BlockResidentAsync(agentId, owner))));
         menu.Items.Add(new Separator());
-        menu.Items.Add(CreateMenuItem(
-            isObject ? "Copy object name" : "Copy name",
-            () => CopyToClipboard(isObject ? name : _viewModel!.RlvContactName(agentId, name), "Name copied to the clipboard.")));
-        menu.Items.Add(CreateMenuItem(
-            "Copy URL",
-            () => CopyToClipboard(
-                $"secondlife:///app/agent/{agentId}/about",
-                "Profile URL copied to the clipboard.")));
-        menu.Items.Add(CreateMenuItem(
-            "Copy mention URI",
-            () => CopyToClipboard(
-                $"secondlife:///app/agent/{agentId}/mention",
-                "Mention URI copied to the clipboard.")));
+        menu.Items.Add(CreateMenuItem("Copy object name", () => CopyToClipboard(name, "Name copied to the clipboard.")));
+        menu.Items.Add(CreateMenuItem("Copy URL", () => CopyToClipboard($"secondlife:///app/agent/{agentId}/about", "Profile URL copied to the clipboard.")));
+        menu.Items.Add(CreateMenuItem("Copy mention URI", () => CopyToClipboard($"secondlife:///app/agent/{agentId}/mention", "Mention URI copied to the clipboard.")));
     }
 
     private static MenuItem CreateMenuItem(string header, Action action)
@@ -1165,7 +1218,10 @@ public partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
-    private void OnPreferencesRequested(object? sender, EventArgs e)
+    private void OnPreferencesRequested(object? sender, EventArgs e) => ShowPreferences(string.Empty);
+
+    /// <param name="searched">What to look for among the settings, if anything.</param>
+    private void ShowPreferences(string searched)
     {
         if (_viewModel is null)
         {
@@ -1175,6 +1231,7 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(() =>
         {
             var window = new PreferencesWindow(_viewModel);
+            window.LookFor(searched);
             window.ShowDialog(this);
         }, DispatcherPriority.Background);
     }
@@ -1354,9 +1411,9 @@ public partial class MainWindow : Window
     private async Task DeleteScriptsAsync(IReadOnlyList<Guid> objectIds, string objectName)
     {
         var which = objectIds.Count > 1 ? $"the {objectIds.Count} selected objects" : objectName;
-        if (await ShowConfirmAsync("Delete scripts", $"Delete all scripts in {which}? They do not go to the Trash and cannot be brought back."))
+        if (await _viewModel!.ConfirmAsync!("Delete scripts", $"Delete all scripts in {which}? They do not go to the Trash and cannot be brought back."))
         {
-            await _viewModel!.ApplyObjectScriptActionAsync(objectIds, which, ObjectScriptAction.Delete);
+            await _viewModel.ApplyObjectScriptActionAsync(objectIds, which, ObjectScriptAction.Delete);
         }
     }
 
@@ -1492,7 +1549,7 @@ public partial class MainWindow : Window
 
     private void OnWindowActivated(object? sender, EventArgs e)
     {
-        _viewModel?.SetWindowActive(true);
+        _viewModel?.SetWindowActive(ForegroundWindow.Is(this));
         _viewModel?.SetInBackground(false);
         IdleClock.Touch();
     }
@@ -1533,6 +1590,7 @@ public partial class MainWindow : Window
             _viewModel.IsWorldViewVisible = worldVisible;
         }
 
+        UpdateWorldView();
         if (worldVisible == true)
         {
             // Move focus out of the hidden Chat composer so WASD edits the avatar, not a
@@ -1589,6 +1647,11 @@ public partial class MainWindow : Window
 
             RunInBackground(async () =>
             {
+                if (await _viewModel.MayUnlinkAsync(ids) == false)
+                {
+                    return;
+                }
+
                 foreach (var id in ids)
                 {
                     await _viewModel.UnlinkSelectedObjectAsync(id);
@@ -2978,6 +3041,8 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool _isAskingToClose;
+
     private async void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_allowClose || _viewModel is null)
@@ -2986,7 +3051,14 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
+        if (e.CloseReason != WindowCloseReason.OSShutdown && await MayCloseUnsavedAsync(_viewModel) == false)
+        {
+            return;
+        }
+
         await StopFilmAsync();
+        ForgetMusicRetries();
+        _mediaKeys?.Dispose();
         _parcelMusic.Stop();
         _parcelMusic.Dispose();
         RememberMainWindowPlacement(_viewModel.Settings);
@@ -3002,6 +3074,27 @@ public partial class MainWindow : Window
 
         _allowClose = true;
         Close();
+    }
+
+    /// <summary>Asks when something could not be saved, such as on a full disk; closing is the only way to lose it.</summary>
+    private async Task<bool> MayCloseUnsavedAsync(MainViewModel viewModel)
+    {
+        if (_isAskingToClose)
+        {
+            return false;
+        }
+
+        _isAskingToClose = true;
+        try
+        {
+            return OwnFiles.Unsaved.Count == 0
+                || await viewModel.TrySavingAsync()
+                || await ShowConfirmAsync("Close anyway?", $"{MainViewModel.SavingTrouble(OwnFiles.Unsaved, TimeSpan.Zero)} What is not saved is lost when you close the viewer.");
+        }
+        finally
+        {
+            _isAskingToClose = false;
+        }
     }
 
     private void OnExitClick(object? sender, EventArgs e)
@@ -3240,13 +3333,14 @@ public partial class MainWindow : Window
             dialog.CloseBecauseReplaced();
         }
 
+        var waiting = DenyWaitingScriptQuestions();
         foreach (var question in questions)
         {
             question.Close();
         }
 
-        var count = dialogs.Length + questions.Length;
-        DiagnosticsHub.Record("script-dialog", "All script windows closed.", new { dialogs = dialogs.Length, questions = questions.Length });
+        var count = dialogs.Length + questions.Length + waiting;
+        DiagnosticsHub.Record("script-dialog", "All script windows closed.", new { dialogs = dialogs.Length, questions = questions.Length + waiting });
         _viewModel?.AddSystemMessage(count switch
         {
             0 => "No script window is open.",
@@ -3258,27 +3352,6 @@ public partial class MainWindow : Window
     private void OnScriptDialogClosed(object? sender, Guid requestId)
     {
         if (_scriptDialogWindows.Remove(requestId, out var window))
-        {
-            window.CloseBecauseClosedOnServer();
-        }
-    }
-
-    private void OnScriptPermissionReceived(object? sender, ScriptPermissionRequest request)
-    {
-        if (_viewModel is null)
-        {
-            return;
-        }
-
-        var window = new ScriptPermissionWindow(_viewModel, request);
-        _scriptPermissionWindows[request.Id] = window;
-        window.Closed += (_, _) => _scriptPermissionWindows.Remove(request.Id);
-        window.Show(this);
-    }
-
-    private void OnScriptPermissionClosed(object? sender, Guid requestId)
-    {
-        if (_scriptPermissionWindows.Remove(requestId, out var window))
         {
             window.CloseBecauseClosedOnServer();
         }
@@ -3564,6 +3637,7 @@ public partial class MainWindow : Window
         // Round-19 entries: computed only for the menu kind that shows them.
         var isSelfAvatar = hasObject && isAvatar && request.ObjectId == _viewModel.SelfId;
         var isOtherAvatar = hasObject && isAvatar && isSelfAvatar == false;
+        var resident = isOtherAvatar ? _viewModel.DescribeForMenu(request.ObjectId) : null;
         var selfMenu = isSelfAvatar || request.IsSelfAttachment;
         var attachmentItem = request.IsSelfAttachment
             ? _viewModel.ResolveAttachmentItem(request.AttachmentObjectId)
@@ -3595,7 +3669,7 @@ public partial class MainWindow : Window
             OwnedBySelf: interaction.OwnedBySelf,
             CanDerender: hasObject && isAvatar == false && request.IsAttachment == false,
             CanNavigate: hasObject && isAvatar == false && _viewModel.CanNavigateToObject(request.ObjectId),
-            IsMuted: interaction.IsMuted,
+            IsMuted: resident?.IsBlocked ?? interaction.IsMuted,
             IsFriend: hasObject && isAvatar && _viewModel.IsFriend(request.ObjectId),
             IsSelf: hasObject && isAvatar && request.ObjectId == _viewModel.SelfId,
             IsSeated: hasObject && isAvatar && _viewModel.IsSeated,
@@ -3637,6 +3711,7 @@ public partial class MainWindow : Window
             CanSaveBackToContents: hasObject && isAvatar == false && request.IsAttachment == false && multipleRoots == false
                 && _viewModel.ResolveFromTaskId(selectedRootIds.Length > 0 ? selectedRootIds[0] : request.ObjectId) != Guid.Empty,
             CanModerate: isOtherAvatar && _viewModel.CanModerateAvatar(request.ObjectId),
+            CanGive: resident?.CanGive == true,
             InviteGroups: isOtherAvatar ? _viewModel.ResolveInviteGroups() : null,
             IsOtherAttachment: isOtherAvatar && request.IsAttachment && request.AttachmentObjectId != Guid.Empty,
             HasAttachmentItem: attachmentItem.ItemId != Guid.Empty,
@@ -3654,6 +3729,7 @@ public partial class MainWindow : Window
             CanPayResidents: _viewModel.RlvAllowsPayingResidents,
             CanMessage: isOtherAvatar == false || _viewModel.RlvAllowsConversation(request.ObjectId),
             CopySourceName: _viewModel.CopySourceName,
+            PutBackName: _viewModel.PutBackName,
             EditPermitted: _viewModel.RlvAllowsEditing(request.IsSelfAttachment
                 ? [request.AttachmentObjectId]
                 : selectedRootIds.Length > 0 ? selectedRootIds : [request.ObjectId])));
@@ -3784,14 +3860,15 @@ public partial class MainWindow : Window
         WorldContextMenuItem entry,
         System.Numerics.Vector3? point = null,
         System.Numerics.Vector3? camera = null,
-        bool onLand = false)
+        bool onLand = false,
+        IReadOnlyList<Guid>? selected = null)
     {
         if (_viewModel is null)
         {
             return;
         }
 
-        var request = new WorldViewport.WorldObjectContextRequest(onLand ? Guid.Empty : objectId, FocusPosition: point, CameraPosition: camera);
+        var request = new WorldViewport.WorldObjectContextRequest(onLand ? Guid.Empty : objectId, FocusPosition: point, CameraPosition: camera, SelectedRootIds: selected);
         ExecuteWorldContextAction(null, request, entry, _viewModel.ResolveObjectDisplayName(objectId));
     }
 
@@ -4054,6 +4131,9 @@ public partial class MainWindow : Window
                 // menu_land.xml/menu_object.xml Build: ObjectAdd at the clicked surface point.
                 RunInBackground(() => _viewModel.CreatePrimitiveAsync(request.FocusPosition, primitive));
                 break;
+            case WorldContextMenuAction.PutBack:
+                RunInBackground(_viewModel.PutBackAsync);
+                break;
             case WorldContextMenuAction.RememberForCopies:
                 _viewModel.TellAboutCopies(_viewModel.RememberForCopies(ResolveSelectedRootIds(request), objectName));
                 break;
@@ -4115,6 +4195,12 @@ public partial class MainWindow : Window
                 break;
             case WorldContextMenuAction.Block:
                 RunInBackground(() => _viewModel.BlockResidentAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.Unblock:
+                RunInBackground(() => _viewModel.UnblockResidentAsync(request.ObjectId, objectName));
+                break;
+            case WorldContextMenuAction.GiveItem:
+                RunInBackground(() => ResidentMenu.GiveAsync(_viewModel, this, request.ObjectId, objectName));
                 break;
             case WorldContextMenuAction.BlockParticleOwner:
                 // LLMuteParticle adds the mute without a confirmation dialog and opens the blocked
@@ -4703,6 +4789,7 @@ public partial class MainWindow : Window
                     CloseWindow(_personalLightingWindow, "personalLighting");
                     CloseWindow(_myEnvironmentsWindow, "myEnvironments");
                     CloseWindow(_environmentEditorWindow, "environmentEditor");
+                    CloseWindow(_dayCycleEditorWindow, "dayCycleEditor");
                     break;
             }
         }
@@ -5171,14 +5258,22 @@ public partial class MainWindow : Window
             return;
         }
 
-        _lagMeterWindow = new LagMeterWindow(_viewModel, () => Viewport, () => IsActive || OwnedWindows.Any(window => window.IsActive));
+        _lagMeterWindow = new LagMeterWindow(_viewModel, () => Viewport, () => ForegroundWindow.IsOfThisProgram() ?? (IsActive || OwnedWindows.Any(window => window.IsActive)));
         _lagMeterWindow.Closed += (_, _) => _lagMeterWindow = null;
         _lagMeterWindow.Show(this);
     }
 
-    /// <summary>Each queue run opens its own progress floater, as LLFloaterReg gives each run a fresh key.</summary>
+    /// <summary>
+    /// Each queue run has its own progress window, as LLFloaterReg gives each run a fresh key; here it takes the place of the
+    /// ones that are finished, which would pile up.
+    /// </summary>
     private void OnScriptQueueStarted(object? sender, ScriptQueueViewModel queue)
     {
+        foreach (var finished in OwnedWindows.OfType<ScriptQueueWindow>().Where(static window => window.Queue is { Done: true }).ToArray())
+        {
+            finished.Close();
+        }
+
         new ScriptQueueWindow(queue).Show(this);
     }
 
@@ -5239,7 +5334,7 @@ public partial class MainWindow : Window
     /// Opens the fixed sky/water editor (EV2). One editor at a time, like the single-instance upstream floater: the
     /// edit snapshot of the local environment belongs to it, so a second request closes the first (restoring) first.
     /// </summary>
-    public FixedEnvironmentEditorWindow? ShowEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source)
+    public FixedEnvironmentEditorWindow? ShowEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source, ObjectItemTarget? inObject = null)
     {
         if (_viewModel is null)
         {
@@ -5264,7 +5359,7 @@ public partial class MainWindow : Window
             return null;
         }
 
-        var window = new FixedEnvironmentEditorWindow(new FixedEnvironmentEditorViewModel(_viewModel, kind, item, source));
+        var window = new FixedEnvironmentEditorWindow(new FixedEnvironmentEditorViewModel(_viewModel, kind, item, source, inObject));
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_environmentEditorWindow, window))
@@ -5278,7 +5373,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Opens the day cycle editor (EV3); it shares the edit snapshot, so any other environment editor closes.</summary>
-    public DayCycleEditorWindow? ShowDayCycleEditor(InventoryItem? item, InventorySource source)
+    public DayCycleEditorWindow? ShowDayCycleEditor(InventoryItem? item, InventorySource source, ObjectItemTarget? inObject = null)
     {
         if (_viewModel is null)
         {
@@ -5302,7 +5397,7 @@ public partial class MainWindow : Window
             return null;
         }
 
-        var window = new DayCycleEditorWindow(new DayCycleEditorViewModel(_viewModel, item, source));
+        var window = new DayCycleEditorWindow(new DayCycleEditorViewModel(_viewModel, item, source, inObject));
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_dayCycleEditorWindow, window))
@@ -5739,7 +5834,7 @@ public partial class MainWindow : Window
 
         CenterTabs.SelectedItem = WorldTab; // Only a view that is showing renders
         UpdateLayout(); // The picture is as large as the view, which has no size before
-        _snapshotWindow = new SnapshotWindow(() => Viewport, _viewModel!.Settings);
+        _snapshotWindow = new SnapshotWindow(() => Viewport, _viewModel!);
         _snapshotWindow.Closed += (_, _) => _snapshotWindow = null;
         _snapshotWindow.Show(this);
     }
@@ -5863,6 +5958,26 @@ public partial class MainWindow : Window
         _uploadWindow = new UploadWindow(_viewModel);
         _uploadWindow.Closed += (_, _) => _uploadWindow = null;
         _uploadWindow.Show(this);
+    }
+
+    private CreateGroupWindow? _createGroupWindow;
+
+    private void OnCreateGroupRequested(object? sender, EventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (_createGroupWindow is not null)
+        {
+            _createGroupWindow.Activate();
+            return;
+        }
+
+        _createGroupWindow = new CreateGroupWindow(_viewModel);
+        _createGroupWindow.Closed += (_, _) => _createGroupWindow = null;
+        _createGroupWindow.Show(this);
     }
 
     private void OnGroupInfoRequested(object? sender, MainViewModel.GroupRequest request)
@@ -6076,7 +6191,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var hasBegun = reminder.Starts <= DateTimeOffset.UtcNow;
+        var hasBegun = reminder.Starts <= TrueTime.UtcNow;
         var pending = new PendingOffer(
             "EventNotification",
             "Event reminder",
@@ -6330,6 +6445,25 @@ public partial class MainWindow : Window
                 acceptLabel: "OK");
         });
     }
+
+    /// <summary>
+    /// Another account signed in. What is open belongs to the one before, and a button such as Save description in its
+    /// profile would act for the new one. An editor with unsaved text asks first.
+    /// </summary>
+    private void OnAccountChanged(object? sender, EventArgs e)
+    {
+        if (Application.Current?.ApplicationLifetime is not global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            return;
+        }
+
+        foreach (var window in desktop.Windows.Where(window => window != this && window is not PreferencesWindow).ToArray())
+        {
+            window.Close();
+        }
+    }
+
+    private void OnRetryGraphicsClick(object? sender, RoutedEventArgs e) => WorldViewport.RetryGraphics();
 
     private void OnDisconnectedNoticeRequested(object? sender, string reason)
     {

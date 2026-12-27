@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal void CheckDataLimit(long used)
         {
             var warned = _settings.DataLimitWarned;
-            if (DataLimit.Warn(used, _settings.MonthlyDataLimitGigabytes, DateOnly.FromDateTime(DateTime.Now), ref warned) is not { } text)
+            if (DataLimit.Warn(used, _settings.MonthlyDataLimitGigabytes, DateOnly.FromDateTime(TrueTime.Now.LocalDateTime), ref warned) is not { } text)
             {
                 return;
             }

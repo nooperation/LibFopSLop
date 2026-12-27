@@ -45,7 +45,8 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession();
         }
 
-        public Guid Id => GetConnectedSession().AgentId;
+        /// <summary>Known as soon as the grid has accepted the sign-in.</summary>
+        public Guid Id => _client.GetStartedSession().CurrentLogin?.Agent ?? throw new InvalidOperationException("This operation requires a connected session.");
 
         /// <summary>
         /// Last observed region-local position, or null before the simulator sends this avatar or while no session is
@@ -97,6 +98,37 @@ namespace LibFopSLop.Client
             nameValues = null;
             return _client.GetConnectedSessionOrNull() is { } session
                 && session.TryGetAvatarNameValues(avatarId, out nameValues);
+        }
+
+        /// <summary>
+        /// The avatars around, the own one included, as the simulator last described them. <see cref="ObjectsClient.GetObserved"/>
+        /// holds no avatars. Empty while not connected.
+        /// </summary>
+        public IReadOnlyList<SceneEntity> GetObserved()
+        {
+            return _client.GetConnectedSessionOrNull()?.ObservedAvatars ?? [];
+        }
+
+        /// <summary>An avatar that is around, or null.</summary>
+        public SceneEntity? FindObserved(Guid avatarId)
+        {
+            return _client.GetConnectedSessionOrNull()?.FindAvatar(avatarId);
+        }
+
+        /// <summary>The root of the object an avatar sits on; null while it sits on none, or on the ground.</summary>
+        public WorldObjectSnapshot? FindSeat(Guid avatarId)
+        {
+            return _client.GetConnectedSessionOrNull() is { } session && session.FindAvatar(avatarId) is { } avatar ? session.FindSeat(avatar) : null;
+        }
+
+        /// <summary>Where an avatar is in its region, on its seat when it sits; null when that is not known.</summary>
+        public AvatarLocation? FindLocation(Guid avatarId)
+        {
+            return _client.GetConnectedSessionOrNull() is { } session
+                && session.FindAvatar(avatarId) is { } avatar
+                && session.GetAvatarPosition(avatar) is { } position
+                    ? new AvatarLocation(avatar.RegionHandle, position)
+                    : null;
         }
 
         /// <summary>

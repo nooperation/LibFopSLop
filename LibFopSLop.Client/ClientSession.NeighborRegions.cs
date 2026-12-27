@@ -720,6 +720,7 @@ namespace LibFopSLop.Client
                     // For example "There is no suitable surface to sit on" from a neighbour's seat.
                     if (SimMessages.TryReadAlert(packet, login.Agent, out var neighbourAlert) == true)
                     {
+                        Objects.NoteAlert(neighbourAlert.Message);
                         _events.TryWrite(new SimulatorAlertEvent(neighbourAlert.Message, neighbourAlert.Modal, neighbourAlert.AgentOnly,
                             Array.AsReadOnly(neighbourAlert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters) { Parameters = info.Parameters }).ToArray())));
                     }
@@ -881,6 +882,11 @@ namespace LibFopSLop.Client
                 var traffic = link.Traffic;
                 RetireCircuitTraffic(traffic.PacketsIn, traffic.PacketsOut, traffic.BytesIn, traffic.BytesOut);
                 _ = link.DisposeAsync();
+                if (_login?.RegionHandle != regionHandle)
+                {
+                    _services.ObjectCache?.Release(regionHandle);
+                }
+
                 _events.TryWrite(new NeighborRegionClosedEvent(regionHandle, code));
             }
         }

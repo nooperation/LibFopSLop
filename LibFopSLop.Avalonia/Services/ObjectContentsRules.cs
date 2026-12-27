@@ -23,6 +23,10 @@ namespace LibFopSLop.Avalonia.Services
         private const int SoundType = 1;
         private const int NotecardType = 7;
         private const int ScriptType = 10;
+        private const int AnimationType = 20;
+        private const int GestureType = 21;
+        private const int SettingsType = 56;
+        private const int MaterialType = 57;
 
         /// <summary>The rights you have: the owner's for your own items, everyone's for the rest; all when the region tells none.</summary>
         public static uint RightsOf(InventoryItemDetails details, Guid selfId)
@@ -53,11 +57,11 @@ namespace LibFopSLop.Avalonia.Services
             return ownsObject && isAttachment == false ? ContentsTake.Move : ContentsTake.Refused;
         }
 
-        /// <summary>The kinds this viewer opens straight from an object. Sounds play instead.</summary>
+        /// <summary>The kinds this viewer opens straight from an object: those of the official viewer, and settings.</summary>
         public static bool CanOpen(int? assetType, Guid? assetId) => assetType switch
         {
-            ScriptType or NotecardType => true,
-            TextureType => assetId is { } texture && texture != Guid.Empty,
+            ScriptType or NotecardType or GestureType or MaterialType or SettingsType => true,
+            TextureType or SoundType or AnimationType => assetId is { } asset && asset != Guid.Empty,
             _ => false,
         };
 

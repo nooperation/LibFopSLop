@@ -489,7 +489,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     3 => "L",
                     1 => "♪",
                     2 => "@",
-                    25 => "M",
+                    56 => "⚙",
+                    57 => "M",
                     _ => "•",
                 };
             }
@@ -506,7 +507,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 3 => "L",
                 1 => "♪",
                 2 => "@",
-                25 => "M",
+                25 => "⚙",
+                26 => "M",
                 _ => "•",
             };
         }

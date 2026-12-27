@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Services;
@@ -19,6 +20,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _forceMouselookOnSit;
         private bool _seatedForCamera;
         private SceneEntity? _selfSceneEntity;
+        private readonly FollowCameraSourceWatch _followSourceWatch = new();
+        // The object that steers the camera now; empty without one.
+        private Guid _followSource;
         // Seat rotation composed with the avatar's seat-relative rotation, or null standing; the self body uses it.
         private Quaternion? _selfSeatedRotation;
 
@@ -51,11 +55,47 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             RenderCamera.ScriptedFollow = parameters;
+            _followSource = parameters is null ? Guid.Empty : active ?? Guid.Empty;
             DiagnosticsHub.Record("follow-camera", "Scripted camera parameters changed.", new
             {
                 active,
                 parameters = DescribeFollowParameters(parameters),
             });
+        }
+
+        /// <summary>
+        /// Once per frame: a source that vanished without a word (a vehicle deleted or returned under the avatar) loses the
+        /// camera after a moment. While the own avatar is missing too, the scene is being loaded and nothing is counted.
+        /// </summary>
+        private void WatchFollowCameraSource()
+        {
+            if (_followSource == Guid.Empty || _selfSceneEntity is null)
+            {
+                _followSourceWatch.Reset();
+                return;
+            }
+
+            var source = _followSource;
+            if (_followSourceWatch.IsGone(source, RenderScene.TryGetObject(source, out _), Stopwatch.GetElapsedTime(0)) == false)
+            {
+                return;
+            }
+
+            _followSource = Guid.Empty;
+            RenderCamera.ScriptedFollow = null;
+            DiagnosticsHub.Record("follow-camera", "The object that steered the camera is gone.", new { source });
+            if (_session.Client is { } client)
+            {
+                try
+                {
+                    // Another source may follow; its event brings the parameters
+                    client.Camera.ReleaseSource(source);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Between sessions
+                }
+            }
         }
 
         /// <summary>
@@ -80,6 +120,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private (Quaternion Rotation, WorldCameraPose? SitCamera) ResolveCameraSubject(Vector3 heading)
         {
+            WatchFollowCameraSource();
             var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.Atan2(heading.Y, heading.X));
             if (_selfSceneEntity is not { ParentLocalId: not 0 } self)
             {
@@ -131,8 +172,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             return (rotation, sitCamera);
         }
 
-        /// <summary>Diagnostics: replaces the scripted camera parameters (null drops them) without a script.</summary>
-        internal void InjectScriptedCamera(WorldFollowCamParams? parameters) => RenderCamera.ScriptedFollow = parameters;
+        /// <summary>Diagnostics: replaces the scripted camera parameters (null drops them) without a script; <paramref name="source"/> is the object they belong to.</summary>
+        internal void InjectScriptedCamera(WorldFollowCamParams? parameters, Guid source = default)
+        {
+            RenderCamera.ScriptedFollow = parameters;
+            _followSource = parameters is null ? Guid.Empty : source;
+        }
 
         /// <summary>Diagnostics: the sit camera an AvatarSitResponse with these offsets would set.</summary>
         internal void InjectSitCamera(Guid objectId, Vector3 eye, Vector3 at) =>
@@ -162,6 +207,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ResetScriptedCamera()
         {
             RenderCamera.ScriptedFollow = null;
+            _followSource = Guid.Empty;
+            _followSourceWatch.Reset();
             _sitCameraSpec = null;
             _forceMouselookOnSit = false;
             _seatedForCamera = false;
@@ -178,6 +225,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 following,
                 followDistance = distance,
+                source = _followSource,
+                sourceMissing = _followSourceWatch.IsMissing,
                 parameters = DescribeFollowParameters(RenderCamera.ScriptedFollow),
                 sitCameraActive = sitCamera,
                 sitCameraSpec = _sitCameraSpec is { } spec

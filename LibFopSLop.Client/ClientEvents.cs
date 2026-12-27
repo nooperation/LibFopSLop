@@ -71,7 +71,17 @@ namespace LibFopSLop.Client
         public CircuitObservations? Circuit { get; init; }
     }
 
-    public sealed record ChatDeliveryUnconfirmedEvent : ClientEvent;
+    /// <summary>
+    /// The simulator did not acknowledge something sent as chat, also not after the repeats: most likely it never arrived.
+    /// </summary>
+    /// <param name="Text">What was said, or null for an answer or a group request that is no line of chat.</param>
+    /// <param name="Target">The resident, group or conference it was for; empty for nearby chat.</param>
+    public sealed record ChatDeliveryUnconfirmedEvent(
+        string? Text = null,
+        NearbyChatKind Kind = NearbyChatKind.Normal,
+        Guid Target = default,
+        bool IsConference = false,
+        int Channel = 0) : ClientEvent;
 
     /// <summary>The simulator acknowledged these UDP sends, not their display to other viewers.</summary>
     public sealed record ChatAcknowledgedEvent(int Count) : ClientEvent;

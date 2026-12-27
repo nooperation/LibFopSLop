@@ -54,7 +54,18 @@ namespace LibFopSLop.Avalonia.World
             return bytes;
         }
 
-        public int[]? MaterialSlots { get; init; }
+        public int[]? MaterialSlots
+        {
+            get;
+            init
+            {
+                field = value;
+                MaterialSlotCount = value is { Length: > 0 } ? value.Max() + 1 : 0;
+            }
+        }
+
+        /// <summary>The faces up to the last one that has triangles, or 0 when the mesh does not say.</summary>
+        public int MaterialSlotCount { get; private init; }
 
         /// <summary>When set, Positions/Indices are empty and the volume builder samples this map.</summary>
         public WorldSculptMap? SculptMap { get; init; }
@@ -1193,6 +1204,72 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Drops the pixels of every texture that can be loaded again, for a 3D view that has been out of sight for long and
+        /// has no graphics context left. Records with a compressed chain stay, so the renderer asks for each one it draws
+        /// (<see cref="RequestTextureReload"/>); the others go, and the missing-texture pass finds them. Only while nothing
+        /// uploads. Returns how many, and their bytes.
+        /// </summary>
+        public (int Count, long Bytes) ReleaseUnseenTextures()
+        {
+            var ids = new List<Guid>();
+            long bytes = 0;
+            lock (_gate)
+            {
+                foreach (var (textureId, texture) in _textures)
+                {
+                    if (texture.RetainedByteCount > 0
+                        && texture.Compressed is not { IsReleased: true }
+                        && _reloadableTextureIds.Contains(textureId)
+                        && IsTerrainPbrTextureLocked(textureId) == false)
+                    {
+                        ids.Add(textureId);
+                    }
+                }
+
+                foreach (var textureId in ids)
+                {
+                    var texture = _textures[textureId];
+                    var held = texture.RetainedByteCount;
+                    if (texture.Compressed is { } compressed)
+                    {
+                        // Decided while the pixels are there
+                        _ = texture.IsAlphaMask;
+                        compressed.ReleaseLevels();
+                        var released = texture with { Rgba = [], MipLevels = null };
+                        _textures[textureId] = released;
+                        held -= released.RetainedByteCount;
+                    }
+                    else
+                    {
+                        RemoveTextureLocked(textureId);
+                        _textures.Remove(textureId);
+                    }
+
+                    _textureBytes -= held;
+                    bytes += held;
+                    _textureReloadRequests.Remove(textureId);
+                    _textureInactiveSince.Remove(textureId);
+                }
+
+                if (ids.Count > 0)
+                {
+                    _textureRevision++;
+                    _textureRevisionChanges++;
+                    _snapshotContentVersion++;
+                    // The old map holds the pixels
+                    _snapshotTexturesCache = null;
+                }
+            }
+
+            foreach (var textureId in ids)
+            {
+                TexturePayloadReleased?.Invoke(textureId);
+            }
+
+            return (ids.Count, bytes);
+        }
+
+        /// <summary>
         /// True when the scene keeps this texture's RGBA after apply (terrain PBR textures feed the CPU atlas), so
         /// its load must not be upload-only.
         /// </summary>
@@ -1285,6 +1362,18 @@ namespace LibFopSLop.Avalonia.World
         {
             get => Volatile.Read(ref _cardAvatars);
             set => Volatile.Write(ref _cardAvatars, value);
+        }
+
+        private IReadOnlySet<Guid>? _dressedAvatars;
+
+        /// <summary>
+        /// In a crowd: the own avatar and the nearest ones, whose worn things are loaded; null when that is everyone.
+        /// Replaced as a whole when it changes. The others are drawn as stand-in figures.
+        /// </summary>
+        public IReadOnlySet<Guid>? DressedAvatars
+        {
+            get => Volatile.Read(ref _dressedAvatars);
+            set => Volatile.Write(ref _dressedAvatars, value);
         }
 
         /// <summary>
@@ -5019,6 +5108,7 @@ namespace LibFopSLop.Avalonia.World
                     materials[pair.Key] = pair.Value;
                 }
 
+                WorldSurfaceMaterial.FillGaps(materials);
                 var withOverrides = current with { FaceMaterials = Array.AsReadOnly(materials) };
                 _objects[objectId] = withOverrides;
                 _objectsVersion++;

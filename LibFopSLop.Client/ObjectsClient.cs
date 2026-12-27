@@ -545,7 +545,7 @@ namespace LibFopSLop.Client
 
         public IReadOnlyList<WorldObjectSnapshot> GetObserved()
         {
-            return _client.GetConnectedSession().Objects.GetObserved();
+            return _client.GetStartedSession().Objects.GetObserved();
         }
 
         /// <summary>The observed object with this id, or null; an O(1) lookup that does not copy the object table.</summary>
@@ -604,8 +604,14 @@ namespace LibFopSLop.Client
                 && session.Objects.TryGetWorldTransform(objectId, out position, out _, requireCompleteHierarchy: true);
         }
 
+        /// <summary>Where the glTF overrides of this session came from.</summary>
+        public MaterialOverrideStatistics MaterialOverrideStatistics => _client.GetConnectedSession().MaterialOverrideStatistics;
+
         /// <summary>ObjectUpdateCached probes restored from the persistent object cache.</summary>
         public long ObjectCacheHits => _client.GetConnectedSession().ObjectCacheHits;
+
+        /// <summary>Regions of the object cache that are in memory now, and their rows.</summary>
+        public (int Regions, int Rows) ObjectCacheInMemory => _client.GetConnectedSession().ObjectCacheInMemory;
 
         /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
         public long ObjectCacheMisses => _client.GetConnectedSession().ObjectCacheMisses;
@@ -684,10 +690,17 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Rezzes a personal inventory single-root object and verifies its world properties. Copyable items are retained;
-        /// non-copyable and Trash items set RezObject's RemoveItem like the viewer. Never automatically retries.
+        /// Rezzes a personal inventory object and verifies its world properties. Copyable items are retained;
+        /// non-copyable and Trash items set RezObject's RemoveItem like the viewer. Never automatically retries. Of an item that
+        /// holds several objects this returns the first; <see cref="RezInventoryObjectsAsync"/> returns them all.
         /// </summary>
-        public Task<WorldObjectSnapshot> RezInventoryAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken cancellationToken = default)
+        public async Task<WorldObjectSnapshot> RezInventoryAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken cancellationToken = default)
+        {
+            return (await RezInventoryObjectsAsync(itemId, placement, cancellationToken).ConfigureAwait(false))[0];
+        }
+
+        /// <summary>Rezzes an item and returns every object it held (more than one after "Take as combined item").</summary>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> RezInventoryObjectsAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(itemId, Guid.Empty);
             ArgumentNullException.ThrowIfNull(placement);
@@ -705,7 +718,7 @@ namespace LibFopSLop.Client
                 ValidatePosition(start);
             }
             _client.Rlv.DemandRez();
-            return _client.GetConnectedSession().RezInventoryObjectAsync(itemId, placement, cancellationToken);
+            return _client.GetConnectedSession().RezInventoryObjectsAsync(itemId, placement, cancellationToken);
         }
 
         /// <summary>
@@ -772,7 +785,9 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// DeRez root objects to the viewer destination, using one transaction id and packets of up to 250 roots. The
-        /// objects must be owned by this resident and in one region, as LLSelectMgr::confirmDelete requires.
+        /// objects must be owned by this resident and in one region, as LLSelectMgr::confirmDelete requires. Without a
+        /// <paramref name="destinationId"/>, what is taken goes back to the folder it was rezzed from, or to Objects; copies
+        /// go to Objects and deleted objects to Trash.
         /// </summary>
         public Task<Guid> DeRezAsync(IReadOnlyList<Guid> objectIds, ObjectDeRezDestination destination, Guid destinationId = default, CancellationToken cancellationToken = default)
         {
@@ -861,6 +876,15 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().TakeObjectCopyAsync(objectId, destinationFolderId, cancellationToken);
         }
 
+        /// <summary>Takes a whole linkset apart: every part becomes an object of its own.</summary>
+        /// <returns>The former root first, then the other parts in link order.</returns>
+        public Task<IReadOnlyList<WorldObjectSnapshot>> UnlinkLinksetAsync(Guid rootId, CancellationToken cancellationToken = default)
+        {
+            ArgumentOutOfRangeException.ThrowIfEqual(rootId, Guid.Empty);
+            return _client.GetConnectedSession().Objects.UnlinkLinksetAsync(rootId, cancellationToken);
+        }
+
+        /// <summary>Separates these parts from their object. Only the named ones: a root named alone leaves the others linked to each other.</summary>
         public Task<IReadOnlyList<WorldObjectSnapshot>> UnlinkAsync(IReadOnlyList<Guid> objectIds, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(objectIds);
@@ -943,7 +967,11 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().Objects.SetMaterialAsync(objectId, material, cancellationToken);
         }
 
-        /// <summary>Copies an owned copyable modifiable personal script into an owned modifiable world root and confirms source, runtime and original retention.</summary>
+        /// <summary>
+        /// Puts a personal script into a modifiable world root. A script one may copy and change is confirmed by its source, its run state
+        /// and the kept original; any other by the object's contents only, with no <see cref="ObjectScriptInsertionResult.State"/>.
+        /// A no-copy script leaves the inventory.
+        /// </summary>
 
         public Task<ObjectScriptInsertionResult> InsertScriptAsync(Guid objectId, Guid inventoryItemId, bool running = false, CancellationToken cancellationToken = default)
         {
@@ -957,7 +985,8 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> CreateGestureAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return _client.GetConnectedSession().CreateObjectGestureAsync(objectId, name, description, cancellationToken);
         }
 
@@ -965,7 +994,8 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> CreateNotecardAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return _client.GetConnectedSession().CreateObjectNotecardAsync(objectId, name, description, cancellationToken);
         }
 
@@ -973,7 +1003,8 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> CreateMaterialAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return _client.GetConnectedSession().CreateObjectMaterialAsync(objectId, name, description, cancellationToken);
         }
 
@@ -981,7 +1012,8 @@ namespace LibFopSLop.Client
         public Task<ObjectInventoryItem> CreateSettingsAsync(Guid objectId, string name, string description = "", CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return _client.GetConnectedSession().CreateObjectSettingsAsync(objectId, name, description, cancellationToken);
         }
 
@@ -1027,7 +1059,7 @@ namespace LibFopSLop.Client
             return _client.GetConnectedSession().SaveObjectMaterialAsync(objectId, itemId, material, cancellationToken);
         }
 
-        /// <summary>Saves a world settings item through UpdateSettingsAgentInventory with both task and item ids; read the item back to confirm the new asset id.</summary>
+        /// <summary>Saves a settings item inside an object through UpdateSettingsTaskInventory; read the item back to confirm the new asset id.</summary>
         public Task<Guid> SaveSettingsAsync(Guid objectId, Guid itemId, Protocol.LlsdXml.Value settings, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
@@ -2103,8 +2135,8 @@ namespace LibFopSLop.Client
             CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            InventoryClient.ValidateInventoryName(name);
-            ValidateText(description, nameof(description), 127);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             if (Enum.IsDefined(language) == false)
             {
                 throw new ArgumentOutOfRangeException(nameof(language));
@@ -2156,7 +2188,13 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetAllLegacyMaterialsAsync(CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().GetAllLegacyMaterialsAsync(cancellationToken);
+            return _client.GetConnectedSession().GetAllLegacyMaterialsAsync(0, cancellationToken);
+        }
+
+        /// <summary>The same from one connected region, the agent's or a neighbour; <c>CapabilityNotGranted</c> until it has its capabilities.</summary>
+        public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetAllLegacyMaterialsForRegionAsync(ulong regionHandle, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetAllLegacyMaterialsAsync(regionHandle, cancellationToken);
         }
 
         /// <summary>
@@ -2165,7 +2203,16 @@ namespace LibFopSLop.Client
         /// </summary>
         public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsAsync(IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken = default)
         {
-            return _client.GetConnectedSession().GetLegacyMaterialsAsync(materialIds, cancellationToken);
+            return _client.GetConnectedSession().GetLegacyMaterialsAsync(0, materialIds, cancellationToken);
+        }
+
+        /// <summary>
+        /// The same from one connected region. A region knows only the materials of its own objects, so ask the one that
+        /// holds the object; <c>CapabilityNotGranted</c> until a neighbour has its capabilities.
+        /// </summary>
+        public Task<IReadOnlyDictionary<Guid, LegacyMaterial>> GetLegacyMaterialsForRegionAsync(ulong regionHandle, IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken = default)
+        {
+            return _client.GetConnectedSession().GetLegacyMaterialsAsync(regionHandle, materialIds, cancellationToken);
         }
 
         /// <summary>
@@ -2200,11 +2247,8 @@ namespace LibFopSLop.Client
             }
             if (name is not null)
             {
-                InventoryClient.ValidateInventoryName(name);
-                if (IsCanonicalTaskInventoryText(name, isName: true) == false)
-                {
-                    throw new ArgumentException("Task inventory names require printable ASCII without '|', controls or surrounding whitespace.", nameof(name));
-                }
+                // The object's list is text in which spaces around a name are lost
+                name = InventoryNames.Usable(name).Trim();
             }
             if (description is not null)
             {
@@ -2243,11 +2287,7 @@ namespace LibFopSLop.Client
             }
             if (edit.Name is { } name)
             {
-                InventoryClient.ValidateInventoryName(name);
-                if (IsCanonicalTaskInventoryText(name, isName: true) == false)
-                {
-                    throw new ArgumentException("Task inventory names require printable ASCII without '|', controls or surrounding whitespace.", nameof(edit));
-                }
+                edit = edit with { Name = InventoryNames.Usable(name).Trim() };
             }
             if (edit.Description is { } description && (description.Length > 127 || IsCanonicalTaskInventoryText(description, isName: false) == false))
             {
@@ -2342,14 +2382,14 @@ namespace LibFopSLop.Client
         public Task<ObjectProperties> SetNameAsync(Guid objectId, string name, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ValidateText(name, nameof(name), 63);
+            name = name is "" ? name : InventoryNames.Usable(name);
             return _client.GetConnectedSession().Objects.SetTextAsync(objectId, name, description: false, cancellationToken);
         }
 
         public Task<ObjectProperties> SetDescriptionAsync(Guid objectId, string description, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(objectId, Guid.Empty);
-            ValidateText(description, nameof(description), 127);
+            description = InventoryNames.UsableDescription(description);
             return _client.GetConnectedSession().Objects.SetTextAsync(objectId, description, description: true, cancellationToken);
         }
 

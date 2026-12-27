@@ -106,6 +106,8 @@
         <MenuItem Header="Open in another program" Click="OnOpenExternallyClick"
                   ToolTip.Tip="Saving there saves the script here. Keep this window open." />
         <MenuItem Header="Choose the other program..." Click="OnChooseExternalClick" />
+        <MenuItem Header="Edit in Visual Studio Code" Click="OnOpenInCodeClick"
+                  ToolTip.Tip="Needs Linden Lab's Second Life VSCode Plugin. It connects to this viewer, on this computer only." />
       </MenuItem>
       <MenuItem Header="_Edit">
         <MenuItem Header="Undo" InputGesture="Ctrl+Z" Click="OnUndoClick" />

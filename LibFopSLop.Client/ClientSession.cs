@@ -14,7 +14,7 @@ namespace LibFopSLop.Client
         private static readonly TimeSpan s_startupTimeout = TimeSpan.FromSeconds(55);
         private static readonly TimeSpan s_logoutTimeout = TimeSpan.FromSeconds(6);
         private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
-        private static readonly TimeSpan s_idleTimeout = TimeSpan.FromSeconds(100);
+        private static readonly TimeSpan s_idleTimeout = CircuitHealth.LongestSilence;
         private const int ChatLimit = 32;
         private const int StartupChatLimit = 32;
 
@@ -61,7 +61,7 @@ namespace LibFopSLop.Client
         private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private ReliableCircuit _circuit = new();
         private readonly MovementController _motion;
-        private readonly HashSet<uint> _chatInFlight = [];
+        private readonly ChatInFlight _chatInFlight = new();
         private readonly Queue<NearbyChatEvent> _startupChat = new();
         private readonly HashSet<byte> _pingsInFlight = [];
         private readonly CancellationToken _connectCancellation;
@@ -78,6 +78,8 @@ namespace LibFopSLop.Client
 
         /// <summary>ObjectUpdateCached probes restored from the persistent object cache.</summary>
         internal long ObjectCacheHits => Objects.ObjectCacheHits;
+
+        internal (int Regions, int Rows) ObjectCacheInMemory => (_services.ObjectCache as ObjectDiskCache)?.InMemory ?? default;
 
         /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
         internal long ObjectCacheMisses => Objects.ObjectCacheMisses;
@@ -157,6 +159,7 @@ namespace LibFopSLop.Client
             return total;
         }
         private TimeSpan _lastPingReply;
+        private long _refusedSends;
         private byte _pingId;
 
         private int _tickQueued;
@@ -192,6 +195,7 @@ namespace LibFopSLop.Client
                 services.ObjectCache,
                 avatarLocalId: () => _avatarLocalId);
             Objects.CachedObjectRestored = RestoreCachedMaterialOverride;
+            Objects.ReadPhysicsOfParts = GetObjectPhysicsResultsAsync;
             Objects.OwnAttachmentRemoved = OnOwnAttachmentRemoved;
             GroupAdministration = new GroupAdministration(() => _login!, () => GetRegionContext().Token, QueueGroupCommandAsync, QueueGroupPacketAsync,
                 update => events.TryWrite(update), GetKnownGroupMemberIds);
@@ -708,6 +712,9 @@ namespace LibFopSLop.Client
                         incoming.Window.Release();
                     }
                     break;
+                case AddressChanged change:
+                    PretendAddressChange(change);
+                    break;
                 case ClockTick:
                     Interlocked.Exchange(ref _tickQueued, 0);
                     Tick();
@@ -807,6 +814,7 @@ namespace LibFopSLop.Client
             if (fresh)
             {
                 CountPacket(packet.Message);
+                ObservePresence(packet.Message);
                 if (packet.Message == MessageId.CloseCircuit && packet.Body.Length == 0)
                 {
                     if (_closing)
@@ -899,6 +907,7 @@ namespace LibFopSLop.Client
 
         private void ObserveAcks()
         {
+            ObserveAnnouncement();
             // Guarded: RemoveWhere with a capturing lambda allocates a closure and delegate per packet.
             if (_objectPackets.Count > 0)
             {
@@ -909,6 +918,7 @@ namespace LibFopSLop.Client
             {
                 _circuitConfirmed = true;
                 _lastPingReply = Now;
+                NoteCircuitConfirmed();
                 Publish(ConnectionStage.CircuitEstablished);
             }
 
@@ -1240,6 +1250,7 @@ namespace LibFopSLop.Client
                 case MessageId.AlertMessage or MessageId.AgentAlertMessage when _circuitConfirmed == true && _closing == false:
                     if (SimMessages.TryReadAlert(packet, login.Agent, out var alert) == true)
                     {
+                        Objects.NoteAlert(alert.Message);
                         _events.TryWrite(new SimulatorAlertEvent(alert.Message, alert.Modal, alert.AgentOnly,
                             Array.AsReadOnly(alert.Information.Select(info => new SimulatorAlertInfo(info.Name, info.ExtraParameters) { Parameters = info.Parameters }).ToArray())));
                     }
@@ -1495,6 +1506,10 @@ namespace LibFopSLop.Client
         private static readonly Guid WhisperAnimation = new("7693f268-06c7-ea71-fa21-2b30d6533f8f");
         private static readonly Guid ShoutAnimation = new("6bd01860-4ebd-127a-bb3d-d1427e8e0c42");
         private bool _typingAnimated = true;
+        private volatile bool _animatesSpeech = true;
+
+        internal bool AnimatesSpeech { set => _animatesSpeech = value; }
+
         private static readonly Guid TypingAnimation = new("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9");
 
         private void HandleChat(SendChat request)
@@ -1523,9 +1538,9 @@ namespace LibFopSLop.Client
             {
                 animation = request.Kind switch
                 {
-                    NearbyChatKind.Normal => TalkAnimation,
-                    NearbyChatKind.Whisper => WhisperAnimation,
-                    NearbyChatKind.Shout => ShoutAnimation,
+                    NearbyChatKind.Normal when _animatesSpeech => TalkAnimation,
+                    NearbyChatKind.Whisper when _animatesSpeech => WhisperAnimation,
+                    NearbyChatKind.Shout when _animatesSpeech => ShoutAnimation,
                     (NearbyChatKind)4 or (NearbyChatKind)5 when Volatile.Read(ref _typingAnimated) => TypingAnimation,
                     _ => Guid.Empty,
                 };
@@ -1556,7 +1571,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            _chatInFlight.Add(sequence.Value);
+            _chatInFlight.Add(sequence.Value, request);
             request.Completion.TrySetResult();
         }
 
@@ -1632,7 +1647,10 @@ namespace LibFopSLop.Client
                     _retiredPacketsIn + _circuit.TotalPacketsIn + SumNeighbors(static link => link.Traffic.PacketsIn),
                     _retiredPacketsOut + _circuit.PacketsOut + SumNeighbors(static link => link.Traffic.PacketsOut),
                     _retiredBytesIn + _circuit.BytesIn + SumNeighbors(static link => link.Traffic.BytesIn),
-                    _retiredBytesOut + _circuit.BytesOut + SumNeighbors(static link => link.Traffic.BytesOut)));
+                    _retiredBytesOut + _circuit.BytesOut + SumNeighbors(static link => link.Traffic.BytesOut),
+                    // Nobody needs to hear of the pause that a teleport makes
+                    _ready && Volatile.Read(ref _teleportPending) == 0 ? RegionSilence(now) : TimeSpan.Zero,
+                    Interlocked.Read(ref _refusedSends)));
             }
 
             while (_circuit.TryGetExpired(out var sequence))
@@ -1651,6 +1669,11 @@ namespace LibFopSLop.Client
             if (Volatile.Read(ref _teleportPending) == 0 && now - _lastPingReply >= s_idleTimeout)
             {
                 Fail("HeartbeatTimeout");
+                return;
+            }
+
+            if (WatchAddress(now))
+            {
                 return;
             }
 
@@ -1697,9 +1720,16 @@ namespace LibFopSLop.Client
                     Fail("MovementRequestAckTimeout");
                 }
             }
-            else if (_chatInFlight.Remove(sequence))
+            else if (sequence == _announcement)
             {
-                _events.TryWrite(new ChatDeliveryUnconfirmedEvent());
+                // Said again as long as the silence lasts
+                _announcement = null;
+            }
+            else if (_chatInFlight.Remove(sequence, out var line))
+            {
+                _events.TryWrite(line is null
+                    ? new ChatDeliveryUnconfirmedEvent()
+                    : new ChatDeliveryUnconfirmedEvent(line.Text, line.Kind, line.Target, line.Conference, line.Channel));
             }
             else if (_objectPackets.Remove(sequence) == true)
             {
@@ -1716,6 +1746,16 @@ namespace LibFopSLop.Client
 
             _closing = true;
             CloseCapabilities();
+            if (_transport is null && _login is not null)
+            {
+                // The grid has made a session. Left alone it stays for minutes, and may refuse the next sign-in.
+                OpenCircuit();
+                if (_outcome is not null)
+                {
+                    return;
+                }
+            }
+
             if (_transport is null || _login is not { } login)
             {
                 _outcome = _login is null ? LogoutOutcome.NotConnected : LogoutOutcome.TransportClosed;
@@ -1812,6 +1852,11 @@ namespace LibFopSLop.Client
             try
             {
                 var login = await _services.Login(username, credential, start, token).ConfigureAwait(false);
+                if (login.ClockOffset is { } offset)
+                {
+                    TrueTime.Learn(offset);
+                }
+
                 WriteInbox(new LoggedIn(login));
             }
             catch (GridException error)
@@ -1837,12 +1882,11 @@ namespace LibFopSLop.Client
 
                 if (_services.CapabilitiesHttp is { } http)
                 {
-                    var caps = promotedKind is null
-                        ? await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false)
-                        : await DiscoverPromotedCapabilitiesAsync(http, login, token).ConfigureAwait(false);
+                    var attempts = promotedKind is null ? MaximumSignInSeedAttempts : MaximumSeedAttempts;
+                    var caps = await DiscoverCapabilitiesAsync(http, login, attempts, token).ConfigureAwait(false);
                     if (caps is null)
                     {
-                        // The agent moved on to another region while this one's seed was being retried.
+                        // The agent moved on to another region, or signed out, while this one's seed was being retried.
                         return;
                     }
 
@@ -1872,17 +1916,20 @@ namespace LibFopSLop.Client
         // LLViewerRegionImpl::requestBaseCapabilitiesCoro asks again after every failure, up to MAX_CAP_REQUEST_ATTEMPTS
         // (llviewerregion.cpp:99,297-371). The pause between attempts stands in for the retry policy of its HTTP layer.
         private const int MaximumSeedAttempts = 30;
+        // Signing in gives up earlier (MAX_SEED_CAP_ATTEMPTS_BEFORE_ABORT, llstartup.cpp:328,1586-1614).
+        private const int MaximumSignInSeedAttempts = 5;
         private static readonly TimeSpan s_seedRetryDelay = TimeSpan.FromMilliseconds(500);
         private static readonly TimeSpan s_maximumSeedRetryDelay = TimeSpan.FromSeconds(8);
 
         /// <summary>
-        /// The seed request of a region the agent has just been handed to. A single failure used to leave the region
+        /// The seed request of the first region, or one the agent has just been handed to. A single failure used to end
+        /// signing in (Ahern answered 404, live, 2026-12-26), and to leave a later region
         /// without capabilities for good: no event queue, so no neighbour regions and no further crossing, and every
         /// capability request failing (seen live on an Ahern to Dore crossing whose request ended with "the response
         /// ended prematurely"). Each failed attempt publishes <see cref="CapabilityRefreshFailedEvent"/>; the last one
         /// throws. Null when the agent has left the region meanwhile.
         /// </summary>
-        private async Task<RegionCapabilities?> DiscoverPromotedCapabilitiesAsync(GridHttp http, LoginData login, CancellationToken token)
+        private async Task<RegionCapabilities?> DiscoverCapabilitiesAsync(GridHttp http, LoginData login, int maximumAttempts, CancellationToken token)
         {
             var generation = Interlocked.Read(ref _capabilityGeneration);
             var delay = s_seedRetryDelay;
@@ -1893,9 +1940,9 @@ namespace LibFopSLop.Client
                     var caps = await http.DiscoverCapabilitiesAsync(login, _services.AdditionalCapabilities, token).ConfigureAwait(false);
                     return Interlocked.Read(ref _capabilityGeneration) == generation ? caps : null;
                 }
-                catch (GridException error) when (attempt < MaximumSeedAttempts && error.Code != GridErrorCode.InvalidSeedEndpoint)
+                catch (GridException error) when (attempt < maximumAttempts && error.Code != GridErrorCode.InvalidSeedEndpoint)
                 {
-                    _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus));
+                    _events.TryWrite(new CapabilityRefreshFailedEvent(error.Code.ToString(), error.HttpStatus) { NextAttempt = attempt + 1 });
                 }
 
                 await Task.Delay(delay, _services.Time, token).ConfigureAwait(false);
@@ -2001,7 +2048,16 @@ namespace LibFopSLop.Client
                         continue;
                     }
 
-                    await transport.SendAsync(output.Datagram, token).ConfigureAwait(false);
+                    try
+                    {
+                        await transport.SendAsync(output.Datagram, token).ConfigureAwait(false);
+                    }
+                    catch (SocketException) when (Volatile.Read(ref _everReady) && token.IsCancellationRequested == false)
+                    {
+                        // Windows refuses to send for the moments without Wi-Fi. The packet is lost like any other
+                        // (send_packet, llmessage/net.cpp:336); only a long silence of the simulator ends the session.
+                        Interlocked.Increment(ref _refusedSends);
+                    }
                 }
             }
             catch (Exception error) when (IsTransportError(error))
@@ -2033,6 +2089,25 @@ namespace LibFopSLop.Client
         private sealed record SendRaw(MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record SendRawToNeighbor(ulong RegionHandle, MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
+        private sealed record AddressChanged(bool Reopen, bool Look) : Input;
+        /// <summary>Unacknowledged chat by packet sequence, with the line where it is one.</summary>
+        private sealed class ChatInFlight : Dictionary<uint, SendChat?>
+        {
+            public void Add(uint sequence) => this[sequence] = null;
+
+            public int RemoveWhere(Func<uint, bool> isDone)
+            {
+                var removed = 0;
+                foreach (var sequence in Keys)
+                {
+                    // Removing while going through is allowed for this type
+                    removed += isDone(sequence) && Remove(sequence) ? 1 : 0;
+                }
+
+                return removed;
+            }
+        }
+
         private sealed record SendChat(string Text, NearbyChatKind Kind, Guid Target, bool Conference, int Channel, CancellationToken Token, TaskCompletionSource Completion) : Input
         {
             public bool Offline { get; init; }

@@ -53,5 +53,9 @@ public sealed class SecondLifeAvatarCompositionTests
         Assert.Equal(composedId, merged[SecondLifeAvatarGeometryBuilder.SkirtMaterialFace].TextureId);
         Assert.True(merged[SecondLifeAvatarGeometryBuilder.SkirtMaterialFace].DoubleSided);
         Assert.Same(merged, SecondLifeAvatarComposition.Apply(merged, overrides));
+        // Signing in again: the layers came before the avatar's own faces, and the next look at the list failed
+        Assert.DoesNotContain(null, merged);
+        var target = Enumerable.Range(0, 45).Select(static _ => new WorldSurfaceMaterial { TextureId = Guid.NewGuid() }).ToArray();
+        Assert.Same(target, WorldAvatarBakeVisibility.HoldPreviousBakes(target, merged, static _ => false, out _));
     }
 }

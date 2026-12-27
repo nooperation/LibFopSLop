@@ -229,6 +229,8 @@
           <Grid ColumnDefinitions="270,*">
             <Border Classes="panel" Padding="4" Margin="0,0,10,0">
               <ListBox ItemsSource="{Binding ProfileGroups}"
+                       x:Name="GroupList"
+                       ContextRequested="OnGroupContextRequested"
                        SelectedItem="{Binding SelectedGroup, Mode=TwoWay}"
                        Classes="roster"
                        MaxHeight="420"

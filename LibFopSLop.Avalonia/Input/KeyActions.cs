@@ -72,6 +72,7 @@ namespace LibFopSLop.Avalonia.Input
             new("find", Anywhere, "Find in the transcript", new(Key.F, Ctrl)),
             new("copy-transcript", Anywhere, "Copy the transcript", new(Key.C, Ctrl | Shift)),
             new("reopen-chat", Anywhere, "Reopen the last closed chat", new(Key.T, Ctrl | Shift)),
+            new("stop-talking", Anywhere, "Stop reading aloud", new(Key.M, Ctrl | Shift)),
             new("exit", Anywhere, "Exit", new(Key.Q, Ctrl)),
 
             new("build", Building, "Building tools on or off", new(Key.B, Ctrl)),

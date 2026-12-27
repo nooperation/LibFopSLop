@@ -39,6 +39,37 @@ public partial class MainWindow
         }
     }
 
+    private async void OnPortableClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        if (PortableData.IsOn)
+        {
+            _viewModel.AddSystemNotice($"Everything is kept beside the program already, in {PortableData.Folder}. To end this, close the viewer and move or rename that folder.");
+            return;
+        }
+
+        if (PortableData.IsPrepared || await ShowConfirmAsync(
+            "Keep everything beside the program",
+            $"From the next start the viewer keeps its files in {PortableData.Folder}. Settings, saved chats and lists are copied there; the old ones stay where they are.\n\n"
+                + "Anyone who has the folder can read the chats. Saved passwords only work with your Windows account on this computer, so you type them again elsewhere."))
+        {
+            PreparePortable();
+        }
+    }
+
+    internal bool PreparePortable()
+    {
+        var problem = PortableData.Prepare();
+        _viewModel?.AddSystemNotice(
+            problem is null ? $"Start the viewer again to keep everything in {PortableData.Folder}." : $"The folder beside the program could not be made: {problem}",
+            problem is null ? ChatMessageKind.System : ChatMessageKind.Error);
+        return problem is null;
+    }
+
     internal bool ExportSettings(string path)
     {
         if (_viewModel is null)

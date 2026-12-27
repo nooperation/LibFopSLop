@@ -12,13 +12,27 @@ namespace LibFopSLop.Avalonia.Controls
     /// program binary from a previous run links in milliseconds. Entries are keyed by the driver
     /// (GL_RENDERER + GL_VERSION) and the exact shader sources, so any shader edit or driver update
     /// simply misses. A binary the driver rejects is deleted and the program is rebuilt from source.
+    /// What a new version or driver no longer asks for is deleted after a while (<see cref="Trim"/>).
     /// Set <c>LIBFOPSLOP_SHADER_CACHE=0</c> to disable.
     /// </summary>
     internal static class GlProgramBinaryCache
     {
         private const uint Magic = 0x4250464C; // "LFPB"
         private const int FormatVersion = 1;
+        /// <summary>Several full sets of programs; one is about 20 MB.</summary>
+        internal const long MaximumBytes = 128L * 1024 * 1024;
+
+        internal static readonly TimeSpan MaximumAge = TimeSpan.FromDays(60);
+
+        /// <summary>The time of a file that is used is renewed when it is older than this.</summary>
+        internal static readonly TimeSpan TouchInterval = TimeSpan.FromDays(1);
+
+        /// <summary>By then a session has asked for most of its programs, which renews their files.</summary>
+        private static readonly TimeSpan TrimDelay = TimeSpan.FromMinutes(3);
         private static readonly object Gate = new();
+        private static int _trimPlanned;
+        private static long _trimmedBytes;
+        private static int _trimmedFiles;
         private static string? _driverKey;
         private static bool? _supported;
 
@@ -43,7 +57,92 @@ namespace LibFopSLop.Avalonia.Controls
             stores = Volatile.Read(ref Stores),
             rejected = Volatile.Read(ref Rejected),
             loadMilliseconds = Math.Round(LoadMilliseconds, 2),
+            trimmedFiles = Volatile.Read(ref _trimmedFiles),
+            trimmedBytes = Volatile.Read(ref _trimmedBytes),
         };
+
+        /// <summary>
+        /// Deletes the files nobody has used for <see cref="MaximumAge"/>, and the oldest beyond the size limit. Every new
+        /// version of a shader and every driver update leaves a set behind that is never read again.
+        /// </summary>
+        internal static (int Files, long Bytes) Trim(string directory, DateTime utcNow, long maximumBytes)
+        {
+            var deleted = 0;
+            long freed = 0;
+            try
+            {
+                if (System.IO.Directory.Exists(directory) == false)
+                {
+                    return default;
+                }
+
+                DiskCacheTrimSchedule.DeleteAbandonedTemporaryFiles(directory, utcNow);
+                long kept = 0;
+                foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.bin").OrderByDescending(static file => file.LastWriteTimeUtc).ToArray())
+                {
+                    var length = file.Length;
+                    if (kept + length <= maximumBytes && utcNow - file.LastWriteTimeUtc <= MaximumAge)
+                    {
+                        kept += length;
+                        continue;
+                    }
+
+                    // Whatever is older than one that did not fit goes too
+                    maximumBytes = Math.Min(maximumBytes, kept);
+                    TryDelete(file.FullName);
+                    if (File.Exists(file.FullName) == false)
+                    {
+                        deleted++;
+                        freed += length;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Another viewer may be trimming the same folder
+            }
+
+            return (deleted, freed);
+        }
+
+        private static void PlanTrim()
+        {
+            if (Interlocked.Exchange(ref _trimPlanned, 1) != 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TrimDelay).ConfigureAwait(false);
+                var (files, bytes) = Trim(Directory, DateTime.UtcNow, MaximumBytes);
+                Volatile.Write(ref _trimmedFiles, files);
+                Volatile.Write(ref _trimmedBytes, bytes);
+                if (files > 0)
+                {
+                    DiagnosticsHub.Record("shader-cache", "Old programs deleted.", new { files, bytes });
+                }
+            });
+        }
+
+        /// <summary>Marks a file as used, off the render thread.</summary>
+        private static void Touch(string path)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var now = DateTime.UtcNow;
+                    if (now - File.GetLastWriteTimeUtc(path) > TouchInterval)
+                    {
+                        File.SetLastWriteTimeUtc(path, now);
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            });
+        }
 
         /// <summary>Cache key for a program, or null when program binaries are unavailable.</summary>
         public static string? ComputeKey(OpenGlApi api, string vertexSource, string fragmentSource)
@@ -76,6 +175,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return 0;
             }
 
+            PlanTrim();
             var path = PathFor(key);
             byte[] bytes;
             try
@@ -132,6 +232,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             LoadMilliseconds += System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             Interlocked.Increment(ref Hits);
+            Touch(path);
             return program;
         }
 

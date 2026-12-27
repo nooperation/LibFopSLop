@@ -436,6 +436,14 @@ public sealed class WorldViewportSelectionTests
     }
 
     [Fact]
+    public void HeldTexturesKeepTheirPixelsUnlessMemoryIsShort()
+    {
+        Assert.Equal(double.PositiveInfinity, WorldViewport.HeldPayloadSeconds(LibFopSLop.Avalonia.Services.MemoryPressure.Normal));
+        Assert.True(WorldViewport.HeldPayloadSeconds(LibFopSLop.Avalonia.Services.MemoryPressure.Critical)
+            < WorldViewport.HeldPayloadSeconds(LibFopSLop.Avalonia.Services.MemoryPressure.Elevated));
+    }
+
+    [Fact]
     public void TheGapBetweenTwoRenderCallbacksSplitsIntoPresentBusyAndIdle()
     {
         var ms = System.Diagnostics.Stopwatch.Frequency / 1000;

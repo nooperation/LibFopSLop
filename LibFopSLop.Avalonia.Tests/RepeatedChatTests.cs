@@ -65,6 +65,81 @@ public sealed class RepeatedChatTests
     }
 
     [Fact]
+    public void ACrowdOfObjectsOfOneOwnerIsCountedTogether()
+    {
+        const string Sentence = "Come all and see our wonderful new shop";
+        var owner = Guid.NewGuid();
+        var self = Guid.NewGuid();
+        ChatMessage Say(string name, string text, Guid ownerId) => ChatMessage.Create(
+            DateTimeOffset.UtcNow, Guid.NewGuid(), name, text, ChatMessageKind.Shout, false, new ViewerSettings(), senderKind: ChatSenderKind.Object, ownerId: ownerId);
+
+        var joined = Say("Ruth", Sentence, owner).TryJoin(Say("Bob", Sentence, owner), self);
+        Assert.Equal(2, joined?.Repeats);
+        Assert.Equal(3, Say("Eve", Sentence, owner).TryJoin(joined!, self)?.Repeats);
+
+        Assert.Null(Say("Ruth", Sentence, owner).TryJoin(Say("Bob", Sentence, Guid.NewGuid()), self));
+        Assert.Null(Say("Ruth", Sentence, Guid.Empty).TryJoin(Say("Bob", Sentence, Guid.Empty), self));
+        Assert.Null(Say("Door 1", Sentence, self).TryJoin(Say("Door 2", Sentence, self), self));
+        Assert.Null(Say("Ruth", "Welcome", owner).TryJoin(Say("Bob", "Welcome", owner), self));
+    }
+
+    [Fact]
+    public void LinesSaidInTurnAreCountedFromTheThirdTime()
+    {
+        var chat = Chat();
+        var other = Guid.NewGuid();
+        for (var round = 0; round < 10; round++)
+        {
+            Say(chat, Line("Going down"));
+            Say(chat, Line("Time is near"));
+            Say(chat, Line("Buy this", id: other));
+        }
+
+        Assert.Equal(["Going down", "Time is near", "Buy this", "Going down", "Time is near", "Buy this"], chat.Messages.Select(message => message.Text));
+        Assert.Equal([1, 1, 1, 9, 9, 9], chat.Messages.Select(message => message.Repeats));
+        Assert.Equal(chat.Messages, chat.DisplayMessages);
+
+        // After what somebody says it begins again below it
+        Say(chat, Line("what is that?", ChatSenderKind.Agent));
+        Say(chat, Line("Going down"));
+        Assert.Equal(8, chat.Messages.Count);
+    }
+
+    [Fact]
+    public void LinesSaidInTurnWithLongPausesStay()
+    {
+        var chat = Chat();
+        for (var hour = 0; hour < 8; hour++)
+        {
+            Say(chat, Line(hour % 2 == 0 ? "Ding" : "Dong", hour: hour));
+        }
+
+        Assert.Equal(8, chat.Messages.Count);
+    }
+
+    [Fact]
+    public void LinesSaidInTurnAreNotCountedAboveTheMark()
+    {
+        var chat = Chat();
+        for (var round = 0; round < 3; round++)
+        {
+            Say(chat, Line("Ding"));
+            Say(chat, Line("Dong"));
+        }
+
+        var above = chat.Messages.ToArray();
+        for (var round = 0; round < 3; round++)
+        {
+            Say(chat, Line("Ding"), isMissed: true);
+            Say(chat, Line("Dong"), isMissed: true);
+        }
+
+        Assert.Equal(above, chat.Messages.Take(above.Length));
+        Assert.Equal([1, 1, 2, 2], chat.Messages.Skip(above.Length).Select(message => message.Repeats));
+        Assert.Same(chat.Messages[above.Length], chat.FirstUnseen);
+    }
+
+    [Fact]
     public void TheFirstMissedLineStaysBelowItsMark()
     {
         var chat = Chat();

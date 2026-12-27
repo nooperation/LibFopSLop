@@ -47,6 +47,14 @@ namespace LibFopSLop.Avalonia.Views
             Fill(owner.FindNotes(null).FirstOrDefault()?.Id ?? Guid.Empty);
         }
 
+        /// <summary>Shows one note, whatever the filter says.</summary>
+        internal void ShowNote(Guid id)
+        {
+            FilterBox.Text = string.Empty;
+            Fill(id);
+            NoteBox.Focus();
+        }
+
         private void OnNotesChanged(object? sender, EventArgs e) => Fill(_shown, keepsShown: true);
 
         private void OnFilterChanged(object? sender, TextChangedEventArgs e) => Fill(_shown);

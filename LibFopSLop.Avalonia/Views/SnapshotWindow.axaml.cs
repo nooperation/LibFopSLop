@@ -6,6 +6,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -14,8 +15,8 @@ namespace LibFopSLop.Avalonia.Views
     /// (<see cref="WorldViewport.CaptureSnapshotAsync"/>) and saves PNG, JPEG or BMP to disk. Interface overlays and
     /// HUD attachments are left out by default, like RenderUIInSnapshot and RenderHUDInSnapshot. A picture is taken when
     /// the window opens, when what it shows is changed and with Refresh; Save keeps the one that is shown. Encoding runs
-    /// off the UI thread. Saving to inventory or the profile feed
-    /// (L$ upload, public post) is not offered.
+    /// off the UI thread. The picture can also become a texture
+    /// (<see cref="SnapshotTextureWindow"/>) or an email (<see cref="SnapshotEmailWindow"/>).
     /// </summary>
     public partial class SnapshotWindow : Window
     {
@@ -38,7 +39,9 @@ namespace LibFopSLop.Avalonia.Views
 
         private readonly Func<WorldViewport?>? _viewport;
         private readonly ViewerSettings? _settings;
+        private readonly MainViewModel? _owner;
         private WorldViewportCapture? _capture;
+        private SnapshotPlace? _place;
         // Set while _capture is a 360° picture
         private double? _compassDegrees;
         private bool _busy;
@@ -52,9 +55,11 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public SnapshotWindow(Func<WorldViewport?> viewport, ViewerSettings settings)
+        public SnapshotWindow(Func<WorldViewport?> viewport, MainViewModel owner)
             : this()
         {
+            var settings = owner.Settings;
+            _owner = owner;
             _viewport = viewport;
             _settings = settings;
             SizeChoice.ItemsSource = s_sizes.Select(size => size.Label).ToArray();
@@ -97,6 +102,8 @@ namespace LibFopSLop.Avalonia.Views
             RefreshButton.Click += async (_, _) => await RecaptureAsync();
             CopyButton.Click += async (_, _) => await CopyAsync();
             SaveButton.Click += async (_, _) => await SaveAsync();
+            InventoryButton.Click += async (_, _) => await ShareAsync((capture, place) => new SnapshotTextureWindow(owner, capture, place));
+            EmailButton.Click += async (_, _) => await ShareAsync((capture, place) => new SnapshotEmailWindow(owner, capture, place, (int)JpegQuality.Value));
             Opened += async (_, _) => await RecaptureAsync();
             UpdateEnabled();
         }
@@ -202,6 +209,8 @@ namespace LibFopSLop.Avalonia.Views
             RefreshButton.IsEnabled = _busy == false;
             CopyButton.IsEnabled = _busy == false && _capture is not null;
             SaveButton.IsEnabled = _busy == false;
+            InventoryButton.IsEnabled = _busy == false && _capture is not null;
+            EmailButton.IsEnabled = _busy == false && _capture is not null;
         }
 
         private (int Width, int Height) RequestedSize(WorldViewport viewport)
@@ -270,6 +279,7 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 _capture = capture;
+                _place = _owner?.DescribeSnapshotPlace();
                 _compassDegrees = panorama?.CompassDegrees;
                 var preview = await Task.Run(() => SnapshotEncoder.Encode(capture, SnapshotFormat.Jpeg));
                 using (var stream = new MemoryStream(preview))
@@ -295,6 +305,26 @@ namespace LibFopSLop.Avalonia.Views
             {
                 _busy = false;
                 UpdateEnabled();
+            }
+        }
+
+        /// <summary>Opens a window that sends the shown picture somewhere and says here what came of it.</summary>
+        private async Task ShareAsync(Func<WorldViewportCapture, SnapshotPlace, Window> create)
+        {
+            if (_capture is not { } capture || _place is not { } place)
+            {
+                return;
+            }
+
+            if (_owner is not { IsConnected: true })
+            {
+                Status.Text = "Sign in to Second Life first.";
+                return;
+            }
+
+            if (await create(capture, place).ShowDialog<string?>(this) is { } done)
+            {
+                Status.Text = done;
             }
         }
 
@@ -334,7 +364,7 @@ namespace LibFopSLop.Avalonia.Views
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = "Save snapshot",
-                SuggestedFileName = SnapshotFiles.Name(DateTime.Now) + extension,
+                SuggestedFileName = SnapshotFiles.Name(TrueTime.Now.LocalDateTime) + extension,
                 DefaultExtension = extension.TrimStart('.'),
                 FileTypeChoices = [new FilePickerFileType(format.ToString().ToUpperInvariant() + " image") { Patterns = ["*" + extension] }],
             });

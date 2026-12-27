@@ -63,6 +63,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _letterKeysStartChat;
         private bool _arrowKeysAlwaysMove;
         private bool _playTypingAnimation;
+        private bool _playTalkAnimation;
         private bool _jumpTakesOff;
         private int _awayIndex;
         private int _diskSpaceIndex;
@@ -154,6 +155,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool LetterKeysStartChat { get => _letterKeysStartChat; set => SetProperty(ref _letterKeysStartChat, value); }
         public bool ArrowKeysAlwaysMove { get => _arrowKeysAlwaysMove; set => SetProperty(ref _arrowKeysAlwaysMove, value); }
         public bool PlayTypingAnimation { get => _playTypingAnimation; set => SetProperty(ref _playTypingAnimation, value); }
+        public bool PlayTalkAnimation { get => _playTalkAnimation; set => SetProperty(ref _playTalkAnimation, value); }
         public bool JumpTakesOff { get => _jumpTakesOff; set => SetProperty(ref _jumpTakesOff, value); }
         public IReadOnlyList<string> AwayOptions { get; } = [.. s_awaySeconds.Select(static seconds => seconds == 0 ? "Never" : $"After {seconds / 60} minutes")];
         public IReadOnlyList<string> SignOutOptions { get; } = [.. s_signOutMinutes.Select(static minutes => minutes switch
@@ -247,6 +249,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _letterKeysStartChat = settings.LetterKeysStartChat;
             _arrowKeysAlwaysMove = settings.ArrowKeysAlwaysMove;
             _playTypingAnimation = settings.PlayTypingAnimation;
+            _playTalkAnimation = settings.PlayTalkAnimation;
             _jumpTakesOff = settings.JumpTakesOff;
             _awayIndex = settings.AwaySeconds == 0 ? 0 : Math.Max(1, NearestIndex(s_awaySeconds, settings.AwaySeconds));
             _sitWhenAway = settings.SitWhenAway;
@@ -304,6 +307,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.LetterKeysStartChat = LetterKeysStartChat;
             settings.ArrowKeysAlwaysMove = ArrowKeysAlwaysMove;
             settings.PlayTypingAnimation = PlayTypingAnimation;
+            settings.PlayTalkAnimation = PlayTalkAnimation;
             settings.JumpTakesOff = JumpTakesOff;
             settings.AwaySeconds = s_awaySeconds[Math.Clamp(AwayIndex, 0, s_awaySeconds.Length - 1)];
             settings.SitWhenAway = SitWhenAway;

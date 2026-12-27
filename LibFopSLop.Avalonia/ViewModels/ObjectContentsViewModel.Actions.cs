@@ -15,6 +15,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Guid SelfId => _owner.SelfId;
 
+        /// <summary>What came of sharing the object with another program.</summary>
+        internal void ReportSharing(string message) => Status = message;
+
         private bool IsLockedByRlv(WorldObjectSnapshot observed) => observed.AttachmentItemId != Guid.Empty && _owner.RlvAllowsDetaching(_objectId) == false;
 
         /// <summary>onNewScriptFlyoutCommit (llpanelcontents.cpp:318-346): a running script called "New Script".</summary>

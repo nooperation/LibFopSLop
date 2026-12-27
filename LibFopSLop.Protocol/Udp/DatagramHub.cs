@@ -13,10 +13,11 @@ namespace LibFopSLop.Protocol.Udp
     {
         private const int ReceiveBufferSize = 65_535;
 
-        private readonly Socket _socket;
+        private readonly Lock _socketGate = new();
+        private volatile Socket _socket;
         private readonly ConcurrentDictionary<IPEndPoint, Channel<byte[]>> _routes = new();
         private readonly CancellationTokenSource _stop = new();
-        private readonly Task _receive;
+        private Task _receive;
         private int _disposed;
         private volatile SocksRelay? _relay;
 
@@ -29,30 +30,62 @@ namespace LibFopSLop.Protocol.Udp
         {
             ArgumentOutOfRangeException.ThrowIfNegative(port);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(port, IPEndPoint.MaxPort);
-            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            _port = port;
+            var socket = OpenSocket(port);
+            _socket = socket;
+            _receive = Task.Run(() => ReceiveLoopAsync(socket));
+        }
+
+        private readonly int _port;
+
+        /// <summary>
+        /// Goes on with a new socket. The simulators then hear from another address and do not know it until each circuit is
+        /// announced again with UseCircuitCode.
+        /// </summary>
+        public void Reopen()
+        {
+            lock (_socketGate)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                var before = _socket;
+                // The port is still taken by the socket before, unless the user wants this very one
+                if (_port != 0)
+                {
+                    before.Dispose();
+                }
+
+                var socket = OpenSocket(_port);
+                _socket = socket;
+                before.Dispose();
+                _receive = Task.Run(() => ReceiveLoopAsync(socket));
+            }
+        }
+
+        private static Socket OpenSocket(int port)
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
-                SocketTransport.ApplyViewerBufferSizes(_socket);
-                Bind(port);
+                SocketTransport.ApplyViewerBufferSizes(socket);
+                Bind(socket, port);
+                return socket;
             }
             catch
             {
-                _socket.Dispose();
+                socket.Dispose();
                 throw;
             }
-
-            _receive = Task.Run(ReceiveLoopAsync);
         }
 
         /// <summary>start_net (llmessage/net.cpp:210): the wanted port, then the spare ones, then whichever is free.</summary>
-        private void Bind(int port)
+        private static void Bind(Socket socket, int port)
         {
             var spares = port == 0 ? [] : Enumerable.Range(FirstSparePort, LastSparePort - FirstSparePort + 1).Where(spare => spare != port).Prepend(port);
             foreach (var candidate in spares)
             {
                 try
                 {
-                    _socket.Bind(new IPEndPoint(IPAddress.Any, candidate));
+                    socket.Bind(new IPEndPoint(IPAddress.Any, candidate));
                     return;
                 }
                 catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
@@ -61,7 +94,7 @@ namespace LibFopSLop.Protocol.Udp
                 }
             }
 
-            _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+            socket.Bind(new IPEndPoint(IPAddress.Any, 0));
         }
 
         /// <summary>Datagrams from endpoints with no open route, such as a teleport destination announcing itself.</summary>
@@ -69,6 +102,22 @@ namespace LibFopSLop.Protocol.Udp
 
         /// <summary>Local UDP endpoint every simulator should reply to.</summary>
         public IPEndPoint LocalEndPoint => (IPEndPoint)_socket.LocalEndPoint!;
+
+        /// <summary>The address of this computer that packets to <paramref name="endpoint"/> leave from; null without a way there. Sends nothing.</summary>
+        public IPAddress? FindLocalAddress(IPEndPoint endpoint)
+        {
+            ArgumentNullException.ThrowIfNull(endpoint);
+            try
+            {
+                using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                probe.Connect(_relay?.EndPoint ?? endpoint);
+                return (probe.LocalEndPoint as IPEndPoint)?.Address;
+            }
+            catch (SocketException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>Sends and receives through a proxy from now on, or with null directly. The hub closes the one before.</summary>
         public void UseRelay(SocksRelay? relay)
@@ -92,7 +141,7 @@ namespace LibFopSLop.Protocol.Udp
             return new HubTransport(this, endpoint, channel);
         }
 
-        private async Task ReceiveLoopAsync()
+        private async Task ReceiveLoopAsync(Socket socket)
         {
             var buffer = new byte[ReceiveBufferSize];
             // The SocketAddress overload fills this one address in place; the EndPoint overload allocates a new
@@ -105,8 +154,8 @@ namespace LibFopSLop.Protocol.Udp
                 try
                 {
                     address.Size = addressSize;
-                    var received = await _socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, address, _stop.Token).ConfigureAwait(false);
-                    if (received == 0 || address.Family != AddressFamily.InterNetwork)
+                    var received = await socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, address, _stop.Token).ConfigureAwait(false);
+                    if (received == 0 || address.Family != AddressFamily.InterNetwork || NetworkOutage.IsActive || NetworkOutage.LosesThis())
                     {
                         continue;
                     }
@@ -142,7 +191,7 @@ namespace LibFopSLop.Protocol.Udp
                 }
                 catch (SocketException)
                 {
-                    if (_stop.IsCancellationRequested)
+                    if (_stop.IsCancellationRequested || ReferenceEquals(socket, _socket) == false)
                     {
                         return;
                     }
@@ -156,13 +205,29 @@ namespace LibFopSLop.Protocol.Udp
 
         private async ValueTask SendAsync(byte[] datagram, IPEndPoint endpoint, CancellationToken ct)
         {
+            NetworkOutage.ThrowIfActive();
+            if (NetworkOutage.LosesThis())
+            {
+                return;
+            }
+
             if (_relay is { } relay)
             {
                 datagram = SocksRelay.Wrap(datagram, endpoint);
                 endpoint = relay.EndPoint;
             }
 
-            var sent = await _socket.SendToAsync(datagram.AsMemory(), SocketFlags.None, endpoint, ct).ConfigureAwait(false);
+            int sent;
+            try
+            {
+                sent = await _socket.SendToAsync(datagram.AsMemory(), SocketFlags.None, endpoint, ct).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) when (Volatile.Read(ref _disposed) == 0)
+            {
+                // Reopened meanwhile; lost like any other packet
+                return;
+            }
+
             if (sent != datagram.Length)
             {
                 throw new IOException("The UDP socket did not send the whole datagram.");

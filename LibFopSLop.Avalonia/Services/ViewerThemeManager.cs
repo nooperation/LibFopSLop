@@ -15,7 +15,7 @@ namespace LibFopSLop.Avalonia.Services
         public static event EventHandler? ThemeChanged;
 
         /// <summary>The time of the day the theme follows; diagnostics act out another one.</summary>
-        internal static Func<TimeOnly> Clock { get; set; } = static () => TimeOnly.FromDateTime(DateTime.Now);
+        internal static Func<TimeOnly> Clock { get; set; } = static () => TimeOnly.FromDateTime(TrueTime.Now.LocalDateTime);
 
         public static ViewerTheme ThemeNow(ViewerSettings settings) => settings.ThemeAt(Clock());
 

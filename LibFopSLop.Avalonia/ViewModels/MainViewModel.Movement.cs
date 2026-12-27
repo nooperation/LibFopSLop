@@ -416,8 +416,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (IsSeated == true)
                 {
                     await client.Movement.StandAsync(cancellation.Token).ConfigureAwait(true);
-                    var standDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-                    while (IsSeated == true && DateTimeOffset.UtcNow < standDeadline)
+                    var standDeadline = TrueTime.UtcNow + TimeSpan.FromSeconds(5);
+                    while (IsSeated == true && TrueTime.UtcNow < standDeadline)
                     {
                         await Task.Delay(200, cancellation.Token).ConfigureAwait(true);
                     }
@@ -477,7 +477,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private async Task RunResidentPursuitAsync(SecondLifeClient client, ResidentPursuit pursuit)
         {
             var token = pursuit.Cancellation.Token;
-            var lastSeen = DateTimeOffset.UtcNow;
+            var lastSeen = TrueTime.UtcNow;
             var idle = false;
             while (token.IsCancellationRequested == false)
             {
@@ -486,7 +486,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // A border crossing briefly removes the target from the old child snapshot and
                     // from the new root interest list. Give the new region time to publish them
                     // instead of stopping at the border.
-                    if (DateTimeOffset.UtcNow - lastSeen > TimeSpan.FromSeconds(15))
+                    if (TrueTime.UtcNow - lastSeen > TimeSpan.FromSeconds(15))
                     {
                         pursuit.FinalMessage = $"Lost track of {pursuit.Name}.";
                         return;
@@ -496,7 +496,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     continue;
                 }
 
-                lastSeen = DateTimeOffset.UtcNow;
+                lastSeen = TrueTime.UtcNow;
                 var distance = HorizontalDistanceToSelf(client, target);
                 if (pursuit.Mode == ResidentPursuitMode.WalkTo)
                 {
@@ -547,7 +547,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             using var legCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             var walk = client.Movement.WalkToAsync(target, legCancellation.Token);
-            var started = DateTimeOffset.UtcNow;
+            var started = TrueTime.UtcNow;
             (double X, double Y)? lastSelf = null;
             var lastProgress = started;
             try
@@ -581,7 +581,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     if (client.Avatar.Location is { } location)
                     {
                         var (selfX, selfY) = RegionDistance.GlobalFromRegion(location.RegionHandle, location.Position);
-                        var now = DateTimeOffset.UtcNow;
+                        var now = TrueTime.UtcNow;
                         if (lastSelf is null || Math.Abs(selfX - lastSelf.Value.X) + Math.Abs(selfY - lastSelf.Value.Y) > 0.25)
                         {
                             lastSelf = (selfX, selfY);
@@ -795,13 +795,43 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>FlyingAtExit (llappviewer.cpp:6277). A sign-out without this, as in a crash, forgets it.</summary>
+        private void NoteFlyingAtSignOut()
+        {
+            if (IsFlying == true)
+            {
+                _settings.SignedOutFlying.Add(_selfId);
+            }
+            else
+            {
+                _settings.SignedOutFlying.Remove(_selfId);
+            }
+        }
+
+        /// <summary>
+        /// Who was in the air when signing out stays there. At once, as in LLAgent::init (llagent.cpp:494): waiting for the parcel means falling,
+        /// and who flies already may go on where taking off is not allowed. Only at the last location; at home it is of no use.
+        /// </summary>
+        private void FlyAgain(string startLocation)
+        {
+            if (_settings.SignedOutFlying.Remove(_selfId) == false
+                || string.Equals(startLocation, "last", StringComparison.OrdinalIgnoreCase) == false
+                || RlvAllowsFlying == false)
+            {
+                return;
+            }
+
+            DiagnosticsHub.Record("input", "Flying again after signing in.", new { region = _session.Client?.Regions.Current?.Name });
+            _ = SetFlyingAsync(true, wasFlying: true);
+        }
+
         private Task ToggleFlyAsync()
         {
             return SetFlyingAsync(!IsFlying);
         }
 
         /// <summary>Starts or stops flying, as the fly button does; <c>@fly=force</c> comes here as well.</summary>
-        private async Task SetFlyingAsync(bool fly)
+        private async Task SetFlyingAsync(bool fly, bool wasFlying = false)
         {
             StopResidentPursuitForManualMovement();
             var client = _session.Client;
@@ -812,10 +842,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-
                 // LLAgent::setFlying: starting to fly needs canFly (region block-fly, parcel allow-fly, owner bypass);
                 // already flying is always allowed to continue or stop. Upstream refuses silently.
-                if (fly == true && client.Parcels.CanFly == false)
+                if (fly == true && wasFlying == false && client.Parcels.CanFly == false)
                 {
                     MovementStatus = "Flying is not allowed here.";
                     var flyParcel = client.Parcels.Current;

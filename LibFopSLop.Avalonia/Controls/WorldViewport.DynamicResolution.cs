@@ -25,6 +25,9 @@ namespace LibFopSLop.Avalonia.Controls
         private const int DynamicGpuQueryCount = 4;
 
         private readonly DynamicResolutionController _dynamicResolution = new();
+
+        // With the setting off lite mode still needs to know whether the frame fits: same measurements, one fixed scale
+        private readonly DynamicResolutionController _fixedResolution = new() { MinimumScale = 1.0 };
         private readonly uint[] _dynamicGpuQueries = new uint[DynamicGpuQueryCount];
         private readonly bool[] _dynamicGpuQueryPending = new bool[DynamicGpuQueryCount];
         private int _dynamicGpuQuerySlot;
@@ -49,6 +52,9 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <summary>Dynamic resolution is on: the diagnostics override if set, otherwise the persisted setting.</summary>
         internal bool IsDynamicResolutionActive => _dynamicResolutionOverride ?? DynamicRenderResolution;
+
+        /// <summary>Lite mode's detail level follows the frame's cost, also at a fixed resolution.</summary>
+        private bool MeasuresFrameCost => IsDynamicResolutionActive == true || _liteMode == true;
 
         internal object DynamicResolutionDiagnostics => new
         {
@@ -78,6 +84,19 @@ namespace LibFopSLop.Avalonia.Controls
             minimumScale = _dynamicResolution.MinimumScale,
             maximumScale = _dynamicResolution.MaximumScale,
             scaleQuantum = _dynamicResolution.ScaleQuantum,
+            // What lite mode's detail level is fed from while the setting is off
+            fixedScale = IsDynamicResolutionActive == true || _liteMode == false
+                ? null
+                : new
+                {
+                    mode = _fixedResolution.Mode.ToString(),
+                    reason = _fixedResolution.Reason,
+                    budgetMs = Math.Round(_fixedResolution.BudgetMilliseconds, 2),
+                    smoothedGpuMs = Math.Round(_fixedResolution.SmoothedGpuMilliseconds, 2),
+                    smoothedCpuRenderMs = Math.Round(_fixedResolution.SmoothedCpuMilliseconds, 2),
+                    smoothedFrameMs = Math.Round(_fixedResolution.SmoothedFrameMilliseconds, 2),
+                    gpuSamples = _fixedResolution.GpuSamples,
+                },
         };
 
         /// <summary>
@@ -120,19 +139,32 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _dynamicResolutionResetRequested = false;
                 _dynamicResolution.Reset();
+                _fixedResolution.Reset();
             }
 
-            if (IsDynamicResolutionActive == false)
+            var isActive = IsDynamicResolutionActive;
+            if (isActive == false)
             {
                 _dynamicRenderScale = 1.0;
                 _dynamicFrameMilliseconds = 0;
                 _dynamicStageMilliseconds = 0;
-                ResetLiteDetail();
                 if (_dynamicResolution.Mode != DynamicResolutionMode.Idle)
                 {
                     _dynamicResolution.Reset();
                 }
+            }
 
+            if (isActive == true || _liteMode == false)
+            {
+                if (_fixedResolution.Mode != DynamicResolutionMode.Idle)
+                {
+                    _fixedResolution.Reset();
+                }
+            }
+
+            if (MeasuresFrameCost == false)
+            {
+                ResetLiteDetail();
                 return;
             }
 
@@ -174,8 +206,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _dynamicLastRenderMilliseconds,
                 stageMilliseconds,
                 frameDelta * 1000.0);
-            var changed = _dynamicResolution.Update(sample);
-            AdaptLiteDetail(sample.TimeSeconds, targetMilliseconds);
+            var controller = isActive ? _dynamicResolution : _fixedResolution;
+            var changed = controller.Update(sample);
+            AdaptLiteDetail(controller, sample.TimeSeconds, targetMilliseconds);
+            if (isActive == false)
+            {
+                return;
+            }
+
             _dynamicRenderScale = _dynamicResolution.Scale;
             _dynamicFrameMilliseconds = _dynamicResolution.SmoothedFrameMilliseconds;
             _dynamicStageMilliseconds = _dynamicResolution.SmoothedStageMilliseconds;
@@ -197,7 +235,7 @@ namespace LibFopSLop.Avalonia.Controls
             var stageCount = _dynamicGpuStageAccumulatorCount;
             _dynamicGpuStageAccumulator = 0;
             _dynamicGpuStageAccumulatorCount = 0;
-            if (IsDynamicResolutionActive == false || _dynamicResolutionForceCpu == true)
+            if (MeasuresFrameCost == false || _dynamicResolutionForceCpu == true)
             {
                 ReleaseDynamicResolutionGpuQueries(api);
                 _dynamicGpuSource = _dynamicResolutionForceCpu == true ? "forced-cpu" : "none";

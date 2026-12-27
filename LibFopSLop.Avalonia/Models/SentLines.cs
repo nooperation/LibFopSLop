@@ -8,6 +8,13 @@ namespace LibFopSLop.Avalonia.Models
         private string _typed = string.Empty;
         private int _at;
 
+        public void Clear()
+        {
+            _lines.Clear();
+            _typed = string.Empty;
+            _at = 0;
+        }
+
         public void Add(string line)
         {
             if (line.Length > 0 && (_lines.Count == 0 || _lines[^1] != line))

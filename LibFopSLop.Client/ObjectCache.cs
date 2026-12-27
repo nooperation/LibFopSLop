@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -50,6 +51,14 @@ namespace LibFopSLop.Client
             return false;
         }
 
+        /// <summary>
+        /// The circuit to this region is closed: its rows may leave memory once they are saved. Using the region again
+        /// takes that back.
+        /// </summary>
+        void Release(ulong regionHandle)
+        {
+        }
+
         /// <summary>Writes dirty regions to disk. Safe to call from any thread.</summary>
         void Flush();
     }
@@ -75,15 +84,32 @@ namespace LibFopSLop.Client
     /// for as long as it took (3.1 s measured on two processors, at login and again at every crossing that opens
     /// new neighbours). Lookups wait only for their own region's load; stores and removals never wait.
     /// </para>
+    /// <para>
+    /// Every region passed on a walk used to stay in memory until sign-out (tens of megabytes in a city). A region
+    /// whose circuit has closed (<see cref="Release"/>) is dropped <see cref="s_releasedInterval"/> later, once it is saved.
+    /// </para>
+    /// <para>
+    /// A file is cleaned when it is read (<see cref="SelectUsable"/>). The official viewer drops the rows a simulator has
+    /// not confirmed in ten minutes (llviewerregion.cpp:820, llvocache.cpp:1829); a region here is often seen in part, so
+    /// a row stays for <see cref="KeptDays"/> days after a simulator last named it.
+    /// </para>
     /// </summary>
     public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
     {
         // 2: terse texture entries are stored without their S32 length prefix, and the file records the CacheID.
         private const int FormatVersion = 2;
         private const long MaximumFileBytes = 64L * 1024 * 1024;
+        internal const int KeptDays = 30;
+        // A hit alone does not rewrite the file until the day it records is this old
+        internal const int SeenRefreshDays = 7;
+        // More than any region holds, with what its visitors rez
+        internal const int MostRows = 40_000;
         private static readonly TimeSpan s_flushInterval = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan s_quietInterval = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan s_maximumDirtyAge = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan s_abandonedAge = TimeSpan.FromHours(1);
+        // Long enough that walking back and forth over a border does not read the file each time
+        private static readonly TimeSpan s_releasedInterval = TimeSpan.FromSeconds(60);
 
         private static readonly JsonSerializerOptions s_serializerOptions = new()
         {
@@ -97,7 +123,12 @@ namespace LibFopSLop.Client
         private readonly Dictionary<ulong, RegionCache> _regions = [];
         // Dirty regions with the timestamps of their first and latest unsaved change.
         private readonly Dictionary<ulong, (long FirstChange, long LastChange)> _dirty = [];
+        // The ids the simulators gave this session, kept when a region's rows are dropped: its file may still hold an older one
+        private readonly Dictionary<ulong, Guid> _cacheIds = [];
         private readonly Timer _flushTimer;
+
+        /// <summary>Test hook: the current day, counted from year 1.</summary>
+        internal Func<int> Today { get; set; } = static () => DateOnly.FromDateTime(DateTime.UtcNow).DayNumber;
 
         /// <summary>Test hook: called with the region handle before its file is read, outside the lock.</summary>
         internal Action<ulong>? BeforeFileRead { get; set; }
@@ -136,6 +167,7 @@ namespace LibFopSLop.Client
             var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
+                _cacheIds[regionHandle] = cacheId;
                 if (region.CacheId != cacheId)
                 {
                     // The simulator's object cache id changed (restart, region move): every stored local id and
@@ -168,8 +200,16 @@ namespace LibFopSLop.Client
             var region = EnsureLoaded(regionHandle);
             lock (_gate)
             {
-                if (region.Rows.TryGetValue(localId, out var row) == true && row.Crc == crc)
+                ref var row = ref CollectionsMarshal.GetValueRefOrNullRef(region.Rows, localId);
+                if (System.Runtime.CompilerServices.Unsafe.IsNullRef(ref row) == false && row.Crc == crc)
                 {
+                    var today = Today();
+                    if (today - row.Seen >= SeenRefreshDays)
+                    {
+                        MarkDirtyLocked(regionHandle);
+                    }
+
+                    row = row with { Seen = today };
                     snapshot = row.Snapshot;
                     return true;
                 }
@@ -184,6 +224,13 @@ namespace LibFopSLop.Client
             ArgumentNullException.ThrowIfNull(snapshot);
             if (regionHandle == 0 || localId == 0 || crc == 0 || snapshot.Id == Guid.Empty)
             {
+                return;
+            }
+
+            if (IsPassing(snapshot))
+            {
+                // What the row held before is out of date now
+                Remove(regionHandle, localId);
                 return;
             }
 
@@ -203,7 +250,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                region.Rows[localId] = new CacheRowState(crc, snapshot);
+                region.Rows[localId] = new CacheRowState(crc, snapshot, Today());
                 region.NoteTouchedLocked(localId);
                 MarkDirtyLocked(regionHandle);
             }
@@ -218,6 +265,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
+                region.ReleasedAt = null;
                 // While the file is still being read the row may only exist there: remember the removal so the
                 // merge does not bring it back.
                 if (region.Rows.Remove(localId) | region.MaterialOverrides.Remove(localId) | region.NoteTouchedLocked(localId))
@@ -279,6 +327,58 @@ namespace LibFopSLop.Client
             return false;
         }
 
+        public void Release(ulong regionHandle)
+        {
+            lock (_gate)
+            {
+                if (_regions.TryGetValue(regionHandle, out var region))
+                {
+                    region.ReleasedAt ??= System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+            }
+        }
+
+        /// <summary>Regions whose rows are in memory now, and how many rows that is.</summary>
+        public (int Regions, int Rows) InMemory
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return (_regions.Count, _regions.Values.Sum(static region => region.Rows.Count));
+                }
+            }
+        }
+
+        /// <summary>Drops the saved rows of regions released at least this long ago.</summary>
+        internal int DropReleased(TimeSpan age)
+        {
+            lock (_gate)
+            {
+                var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                List<ulong>? dropped = null;
+                foreach (var (handle, region) in _regions)
+                {
+                    // One that is being read, or still has something to write, waits for a later round
+                    if (region.ReleasedAt is { } releasedAt
+                        && System.Diagnostics.Stopwatch.GetElapsedTime(releasedAt, now) >= age
+                        && region.LoadStarted == region.Loaded
+                        && region.IsWriting == false
+                        && _dirty.ContainsKey(handle) == false)
+                    {
+                        (dropped ??= []).Add(handle);
+                    }
+                }
+
+                foreach (var handle in dropped ?? [])
+                {
+                    _regions.Remove(handle);
+                }
+
+                return dropped?.Count ?? 0;
+            }
+        }
+
         /// <summary>Writes every dirty region now.</summary>
         public void Flush()
         {
@@ -301,6 +401,7 @@ namespace LibFopSLop.Client
 
         private void FlushCore(bool force)
         {
+            DropReleased(s_releasedInterval);
             List<ulong>? due = null;
             lock (_gate)
             {
@@ -328,7 +429,7 @@ namespace LibFopSLop.Client
             // read (or that only ever had rows stored) would replace the file with the rows stored so far.
             foreach (var handle in due)
             {
-                EnsureLoaded(handle);
+                EnsureLoaded(handle, isUse: false);
             }
 
             List<(ulong Handle, CacheFile File)> writes = [];
@@ -353,6 +454,7 @@ namespace LibFopSLop.Client
                         {
                             LocalId = pair.Key,
                             Crc = pair.Value.Crc,
+                            Seen = pair.Value.Seen,
                             Snapshot = pair.Value.Snapshot,
                         });
                     }
@@ -367,6 +469,7 @@ namespace LibFopSLop.Client
                         });
                     }
 
+                    region.IsWriting = true;
                     writes.Add((handle, new CacheFile
                     {
                         Version = FormatVersion,
@@ -395,17 +498,32 @@ namespace LibFopSLop.Client
                         }
                     }
                 }
+                finally
+                {
+                    lock (_gate)
+                    {
+                        if (_regions.TryGetValue(handle, out var region))
+                        {
+                            region.IsWriting = false;
+                        }
+                    }
+                }
             }
 
             Trim();
         }
 
-        private RegionCache GetOrAddLocked(ulong regionHandle)
+        private RegionCache GetOrAddLocked(ulong regionHandle, bool isUse = true)
         {
             if (_regions.TryGetValue(regionHandle, out var region) == false)
             {
                 region = new RegionCache();
                 _regions[regionHandle] = region;
+            }
+
+            if (isUse)
+            {
+                region.ReleasedAt = null;
             }
 
             return region;
@@ -415,13 +533,13 @@ namespace LibFopSLop.Client
         /// The region with its file merged in. Call without the lock: the first caller for a region reads the file,
         /// callers that arrive meanwhile wait for that read, and other regions are not held up.
         /// </summary>
-        private RegionCache EnsureLoaded(ulong regionHandle)
+        private RegionCache EnsureLoaded(ulong regionHandle, bool isUse = true)
         {
             RegionCache region;
             var read = false;
             lock (_gate)
             {
-                region = GetOrAddLocked(regionHandle);
+                region = GetOrAddLocked(regionHandle, isUse);
                 if (region.Loaded == true)
                 {
                     return region;
@@ -449,7 +567,16 @@ namespace LibFopSLop.Client
             {
                 lock (_gate)
                 {
-                    if (cached is not null && _disposed == false)
+                    if (_cacheIds.TryGetValue(regionHandle, out var cacheId))
+                    {
+                        region.CacheId = cacheId;
+                    }
+                    else
+                    {
+                        cacheId = cached?.CacheId ?? Guid.Empty;
+                    }
+
+                    if (cached is not null && _disposed == false && cached.CacheId == cacheId)
                     {
                         MergeLocked(region, regionHandle, cached);
                     }
@@ -464,11 +591,77 @@ namespace LibFopSLop.Client
             return region;
         }
 
+        /// <summary>
+        /// Objects that are gone by the next visit: temporary ones (llviewerobjectlist.cpp:499) and what residents wear,
+        /// which a simulator hardly ever asks for from the cache (8 of 11,150 hits in Ahern).
+        /// </summary>
+        private static bool IsPassing(WorldObjectSnapshot snapshot)
+        {
+            return (snapshot.Flags & ObjectFlags.Temporary) != 0 || snapshot.AttachmentItemId != Guid.Empty;
+        }
+
+        /// <summary>
+        /// The rows of a file that can still be of use: not older than <see cref="KeptDays"/>, one for each object (it gets
+        /// a new local id when the region restarts), none whose parent is gone, and at most <see cref="MostRows"/>.
+        /// </summary>
+        internal static List<CacheRowFile> SelectUsable(IReadOnlyList<CacheRowFile> rows, int today, Func<uint, bool> isStored)
+        {
+            var newest = new Dictionary<Guid, CacheRowFile>(rows.Count);
+            foreach (var row in rows)
+            {
+                if (row.Snapshot is not { } snapshot || IsPassing(snapshot))
+                {
+                    continue;
+                }
+
+                if (row.Seen == 0)
+                {
+                    // Written before days were recorded: a week to be seen again
+                    row.Seen = today - KeptDays + SeenRefreshDays;
+                }
+
+                // Rows are written in the order they came, so of two equals the later one is newer
+                if (today - row.Seen <= KeptDays && (newest.TryGetValue(snapshot.Id, out var other) == false || other.Seen <= row.Seen))
+                {
+                    newest[snapshot.Id] = row;
+                }
+            }
+
+            IEnumerable<CacheRowFile> kept = newest.Values;
+            if (newest.Count > MostRows)
+            {
+                kept = newest.Values.OrderByDescending(static row => row.Seen).Take(MostRows);
+            }
+
+            var usable = kept.ToList();
+            var localIds = new HashSet<uint>(usable.Select(static row => row.LocalId));
+            int before;
+            do
+            {
+                // Taking out a parent can leave another row without one
+                before = usable.Count;
+                usable.RemoveAll(row =>
+                {
+                    var parent = row.Snapshot!.ParentLocalId;
+                    var isOrphan = parent != 0 && localIds.Contains(parent) == false && isStored(parent) == false;
+                    if (isOrphan)
+                    {
+                        localIds.Remove(row.LocalId);
+                    }
+
+                    return isOrphan;
+                });
+            }
+            while (usable.Count != before);
+            return usable;
+        }
+
         /// <summary>Rows of the file join the region unless this session already stored or removed them.</summary>
-        private static void MergeLocked(RegionCache region, ulong regionHandle, CacheFile cached)
+        private void MergeLocked(RegionCache region, ulong regionHandle, CacheFile cached)
         {
             region.CacheId = cached.CacheId;
-            foreach (var row in cached.Objects)
+            var alreadyStored = region.Rows.Values.Select(static row => row.Snapshot.Id).ToHashSet();
+            foreach (var row in SelectUsable(cached.Objects, Today(), region.Rows.ContainsKey))
             {
                 if (row.Snapshot is { } snapshot
                     && row.LocalId != 0
@@ -476,15 +669,17 @@ namespace LibFopSLop.Client
                     && snapshot.Id != Guid.Empty
                     && snapshot.LocalId == row.LocalId
                     && snapshot.RegionHandle == regionHandle
+                    && alreadyStored.Contains(snapshot.Id) == false
                     && region.WasTouchedLocked(row.LocalId) == false)
                 {
-                    region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot);
+                    region.Rows[row.LocalId] = new CacheRowState(row.Crc, snapshot, row.Seen);
                 }
             }
 
             foreach (var entry in cached.MaterialOverrides ?? [])
             {
                 if (entry.LocalId != 0
+                    && region.Rows.ContainsKey(entry.LocalId)
                     && entry.Message is { Length: > 0 } message
                     && region.WasTouchedLocked(entry.LocalId) == false
                     && region.WasOverrideTouchedLocked(entry.LocalId) == false)
@@ -543,6 +738,7 @@ namespace LibFopSLop.Client
                     FileOptions.None))
                 using (var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: false))
                 {
+                    DiskRoom.ThrowIfPretendedFull();
                     JsonSerializer.Serialize(gzip, file, s_serializerOptions);
                 }
 
@@ -572,6 +768,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
+                DeleteAbandonedWrites();
                 var files = new DirectoryInfo(_directory).EnumerateFiles("*.objects.gz").ToArray();
                 long bytes = 0;
                 foreach (var file in files)
@@ -603,6 +800,26 @@ namespace LibFopSLop.Client
             }
             catch (Exception exception) when (IsStorageFailure(exception))
             {
+            }
+        }
+
+        /// <summary>A viewer that is ended while it writes leaves its temporary file; another one may be writing right now.</summary>
+        private void DeleteAbandonedWrites()
+        {
+            foreach (var file in new DirectoryInfo(_directory).EnumerateFiles("*.objects.gz.*.tmp"))
+            {
+                if (DateTime.UtcNow - file.LastWriteTimeUtc < s_abandonedAge)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    file.Delete();
+                }
+                catch (Exception exception) when (IsStorageFailure(exception))
+                {
+                }
             }
         }
 
@@ -659,6 +876,12 @@ namespace LibFopSLop.Client
             /// <summary>The file's rows are merged in (or there was no usable file).</summary>
             public bool Loaded { get; set; }
 
+            /// <summary>When the circuit to the region closed, unless the region was used since.</summary>
+            public long? ReleasedAt { get; set; }
+
+            /// <summary>Its rows are on their way to the file; a failed write needs them again.</summary>
+            public bool IsWriting { get; set; }
+
             /// <summary>Set when the read has finished, for callers that found it under way.</summary>
             public ManualResetEventSlim LoadDone { get; } = new(false);
 
@@ -694,7 +917,8 @@ namespace LibFopSLop.Client
             }
         }
 
-        private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot);
+        /// <summary><paramref name="Seen"/>: the day a simulator last sent or confirmed this row.</summary>
+        private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot, int Seen);
 
         private sealed class CacheFile
         {
@@ -713,10 +937,13 @@ namespace LibFopSLop.Client
             public byte[]? Message { get; set; }
         }
 
-        private sealed class CacheRowFile
+        internal sealed class CacheRowFile
         {
             public uint LocalId { get; set; }
             public uint Crc { get; set; }
+
+            /// <summary>Day number, or 0 in files from before it was recorded.</summary>
+            public int Seen { get; set; }
             public WorldObjectSnapshot? Snapshot { get; set; }
         }
     }

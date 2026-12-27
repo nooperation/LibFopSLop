@@ -36,7 +36,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             Id = id;
             Name = name;
-            HasEnded = until > 0 && until < DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            HasEnded = until > 0 && until < TrueTime.UtcNow.ToUnixTimeSeconds();
             Until = until > 0 ? $"until {DateTimeOffset.FromUnixTimeSeconds(until).LocalDateTime:g}" : string.Empty;
         }
 

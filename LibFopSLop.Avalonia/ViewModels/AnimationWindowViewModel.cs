@@ -9,6 +9,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly MainViewModel _owner;
         private readonly Guid _itemId;
         private readonly InventorySource _source;
+        private readonly ObjectItemTarget? _inObject;
         private InventoryItemDetails? _details;
         private string _status = "Loading animation…";
         private string _errorMessage = string.Empty;
@@ -18,9 +19,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _creatorName = string.Empty;
         private string _ownerName = string.Empty;
 
-        public AnimationWindowViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public AnimationWindowViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source, ObjectItemTarget? inObject = null)
         {
             _owner = owner;
+            _inObject = inObject;
             _itemId = itemId;
             _source = source;
             Title = name;
@@ -128,7 +130,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = "Loading animation…";
             try
             {
-                _details = await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
+                _details = _inObject?.Details ?? await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
                 await ResolveCreatorOwnerAsync().ConfigureAwait(true);
                 if (_details.AssetId is not { } assetId || assetId == Guid.Empty)
                 {

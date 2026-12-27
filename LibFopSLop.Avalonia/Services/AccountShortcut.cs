@@ -27,20 +27,12 @@ namespace LibFopSLop.Avalonia.Services
         [SupportedOSPlatform("windows")]
         public static string Create(string folder, string account, string program)
         {
-            var arguments = ArgumentsFor(account) ?? throw new IOException("This account name cannot be used in a shortcut.");
             var path = Path.Combine(folder, FileNameFor(account));
-            var type = Type.GetTypeFromCLSID(s_shellLink) ?? throw new IOException("Windows does not offer shortcuts here.");
             object? link = null;
             try
             {
-                link = Activator.CreateInstance(type);
-                var shell = (IShellLinkW)link!;
-                shell.SetPath(program);
-                shell.SetArguments(arguments);
-                shell.SetWorkingDirectory(Path.GetDirectoryName(program) ?? string.Empty);
-                shell.SetDescription($"Signs in to Second Life as {account.Trim()}");
-                shell.SetIconLocation(program, 0);
-                ((IPersistFile)link!).Save(path, true);
+                link = CreateLink(account, program);
+                ((IPersistFile)link).Save(path, true);
                 return path;
             }
             catch (Exception exception) when (exception is COMException or InvalidCastException or UnauthorizedAccessException)
@@ -54,6 +46,23 @@ namespace LibFopSLop.Avalonia.Services
                     Marshal.FinalReleaseComObject(link);
                 }
             }
+        }
+
+        /// <summary>The shortcut as an object of Windows, which the caller releases.</summary>
+        /// <exception cref="IOException">The account name does not fit, or Windows has no shortcuts.</exception>
+        [SupportedOSPlatform("windows")]
+        internal static object CreateLink(string account, string program)
+        {
+            var arguments = ArgumentsFor(account) ?? throw new IOException("This account name cannot be used in a shortcut.");
+            var type = Type.GetTypeFromCLSID(s_shellLink) ?? throw new IOException("Windows does not offer shortcuts here.");
+            var link = Activator.CreateInstance(type) ?? throw new IOException("Windows does not offer shortcuts here.");
+            var shell = (IShellLinkW)link;
+            shell.SetPath(program);
+            shell.SetArguments(arguments);
+            shell.SetWorkingDirectory(Path.GetDirectoryName(program) ?? string.Empty);
+            shell.SetDescription($"Signs in to Second Life as {account.Trim()}");
+            shell.SetIconLocation(program, 0);
+            return link;
         }
 
         private static readonly Guid s_shellLink = new("00021401-0000-0000-C000-000000000046");

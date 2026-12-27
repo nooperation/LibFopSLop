@@ -7,11 +7,11 @@ namespace LibFopSLop.Avalonia.Services
     public static class ViewerPaths
     {
         public static string RootDirectory =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "viewer");
+            Path.Combine(PortableData.Root, "viewer");
 
         /// <summary>The pre-account-directory settings location, read once for migration.</summary>
         public static string LegacySettingsDirectory =>
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "Viewer");
+            Path.Combine(PortableData.Root, "Viewer");
 
         public static string LegacySettingsPath => Path.Combine(LegacySettingsDirectory, "settings.json");
 
@@ -27,9 +27,11 @@ namespace LibFopSLop.Avalonia.Services
             return Path.Combine(AccountDirectory(accountName), "cache");
         }
 
+        public const string LogsFolderName = "logs";
+
         public static string LogsDirectory(string accountName)
         {
-            return Path.Combine(AccountDirectory(accountName), "logs");
+            return Path.Combine(AccountDirectory(accountName), LogsFolderName);
         }
 
         /// <summary>Turns a legacy avatar name such as "First Last" into "first.last".</summary>

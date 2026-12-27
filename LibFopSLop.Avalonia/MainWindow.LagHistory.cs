@@ -11,15 +11,19 @@ namespace LibFopSLop.Avalonia;
 /// </summary>
 public partial class MainWindow
 {
+    private static readonly TimeSpan s_silenceInterval = TimeSpan.FromSeconds(2);
     private DispatcherTimer? _lagHistoryTimer;
+    private DispatcherTimer? _silenceTimer;
 
     internal LagHistoryWindow? OpenLagHistoryWindow => OwnedWindows.OfType<LagHistoryWindow>().FirstOrDefault();
 
     private void StartLagHistory()
     {
         _lagHistoryTimer = new DispatcherTimer(LagHistory.Interval, DispatcherPriority.Background, (_, _) =>
-            _viewModel?.TakeLagSample(IsActive && Viewport is { IsEffectivelyVisible: true } viewport ? viewport.RenderedFrameCount : null));
+            _viewModel?.TakeLagSample(ForegroundWindow.Is(this) && Viewport is { IsEffectivelyVisible: true } viewport ? viewport.RenderedFrameCount : null));
         _lagHistoryTimer.Start();
+        _silenceTimer = new DispatcherTimer(s_silenceInterval, DispatcherPriority.Background, (_, _) => _viewModel?.CheckConnectionSilence());
+        _silenceTimer.Start();
     }
 
     private void OnLagHistoryMenuClick(object? sender, RoutedEventArgs e) => ShowLagHistory();

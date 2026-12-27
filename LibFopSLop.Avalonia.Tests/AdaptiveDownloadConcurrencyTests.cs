@@ -71,4 +71,53 @@ public sealed class AdaptiveDownloadConcurrencyTests
         gate.Release(TimeSpan.FromMilliseconds(50), succeeded: true);
         Assert.Equal(0, gate.Active);
     }
+
+    [Fact]
+    public async Task TheNearestWaitingDownloadGoesFirst()
+    {
+        var gate = new AdaptiveDownloadGate(new AdaptiveDownloadConcurrency(1, 1, 1));
+        Assert.True(gate.AcquireAsync().IsCompleted);
+
+        using var cancellation = new CancellationTokenSource();
+        var raised = new DownloadUrgency(90);
+        Dictionary<string, Task> waiting = new()
+        {
+            ["far"] = gate.AcquireAsync(new DownloadUrgency(80)),
+            ["called off"] = gate.AcquireAsync(new DownloadUrgency(1), cancellation.Token),
+            ["near"] = gate.AcquireAsync(new DownloadUrgency(5)),
+            ["near, later"] = gate.AcquireAsync(new DownloadUrgency(5)),
+            ["came nearer"] = gate.AcquireAsync(raised),
+            ["nowhere"] = gate.AcquireAsync(new DownloadUrgency(float.NaN)),
+        };
+        cancellation.Cancel();
+        raised.Raise(3);
+        // Someone farther off wants it too
+        raised.Raise(50);
+
+        foreach (var expected in new[] { "came nearer", "near", "near, later", "far", "nowhere" })
+        {
+            gate.Release(TimeSpan.FromMilliseconds(50), succeeded: true);
+            await waiting[expected].WaitAsync(TimeSpan.FromSeconds(5));
+            waiting.Remove(expected);
+            Assert.DoesNotContain(waiting.Values, static task => task.IsCompletedSuccessfully);
+        }
+
+        Assert.Equal(0, gate.Waiting);
+        Assert.Equal(1, gate.Active);
+    }
+
+    [Fact]
+    public void ADownloadThatWasCalledOffSaysNothingAboutTheConnection()
+    {
+        var gate = new AdaptiveDownloadGate(new AdaptiveDownloadConcurrency(8, 4, 24));
+        Assert.True(gate.AcquireAsync().IsCompleted);
+        Assert.True(gate.AcquireAsync().IsCompleted);
+
+        gate.ReleaseUnmeasured();
+        Assert.Equal(8, gate.Limit);
+
+        gate.Release(TimeSpan.FromMilliseconds(50), succeeded: false);
+        Assert.Equal(6, gate.Limit);
+        Assert.Equal(0, gate.Active);
+    }
 }

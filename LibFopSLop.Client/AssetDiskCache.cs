@@ -25,6 +25,7 @@ namespace LibFopSLop.Client
         private Dictionary<string, Entry>? _entries;
         private DateTime _nextScan;
         private long _bytes;
+        private long _limit;
 
         public AssetCacheOptions Options { get; }
 
@@ -254,6 +255,7 @@ namespace LibFopSLop.Client
                 SHA256.HashData(bytes).CopyTo(header, 8);
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.Asynchronous))
                 {
+                    DiskRoom.ThrowIfPretendedFull();
                     await stream.WriteAsync(header, token).ConfigureAwait(false);
                     await stream.WriteAsync(bytes, token).ConfigureAwait(false);
                     await stream.FlushAsync(token).ConfigureAwait(false);
@@ -386,18 +388,20 @@ namespace LibFopSLop.Client
             _entries = entries;
             _bytes = bytes;
             _nextScan = now.Add(ScanInterval);
+            // Holds until the next look: what this cache writes takes from the free space what it adds here
+            _limit = DiskRoom.LimitFor(Options.MaximumBytes, bytes, _directory);
             Trim();
         }
 
         private void Trim()
         {
-            if (_bytes <= Options.MaximumBytes)
+            if (_bytes <= _limit)
             {
                 return;
             }
 
             // Down to a tenth under the limit: a cache at its limit otherwise sorts every entry on each write.
-            var target = Options.MaximumBytes - (Options.MaximumBytes / 10);
+            var target = _limit - (_limit / 10);
             foreach (var pair in _entries!.OrderBy(pair => pair.Value.LastAccess).ToArray())
             {
                 try

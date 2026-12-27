@@ -79,6 +79,27 @@ namespace LibFopSLop.Avalonia.Services
                     }
                 }
 
+                // menu: the right-click menu of a control is opened, with menuRow that of a row of a list; pick then takes an entry
+                if (ReadString(root, "menu", string.Empty) is { Length: > 0 } menuOf)
+                {
+                    var control = RequireControl(target, menuOf);
+                    if (control is ItemsControl rows && TryReadNumber(root, "menuRow", out var menuRow))
+                    {
+                        // These lists build the menu for the row that is asked about
+                        var row = rows.ContainerFromIndex((int)menuRow) ?? throw new HttpRequestException(404, $"'{menuOf}' shows no row {menuRow}.");
+                        row.RaiseEvent(new ContextRequestedEventArgs { RoutedEvent = Control.ContextRequestedEvent, Source = row });
+                    }
+                    else
+                    {
+                        var owner = control.GetSelfAndVisualAncestors().OfType<Control>().FirstOrDefault(static item => item.ContextMenu is not null)
+                            ?? throw new HttpRequestException(404, $"'{menuOf}' has no right-click menu.");
+                        owner.ContextMenu!.Open(owner);
+                    }
+
+                    await Task.Delay(100).ConfigureAwait(true);
+                    done.Add($"{menuOf}: menu opened");
+                }
+
                 // pick: an entry ("Parent/Child") of the context menu that a click opened
                 if (ReadString(root, "pick", string.Empty) is { Length: > 0 } entryPath)
                 {
@@ -89,10 +110,16 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     done.Add($"{entryPath}: {(entry.IsEnabled ? "picked" : "disabled")}");
+                    if (entry.IsEnabled)
+                    {
+                        // As with a real click, while the menu is open: a closed one has lost its bindings
+                        Views.InventoryWindow.SwitchCheckMark(entry);
+                    }
+
                     s_lastMenu?.Close();
                     if (entry.IsEnabled)
                     {
-                        Views.InventoryWindow.InvokeMenuItem(entry);
+                        Views.InventoryWindow.InvokeMenuItem(entry, switchMark: false);
                     }
                 }
 
@@ -183,10 +210,16 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
-        /// <summary>Every named control below the window, in tabs that are not shown too (the logical tree has them).</summary>
+        /// <summary>
+        /// Every named control below the window, in tabs that are not shown too (the logical tree has them); the 3D view and what lies
+        /// over it stand outside their tab, so only the visual tree has those.
+        /// </summary>
         private static IEnumerable<Control> NamedControls(Window window)
         {
-            return window.GetLogicalDescendants().OfType<Control>()
+            var worldParts = window is MainWindow
+                ? window.GetVisualDescendants().OfType<Controls.WorldViewport>().FirstOrDefault()?.GetVisualParent()?.GetVisualDescendants().OfType<Control>().Where(static control => control.TemplatedParent is null) ?? []
+                : [];
+            return window.GetLogicalDescendants().OfType<Control>().Union(worldParts)
                 .Where(control => string.IsNullOrEmpty(control.Name) == false
                     || string.IsNullOrEmpty(AutomationProperties.GetName(control)) == false
                     || string.IsNullOrEmpty(AutomationProperties.GetAutomationId(control)) == false

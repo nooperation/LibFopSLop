@@ -49,7 +49,7 @@ namespace LibFopSLop.Avalonia.Views
             LeavingText.IsVisible = _viewModel.WillLeaveBeforeRestart;
             StayButton.IsVisible = _viewModel.WillLeaveBeforeRestart;
             LeaveButton.IsEnabled = _viewModel.CanGoHomeNow;
-            var seconds = warning.RemainingSeconds(DateTimeOffset.UtcNow);
+            var seconds = warning.RemainingSeconds(TrueTime.UtcNow);
             if (seconds != _shownSeconds)
             {
                 _shownSeconds = seconds;

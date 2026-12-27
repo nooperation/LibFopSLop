@@ -9,7 +9,8 @@ namespace LibFopSLop.Avalonia.Services
             return string.Equals(Key(first), Key(second), StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string Key(string name)
+        /// <summary>The same for every spelling, apart from upper and lower case.</summary>
+        internal static string Key(string name)
         {
             const string onlyName = " resident";
             var key = string.Join(' ', name.Split([' ', '.'], StringSplitOptions.RemoveEmptyEntries));

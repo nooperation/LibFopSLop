@@ -54,6 +54,9 @@ namespace LibFopSLop.Avalonia.Character
                 merged[pair.Key] = pair.Value;
             }
 
+            // The layers can come before the avatar's own faces do, as when signing in again
+            WorldSurfaceMaterial.FillGaps(merged);
+
             return Array.AsReadOnly(merged);
         }
     }

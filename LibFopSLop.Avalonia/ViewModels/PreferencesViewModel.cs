@@ -51,6 +51,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _showPersonCards;
         private bool _joinRepeatedChat;
         private bool _use24HourClock;
+        private bool _linkGridTimes;
         private bool _showSeconds;
         private bool _autoScroll;
         private bool _showScriptErrors;
@@ -59,6 +60,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _autoReplace;
         private bool _autocompleteGestures;
         private bool _logChat;
+        private int _keepChatsIndex;
+        private int _saveDataIndex;
         private bool _lookAtHints;
         private bool _limitLookAtTarget;
         private bool _selectionHints;
@@ -84,6 +87,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _muteAmbient;
         private bool _muteSounds;
         private bool _muteMusic;
+        private bool _useMediaKeys;
         private bool _muteMedia;
         private bool _muteWhenMinimized;
         private bool _enableGestureSounds;
@@ -97,6 +101,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _chatAlertSoundIndex;
         private bool _chatAlertHighlight;
         private bool _flashTaskbar;
+        private bool _showTaskbarState;
+        private bool _showAccountsInTaskbarMenu;
+        private bool _showMessagePopups;
         private int _batteryFrameRateIndex;
         private int _backgroundFrameRateIndex;
         private int _dataLimitIndex;
@@ -113,6 +120,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _autoDeclineGroupInvitations;
         private bool _autoDeclineInventoryOffers;
         private bool _autoAcceptInventoryOffers;
+        private bool _openAcceptedItems;
         private bool _hideStrangerMessages;
         private bool _tellsWhatCameWhileAway;
         private bool _autoResponseEnabled;
@@ -134,6 +142,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _voiceOutputIndex;
         private readonly string[] _voiceInputIds;
         private readonly string[] _voiceOutputIds;
+        private readonly string[] _soundOutputIds;
+        private int _soundOutputIndex;
         private int _earLocationIndex;
         private string _chatLogDirectory;
         private string _doNotDisturbResponse;
@@ -142,6 +152,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _networkBandwidthIndex;
         private bool _qualityAuto;
         private int _worldRendererIndex;
+        private bool _liteMode;
         private int _nameTagModeIndex;
         private bool _useChatBubbles;
         private int _doubleClickActionIndex;
@@ -213,6 +224,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _showPersonCards = settings.ShowPersonCards;
             _joinRepeatedChat = settings.JoinRepeatedChat;
             _use24HourClock = settings.Use24HourClock;
+            _linkGridTimes = settings.LinkGridTimes;
             _showSeconds = settings.ShowSeconds;
             _autoScroll = settings.AutoScrollTranscript;
             _showScriptErrors = settings.ShowScriptErrors;
@@ -225,6 +237,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _autoReplace = settings.AutoReplace;
             _autocompleteGestures = settings.ChatAutocompleteGestures;
             _logChat = settings.LogChat;
+            _keepChatsIndex = Array.IndexOf(KeepChatsDays, settings.KeepChatsDays);
             _doNotDisturbResponse = string.IsNullOrWhiteSpace(settings.DoNotDisturbResponse)
                 ? MainViewModel.DefaultDoNotDisturbResponse
                 : settings.DoNotDisturbResponse;
@@ -242,6 +255,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _muteAmbient = settings.MuteAmbient;
             _muteSounds = settings.MuteSounds;
             _muteMusic = settings.MuteMusic;
+            _useMediaKeys = settings.UseMediaKeys;
             _muteMedia = settings.MuteMedia;
             _muteWhenMinimized = settings.MuteWhenMinimized;
             _enableGestureSounds = settings.EnableGestureSounds;
@@ -255,10 +269,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             _chatAlertSoundIndex = Math.Max(0, Array.FindIndex(ChatAlertSounds, sound => sound.Id == settings.ChatAlertSound));
             _chatAlertHighlight = settings.ChatAlertHighlight;
             _flashTaskbar = settings.FlashTaskbar;
+            _showTaskbarState = settings.ShowTaskbarState;
+            _showAccountsInTaskbarMenu = settings.ShowAccountsInTaskbarMenu;
+            _showMessagePopups = settings.ShowMessagePopups;
             _reopenChats = settings.ReopenChats;
             _keepDrafts = settings.KeepDrafts;
             _nameTagDistance = settings.WorldNameTagDistance;
             _batteryFrameRateIndex = Math.Max(0, Array.FindLastIndex(s_batteryFrameRates, rate => rate <= settings.BatteryFrameRate));
+            _saveDataIndex = (int)settings.SaveData;
             _dataLimitIndex = Math.Max(0, Array.FindLastIndex(s_dataLimits, limit => limit <= settings.MonthlyDataLimitGigabytes));
             _backgroundFrameRateIndex = Math.Max(0, Array.FindLastIndex(s_backgroundFrameRates, rate => rate <= settings.BackgroundFrameRate));
             _reconnectAutomatically = settings.ReconnectAutomatically;
@@ -276,6 +294,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _autoDeclineGroupInvitations = settings.AutoDeclineGroupInvitations;
             _autoDeclineInventoryOffers = settings.AutoDeclineInventoryOffers;
             _autoAcceptInventoryOffers = settings.AutoAcceptInventoryOffers;
+            _openAcceptedItems = settings.OpenAcceptedItems;
             _hideStrangerMessages = settings.HideStrangerMessages;
             _tellsWhatCameWhileAway = settings.TellsWhatCameWhileAway;
             _autoResponseEnabled = settings.AutoResponseEnabled;
@@ -296,12 +315,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             _micVolume = Math.Round(Math.Clamp(settings.AudioLevelMic, 0, 2) * 100);
             (VoiceInputDevices, _voiceInputIds, _voiceInputIndex) = VoiceDeviceChoices(owner, input: true, settings.VoiceInputAudioDevice);
             (VoiceOutputDevices, _voiceOutputIds, _voiceOutputIndex) = VoiceDeviceChoices(owner, input: false, settings.VoiceOutputAudioDevice);
+            (SoundOutputDevices, _soundOutputIds, _soundOutputIndex) = VoiceDeviceChoices(owner, input: false, settings.SoundOutputAudioDevice);
             _chatLogDirectory = settings.ResolvedChatLogDirectory;
             _speakSentMessages = settings.SpeakSentMessages;
             _neighborRegionIndex = Math.Clamp(settings.NeighborRegionLimit, 0, NeighborRegionValues.Length - 1);
             _networkBandwidthIndex = NearestBandwidthIndex(settings.NetworkBandwidthKbps);
             _qualityAuto = settings.WorldQualityAuto;
             _worldRendererIndex = settings.WorldHudOnly ? 1 : 0;
+            _liteMode = settings.WorldLiteMode;
             _nameTagModeIndex = settings.WorldShowNameTags ? (settings.WorldBriefNameTags ? 2 : 1) : 0;
             _useChatBubbles = settings.WorldUseChatBubbles;
             _doubleClickActionIndex = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
@@ -463,6 +484,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             get => _worldRendererIndex;
             set => SetProperty(ref _worldRendererIndex, Math.Clamp(value, 0, 1));
+        }
+
+        /// <summary>Less detail for a weak computer (<see cref="MainViewModel.WorldLiteMode"/>).</summary>
+        public bool LiteMode
+        {
+            get => _liteMode;
+            set => SetProperty(ref _liteMode, value);
         }
 
         public IReadOnlyList<string> WorldRendererOptions { get; } = ["Full world", "HUD attachments only"];
@@ -786,6 +814,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _showTimestamps, value);
         }
 
+        public bool LinkGridTimes { get => _linkGridTimes; set => SetProperty(ref _linkGridTimes, value); }
+
         public bool Use24HourClock
         {
             get => _use24HourClock;
@@ -850,6 +880,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool MuteAmbient { get => _muteAmbient; set => SetProperty(ref _muteAmbient, value); }
         public bool MuteSounds { get => _muteSounds; set => SetProperty(ref _muteSounds, value); }
         public bool MuteMusic { get => _muteMusic; set => SetProperty(ref _muteMusic, value); }
+        public bool UseMediaKeys { get => _useMediaKeys; set => SetProperty(ref _useMediaKeys, value); }
         public bool MuteMedia { get => _muteMedia; set => SetProperty(ref _muteMedia, value); }
         public bool MuteWhenMinimized { get => _muteWhenMinimized; set => SetProperty(ref _muteWhenMinimized, value); }
         public bool EnableGestureSounds { get => _enableGestureSounds; set => SetProperty(ref _enableGestureSounds, value); }
@@ -910,6 +941,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HideStrangerMessages { get => _hideStrangerMessages; set => SetProperty(ref _hideStrangerMessages, value); }
         public bool AutoDeclineInventoryOffers { get => _autoDeclineInventoryOffers; set => SetProperty(ref _autoDeclineInventoryOffers, value); }
         public bool AutoAcceptInventoryOffers { get => _autoAcceptInventoryOffers; set => SetProperty(ref _autoAcceptInventoryOffers, value); }
+        public bool OpenAcceptedItems { get => _openAcceptedItems; set => SetProperty(ref _openAcceptedItems, value); }
         public bool AutoResponseEnabled { get => _autoResponseEnabled; set => SetProperty(ref _autoResponseEnabled, value); }
         public bool ReconnectAutomatically { get => _reconnectAutomatically; set => SetProperty(ref _reconnectAutomatically, value); }
         public bool CanMinimizeToNotificationArea => OperatingSystem.IsWindows();
@@ -925,6 +957,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public IReadOnlyList<string> DataLimitOptions { get; } = [.. s_dataLimits.Select(static limit => limit == 0 ? "No limit" : $"{limit} GB")];
 
+        public IReadOnlyList<string> SaveDataOptions { get; } = ["Never", "When it is metered or the limit is used up", "Always"];
+
+        public int SaveDataIndex { get => _saveDataIndex; set => SetProperty(ref _saveDataIndex, value); }
+
         public int DataLimitIndex { get => _dataLimitIndex; set => SetProperty(ref _dataLimitIndex, value); }
 
         public int BackgroundFrameRateIndex { get => _backgroundFrameRateIndex; set => SetProperty(ref _backgroundFrameRateIndex, value); }
@@ -932,6 +968,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         public int BatteryFrameRateIndex { get => _batteryFrameRateIndex; set => SetProperty(ref _batteryFrameRateIndex, value); }
 
         public bool FlashTaskbar { get => _flashTaskbar; set => SetProperty(ref _flashTaskbar, value); }
+        public bool ShowTaskbarState { get => _showTaskbarState; set => SetProperty(ref _showTaskbarState, value); }
+        public bool ShowAccountsInTaskbarMenu { get => _showAccountsInTaskbarMenu; set => SetProperty(ref _showAccountsInTaskbarMenu, value); }
+        public bool ShowMessagePopups { get => _showMessagePopups; set => SetProperty(ref _showMessagePopups, value); }
 
         private bool _reopenChats;
         public bool ReopenChats { get => _reopenChats; set => SetProperty(ref _reopenChats, value); }
@@ -1002,6 +1041,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public double MicVolume { get => _micVolume; set => SetProperty(ref _micVolume, value); }
         public IReadOnlyList<string> VoiceInputDevices { get; }
         public IReadOnlyList<string> VoiceOutputDevices { get; }
+        public IReadOnlyList<string> SoundOutputDevices { get; }
+        public int SoundOutputIndex { get => _soundOutputIndex; set => SetProperty(ref _soundOutputIndex, value); }
         public int VoiceInputIndex { get => _voiceInputIndex; set => SetProperty(ref _voiceInputIndex, value); }
         public int VoiceOutputIndex { get => _voiceOutputIndex; set => SetProperty(ref _voiceOutputIndex, value); }
 
@@ -1213,6 +1254,24 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _logChat, value);
         }
 
+        private static readonly int[] KeepChatsDays = [0, 7, 30, 90, 365];
+
+        public IReadOnlyList<string> KeepChatsOptions { get; } = ["For good", "A week", "30 days", "90 days", "A year"];
+
+        public int KeepChatsIndex
+        {
+            get => _keepChatsIndex;
+            set
+            {
+                if (SetProperty(ref _keepChatsIndex, value))
+                {
+                    OnPropertyChanged(nameof(DeletesOldChats));
+                }
+            }
+        }
+
+        public bool DeletesOldChats => KeepChatsIndex > 0;
+
         public string ChatLogDirectory
         {
             get => _chatLogDirectory;
@@ -1306,6 +1365,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.ShowPersonCards = ShowPersonCards;
             settings.JoinRepeatedChat = JoinRepeatedChat;
             settings.Use24HourClock = Use24HourClock;
+            settings.LinkGridTimes = LinkGridTimes;
             settings.ShowSeconds = ShowSeconds;
             settings.AutoScrollTranscript = AutoScroll;
             settings.ShowScriptErrors = ShowScriptErrors;
@@ -1315,6 +1375,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AutoReplace = AutoReplace;
             settings.ChatAutocompleteGestures = AutocompleteGestures;
             settings.LogChat = LogChat;
+            // A number of days written into the settings file stays unless another choice is made
+            if (KeepChatsIndex >= 0 && KeepChatsIndex < KeepChatsDays.Length)
+            {
+                settings.KeepChatsDays = KeepChatsDays[KeepChatsIndex];
+            }
+
             settings.DoNotDisturbResponse = string.Equals(DoNotDisturbResponse?.Trim(), MainViewModel.DefaultDoNotDisturbResponse, StringComparison.Ordinal)
                 ? string.Empty
                 : DoNotDisturbResponse?.Trim() ?? string.Empty;
@@ -1344,6 +1410,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.MuteAmbient = MuteAmbient;
             settings.MuteSounds = MuteSounds;
             settings.MuteMusic = MuteMusic;
+            settings.UseMediaKeys = UseMediaKeys;
             settings.MuteMedia = MuteMedia;
             settings.MuteWhenMinimized = MuteWhenMinimized;
             settings.EnableGestureSounds = EnableGestureSounds;
@@ -1357,9 +1424,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.ChatAlertSound = ChatAlertSounds[Math.Clamp(ChatAlertSoundIndex, 0, ChatAlertSounds.Length - 1)].Id;
             settings.ChatAlertHighlight = ChatAlertHighlight;
             settings.FlashTaskbar = FlashTaskbar;
+            settings.ShowTaskbarState = ShowTaskbarState;
+            settings.ShowAccountsInTaskbarMenu = ShowAccountsInTaskbarMenu;
+            settings.ShowMessagePopups = ShowMessagePopups;
             settings.ReopenChats = ReopenChats;
             settings.KeepDrafts = KeepDrafts;
             settings.WorldNameTagDistance = NameTagDistance;
+            settings.SaveData = (SaveDataChoice)Math.Clamp(SaveDataIndex, 0, (int)SaveDataChoice.Always);
             settings.MonthlyDataLimitGigabytes = s_dataLimits[Math.Clamp(DataLimitIndex, 0, s_dataLimits.Length - 1)];
             settings.BackgroundFrameRate = s_backgroundFrameRates[Math.Clamp(BackgroundFrameRateIndex, 0, s_backgroundFrameRates.Length - 1)];
             settings.BatteryFrameRate = s_batteryFrameRates[Math.Clamp(BatteryFrameRateIndex, 0, s_batteryFrameRates.Length - 1)];
@@ -1378,6 +1449,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.AutoDeclineGroupInvitations = AutoDeclineGroupInvitations;
             settings.AutoDeclineInventoryOffers = AutoDeclineInventoryOffers;
             settings.AutoAcceptInventoryOffers = AutoAcceptInventoryOffers;
+            settings.OpenAcceptedItems = OpenAcceptedItems;
             settings.HideStrangerMessages = HideStrangerMessages;
             settings.TellsWhatCameWhileAway = TellsWhatCameWhileAway;
             settings.AutoResponseEnabled = AutoResponseEnabled;
@@ -1397,6 +1469,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             settings.LipSyncEnabled = LipSyncEnabled;
             settings.AudioLevelMic = Math.Clamp(MicVolume, 0, 200) / 100d;
             settings.VoiceInputAudioDevice = _voiceInputIds[Math.Clamp(VoiceInputIndex, 0, _voiceInputIds.Length - 1)];
+            settings.SoundOutputAudioDevice = _soundOutputIds[Math.Clamp(SoundOutputIndex, 0, _soundOutputIds.Length - 1)];
             settings.VoiceOutputAudioDevice = _voiceOutputIds[Math.Clamp(VoiceOutputIndex, 0, _voiceOutputIds.Length - 1)];
             // A new object, so the gamepad poll recompiles its bindings on the next sample.
             settings.GameControl = GameControl.ToSettings();
@@ -1410,6 +1483,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner.ApplyPreferences();
             // Saves the setting and starts or stops world asset loading.
             _owner.WorldHudOnly = hudOnly;
+            // Last: turning it on remembers the graphics settings from this window, turning it off brings the earlier ones back.
+            _owner.WorldLiteMode = LiteMode;
             return true;
         }
 

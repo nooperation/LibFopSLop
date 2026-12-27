@@ -93,13 +93,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var path = PoseStorePath;
             var json = store.Serialize();
-            await Task.Run(() =>
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                var written = path + ".tmp";
-                File.WriteAllText(written, json);
-                File.Move(written, path, overwrite: true);
-            }).ConfigureAwait(true);
+            await Task.Run(() => OwnFiles.Write(path, json)).ConfigureAwait(true);
         }
     }
 }

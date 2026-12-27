@@ -85,7 +85,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             get
             {
                 var markers = _owner.MapOverlays.Markers;
-                return ShowVisited && _owner.RlvHidesLocation == false ? [.. markers, .. Visited()] : markers;
+                if (_owner.RlvHidesLocation || (ShowVisited == false && _noteMarks.Count == 0))
+                {
+                    return markers;
+                }
+
+                return [.. markers, .. ShowVisited ? Visited() : [], .. _noteMarks.Keys];
             }
         }
 
@@ -167,6 +172,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (marker is not null)
             {
+                if (NoteAt(marker) is { } note)
+                {
+                    return NoteHover(note);
+                }
+
                 return VisitAt(marker) is { } visit ? $"{visit.Title}\nLast there {visit.Date.ToLocalTime():g}" : marker.Name;
             }
 

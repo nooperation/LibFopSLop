@@ -65,6 +65,9 @@ namespace LibFopSLop.Avalonia.Audio
 
         public float Gain { get; set; }
 
+        /// <summary>How loud the user wants this sound, 0 to 1.</summary>
+        public float Level { get; internal set; } = 1f;
+
         /// <summary>UI and preview sounds: not positioned, priority 1 (<c>setForcedPriority</c>).</summary>
         public bool Forced { get; }
 
@@ -157,10 +160,27 @@ namespace LibFopSLop.Avalonia.Audio
         }
 
         /// <summary>The platform device shared with voice (WASAPI shared-mode render on Windows, a pull clock elsewhere).</summary>
-        public static IVoiceAudioDevice CreateDefaultOutput() => VoiceAudioDevices.CreateDefault();
+        public static IVoiceAudioDevice CreateDefaultOutput() => VoiceAudioDevices.CreateDefault(isForVoice: false);
 
         /// <summary>The render endpoint in use (empty while closed or before the device reports it).</summary>
         public string OutputName => _output?.OutputName ?? string.Empty;
+
+        /// <summary>How often the output went along to another device.</summary>
+        public int OutputMoves => _output?.RenderMoves ?? 0;
+
+        /// <summary>Goes to the device the user picked, if the output is open. Later it opens there.</summary>
+        public void MoveOutput()
+        {
+            _output?.StartPlayback(_mixer, SoundOutput.ChosenId);
+        }
+
+        internal void PretendDefaultOutputChanged()
+        {
+            if (OperatingSystem.IsWindows() && _output is Voice.WasapiVoiceDevice device)
+            {
+                device.PretendDefaultChanged();
+            }
+        }
 
         public AudioMixer Mixer => _mixer;
 
@@ -442,15 +462,27 @@ namespace LibFopSLop.Avalonia.Audio
             }
         }
 
+        /// <summary>
+        /// How loud the user wants single sounds, 0 to 1; those that are missing are as loud as they come. Replaced as a whole, never changed.
+        /// </summary>
+        public IReadOnlyDictionary<Guid, float> SoundLevels { get; set; } = System.Collections.Frozen.FrozenDictionary<Guid, float>.Empty;
+
+        private float SoundLevel(Guid soundId)
+        {
+            var levels = SoundLevels;
+            return levels.Count > 0 && levels.TryGetValue(soundId, out var level) ? level : 1f;
+        }
+
         /// <summary>Distance, priority, gains, pan and Doppler of one source for the listener; caller holds the gate.</summary>
-        private static void ApplyGainsLocked(AudioSource source, AudioListener listener, AudioLevels levels, float rolloff)
+        private void ApplyGainsLocked(AudioSource source, AudioListener listener, AudioLevels levels, float rolloff)
         {
             var voice = source.Voice;
             var toSource = source.Position - listener.Position;
             var distanceSquared = source.Forced ? 0f : toSource.LengthSquared();
             source.Distance = MathF.Sqrt(distanceSquared);
-            source.Priority = AudioSpatial.Priority(source.Gain, distanceSquared, source.Forced, source.Muted);
-            var gain = source.Gain * Math.Clamp(levels.Category(source.Category), 0f, 1f);
+            source.Level = SoundLevel(source.SoundId);
+            source.Priority = AudioSpatial.Priority(source.Gain * source.Level, distanceSquared, source.Forced, source.Muted);
+            var gain = source.Gain * source.Level * Math.Clamp(levels.Category(source.Category), 0f, 1f);
             if (source.Forced || voice.Clip is { Channels: 2 })
             {
                 // Forced sources are listener-relative at the origin; stereo buffers are never spatialised.
@@ -576,7 +608,7 @@ namespace LibFopSLop.Avalonia.Audio
                     return;
                 }
 
-                recentlyFailed = _failed.TryGetValue(soundId, out var failedAt) && DateTime.UtcNow - failedAt < s_failedRetry;
+                recentlyFailed = _failed.TryGetValue(soundId, out var failedAt) && TrueTime.UtcNow.UtcDateTime - failedAt < s_failedRetry;
                 if (recentlyFailed == false)
                 {
                     _loading.Add(soundId);
@@ -622,7 +654,7 @@ namespace LibFopSLop.Avalonia.Audio
                     _loading.Remove(soundId);
                     if (clip is null)
                     {
-                        _failed[soundId] = DateTime.UtcNow;
+                        _failed[soundId] = TrueTime.UtcNow.UtcDateTime;
                     }
                     else
                     {
@@ -735,7 +767,7 @@ namespace LibFopSLop.Avalonia.Audio
             try
             {
                 var output = _outputFactory();
-                output.StartPlayback(_mixer);
+                output.StartPlayback(_mixer, SoundOutput.ChosenId);
                 if (output.IsPlaying == false && output.LastError is { } failure)
                 {
                     output.Dispose();

@@ -57,7 +57,9 @@
       <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
                  Text="The avatar of a resident on this list is never drawn. Clearing the last box unmutes the resident." />
     </StackPanel>
-    <ListBox ItemsSource="{Binding Entries}"
+    <ListBox x:Name="EntryList"
+             ContextRequested="OnEntryContextRequested"
+             ItemsSource="{Binding Entries}"
              SelectedItem="{Binding SelectedEntry, Mode=TwoWay}"
              Classes="roster"
              AutomationProperties.Name="Muted residents and objects"

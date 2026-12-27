@@ -103,6 +103,49 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task BlockingAResidentEndsTheQuestionsOfTheirObjects()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var questions = client.Subscribe<ScriptPermissionRequestEvent>();
+            using var closed = client.Subscribe<ScriptPermissionRequestClosedEvent>();
+            await using var reader = questions.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var closedReader = closed.ReadAllAsync(token).GetAsyncEnumerator(token);
+            void Ask(uint sequence, string owner) => grid.Simulator.Send(MessageId.ScriptQuestion, sequence,
+                ScriptQuestionBody(Guid.NewGuid(), Guid.NewGuid(), ScriptPermissions.TriggerAnimation, ownerName: owner), PacketFlags.Reliable);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Ask(105, "Noisy Resident");
+                var noisy = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+                Ask(106, "Quiet Resident");
+                var quiet = (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request;
+
+                // Only their voice: the objects may still ask
+                var resident = Guid.NewGuid();
+                await client.Chat.AddServerMuteAsync(resident, "Noisy Resident", ObjectMuteType.Agent, ObjectMuteFlags.DontMuteVoiceChat, token);
+                Assert.Equal(2, client.Scripts.PendingPermissions.Count);
+
+                await client.Chat.AddServerMuteAsync(resident, "Noisy Resident", ObjectMuteType.Agent, 0, token);
+                Assert.True(await closedReader.MoveNextAsync());
+                Assert.Equal((noisy.Id, "Muted"), (closedReader.Current.RequestId, closedReader.Current.Code));
+                Assert.Equal(quiet.Id, Assert.Single(client.Scripts.PendingPermissions).Id);
+
+                // Another object of theirs says nothing any more, and the next one of somebody else does
+                Ask(107, "Noisy Resident");
+                Ask(108, "Third Resident");
+                Assert.Equal("Third Resident", (await ExpectEventAsync<ScriptPermissionRequestEvent>(reader, _ => true)).Request.OwnerName);
+                Assert.Equal(2, client.Scripts.PendingPermissions.Count);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptAnswerOptionsMuteTheObjectAfterTheReply()
         {
             using var deadline = Watchdog();

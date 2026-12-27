@@ -342,23 +342,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>updateMute's exception: a sound on the linkset the agent sits on stays audible.</summary>
         private bool IsSelfSeatedOn(SecondLifeClient client, ObjectSoundState state)
         {
-            if (client.Objects.FindObserved(SelfId) is not { ParentLocalId: not 0 } self || self.RegionHandle != state.RegionHandle)
-            {
-                return false;
-            }
-
-            var current = self;
-            for (var depth = 0; depth < 16 && current.ParentLocalId != 0; depth++)
-            {
-                if (client.Objects.TryGetObservedByLocalId(current.RegionHandle, current.ParentLocalId, out var parent) == false)
-                {
-                    return false;
-                }
-
-                current = parent;
-            }
-
-            return current.LocalId == state.RootLocalId;
+            return client.Avatar.FindSeat(SelfId) is { } seat && seat.RegionHandle == state.RegionHandle && seat.LocalId == state.RootLocalId;
         }
     }
 }

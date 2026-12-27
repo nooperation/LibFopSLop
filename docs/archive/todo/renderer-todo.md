@@ -7381,3 +7381,228 @@ inverse binds. Compared with the official viewer's capture (`agent-temp/meshpet/
     and ANGLE state (textures, buffers, programs) plus GC bookkeeping; no leak or single fixable owner. Runs vary:
     437–686 MB committed after 4–5 min in London City. Levers if memory gets tight: fewer live GPU textures (texture
     budget) and a smaller managed heap (fewer large-object-heap buffers).
+
+## Lite mode, seventeenth round (2026-12-25): LM5, LM14
+
+- **LM5.** Preferences, World has the lite mode box. It is applied after everything else in the window: turning it on remembers
+  the graphics settings just saved, turning it off brings the earlier ones back (fixture: draw distance 96 > 64 > 96, tier 1 > 0 > 1).
+- **LM14.** The detail level works with the dynamic resolution off. A second `DynamicResolutionController` with its scale fixed at 1
+  (`_fixedResolution`, `/status` `dynamicResolution.fixedScale`) takes the same GPU queries and feeds `LiteDetailController`. Fixture,
+  `gpuStress ballast=60`: detail 1 > 0, back to 0.75 within 15 s of head-room.
+  Without timer queries frames over 2.5 times the target for 2 s take one step down (`slow-frames`); a step up then waits 20 s, because
+  it is a try. Twice the target is no evidence: the fixture runs at 28-38 ms intervals with 1.5-2.5 ms of GPU work (compositor lock).
+  Fixture with `source=cpu`, `ballast=9` (58-159 ms frames): 1 > 0.875 > 0.75 > 0.625.
+- The `dynamicResolution` action no longer demands `source`.
+
+## Object cache clean-up (2026-12-25, part of LM8)
+
+Ahern with three neighbours held 204 thousand rows in memory for about 27 thousand real objects: rows never left the files.
+
+| Ahern sign-in, 30 s | rows in memory | restored from cache | asked for again |
+|---|---|---|---|
+| before | 203,975 | 11,149-11,360 | 2,379-3,241 |
+| after | 26,849-27,256 | 13,506-13,513 | 9-10 |
+
+- The misses: a `KillObject` for an object that is not live deleted its row just before the simulator named it (see
+  `protocol-notes.md`). The roots went, and their children could not be restored without a parent.
+- Temporary and worn objects are not stored. A killed root takes its children's rows.
+- Rows record the day they were last sent or confirmed. Reading a file (`ObjectDiskCache.SelectUsable`) drops rows older than 30 days,
+  second rows of one object, rows without their parent, and all but the newest 40,000. Rows from before get a week.
+- A region whose circuit closed leaves memory 60 s later, once saved (`Release`): Ahern to Sandbox Island, 226 > 22 thousand rows.
+- Writes cut off by an ended process left `.tmp` files for ever: 96 files, 436 MB here. Deleted after an hour.
+- `/status` `objectCache` has `regionsInMemory` and `rowsInMemory`.
+
+## Lite memory, materials and held textures (2026-12-25, part of LM8)
+
+London City (128, 128, 25), lite, about two minutes after arrival, `tools/heapwalk --types`:
+
+| | live heap | `WorldSurfaceMaterial` |
+|---|---|---|
+| before | 724 MB | 260,476 (105 MB) |
+| materials shared | 736 MB, 181 MB of it held textures | 39,144 (16 MB) |
+| held textures let go of | 618 MB | 40,601 (16 MB) |
+
+- *Materials.* `LoadRenderMaterialAsync` and `LoadRenderPbrMaterialAsync` rebuilt every face of an object (up to 45) when its
+  material arrived, past `WorldSurfaceMaterialInterner`. Now through `WorldSurfaceMaterialInterner.Map`: once per run of equal faces, shared.
+- *Held textures.* `LiteVisibleUploads` keeps textures nobody has drawn waiting with their decoded chain, and its trickle hardly
+  runs when frames are late: 1,781 textures. Under memory pressure they now let go of it (`HeldPayloadSeconds`).
+- *Reloads.* A texture whose pixels had to be loaded again (any mode, for example after a GPU eviction) waited for a fixed 5 s timer
+  even when they came back at once. It now uploads on arrival (`_textureReloadWaits`, `visibleUploads.reloadsArrived`). Looking at a side
+  of London City not seen before: 34 to 87 textures missing, all there after 1 to 2 s; until then those faces are plain, which is why
+  the pixels stay while memory is not short.
+
+## Long run and what kept old scenes alive (2026-12-26, part of LM8)
+
+*Long run.* A viewer (outside lite, about twelve avatars) stood in Ahern for two hours, `/memory` and its handles read every two minutes.
+Handles rose from 1,409 to about 1,900 in the first 24 minutes and stayed there (1,872 to 1,916). Generation 2: 212 MB at 24 minutes, then
+between 241 and 292 MB, 274 MB at the end. No leak seen. That build was older than the fixes below.
+
+`tools/heapwalk` on it found objects of old scenes:
+
+- *Idle helper threads.* `WorldHelperThreads.HelperLoop` never ends, so the last work stayed in a local variable of it until the thread got
+  another one, with the scene and the avatar build it was for. The idle ones are a stack: the least used kept theirs longest. The work now
+  runs in a method of its own (`RunOnce`). Test `AnIdleHelperKeepsNothingOfItsLastWork`, which fails with the old loop.
+- *Caches by object id.* `_textureDemandPositions` and `_renderMaterialCache` were emptied only on entering a region: 1,961 objects that
+  were gone or replaced after 100 minutes. `RemoveFromRenderScene` takes them out of both; a scan that ran meanwhile can add one again, which
+  its end sorts out. Live: 15,020 entries for 15,020 objects.
+- *After leaving a region* (not one next to it, those stay in the scene: Dore and Ahern are neighbours) the scene was let go of, but nothing
+  collected it: the compaction asked for is skipped, because its measure is free space, which exists only after a full collection.
+  `MemoryBudget.NoteRegionReleased` has one run in the background after 30 s.
+
+One trip each, Ahern to Sandbox Island, world view shown, 210 s after the teleport:
+
+| | heap | committed | gen2 collections since Ahern |
+|---|---|---|---|
+| before | 842 MB, rising | 1,308 MB | 0 |
+| after | 385 MB | 1,169 MB | 3 |
+
+## Avatar build scratch and unused committed memory (2026-12-26, part of LM8)
+
+- *Scratch.* The pool of work-unit scratch (`s_unitScratchPool`) kept one set per worker, up to about 30 MB each, for the whole
+  session; 146 MB in 5 sets was seen in Ahern. `PoolDemand` counts how many are rented at once, and every 5 s the pool lets go of those not
+  needed together for 30 to 60 s; all of them go with a view that is out of sight for long. Live in Ahern: 4 sets, 29 MB after 30 s, one set of
+  6 MB from 60 s on, and still one after 195 refreshed avatars, so nothing is rented in vain.
+  `/memory` `renderer.pooledOverlayUnitScratchBytes`, `pooledOverlayUnitScratchDropped`.
+- *Unused committed memory.* The quiet round compacted only when the large object heap had 128 MB of free space in it. Regions the
+  collector emptied and keeps are not in that figure: after Ahern to Sandbox Island 1,168 MB were committed for a heap of 385 MB. 512 MB of
+  that are now worth a compaction too, at a quiet moment only (`QuietUnusedWorthwhileBytes`). A crowd in view needs about 250 MB.
+  The same trip, one each: committed 298 MB instead of 1,169, working set 1,631 MB instead of 2,125, 210 s after the teleport.
+
+## Clothing textures and the chat-only mode (2026-12-26, part of LM8)
+
+- `SecondLifeSelfWearableService` kept the decoded textures of the worn clothing for the appearance editor, about 38 MB, and the compositor
+  18 MB of skin images, from sign-in on. Both go after a minute without use. Live with NopBot in Dore: head, upper and lower body composed by the
+  editor with one slider moved were the same files, byte for byte, before and after a release; not released while the editor was open for 70 s.
+- The decoder's buffers were trimmed only by a drawn frame, so never in a chat-only session. `MemoryBudget` does it now, every 10 s.
+- A quiet round compacts for 128 MB of unused committed memory too, if that is at least the size of the heap.
+- Chat-only session in Ahern: live managed data 198 > 123 MB; one quiet compaction, committed 290 > 191 MB, working set 826 > 728 MB,
+  later 761-772 MB. The whole viewer there: about 2.1 GB. A smaller draw distance saves nothing in this mode, the region sends the same objects.
+
+## Disk and idle memory (2026-12-26, part of LM8)
+
+- The folder of linked shader programs was never emptied: 744 MB in 4,036 files after ten days of development, and for a player another set with each version or driver. Now 128 MB and
+  60 days without use. Live: 3,243 files (645 MB) deleted, a session asks for 35 programs, all 34 that were there before still loaded from it.
+- The two large caches did not look at the disk. They leave 4 GB free now (`DiskRoom`). Live in Ahern with empty folders and a pretended reserve: decoded textures stopped at 121 to 126 MB of the
+  allowed 128, the plaza was complete. The downloads reached only 60 MB, so their smaller limit has a unit test for the sum and was not seen live.
+- Chat-only session in Sandbox Island: 0.9 to 2.2% of a core, private memory 637 MB, after the quiet compaction 503 MB (84 MB managed). About 200 MB of that are the Intel driver's own shader cache of this
+  development machine; the sign-in form alone takes 381 MB with it. Nothing to gain without the driver.
+
+## Textures start at the size they need (2026-12-26)
+
+A texture the demand scan had not seen yet started in bucket 0: in front of everything that was sized already, and whole. While a region streams in that is a steady flow, so about 1,000 of 6,000 textures
+were fetched and decoded at 1024 px for some 200 that needed it. `MainViewModel.FirstTextureBucket` now gives them the bucket the scan would, from the object that asks (position through its parents, size, view cone); a texture
+without an object starts at bucket 2. The own avatar's attachments, the sky and terrain still load in full at once.
+
+London City 128/128/25, NopBot, empty caches, 180 s in the world view, one run each (the crowd differs a little):
+
+| | data in all | whole textures | decoded at 1024 px | decode allocations |
+|---|---|---|---|---|
+| before | 703 MB, still rising | 1,975, 591 MB | 1,141 | 1,772 MB |
+| only for objects within 24 m | 577 MB, still rising | 1,521, 471 MB | 999 | 1,475 MB |
+| all objects | 322 MB, 295 MB of it in the first 60 s | 841, 182 MB | 246 | 956 MB |
+| all objects, saving data | 209 MB | 372, 86 MB | 0 | 583 MB |
+
+The rule for 24 m was not the cause (175 loads). Pictures after 180 s look the same as before; saving data is visibly softer on the ground.
+
+Textures behind the camera now start small, so a turn asks for more upgrades: 350 for half a turn. Two at a time took about 30 s; `UpgradeConcurrency` 8, nearest first, takes 12 s, and the view is as good as at the end after 3 s.
+`loadTimeline.textureUpgradesPending` counts what waits.
+
+## Textures of far objects held back outside lite (2026-12-26, LM3b, tried and removed)
+
+An object further away than the draw distance and half of it again (32 to 128 m) loaded no textures until it came nearer. London City 128/128/25, empty caches, 180 s, one run each: 314 MB in all without it, 346 MB with it,
+6,110 and 6,284 textures decoded, and the median texture arrived after 43.5 s instead of 16.3 s (the runs differ too much to say why). Only 37 objects were ever held back: the simulator sends what is within the draw distance and little
+more, so there is nothing to save by distance. What is loaded and never drawn is near but small, hidden or worn; only waiting for the mesh, as lite does, would reach it, at the price of plain surfaces first.
+
+## Shapes that failed in the queue, and assets of avatars that are not drawn (2026-12-26)
+
+Found with the new diagnostics action `idleTextures`, which counts what is loaded and never drawn. London City 128/128/25, about 65 avatars, empty caches, 180 s in the world view, NopBot.
+
+- **A shape's 45 s limit included its wait for a slot.** In a crowd thousands of worn shapes queue for 8 slots, so at 45 s all that still waited failed together (2,287 in one second), each counted as a bad connection and narrowed the
+  download window, and the three retries of `RetryMissingWornGeometry` were used up while the first request still waited: 18,867 retries in three minutes, and 33 avatars that stayed incomplete for the whole visit. The limit is now per
+  transfer, a shape on its way is not asked for again, the nearest waiting shape goes first (`AdaptiveDownloadGate`, `DownloadUrgency`), a teleport drops the old place's queue (`WorldGeometryAssetService.DropWaiting`), and the
+  lane of worn shapes grows from 8 to 24 while transfers are quick. Now 0 to 34 retries, no failure.
+- **The first 4 KB of a mesh asset hold more than the header.** Of 1,972 assets the coarsest level (and the skin) lay whole in them for 74%, the next for 61%, the third for 29%. They are read from there
+  (`SecondLifeAssetMeshDecoder.TakeBlock`; the official viewer does so through its cache, `mLodInCache`, `llmeshrepository.cpp:2042`), and a header on disk is used for another level instead of being fetched again. About 3,000 of
+  4,700 blocks in a visit needed no request.
+- **Only the nearest 24 other avatars are drawn with what they wear**, the rest are stand-in figures, but everyone's shapes, materials, textures and bakes were loaded. Beyond the nearest 32 (one that was near stays until 40) they now
+  wait until the avatar comes nearer (`MainViewModel.FarAvatars.cs`, `WorldScene.DressedAvatars`); their particles and lights still load. Their flexible parts, which hung beside the stand-in figure outside lite mode, are left out too.
+- **Textures of faces that do not exist.** A TextureEntry decodes to 45 faces whatever the object; about 480 textures belonged to faces past the last one (`WorldVolumeMeshBuilder.TexturedFaceCount`; `llvovolume.cpp:2101`).
+  This caught only part of them: eight faces are assumed for a mesh whose shape is not here yet. The next section has the rest.
+
+| run | data in | textures decoded | whole files | decode allocations |
+|---|---|---|---|---|
+| before | 350 MB | 6,878 | 794, 202 MB | 1,122 MB |
+| before | 350 MB | 6,482 | 802, 200 MB | 1,098 MB |
+| existing faces only | 345 MB | 6,423 | 826, 196 MB | 1,033 MB |
+| all of it | 332 MB | 5,305 | 759, 195 MB | 918 MB |
+| all of it | 284 MB | 5,133 | 707, 161 MB | 864 MB |
+
+As many textures were drawn as before (3,544-3,779 uploads before, 3,613-3,810 after). Jumping the camera 88 m into the crowd, 26 heavy avatars at once: every shape there after 84 s with 8 slots, after 53 s with up to 24; the
+textures of the nearest 14 after about a minute. That jump is the price of not loading ahead.
+
+
+## Textures of a mesh wait for its shape (2026-12-26)
+
+`idleTextures` still counted about 475 colour textures of faces that do not exist and about 170 of invisible faces after the round above (same place and method: London City, about 70 avatars, empty caches, NopBot).
+
+- A mesh's textures and material documents are asked for when its shape is in the scene (`MainViewModel.QueueSurfaceAssets`, `IsShapeMissing`): only the shape says how many faces there are, and nothing shows before it.
+- A face with alpha 0, no glow and blending (`WorldSurfaceMaterial.IsFullyTransparent`) asks for no textures until an update makes it visible. A legacy material cannot make it opaque (`ApplyLegacyMaterial`), and a PBR
+  material asks again once applied. The price: something a script fades in for the first time loads its texture only then.
+
+| run | textures asked for | decoded | uploaded | decode allocations | data in |
+|---|---|---|---|---|---|
+| before | 5,372 | 5,478 | 4,076 | 1,014 MB | 344 MB |
+| waits for the shape | 4,878 | 4,904 | 3,999 | 1,000 MB | 402 MB |
+| and no maps for unseen legacy materials | 4,624 | 4,651 | 4,135 | 923 MB | 417 MB |
+| the same again | 4,614 | 4,666 | 3,996 | 964 MB | 336 MB |
+
+About 15% fewer textures decoded for as many drawn. **No saving in data is shown:** texture bytes on disk stayed the same (210 to 229 MB), and the total follows which avatars were near (19 to 83 MB of shapes a run; one high level of
+detail is up to 4.7 MB).
+
+Does the wait delay pictures? Two pairs of cold starts, back to back, with a temporary switch; textures uploaded after 10, 20, 30, 40 and 55 s:
+
+| run | 10 s | 20 s | 30 s | 40 s | 55 s |
+|---|---|---|---|---|---|
+| waits, 1 | 155 | 478 | 1,002 | 1,452 | 1,894 |
+| does not wait, 1 | 120 | 408 | 731 | 1,026 | 1,559 |
+| waits, 2 | 135 | 250 | 437 | 594 | 852 |
+| does not wait, 2 | 23 | 60 | 121 | 222 | 521 |
+
+Not later in either pair. The second pair was slower as a whole, so how much sooner is not settled.
+
+## Memory over many teleports (2026-12-26, checked, nothing to fix)
+
+One Release viewer (NopBot), 18 teleports to and fro between Dore and Sandbox Island, about 45 s in each place, `collectGarbage` before each
+reading. MB of live heap / private bytes, then handles / threads, for every arrival of the last 16:
+
+| place | heap | private | handles | threads |
+| --- | --- | --- | --- | --- |
+| Dore, first of 8 | 622 | 1128 | 1298 | 60 |
+| Dore, last of 8 | 632 | 1152 | 1316 | 57 |
+| Sandbox Island, first of 8 | 380 | 1096 | 1367 | 64 |
+| Sandbox Island, last of 8 | 360 | 984 | 1305 | 59 |
+
+Between the two the values went up and down without a trend. Small caches still filled (avatar geometry 0.8 to 2.0 MB, then level). Before the
+first teleport Sandbox Island took 294 MB: the caches are empty after a start, so compare from the second visit on. Not covered: crowds, and
+hours of standing in one place.
+
+## Geometry arenas held twice (2026-12-26)
+
+Forty minutes were planned in one place (Ahern, 15,000 objects, 12 avatars, a full collection every five minutes), 31 were run: live heap 526-585 MB from minute 10 on, following the
+number of objects, no cache grows. Hours were not run. But the process held 2.1 GB, 850 MB of it neither heap nor GC. The new census of textures and buffers by owner (`/nativememory` `glBuffers`) against the
+sizes of the allocations showed every arena buffer twice (104, 46, 34 and 17 MB), and both arenas a third full.
+
+- ANGLE (Direct3D 11) has a buffer that is written before it was ever drawn from in memory of the processor, and keeps that beside the one of the graphics card. Every later partial write takes the
+  whole buffer through it. Counting on ANGLE to drop it after some draws did not work for the avatar arena (twelve invisible draws after the copy: still two).
+- `glCopyBufferSubData` goes straight to the graphics card only if the target has memory there, which it gets with its first draw. `MoveArena` makes new buffers, draws one triangle without colour and
+  depth from them, then copies: one copy each. Static arena: with the frame after it was made or grew. Both: after 30 s without a write, into a size of contents + 1/8.
+- Writes go through a buffer of their own size (`WriteArenaRange`). That was rejected on 2026-12-15, because the stall moved into the next draw; the arena had not been drawn from first then. Draw distance
+  40/200 m four times over, alternating, 3 runs each without the warm-up run: vertex write 0.42-0.51 -> 0.12-0.24 ms, 99 % of the frame intervals 47-52 -> 33-34 ms, frame after an upload 8.2-11.4 -> 6.6-8.3 ms.
+- "Other" private memory in Ahern after a minute or two: 1,000-1,180 -> 740 MB. `verifyStaticArena` finds no difference, the render regression passes before and after settling.
+- Left: a repack of the avatar arena (somebody arrives and there is no room) writes the old way and has two copies until the next quiet 30 s.
+
+## LM7: a colour-animated attachment (2026-12-26, already mended)
+
+LM7 said that a worn prim with a fading face rebuilds its avatar's whole fragment. The material refresh of AR9 took care of
+it: in Ahern such an item caused 48 refreshes in 100 s, no rebuild and no upload; each takes ~4 ms on a worker and allocates
+~0.6 MB. What still rebuilds everything is a changing body: AR16.

@@ -39,7 +39,7 @@ namespace LibFopSLop.LiveTests.Features
                 }
 
                 var inserted = await owner.Objects.InsertScriptAsync(created.Id, script.Id, running: true, token);
-                if (inserted.State.Running != true)
+                if (inserted.State?.Running != true)
                 {
                     throw new LiveCheckException("GuiDebugChatFixtureNotRunning");
                 }

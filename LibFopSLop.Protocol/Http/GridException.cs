@@ -52,6 +52,12 @@ namespace LibFopSLop.Protocol.Http
         public int? HttpStatus { get; }
         public HttpRequestError? RequestError { get; }
 
+        /// <summary>Why the server's certificate was refused, when that was the trouble. Nothing was sent then.</summary>
+        public CertificateFault CertificateFault { get; init; }
+
+        /// <summary>The network or the server was in trouble: the same request may work later. A refusal is not passing.</summary>
+        public bool IsPassing => Code == GridErrorCode.TransportFailure || HttpStatus is >= 499 and <= 599;
+
         /// <summary>The server's untrusted error text or <c>message</c> field from a failed request, when supplied.</summary>
         public string? ServerMessage { get; init; }
 

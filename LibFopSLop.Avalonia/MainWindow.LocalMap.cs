@@ -42,9 +42,9 @@ public partial class MainWindow
             LocalMapView.Rings = rings;
         }
 
-        if (DateTime.UtcNow - _localMapLayersAt >= s_mapLayerInterval)
+        if (TrueTime.UtcNow.UtcDateTime - _localMapLayersAt >= s_mapLayerInterval)
         {
-            _localMapLayersAt = DateTime.UtcNow;
+            _localMapLayersAt = TrueTime.UtcNow.UtcDateTime;
             _ = viewModel.RefreshLocalMapLayersAsync();
         }
     }

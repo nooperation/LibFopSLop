@@ -183,7 +183,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             lock (_rlvLogGate)
             {
-                _rlvReplyLog.Enqueue((DateTimeOffset.Now, channel, text));
+                _rlvReplyLog.Enqueue((TrueTime.Now, channel, text));
                 while (_rlvReplyLog.Count > RlvCommandLogLimit)
                 {
                     _rlvReplyLog.Dequeue();
@@ -1415,7 +1415,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The nearest day cycle (local, then parcel, then region), its ground sky track at that point
             var day = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             if (position < 0f || position > 1f || day is null
-                || WorldPersonalSky.Capture(day, DateTimeOffset.UtcNow, position, 0) is not { } sky)
+                || WorldPersonalSky.Capture(day, TrueTime.UtcNow, position, 0) is not { } sky)
             {
                 return false;
             }
@@ -1519,7 +1519,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var settings = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             return settings is null
                 ? null
-                : WorldPersonalSky.Capture(settings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude);
+                : WorldPersonalSky.Capture(settings, TrueTime.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude);
         }
 
         /// <summary>Raised on the UI thread after a script changed the outfit, with the outfit as it now stands.</summary>

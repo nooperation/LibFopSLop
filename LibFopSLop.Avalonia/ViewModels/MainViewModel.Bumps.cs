@@ -60,7 +60,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Diagnostics: feeds a synthetic alert through the same path as a simulator one.</summary>
         public void InjectCollisionForDiagnostics(Guid perpetrator, byte type, float magnitude)
         {
-            var now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var now = (uint)TrueTime.UtcNow.ToUnixTimeSeconds();
             HandleCollisionAlert(new CollisionAlertEvent([new Protocol.Wire.SimCollision(_session.SelfId, perpetrator, now, magnitude, type)]));
         }
     }

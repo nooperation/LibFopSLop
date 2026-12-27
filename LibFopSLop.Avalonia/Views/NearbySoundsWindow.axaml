@@ -18,11 +18,14 @@
                 AutomationProperties.HelpText="Plays the sound once, for you alone." />
         <Button x:Name="SilenceButton" Content="Silence this sound" Click="OnSilenceClick" MinWidth="150"
                 AutomationProperties.HelpText="You no longer hear this sound, wherever it comes from. Only on this computer." />
+        <ComboBox x:Name="VolumeBox" SelectionChanged="OnVolumeChanged" MinWidth="130"
+                  AutomationProperties.Name="How loud this sound is"
+                  AutomationProperties.HelpText="For this sound wherever it comes from. Only on this computer." />
         <Button x:Name="BlockButton" Content="Block object" Click="OnBlockClick"
                 AutomationProperties.HelpText="Adds the object to your block list, which also hides what it says." />
         <Button x:Name="OwnerButton" Content="Owner's profile" Click="OnOwnerClick" />
         <Button x:Name="HearAllButton" Content="Hear all again" Click="OnHearAllClick"
-                AutomationProperties.HelpText="Lets you hear every sound you silenced." />
+                AutomationProperties.HelpText="Lets you hear every sound you silenced or turned down as it comes." />
       </WrapPanel>
       <Button Grid.Column="1" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" VerticalAlignment="Bottom" />
     </Grid>

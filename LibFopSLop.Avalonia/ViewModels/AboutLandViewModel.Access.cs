@@ -144,7 +144,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var hours = isBan && picked.Option is { } option ? s_durations[Array.IndexOf(options, option)].Hours : 0;
-            var until = hours == 0 ? 0 : (int)DateTimeOffset.UtcNow.AddHours(hours).ToUnixTimeSeconds();
+            var until = hours == 0 ? 0 : (int)TrueTime.UtcNow.AddHours(hours).ToUnixTimeSeconds();
             var ids = picked.Residents.Select(static resident => resident.AgentId).ToArray();
             await ChangeListsAsync(lists => lists.Add(ids, isBan, until), isBan ? $"{ids.Length} banned" : $"{ids.Length} allowed").ConfigureAwait(true);
         }

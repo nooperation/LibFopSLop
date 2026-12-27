@@ -254,7 +254,7 @@ namespace LibFopSLop.Client.Blueprints
 
             if (part.Materials.Count > 0)
             {
-                await objects.SetLegacyFaceMaterialsAsync(part.Materials.Select(row => new LegacyFaceMaterialUpdate(state.LocalId, row.Face, row.Material)).ToArray(), token).ConfigureAwait(false);
+                await objects.SetLegacyFaceMaterialsAsync(part.Materials.Select(row => new LegacyFaceMaterialUpdate(state.LocalId, row.Face, row.Material, state.RegionHandle)).ToArray(), token).ConfigureAwait(false);
             }
 
             if (part.PbrMaterials.Count > 0)
@@ -353,18 +353,20 @@ namespace LibFopSLop.Client.Blueprints
             Dictionary<Guid, ObjectProperties> properties,
             CancellationToken token)
         {
-            var ids = linksets.SelectMany(static parts => parts)
-                .SelectMany(part => FacesOf(part, properties[part.Id]))
-                .Select(static face => face.MaterialId)
-                .Where(static id => id != Guid.Empty)
+            var regions = linksets.SelectMany(static parts => parts)
+                .SelectMany(part => FacesOf(part, properties[part.Id]).Select(face => (part.RegionHandle, face.MaterialId)))
+                .Where(static row => row.MaterialId != Guid.Empty)
                 .Distinct()
-                .ToArray();
+                .GroupBy(static row => row.RegionHandle, static row => row.MaterialId);
             var materials = new Dictionary<Guid, LegacyMaterial>();
-            foreach (var some in ids.Chunk(50))
+            foreach (var region in regions)
             {
-                foreach (var (id, material) in await _client.Objects.GetLegacyMaterialsAsync(some, token).ConfigureAwait(false))
+                foreach (var some in region.Chunk(50))
                 {
-                    materials[id] = material;
+                    foreach (var (id, material) in await _client.Objects.GetLegacyMaterialsForRegionAsync(region.Key, some, token).ConfigureAwait(false))
+                    {
+                        materials[id] = material;
+                    }
                 }
             }
 

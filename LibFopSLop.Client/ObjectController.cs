@@ -4,7 +4,7 @@ using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Client
 {
-    internal sealed class ObjectController(
+    internal sealed partial class ObjectController(
         Func<LoginData> login,
         Func<Guid> activeGroup,
         CancellationToken sessionToken,
@@ -108,6 +108,60 @@ namespace LibFopSLop.Client
         /// LLViewerRegion::applyCacheMiscExtras) are in place when consumers see the object.
         /// </summary>
         internal Action<ulong, uint>? CachedObjectRestored { get; set; }
+
+        private const int MostStrangersAsked = 500;
+        private static readonly TimeSpan s_rightsDelay = TimeSpan.FromSeconds(2);
+
+        // Owners who changed whether the agent may edit their objects, with the objects asked for again since
+        private readonly Dictionary<Guid, HashSet<Guid>> _changedOwners = [];
+
+        /// <summary>
+        /// A resident gave or took the right to edit their objects. What an object says about it comes only with a full update,
+        /// so each of theirs is asked for again: those whose owner is known and, as it may be theirs, the nearest objects whose owner
+        /// is not known; the others when their properties come
+        /// (<c>LLViewerObject::markObjectsForUpdate</c>, llselectmgr.cpp processObjectProperties).
+        /// </summary>
+        internal async Task RefreshObjectsOfAsync(Guid ownerId)
+        {
+            try
+            {
+                // Asked at once, the simulator still answers with what was allowed before
+                await Task.Delay(s_rightsDelay, time, sessionToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            (ulong Region, uint LocalId, byte CacheMissType)[] known;
+            lock (_gate)
+            {
+                var asked = new HashSet<Guid>();
+                _changedOwners[ownerId] = asked;
+                var here = _objects.GetValueOrDefault(login().Agent);
+                if (here is { ParentLocalId: not 0 } && _localIds.TryGetValue((here.RegionHandle, here.ParentLocalId), out var seat))
+                {
+                    here = _objects.GetValueOrDefault(seat);
+                }
+
+                const byte Prim = 9;
+                var strangers = _objects.Values
+                    .Where(item => item.Properties is null && item.ParentLocalId == 0 && item.Pcode == Prim
+                        && (item.Flags & ObjectFlags.OwnedByYou) == 0 && (here is null || item.RegionHandle == here.RegionHandle))
+                    .OrderBy(item => Vector3.DistanceSquared(item.Position ?? default, here?.Position ?? default))
+                    .Take(MostStrangersAsked);
+                known = [.. _objects.Values
+                    .Where(item => item.Properties?.OwnerId == ownerId)
+                    .Concat(strangers)
+                    .Where(item => asked.Add(item.Id))
+                    .Select(static item => (item.RegionHandle, item.LocalId, (byte)0))];
+            }
+
+            foreach (var region in known.GroupBy(static item => item.Region))
+            {
+                _ = RequestCachedObjectsAsync(region.Key, [.. region.Select(static item => (item.LocalId, item.CacheMissType))]);
+            }
+        }
 
         /// <summary>A root attachment of the agent's own avatar left the object store (detached, dropped, or its region went).</summary>
         internal Action<WorldObjectSnapshot>? OwnAttachmentRemoved { get; set; }
@@ -537,13 +591,34 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>The active group unless another is named (gAgent.getGroupID, lltooldraganddrop.cpp:1935); group land asks for it.</summary>
+        private Guid GroupOf(InventoryObjectPlacement placement) => placement.GroupId != Guid.Empty ? placement.GroupId : activeGroup();
+
+        /// <summary>
+        /// "Can't rez object: ..." or "... at ... because the owner of this land does not allow it": nothing will come, so
+        /// whoever waits for it is told at once.
+        /// </summary>
+        internal void NoteAlert(string message)
+        {
+            if (message.Contains("rez object", StringComparison.OrdinalIgnoreCase) == false)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                _rezTogetherRefused = _createdTogether is { Count: 0 };
+                _created?.TrySetException(new ObjectException("ObjectRezRefused"));
+            }
+        }
+
         internal Task<WorldObjectSnapshot> RezInventoryWithinMutationAsync(SimInventoryItem item, InventoryObjectPlacement placement, bool removeItem, CancellationToken token, bool verifyCreator = true)
         {
             var start = placement.RayStart ?? placement.Position + new Vector3(0, 0, 1);
             var bypass = placement.Placement == ObjectPlacement.SurfacePoint;
             var end = bypass == true ? placement.Position : 2 * placement.Position - start;
             return CreateCoreAsync("RezInventory", MessageId.RezObject, placement.RegionHandle, start, placement.Position,
-                agent => SimMessages.RezInventoryObject(agent.Agent, agent.Session, placement.GroupId, start, end, bypass, item, placement.RayTargetId, removeItem, placement.SelectOnRez),
+                agent => SimMessages.RezInventoryObject(agent.Agent, agent.Session, GroupOf(placement), start, end, bypass, item, placement.RayTargetId, removeItem, placement.SelectOnRez),
                 item.CreatorId, item.ItemId, item.Name, token, requireCreateSelected: placement.SelectOnRez, verifyCreator: verifyCreator);
         }
 
@@ -557,7 +632,7 @@ namespace LibFopSLop.Client
                 agent => SimMessages.RezInventoryObject(
                     agent.Agent,
                     agent.Session,
-                    placement.GroupId,
+                    GroupOf(placement),
                     start,
                     end,
                     bypass,
@@ -591,7 +666,7 @@ namespace LibFopSLop.Client
                 agent => SimMessages.RezObjectFromNotecard(
                     agent.Agent,
                     agent.Session,
-                    placement.GroupId,
+                    GroupOf(placement),
                     start,
                     end,
                     bypass,
@@ -3590,6 +3665,11 @@ namespace LibFopSLop.Client
                         {
                             EnqueueResult(stateRead, current);
                         }
+                        if (added == true && current.ParentLocalId == 0)
+                        {
+                            NoteRootCreatedTogether(current, region);
+                        }
+
                         if (added == true
                             && (_creationRequireSelected == false || (current.Flags & ObjectFlags.CreateSelected) != 0)
                             && current.ParentLocalId == 0
@@ -3651,6 +3731,7 @@ namespace LibFopSLop.Client
                         return null;
                     }
 
+                    var outdated = new List<(uint LocalId, byte CacheMissType)>();
                     foreach (var row in properties)
                     {
                         if (_objects.TryGetValue(row.Id, out var observed) == false
@@ -3697,6 +3778,16 @@ namespace LibFopSLop.Client
                         {
                             EnqueueResult(waiting, currentProperties);
                         }
+
+                        if (_changedOwners.TryGetValue(row.OwnerId, out var asked) && asked.Add(row.Id))
+                        {
+                            outdated.Add((observed.LocalId, 0));
+                        }
+                    }
+
+                    if (outdated.Count > 0)
+                    {
+                        requestedRows = [.. outdated];
                     }
                 }
                 else if (packet.Message == MessageId.ObjectUpdateCached && SimMessages.TryReadCachedObjects(packet.Body, region, out var cached) == true)
@@ -3785,9 +3876,11 @@ namespace LibFopSLop.Client
                     {
                         var key = (region, localId);
                         _cachedRequests.Remove(key);
-                        objectCache?.Remove(region, localId);
+                        // At sign-in a simulator also kills objects this session does not know yet, and names many of them
+                        // in its cached updates right after: their rows stay (llviewermessage.cpp:3682).
                         if (_localIds.TryGetValue(key, out var id) == true)
                         {
+                            objectCache?.Remove(region, localId);
                             // The viewer applies every KillObject; a newer update never resurrects a killed row.
                             Remove(id, confirmedRemoval: true);
                         }
@@ -4241,6 +4334,12 @@ namespace LibFopSLop.Client
             {
                 foreach (var child in childSet.ToArray())
                 {
+                    // The simulator names only the root; the children's rows go with it (llviewerregion.cpp:1155)
+                    if (confirmedRemoval == true && _objects.TryGetValue(child, out var childState))
+                    {
+                        objectCache?.Remove(childState.RegionHandle, childState.LocalId);
+                    }
+
                     Remove(child, confirmedRemoval: true);
                 }
             }

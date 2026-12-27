@@ -77,7 +77,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             if (_restartEscape is { } escape && RestartEscape.IsTimeToLeave(escape, now))
             {
                 _ = LeaveForRestartAsync(escape.Deadline);
@@ -142,7 +142,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (_restartEscape is { } escape)
                 {
-                    SetRestartEscape(escape with { NextTry = DateTimeOffset.UtcNow + RestartEscape.RetryLeaving });
+                    SetRestartEscape(escape with { NextTry = TrueTime.UtcNow + RestartEscape.RetryLeaving });
                 }
 
                 ShowLocalNotice($"Going home did not work: {ErrorText.Describe(exception)}");
@@ -176,7 +176,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (DateTimeOffset.UtcNow > plan.GiveUpAt)
+            if (TrueTime.UtcNow > plan.GiveUpAt)
             {
                 StopReturningAfterRestart();
                 ShowLocalNotice($"{text} did not come back. You stay here.");
@@ -224,7 +224,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (ReferenceEquals(_restartReturn, plan))
             {
-                _restartReturn = plan with { NextLook = DateTimeOffset.UtcNow + RestartEscape.LookAgain };
+                _restartReturn = plan with { NextLook = TrueTime.UtcNow + RestartEscape.LookAgain };
             }
         }
 

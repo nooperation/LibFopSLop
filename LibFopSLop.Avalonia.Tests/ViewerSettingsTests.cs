@@ -8,6 +8,28 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class ViewerSettingsTests
 {
     [Fact]
+    public void ATestWithoutItsFileDoesNotReadTheUsualSettings()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var former = Path.Combine(directory.FullName, "former.json");
+            var usual = Path.Combine(directory.FullName, "usual.json");
+            var test = Path.Combine(directory.FullName, "test.json");
+            File.WriteAllText(former, "{}");
+            Assert.Null(ViewerSettings.FindFile(test, usual, former));
+            Assert.Equal(former, ViewerSettings.FindFile(usual, usual, former));
+            File.WriteAllText(usual, "{}");
+            Assert.Null(ViewerSettings.FindFile(test, usual, former));
+            Assert.Equal(usual, ViewerSettings.FindFile(usual, usual, former));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ScaleIsClamped()
     {
         Assert.Equal(1.0, new ViewerSettings().EffectiveUiScale);

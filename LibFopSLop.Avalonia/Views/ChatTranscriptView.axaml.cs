@@ -46,10 +46,13 @@ namespace LibFopSLop.Avalonia.Views
             ChatMessage Message,
             int SenderStart,
             int SenderEnd,
-            IReadOnlyList<ChatTranscriptLink>? Links);
+            IReadOnlyList<ChatTranscriptLink>? Links,
+            int ResendStart = int.MaxValue);
 
         /// <summary>A clickable link drawn in a line.</summary>
         private sealed record ChatTranscriptLink(int Start, int End, SlUrlMatch Match, string Label, LinkSafetyReport Safety, ChatLine Line, IReadOnlyList<ChatLinePart> Parts);
+
+        private const string SendAgain = "Send again";
 
         /// <summary>The message drawn below the "New messages" line.</summary>
         private ChatMessage? _drawnUnseen;
@@ -132,6 +135,10 @@ namespace LibFopSLop.Avalonia.Views
             {
                 Render();
             }
+            else if (e.PropertyName is nameof(ConversationViewModel.HasOlder) or nameof(ConversationViewModel.IsLoadingOlder))
+            {
+                UpdateJumpButtons();
+            }
         }
 
         private void OnThemeChanged(object? sender, EventArgs e)
@@ -169,6 +176,12 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (_conversation is not { } conversation)
             {
+                return;
+            }
+
+            if (conversation.IsInsertingOlder)
+            {
+                RenderInPlace();
                 return;
             }
 
@@ -357,7 +370,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (_viewModel is { Settings.ShowChatDividers: true })
             {
-                if (ChatDividers.Day(previous?.Timestamp, message.Timestamp, DateTimeOffset.Now) is { } day)
+                if (ChatDividers.Day(previous?.Timestamp, message.Timestamp, TrueTime.Now) is { } day)
                 {
                     AddDivider(day, brushes.Timestamp);
                 }
@@ -505,7 +518,19 @@ namespace LibFopSLop.Avalonia.Views
             weight = FontWeight.Normal;
             AddText(message.RepeatsText, brushes.Timestamp, messageBackground);
 
-            return new ChatTranscriptSpan(line, message, senderStart, senderEnd, rowLinks);
+            if (message.IsUndelivered == false)
+            {
+                return new ChatTranscriptSpan(line, message, senderStart, senderEnd, rowLinks);
+            }
+
+            AddText($"  {ChatMessage.UndeliveredText} ", brushes.Error, messageBackground);
+            var resendStart = line.Length;
+            if (AddText(SendAgain.Replace(' ', '\u00A0'), brushes.Link, messageBackground) is { } resend)
+            {
+                resend.IsUnderlined = true;
+            }
+
+            return new ChatTranscriptSpan(line, message, senderStart, senderEnd, rowLinks, resendStart);
         }
 
         private TranscriptBrushes GetTranscriptBrushes()
@@ -635,19 +660,46 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            e.Handled = UsePlace(_viewModel, place, onText);
+        }
+
+        /// <summary>What a click at this place of the text does. False when there is nothing to click.</summary>
+        private bool UsePlace(MainViewModel viewModel, ChatPlace place, bool onText)
+        {
             var span = _transcriptSpans[place.Line];
             if (IsOnSender(span, place.Offset))
             {
-                _viewModel.RequestResidentProfile(span.Message.ProfileAgentId, span.Message.SenderLabel);
-                e.Handled = true;
-                return;
+                viewModel.RequestResidentProfile(span.Message.ProfileAgentId, span.Message.SenderLabel);
+                return true;
+            }
+
+            if (onText && place.Offset >= span.ResendStart && _conversation is { } conversation)
+            {
+                _ = viewModel.SendAgainAsync(conversation, span.Message);
+                return true;
             }
 
             if (onText && FindTranscriptLink(place) is { } link)
             {
+                if (link.Match is GridTimeMatch)
+                {
+                    _host?.BuildChatLinkMenu(link.Match, link.Label, link.Safety).Open(ChatTranscript);
+                    return true;
+                }
+
                 _ = _host?.OpenChatLinkAsync(link.Match, link.Label, link.Safety);
-                e.Handled = true;
+                return true;
             }
+
+            return false;
+        }
+
+        /// <summary>Clicks a word of the last message with <paramref name="text"/>, as drawn (diagnostics).</summary>
+        internal bool ClickWord(string text, string word)
+        {
+            var row = _transcriptSpans.FindLastIndex(span => span.Message.Text.Contains(text, StringComparison.OrdinalIgnoreCase));
+            var offset = row < 0 ? -1 : _transcriptSpans[row].Line.Text.LastIndexOf(word, StringComparison.Ordinal);
+            return offset >= 0 && _viewModel is { } viewModel && UsePlace(viewModel, new ChatPlace(row, offset), onText: true);
         }
 
         private void OnChatTranscriptPointerMoved(object? sender, PointerEventArgs e)
@@ -657,7 +709,8 @@ namespace LibFopSLop.Avalonia.Views
             var link = hasPlace && onText && hovered is null ? FindTranscriptLink(place) : null;
             SetHoveredSender(hovered is { SenderKind: ChatSenderKind.Agent } ? hovered : null);
             SetHoveredTranscriptLink(link);
-            ChatTranscript.Cursor = hovered is not null || link is not null ? HandCursor : TextCursor;
+            var isOnResend = hasPlace && onText && place.Offset >= _transcriptSpans[place.Line].ResendStart;
+            ChatTranscript.Cursor = hovered is not null || link is not null || isOnResend ? HandCursor : TextCursor;
         }
 
         private void OnChatTranscriptPointerExited(object? sender, PointerEventArgs e)
@@ -723,6 +776,13 @@ namespace LibFopSLop.Avalonia.Views
         private ContextMenu BuildTranscriptMenu(ChatMessage? message)
         {
             var menu = new ContextMenu();
+            if (message is { IsUndelivered: true } && _viewModel is { } sender && _conversation is { } sentTo)
+            {
+                var again = new MenuItem { Header = SendAgain };
+                again.Click += (_, _) => _ = sender.SendAgainAsync(sentTo, message);
+                menu.Items.Add(again);
+            }
+
             var copy = new MenuItem
             {
                 Header = "Copy",
@@ -844,7 +904,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             var link = url.Length == 0
                 ? null
-                : _transcriptSpans.SelectMany(span => span.Links ?? []).LastOrDefault(candidate => candidate.Match.Url.Contains(url, StringComparison.OrdinalIgnoreCase));
+                : _transcriptSpans.SelectMany(span => span.Links ?? []).LastOrDefault(candidate => (candidate.Match.Url.Length == 0 ? candidate.Label : candidate.Match.Url).Contains(url, StringComparison.OrdinalIgnoreCase));
             SetHoveredTranscriptLink(link);
             return ToolTip.GetIsOpen(ChatTranscript);
         }

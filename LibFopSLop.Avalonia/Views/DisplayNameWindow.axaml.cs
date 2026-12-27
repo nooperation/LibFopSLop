@@ -58,7 +58,7 @@ namespace LibFopSLop.Avalonia.Views
                 var info = await client.Names.GetOwnAsync(_closing.Token).ConfigureAwait(true);
                 _current = info.Name;
                 CurrentText.Text = $"Current: {info.Name.DisplayName} ({info.Name.Username})";
-                _lockedOut = DisplayNameForm.IsLockedOut(info.Name.NextUpdate, DateTimeOffset.UtcNow);
+                _lockedOut = DisplayNameForm.IsLockedOut(info.Name.NextUpdate, TrueTime.UtcNow);
                 if (_lockedOut)
                 {
                     LockoutText.Text = DisplayNameForm.LockoutText(info.Name.NextUpdate!.Value);

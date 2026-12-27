@@ -43,6 +43,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (IsMinimized != minimized)
             {
                 IsMinimized = minimized;
+                TickWorldRest();
                 OnPropertyChanged(nameof(CurrentWorldFrameRateCap));
             }
         }

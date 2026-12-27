@@ -490,9 +490,12 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        /// <summary>Writes pending changes now, if any stores have not been saved yet.</summary>
+        /// <summary>Writes pending changes now, if any stores have not been saved yet, and waits for a save that is still writing.</summary>
         public async Task FlushAsync(CancellationToken token)
         {
+            // A save counts as clean once it has its snapshot; the process must not end before the file is there
+            await _saveGate.WaitAsync(token).ConfigureAwait(false);
+            _saveGate.Release();
             lock (_gate)
             {
                 if (_dirty == false)
@@ -745,6 +748,7 @@ namespace LibFopSLop.Avalonia.Services
                     useAsync: true);
                 await using (stream.ConfigureAwait(false))
                 {
+                    LibFopSLop.Client.DiskRoom.ThrowIfPretendedFull();
                     await JsonSerializer.SerializeAsync(stream, document, s_jsonOptions, token).ConfigureAwait(false);
                 }
 
@@ -808,7 +812,7 @@ namespace LibFopSLop.Avalonia.Services
                 AgentId = _agentId,
                 Folders = CopyFolders(_personalFolders),
                 LibraryFolders = CopyFolders(_libraryFolders),
-                LastSyncUtc = LastSyncProgress is null ? null : DateTimeOffset.UtcNow,
+                LastSyncUtc = LastSyncProgress is null ? null : TrueTime.UtcNow,
                 LastSyncCompleted = LastSyncProgress?.Completed,
                 LastSyncTotal = LastSyncProgress?.Total,
                 LastSyncFetched = LastSyncProgress?.Fetched,

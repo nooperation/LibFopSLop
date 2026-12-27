@@ -140,6 +140,10 @@
             <CheckBox Content="Use a 24-hour clock"
                       IsChecked="{Binding Use24HourClock}"
                       AutomationProperties.Name="Use 24 hour clock" />
+            <CheckBox Content="Tell my own time for times such as &quot;8pm SLT&quot;"
+                      IsChecked="{Binding LinkGridTimes}"
+                      AutomationProperties.Name="Tell my own time for times in Second Life time"
+                      AutomationProperties.HelpText="In chat, notices and profiles. Point at the time to read yours, click it for a reminder." />
             <CheckBox Content="Show seconds in timestamps"
                       IsChecked="{Binding ShowSeconds}"
                       AutomationProperties.Name="Show seconds" />
@@ -170,6 +174,13 @@
                      AutomationProperties.Name="Program to edit scripts with" />
             <TextBlock Text="The program, with %s where the file goes, for example: &quot;C:\Program Files\Notepad++\notepad++.exe&quot; &quot;%s&quot;. Used by File > Open in another program in the script editor."
                        Classes="muted" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Port for Visual Studio Code" VerticalAlignment="Center" />
+              <NumericUpDown Value="{Binding EditorLinkPort}" Minimum="1024" Maximum="65535" Increment="1" FormatString="0" Width="110"
+                             ShowButtonSpinner="False" AutomationProperties.Name="Port for Visual Studio Code" />
+            </StackPanel>
+            <TextBlock Text="Only programs on this computer can connect, and only while a script or object is open in Visual Studio Code."
+                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -296,6 +307,9 @@
                       MinWidth="200"
                       AutomationProperties.Name="World view renderer"
                       AutomationProperties.HelpText="Full world draws everything. HUD attachments only draws just your worn HUDs and skips loading the world, for text-client use on slow computers." />
+            <CheckBox Content="Lite mode (weak computers)"
+                      IsChecked="{Binding LiteMode}"
+                      AutomationProperties.HelpText="Trades detail for frame rate: low graphics at reduced resolution, a 64 metre draw distance, and only the most visible avatars drawn in full while the others become flat cards. Turning it off restores your previous graphics settings. Also in the View menu." />
             <CheckBox Content="Choose 3D quality automatically from the graphics card"
                       IsChecked="{Binding QualityAuto}"
                       AutomationProperties.Name="Automatic 3D quality"
@@ -489,6 +503,8 @@
                       AutomationProperties.HelpText="Also Page Up, Page Down and Home. They no longer move the cursor in the chat box of the world view." />
             <CheckBox Content="Type in the air while I write nearby chat" IsChecked="{Binding PlayTypingAnimation}"
                       AutomationProperties.HelpText="Off: others only see that you are typing." />
+            <CheckBox Content="Move my hands when I talk" IsChecked="{Binding PlayTalkAnimation}"
+                      AutomationProperties.HelpText="Off: your avatar stays as it is when you say, whisper or shout something. Useful when you pose." />
             <CheckBox Content="Holding Jump takes off" IsChecked="{Binding JumpTakesOff}"
                       AutomationProperties.HelpText="Off: you only fly when you press the fly key or button." />
             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -516,7 +532,7 @@
             <CheckBox Content="Furniture may not move me after I stand up" IsChecked="{Binding RevokeAnimationsOnStand}"
                       AutomationProperties.HelpText="Takes back the permission to animate you. Your own furniture keeps it." />
             <TextBlock Text="Space on this computer" FontWeight="SemiBold" />
-            <TextBlock Text="Pictures and shapes already seen are kept, so that places appear faster the next time."
+            <TextBlock Text="Pictures and shapes already seen are kept, so that places appear faster the next time. When the disk has less than 4 GB free, fewer are kept."
                        Classes="muted" TextWrapping="Wrap" />
             <StackPanel Orientation="Horizontal" Spacing="8">
               <TextBlock Text="They may use" VerticalAlignment="Center" />
@@ -585,6 +601,14 @@
               <CheckBox Grid.Row="5" Grid.Column="3" Content="Mute" IsChecked="{Binding MuteMedia}" Margin="8,0,0,0"
                         AutomationProperties.Name="Mute media" />
             </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Play sounds and music on" VerticalAlignment="Center" />
+              <ComboBox x:Name="SoundOutputBox" ItemsSource="{Binding SoundOutputDevices}" SelectedIndex="{Binding SoundOutputIndex}" MinWidth="240"
+                        AutomationProperties.Name="Play sounds and music on"
+                        AutomationProperties.HelpText="Voice has a device of its own, on the Voice page." />
+            </StackPanel>
+            <CheckBox Content="Music keys of the keyboard steer the music while it plays" IsChecked="{Binding UseMediaKeys}"
+                      AutomationProperties.HelpText="Play and pause, stop, and next and previous for My stations, also while another program is in front. Without music in the viewer the keys belong to other programs." />
             <CheckBox Content="Mute when minimized" IsChecked="{Binding MuteWhenMinimized}"
                       AutomationProperties.Name="Mute when minimized"
                       AutomationProperties.HelpText="Silences all sound while the viewer window is not active." />
@@ -715,6 +739,17 @@
             <CheckBox Content="Flash the taskbar button for instant messages, mentions and alert texts" IsChecked="{Binding FlashTaskbar}"
                       AutomationProperties.Name="Flash the taskbar button"
                       AutomationProperties.HelpText="Only while another program is in front, and not during Do Not Disturb." />
+            <CheckBox Content="Show those messages in a small window in the corner of the screen" IsChecked="{Binding ShowMessagePopups}"
+                      AutomationProperties.Name="Show messages in the corner of the screen"
+                      AutomationProperties.HelpText="Only while another program is in front, with a box to answer. Not during Do Not Disturb, over a program that fills the screen or during a presentation." />
+            <CheckBox Content="Unread messages and buttons on the taskbar button" IsChecked="{Binding ShowTaskbarState}"
+                      IsVisible="{Binding CanMinimizeToNotificationArea}"
+                      AutomationProperties.Name="Unread messages and buttons on the taskbar button"
+                      AutomationProperties.HelpText="The number of unread messages, without nearby chat; under the preview of the window: all sound, Do Not Disturb and the music." />
+            <CheckBox Content="Saved accounts in the menu of the taskbar button" IsChecked="{Binding ShowAccountsInTaskbarMenu}"
+                      IsVisible="{Binding CanMinimizeToNotificationArea}"
+                      AutomationProperties.Name="Saved accounts in the menu of the taskbar button"
+                      AutomationProperties.HelpText="Right-click the viewer in the taskbar and choose an account to sign in to it. Only accounts whose password is remembered. Windows keeps the names and shows them to everybody who uses your Windows account." />
             <CheckBox Content="Minimise to the notification area" IsChecked="{Binding MinimizeToNotificationArea}"
                       IsVisible="{Binding CanMinimizeToNotificationArea}"
                       AutomationProperties.Name="Minimise to the notification area"
@@ -873,10 +908,18 @@
                       AutomationProperties.HelpText="Clicks reach what is behind an object that a script blocked by name, instead of stopping at it." />
             <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
                       AutomationProperties.Name="Log conversations" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Keep saved chats" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding KeepChatsOptions}" SelectedIndex="{Binding KeepChatsIndex}" MinWidth="130" AutomationProperties.Name="Keep saved chats" />
+            </StackPanel>
+            <TextBlock Text="From the next sign-in, every saved chat in the log folder that is older is deleted for good."
+                       IsVisible="{Binding DeletesOldChats}" Classes="muted" TextWrapping="Wrap" FontSize="12" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />
             <TextBox Text="{Binding ChatLogDirectory}"
                      AutomationProperties.Name="Chat log folder"
                      AutomationProperties.HelpText="Folder where local chat logs are written when logging is enabled." />
+            <Button Content="Copy chats from another viewer…" Click="OnImportChatLogsClick"
+                    AutomationProperties.HelpText="Adds the chats the official viewer or one made from it saved on this computer." />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -908,6 +951,9 @@
             <TextBlock Text="Items I am given" FontWeight="SemiBold" />
             <CheckBox Content="Accept notecards, landmarks and pictures without asking" IsChecked="{Binding AutoAcceptInventoryOffers}"
                       AutomationProperties.HelpText="They go to the folder of their type, and a line in nearby chat names them. Everything else is still offered. Items you decline from people who are not friends stay declined." />
+            <CheckBox Content="Open them right away" IsChecked="{Binding OpenAcceptedItems}" IsEnabled="{Binding AutoAcceptInventoryOffers}" Margin="24,0,0,0"
+                      AutomationProperties.Name="Open notecards, landmarks and pictures I accept without asking"
+                      AutomationProperties.HelpText="At most five in ten seconds; the rest stays in the inventory." />
             <CheckBox Content="Tell me what came in while I was away" IsChecked="{Binding TellsWhatCameWhileAway}"
                       AutomationProperties.HelpText="One line in nearby chat when you come back: who wrote to you, busy group chats, notices and payments." />
             <TextBlock Text="People who are not my friends" FontWeight="SemiBold" />
@@ -994,7 +1040,13 @@
               <ComboBox ItemsSource="{Binding DataLimitOptions}" SelectedIndex="{Binding DataLimitIndex}" MinWidth="140"
                         AutomationProperties.Name="Warn me when the viewer has used this much data in a month" />
             </StackPanel>
-            <TextBlock Text="Warns at four fifths of it and again when it is used up. Nothing is switched off. The Statistics window in the View menu shows what was used."
+            <TextBlock Text="Warns at four fifths of it and again when it is used up. The Statistics window in the View menu shows what was used."
+                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock Text="Save data on this connection" VerticalAlignment="Center" />
+              <ComboBox ItemsSource="{Binding SaveDataOptions}" SelectedIndex="{Binding SaveDataIndex}" MinWidth="140" AutomationProperties.Name="Save data on this connection" />
+            </StackPanel>
+            <TextBlock Text="Loads the textures of the world less sharp. HUDs stay sharp. Whether a connection is metered, such as a phone's, is a setting of Windows."
                        Classes="muted" TextWrapping="Wrap" FontSize="12" />
             <Separator Margin="0,6" />
             <TextBlock Text="Port" FontWeight="SemiBold" />

@@ -11,31 +11,40 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// </summary>
     public sealed partial class MainViewModel
     {
-        private int _gesturePrefetchStarted;
+        /// <summary>When to ask again for active gestures that the servers could not give.</summary>
+        private static readonly TimeSpan[] s_gestureRounds = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(10)];
 
-        /// <summary>Starts loading the active gestures once after login; later calls do nothing.</summary>
+        // The first round with a passing trouble is not worth a message: the next one mostly finds them
+        private bool _tellsPassingGestureTroubles;
+
+        /// <summary>Starts loading the active gestures; called once at each sign-in.</summary>
         internal void BeginGesturePrefetch()
         {
-            if (Interlocked.Exchange(ref _gesturePrefetchStarted, 1) != 0)
+            _tellsPassingGestureTroubles = false;
+            if (_session.Client is { } client)
             {
-                return;
+                _ = PrefetchGesturesAsync(client, _sessionLifetime.Token);
             }
-
-            var client = _session.Client;
-            if (client is null)
-            {
-                return;
-            }
-
-            _ = PrefetchGesturesAsync(client);
         }
 
-        private async Task PrefetchGesturesAsync(SecondLifeClient client)
+        private async Task PrefetchGesturesAsync(SecondLifeClient client, CancellationToken token)
         {
             try
             {
-                var count = await client.Gestures.RefreshActiveAsync(_sessionLifetime.Token).ConfigureAwait(true);
+                var count = await client.Gestures.RefreshActiveAsync(token).ConfigureAwait(true);
                 DiagnosticsHub.Record("gesture", "Active gestures loaded.", new { count });
+                foreach (var wait in s_gestureRounds)
+                {
+                    if (client.Gestures.IsIncomplete == false)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(wait, token).ConfigureAwait(true);
+                    _tellsPassingGestureTroubles = wait == s_gestureRounds[0];
+                    count = await client.Gestures.RefreshActiveAsync(token).ConfigureAwait(true);
+                    DiagnosticsHub.Record("gesture", "Missing gestures asked for again.", new { count, client.Gestures.IsIncomplete });
+                }
             }
             catch (OperationCanceledException)
             {

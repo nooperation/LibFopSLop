@@ -20,7 +20,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
-            var verdict = _floods.Check(DateTimeOffset.UtcNow, source, name, kind);
+            var verdict = _floods.Check(TrueTime.UtcNow, source, name, kind);
             if (verdict == FloodGuard.Verdict.HideFirst)
             {
                 AddSystemMessage($"\"{name}\" sends too {FloodWord(kind)}. Hidden until it stops.", ChatMessageKind.Notice);
@@ -39,7 +39,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TickFloods()
         {
-            foreach (var ended in _floods.TakeEnded(DateTimeOffset.UtcNow))
+            foreach (var ended in _floods.TakeEnded(TrueTime.UtcNow))
             {
                 AddSystemMessage($"\"{ended.Name}\" is shown again. {ended.Hidden} hidden.", ChatMessageKind.System);
                 DiagnosticsHub.Record("flood", "Flood over.", new { kind = ended.Kind.ToString(), ended.Source, ended.Name, ended.Hidden });
@@ -60,7 +60,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var objectId = sameObject == Guid.Empty ? Guid.NewGuid() : sameObject;
                     HandleScriptDialog(new ScriptDialogRequestEvent(new ScriptDialogRequest(
-                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", $"Dialog {index + 1}", -1, Guid.Empty, ["OK"], [owner], DateTimeOffset.UtcNow.AddMinutes(1))));
+                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", $"Dialog {index + 1}", -1, Guid.Empty, ["OK"], [owner], TrueTime.UtcNow.AddMinutes(1))));
                 }
             }
 

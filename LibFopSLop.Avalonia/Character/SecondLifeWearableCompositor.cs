@@ -24,6 +24,20 @@ namespace LibFopSLop.Avalonia.Character
 
         private static readonly ConcurrentDictionary<(string FileName, bool IsMask), Lazy<SecondLifeTgaImage?>> s_staticImages = new();
 
+        private static long s_staticImagesUsed;
+
+        /// <summary>The skin masks and base textures (about 18 MB) are files that are read again in a moment.</summary>
+        internal static bool ReleaseStaticImagesIfIdle(TimeSpan idle)
+        {
+            if (s_staticImages.IsEmpty || System.Diagnostics.Stopwatch.GetElapsedTime(Interlocked.Read(ref s_staticImagesUsed)) < idle)
+            {
+                return false;
+            }
+
+            s_staticImages.Clear();
+            return true;
+        }
+
         private static readonly string[] s_avatarRegions =
         [
             "head",
@@ -1168,6 +1182,7 @@ namespace LibFopSLop.Avalonia.Character
                 return null;
             }
 
+            Interlocked.Exchange(ref s_staticImagesUsed, System.Diagnostics.Stopwatch.GetTimestamp());
             return s_staticImages.GetOrAdd(
                 (fileName, isMask),
                 static key => new Lazy<SecondLifeTgaImage?>(

@@ -25,6 +25,27 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task GoesOnWithANewSocket()
+        {
+            var token = TestContext.Current.CancellationToken;
+            using var hub = new DatagramHub();
+            using var region = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            region.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            using var transport = hub.Open((IPEndPoint)region.LocalEndPoint!);
+            var before = hub.LocalEndPoint.Port;
+            hub.Reopen();
+            Assert.NotEqual(before, hub.LocalEndPoint.Port);
+            Assert.Equal(IPAddress.Loopback, hub.FindLocalAddress((IPEndPoint)region.LocalEndPoint!));
+
+            await transport.SendAsync([1], token);
+            var buffer = new byte[4];
+            var received = await region.ReceiveFromAsync(buffer, new IPEndPoint(IPAddress.Any, 0), token).AsTask().WaitAsync(ReceiveTimeout, token);
+            Assert.Equal(hub.LocalEndPoint.Port, ((IPEndPoint)received.RemoteEndPoint).Port);
+            await region.SendToAsync(new byte[] { 2 }, received.RemoteEndPoint, token);
+            Assert.Equal([2], await transport.ReceiveAsync(token).AsTask().WaitAsync(ReceiveTimeout, token));
+        }
+
+        [Fact]
         public void EndPointCacheReturnsOneInstancePerDistinctAddress()
         {
             var cache = new SocketAddressEndPointCache();

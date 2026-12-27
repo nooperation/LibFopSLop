@@ -73,6 +73,29 @@ namespace LibFopSLop.Avalonia.World
         /// author one (llsettingssky.cpp GetDefaultBloomTextureId, llvosky.cpp setBloomTextures).
         /// </summary>
         public Guid BloomTextureId { get; init; }
+        /// <summary>
+        /// The cloud, sun and star texture of the sky this one blends into, by <see cref="SkyTextureBlend"/>, or empty when it is
+        /// the same one (LLSettingsSky::blend, mNextCloudTextureId and the like, llsettingssky.cpp:677-682).
+        /// </summary>
+        public Guid NextCloudTextureId { get; init; }
+        public Guid NextSunTextureId { get; init; }
+        public Guid NextBloomTextureId { get; init; }
+        public float SkyTextureBlend { get; init; }
+        /// <summary>The same for the waves of the water setting.</summary>
+        public Guid NextWaterNormalTextureId { get; init; }
+        public float WaterTextureBlend { get; init; }
+
+        /// <summary>The textures to have ready besides the current ones.</summary>
+        public IEnumerable<Guid> NextTextureIds =>
+            new[] { NextCloudTextureId, NextSunTextureId, NextBloomTextureId, NextWaterNormalTextureId }.Where(static id => id != Guid.Empty);
+
+        /// <summary>The first texture, and the next one unless it is the same or missing.</summary>
+        internal static (Guid First, Guid Next) TexturePair(Guid first, Guid next) =>
+            first == Guid.Empty ? (next, Guid.Empty) : (first, next == first ? Guid.Empty : next);
+
+        /// <summary>Of a pair already blending, the one that shows more: only two textures can be mixed.</summary>
+        private static Guid Dominant(Guid first, Guid next, float blend) => next != Guid.Empty && blend > 0.5f ? next : first;
+
         /// <summary>LLSettingsSky::GetDefaultBloomTextureId (IMG_BLOOM1).</summary>
         public static readonly Guid DefaultBloomTextureId = new("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef");
         // The authored cloud layer: cloud_color tints the lit cloud, cloud_scale maps the noise field,
@@ -212,6 +235,18 @@ namespace LibFopSLop.Avalonia.World
         {
             var t = Math.Clamp(mix, 0f, 1f);
             var useEnd = t > 0.5f;
+            var clouds = TexturePair(
+                Dominant(start.CloudTextureId, start.NextCloudTextureId, start.SkyTextureBlend),
+                Dominant(end.CloudTextureId, end.NextCloudTextureId, end.SkyTextureBlend));
+            var suns = TexturePair(
+                Dominant(start.SunTextureId, start.NextSunTextureId, start.SkyTextureBlend),
+                Dominant(end.SunTextureId, end.NextSunTextureId, end.SkyTextureBlend));
+            var blooms = TexturePair(
+                Dominant(start.BloomTextureId, start.NextBloomTextureId, start.SkyTextureBlend),
+                Dominant(end.BloomTextureId, end.NextBloomTextureId, end.SkyTextureBlend));
+            var waterNormals = TexturePair(
+                Dominant(start.WaterNormalTextureId, start.NextWaterNormalTextureId, start.WaterTextureBlend),
+                Dominant(end.WaterNormalTextureId, end.NextWaterNormalTextureId, end.WaterTextureBlend));
             return new WorldEnvironmentLighting(
                 end.Position,
                 BlendDirection(start.SunDirection, end.SunDirection, t),
@@ -232,13 +267,19 @@ namespace LibFopSLop.Avalonia.World
                 WaterWave2Direction = Vector2.Lerp(start.WaterWave2Direction, end.WaterWave2Direction, t),
                 WaterRefractionScale = Mix(start.WaterRefractionScale, end.WaterRefractionScale, t),
                 WaterRefractionScaleBelow = Mix(start.WaterRefractionScaleBelow, end.WaterRefractionScaleBelow, t),
-                CloudTextureId = useEnd ? end.CloudTextureId : start.CloudTextureId,
+                CloudTextureId = clouds.First,
+                NextCloudTextureId = clouds.Next,
+                SkyTextureBlend = t,
                 MoonTextureId = useEnd ? end.MoonTextureId : start.MoonTextureId,
-                SunTextureId = useEnd ? end.SunTextureId : start.SunTextureId,
-                WaterNormalTextureId = useEnd ? end.WaterNormalTextureId : start.WaterNormalTextureId,
+                SunTextureId = suns.First,
+                NextSunTextureId = suns.Next,
+                WaterNormalTextureId = waterNormals.First,
+                NextWaterNormalTextureId = waterNormals.Next,
+                WaterTextureBlend = t,
                 RainbowTextureId = useEnd ? end.RainbowTextureId : start.RainbowTextureId,
                 HaloTextureId = useEnd ? end.HaloTextureId : start.HaloTextureId,
-                BloomTextureId = useEnd ? end.BloomTextureId : start.BloomTextureId,
+                BloomTextureId = blooms.First,
+                NextBloomTextureId = blooms.Next,
                 CloudColor = Vector3.Lerp(start.CloudColor, end.CloudColor, t),
                 CloudScale = Mix(start.CloudScale, end.CloudScale, t),
                 CloudPosDensity1 = Vector4.Lerp(start.CloudPosDensity1, end.CloudPosDensity1, t),
@@ -462,7 +503,7 @@ namespace LibFopSLop.Avalonia.World
                 moonDirection = Vector3.Normalize(moonDirection);
             }
 
-            TryReadWater(settings, position, out var waterColor, out var waterFogDensity, out var waterFogMod, out var waterFresnelScale, out var waterFresnelOffset, out var waterNormalTextureId, out var waterRefractionScale, out var waterRefractionScaleBelow, out var waterWave1, out var waterWave2);
+            TryReadWater(settings, position, out var waterColor, out var waterFogDensity, out var waterFogMod, out var waterFresnelScale, out var waterFresnelOffset, out var waterNormals, out var waterBlend, out var waterRefractionScale, out var waterRefractionScaleBelow, out var waterWave1, out var waterWave2);
             var horizontalSun = new Vector2(direction.X, direction.Y);
             if (horizontalSun.LengthSquared() < 0.000001f)
             {
@@ -484,6 +525,9 @@ namespace LibFopSLop.Avalonia.World
                 : sunlight * 0.7f;
             var sunGlowFactor = direction.Z >= 0 ? 1f : 0f;
             var fogGlowFactor = direction.Z >= 0 ? 1f : moonDirection.Z >= 0 ? moonBrightness * 0.25f : 0f;
+            var clouds = WorldEnvironmentLighting.TexturePair(firstValues.CloudTextureId, secondValues.CloudTextureId);
+            var suns = WorldEnvironmentLighting.TexturePair(firstValues.SunTextureId, secondValues.SunTextureId);
+            var blooms = WorldEnvironmentLighting.TexturePair(firstValues.BloomTextureId, secondValues.BloomTextureId);
             var atmosphere = BlendAtmosphere(firstValues, secondValues, blend, skySunlight, sunGlowFactor);
             var atmosphericSunHorizon = AtmosphericHazeColor(atmosphere, direction, sunHorizonDirection);
             var atmosphericHorizon = AtmosphericHazeColor(atmosphere, direction, antiHorizonDirection);
@@ -510,7 +554,9 @@ namespace LibFopSLop.Avalonia.World
                 WaterWave2Direction = waterWave2,
                 WaterRefractionScale = waterRefractionScale,
                 WaterRefractionScaleBelow = waterRefractionScaleBelow,
-                WaterNormalTextureId = waterNormalTextureId,
+                WaterNormalTextureId = waterNormals.First,
+                NextWaterNormalTextureId = waterNormals.Next,
+                WaterTextureBlend = waterBlend,
                 AtmosphericHorizonColor = atmosphericHorizon,
                 AtmosphericSunHorizonColor = atmosphericSunHorizon,
                 AtmosphericZenithColor = atmosphericZenith,
@@ -530,24 +576,22 @@ namespace LibFopSLop.Avalonia.World
                 ReflectionProbeAmbiance = Lerp(firstValues.ReflectionProbeAmbiance ?? 0f, secondValues.ReflectionProbeAmbiance ?? 0f, blend),
                 ClassicSky = (blend < 0.5f ? firstValues : secondValues).ReflectionProbeAmbiance is null,
                 SkyGamma = Lerp(firstValues.Gamma, secondValues.Gamma, blend),
-                CloudTextureId = firstValues.CloudTextureId != Guid.Empty
-                    ? firstValues.CloudTextureId
-                    : secondValues.CloudTextureId,
+                CloudTextureId = clouds.First,
+                NextCloudTextureId = clouds.Next,
+                SkyTextureBlend = blend,
                 MoonTextureId = firstValues.MoonTextureId != Guid.Empty
                     ? firstValues.MoonTextureId
                     : secondValues.MoonTextureId,
-                SunTextureId = firstValues.SunTextureId != Guid.Empty
-                    ? firstValues.SunTextureId
-                    : secondValues.SunTextureId,
+                SunTextureId = suns.First,
+                NextSunTextureId = suns.Next,
                 RainbowTextureId = firstValues.RainbowTextureId != Guid.Empty
                     ? firstValues.RainbowTextureId
                     : secondValues.RainbowTextureId,
                 HaloTextureId = firstValues.HaloTextureId != Guid.Empty
                     ? firstValues.HaloTextureId
                     : secondValues.HaloTextureId,
-                BloomTextureId = firstValues.BloomTextureId != Guid.Empty
-                    ? firstValues.BloomTextureId
-                    : secondValues.BloomTextureId,
+                BloomTextureId = blooms.First,
+                NextBloomTextureId = blooms.Next,
                 MoistureLevel = Lerp(firstValues.MoistureLevel, secondValues.MoistureLevel, blend),
                 DropletRadius = Lerp(firstValues.DropletRadius, secondValues.DropletRadius, blend),
                 IceLevel = Lerp(firstValues.IceLevel, secondValues.IceLevel, blend),
@@ -780,7 +824,8 @@ namespace LibFopSLop.Avalonia.World
             out float fogMod,
             out float fresnelScale,
             out float fresnelOffset,
-            out Guid normalMapId,
+            out (Guid First, Guid Next) normalMaps,
+            out float normalBlend,
             out float refractionScale,
             out float refractionScaleBelow,
             out Vector2 wave1Direction,
@@ -793,7 +838,8 @@ namespace LibFopSLop.Avalonia.World
             fogMod = 0.25f;
             fresnelScale = 0.3999f;
             fresnelOffset = 0.5f;
-            normalMapId = Guid.Empty;
+            normalMaps = default;
+            normalBlend = 0;
             refractionScale = 0.0299f;
             refractionScaleBelow = 0.2f;
             var track = settings.Tracks.FirstOrDefault(track =>
@@ -836,10 +882,8 @@ namespace LibFopSLop.Avalonia.World
             fogMod = Lerp(firstValues.FogMod, secondValues.FogMod, blend);
             fresnelScale = Lerp(firstValues.FresnelScale, secondValues.FresnelScale, blend);
             fresnelOffset = Lerp(firstValues.FresnelOffset, secondValues.FresnelOffset, blend);
-            // Texture ids cannot blend; take the dominant keyframe's map, falling back to the other.
-            var dominant = blend < 0.5f ? firstValues : secondValues;
-            var fallback = blend < 0.5f ? secondValues : firstValues;
-            normalMapId = dominant.NormalMapId != Guid.Empty ? dominant.NormalMapId : fallback.NormalMapId;
+            normalMaps = WorldEnvironmentLighting.TexturePair(firstValues.NormalMapId, secondValues.NormalMapId);
+            normalBlend = blend;
             refractionScale = MathF.Max(0, Lerp(firstValues.ScaleAbove, secondValues.ScaleAbove, blend));
             refractionScaleBelow = MathF.Max(0, Lerp(firstValues.ScaleBelow, secondValues.ScaleBelow, blend));
             wave1Direction = Vector2.Lerp(firstValues.Wave1, secondValues.Wave1, blend);

@@ -117,6 +117,19 @@ public sealed class WorldMaterialLegacySpecularTests
         Assert.Equal(1f, reflective.EnvironmentIntensity, 5);
     }
 
+    /// <summary>The textures of such a face are not loaded, so nothing but an object update may show it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AMaterialDoesNotMakeAnInvisibleFaceVisible(byte alphaMode)
+    {
+        var material = new WorldSurfaceMaterial { Color = new Vector4(1, 1, 1, 0), AlphaMode = WorldAlphaMode.Blend };
+
+        Assert.True(MainViewModel.ApplyLegacyMaterial(material, LegacyMaterial.Default with { DiffuseAlphaMode = alphaMode }).IsFullyTransparent);
+    }
+
     [Fact]
     public void EmissiveAlphaModeIsOpaqueWithAnEmissiveMask()
     {

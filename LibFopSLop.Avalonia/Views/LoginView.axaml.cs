@@ -33,6 +33,8 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        private void OnSavedChatsClick(object? sender, RoutedEventArgs e) => (TopLevel.GetTopLevel(this) as MainWindow)?.ShowSavedChats();
+
         private void OnGridStatusClick(object? sender, RoutedEventArgs e) => (TopLevel.GetTopLevel(this) as MainWindow)?.ShowGridStatus();
 
         // The places depend on the account name that was typed
@@ -108,8 +110,16 @@ namespace LibFopSLop.Avalonia.Views
             ShortcutText.IsVisible = true;
         }
 
+        /// <summary>CapsKeyOn (notifications.xml:7280): only while the password is being typed.</summary>
+        internal void ShowCapsLock() => CapsLockText.IsVisible = PasswordBox.IsKeyboardFocusWithin && CapsLock.IsOn;
+
+        private void OnPasswordFocusChanged(object? sender, RoutedEventArgs e) => ShowCapsLock();
+
+        private void OnPasswordKeyUp(object? sender, KeyEventArgs e) => ShowCapsLock();
+
         private void OnPasswordKeyDown(object? sender, KeyEventArgs e)
         {
+            ShowCapsLock();
             if (e.Key != Key.Enter || DataContext is not LoginViewModel viewModel)
             {
                 return;

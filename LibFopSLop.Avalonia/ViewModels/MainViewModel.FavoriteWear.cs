@@ -29,13 +29,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var worn = WornWearables.Select(static wearable => wearable.ItemId).ToHashSet();
             if (_session.Client is { } client)
             {
-                foreach (var attachment in client.Appearance.Self?.Attachments ?? [])
-                {
-                    if (client.Objects.TryGetObservedById(attachment.ObjectId, out var observed) && observed.AttachmentItemId != Guid.Empty)
-                    {
-                        worn.Add(observed.AttachmentItemId);
-                    }
-                }
+                worn.UnionWith(client.Appearance.GetWornAttachments().Select(static attachment => attachment.ItemId).Where(static id => id != Guid.Empty));
             }
 
             return worn;

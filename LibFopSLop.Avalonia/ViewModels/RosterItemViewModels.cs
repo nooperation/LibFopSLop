@@ -136,6 +136,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OnPropertyChanged(nameof(AccessibleName));
                     OnPropertyChanged(nameof(CanSeeOnline));
                     OnPropertyChanged(nameof(CanSeeMap));
+                    OnPropertyChanged(nameof(CanChangeMap));
                     OnPropertyChanged(nameof(CanModifyObjects));
                 }
             }
@@ -154,7 +155,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (value != CanSeeOnline)
                 {
-                    _ = ChangeRightsAsync(value ? RightsTo | 1 : RightsTo & ~1u);
+                    _ = ChangeRightsAsync(FriendRights.Change(RightsTo, FriendRights.SeeOnline, value));
                 }
             }
         }
@@ -166,21 +167,55 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (value != CanSeeMap)
                 {
-                    _ = ChangeRightsAsync(value ? RightsTo | 2 : RightsTo & ~2u);
+                    _ = ChangeRightsAsync(FriendRights.Change(RightsTo, FriendRights.SeeOnMap, value));
                 }
             }
         }
 
+        /// <summary>The place on the map goes only to friends who may see that the user is online.</summary>
+        public bool CanChangeMap => CanSeeOnline || CanSeeMap;
+
         public bool CanModifyObjects
         {
-            get => (RightsTo & 4) != 0;
+            get => _isAskingToEdit || (RightsTo & FriendRights.EditObjects) != 0;
             set
             {
                 if (value != CanModifyObjects)
                 {
-                    _ = ChangeRightsAsync(value ? RightsTo | 4 : RightsTo & ~4u);
+                    _ = ChangeEditRightAsync(value);
                 }
             }
+        }
+
+        private bool _isAskingToEdit;
+
+        /// <summary>Asks before giving the right that can cost everything the user has built (LLFloaterProfilePermissions::confirmModifyRights).</summary>
+        private async Task ChangeEditRightAsync(bool grant)
+        {
+            if (grant)
+            {
+                // The tick counts as set meanwhile: a box only takes back a value that has changed
+                _isAskingToEdit = true;
+                OnPropertyChanged(nameof(CanModifyObjects));
+                var isSure = false;
+                try
+                {
+                    isSure = _owner.ConfirmAsync is { } confirm
+                        && await confirm("Edit your objects?", FriendRights.EditQuestion(FormattedName)).ConfigureAwait(true);
+                }
+                finally
+                {
+                    _isAskingToEdit = false;
+                    OnPropertyChanged(nameof(CanModifyObjects));
+                }
+
+                if (isSure == false)
+                {
+                    return;
+                }
+            }
+
+            await ChangeRightsAsync(FriendRights.Change(RightsTo, FriendRights.EditObjects, grant)).ConfigureAwait(true);
         }
 
         private async Task ChangeRightsAsync(uint mask)
@@ -296,7 +331,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     _pendingRightsTo = null;
                 }
-                else if (DateTimeOffset.UtcNow < _pendingRightsUntil)
+                else if (TrueTime.UtcNow < _pendingRightsUntil)
                 {
                     RightsFrom = rightsFrom;
                     return;
@@ -314,7 +349,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void MarkRightsPending(uint rightsTo)
         {
             _pendingRightsTo = rightsTo;
-            _pendingRightsUntil = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+            _pendingRightsUntil = TrueTime.UtcNow + TimeSpan.FromSeconds(5);
         }
 
         private void CancelPendingRights()
@@ -371,7 +406,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             NoticesCommand = new RelayCommand(() => _owner.RequestGroupNotices(GroupId, Name));
             ActivateCommand = new AsyncRelayCommand(() => _owner.ActivateGroupAsync(this), () => !IsActive);
             LeaveCommand = new AsyncRelayCommand(() => _owner.LeaveGroupAsync(this));
-            VoiceCallCommand = new RelayCommand(StartVoiceCall);
             _ = LoadInsigniaAsync();
         }
 
@@ -474,7 +508,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         public RelayCommand NoticesCommand { get; }
         public AsyncRelayCommand ActivateCommand { get; }
         public AsyncRelayCommand LeaveCommand { get; }
-        public RelayCommand VoiceCallCommand { get; }
 
         public void UpdateMembership(string name, ulong powers, int contribution, bool acceptNotices, Guid insigniaId = default)
         {
@@ -512,13 +545,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 _isInsigniaLoading = false;
             }
-        }
-
-        private void StartVoiceCall()
-        {
-            _owner.Announcer.Announce(
-                $"Group voice calls are not available in this viewer yet. {Name} can still use group chat.",
-                AnnouncementPriority.Polite);
         }
     }
 
@@ -564,7 +590,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public Guid AgentId { get; }
 
         /// <summary>When this list first showed them (LLRecentPeople arrival time).</summary>
-        public DateTimeOffset FirstSeen { get; } = DateTimeOffset.UtcNow;
+        public DateTimeOffset FirstSeen { get; } = TrueTime.UtcNow;
 
         /// <summary>The resident's legacy First Last name, possibly still empty while it resolves.</summary>
         public string LegacyName => _name;

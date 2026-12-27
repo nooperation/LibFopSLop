@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return null;
                 }
 
-                if (_rlvOutfitLocks is { } locks && DateTimeOffset.UtcNow - locks.ReadAt > s_rlvOutfitLocksAge)
+                if (_rlvOutfitLocks is { } locks && TrueTime.UtcNow - locks.ReadAt > s_rlvOutfitLocksAge)
                 {
                     _ = RefreshRlvOutfitLocksAsync();
                 }

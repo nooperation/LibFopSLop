@@ -25,6 +25,7 @@ public partial class MainWindow
     private UrlPermissionWindow? _urlPermissionWindow;
     private long? _lastRequestedPage;
     private string _musicState = "stopped";
+    private bool _musicIsFile;
 
     /// <summary>Diagnostics: answers the next address questions instead of showing them.</summary>
     internal UrlPermissionChoice? UrlAutoAnswer { get; set; }
@@ -108,14 +109,17 @@ public partial class MainWindow
         await LaunchBrowserAsync(address);
     }
 
-    /// <summary>What the player does: <c>stopped</c>, <c>connecting</c>, <c>playing</c>, <c>blocked</c> or <c>failed</c>.</summary>
+    /// <summary>What the player does: <c>stopped</c>, <c>connecting</c>, <c>playing</c>, <c>paused</c>, <c>reconnecting</c>, <c>ended</c>, <c>blocked</c> or <c>failed</c>.</summary>
     private void SetMusicState(string state)
     {
         _musicState = state;
         if (_viewModel is { } viewModel)
         {
-            viewModel.IsMusicOn = state is "connecting" or "playing";
+            viewModel.IsMusicOn = state is "connecting" or "playing" or "reconnecting";
         }
+
+        UpdateMediaKeys();
+        RefreshTaskbarButton();
     }
 
     /// <summary>Plays a parcel's music after the saved rules or the resident agree.</summary>
@@ -124,8 +128,16 @@ public partial class MainWindow
     /// <summary>Plays one of the user's own stations. Only a rule that blocks it stops that: they entered the address themselves.</summary>
     internal Task<string> PlayStationAsync(MusicStation station) => PlayMusicAsync(station.Url, station.Name);
 
-    private async Task<string> PlayMusicAsync(string? url, string? station)
+    /// <param name="agreed">The resident agreed to this address before, and it played.</param>
+    /// <param name="again">The music broke off and goes on: nothing is said about it.</param>
+    private async Task<string> PlayMusicAsync(string? url, string? station, bool agreed = false, bool again = false)
     {
+        if (again == false)
+        {
+            ForgetMusicRetries();
+            _triedMusicUrl = url;
+        }
+
         var source = station ?? "Parcel music";
         if (_viewModel is not { } viewModel)
         {
@@ -152,7 +164,7 @@ public partial class MainWindow
             return "blocked";
         }
 
-        if (verdict == UrlVerdict.Ask && station is null)
+        if (verdict == UrlVerdict.Ask && station is null && agreed == false && again == false)
         {
             var parcel = viewModel.CurrentParcel?.Name;
             var request = new UrlPermissionRequest(
@@ -170,16 +182,23 @@ public partial class MainWindow
 
         try
         {
-            SetMusicState("connecting");
+            SetMusicState(again ? "reconnecting" : "connecting");
             _parcelMusic.Volume = 0;
             if (await _parcelMusic.PlayStreamAsync(address, (from, to, knownHost) => ApproveMusicHopAsync(from, to, knownHost || (station is not null && MusicStation.IsSameSite(address, to)))) == false)
             {
                 return "stopped";
             }
 
+            _musicIsFile = _parcelMusic.MusicStream?.IsFile == true;
+            NoteMusicStarted(url, station);
             SetMusicState("playing");
             FadeParcelMusic();
-            DiagnosticsHub.Record("parcel-music", "Music started.", new { station, source = _parcelMusic.MusicStream?.Source.AbsoluteUri, type = _parcelMusic.MusicStream?.ContentType });
+            DiagnosticsHub.Record("parcel-music", "Music started.", new { station, again, source = _parcelMusic.MusicStream?.Source.AbsoluteUri, type = _parcelMusic.MusicStream?.ContentType });
+            if (again)
+            {
+                return "playing";
+            }
+
             viewModel.Announcer.Announce(station is null ? "Parcel music started." : $"Playing {station}.", AnnouncementPriority.Polite);
             return "playing";
         }
@@ -193,7 +212,11 @@ public partial class MainWindow
         {
             SetMusicState("failed");
             DiagnosticsHub.Record("parcel-music", "Parcel music failed.", new { error = exception.Message });
-            viewModel.Announcer.Announce($"{source} could not be played: {exception.Message}", AnnouncementPriority.Assertive);
+            if (again == false)
+            {
+                viewModel.Announcer.Announce($"{source} could not be played: {exception.Message}", AnnouncementPriority.Assertive);
+            }
+
             return "failed";
         }
     }
@@ -241,16 +264,20 @@ public partial class MainWindow
         viewModel.MusicTitle = Plain(_parcelMusic.MusicStream?.Title ?? string.Empty);
         if (viewModel.MusicTitle.Length > 0)
         {
-            viewModel.Songs.Add(viewModel.MusicTitle, DateTimeOffset.Now);
+            viewModel.Songs.Add(viewModel.MusicTitle, TrueTime.Now);
             DiagnosticsHub.Record("parcel-music", "Song title.", new { title = viewModel.MusicTitle });
         }
     }
 
     internal void StopParcelMusic()
     {
+        ForgetMusicRetries();
         _parcelMusic.Stop();
         SetMusicState("stopped");
     }
+
+    /// <summary>Diagnostics: the station's connection ends, as when its server goes away.</summary>
+    internal void BreakOffMusic() => _parcelMusic.MusicStream?.EndConnection();
 
     internal object DescribeParcelMusic()
     {
@@ -265,6 +292,11 @@ public partial class MainWindow
             title = _parcelMusic.MusicStream?.Title,
             bytes = _parcelMusic.MusicStream?.BytesRelayed ?? 0,
             parcelUrl = _viewModel?.CurrentParcel?.MusicUrl,
+            isFile = _musicIsFile,
+            retries = _musicRetries,
+            last = _lastMusic?.Url,
+            station = _lastMusic?.Station,
+            keys = _mediaKeys?.Held.Select(static key => key.ToString()).ToArray() ?? [],
         };
     }
 

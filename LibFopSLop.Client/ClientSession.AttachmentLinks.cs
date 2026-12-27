@@ -151,8 +151,8 @@ namespace LibFopSLop.Client
 
         private async Task<bool> WaitForOwnAttachmentAsync(Guid itemId, bool worn, CancellationToken token)
         {
-            var deadline = DateTime.UtcNow + AttachmentLinkWait;
-            while (DateTime.UtcNow < deadline)
+            var deadline = TrueTime.UtcNow.UtcDateTime + AttachmentLinkWait;
+            while (TrueTime.UtcNow.UtcDateTime < deadline)
             {
                 if (IsOwnAttachmentWorn(itemId) == worn)
                 {
@@ -177,6 +177,36 @@ namespace LibFopSLop.Client
                     && AttachmentStateCodec.IsAttachment(state) && AttachmentStateCodec.DecodePoint(state) == point)
                 .Select(child => child.AttachmentItemId)
                 .ToList();
+        }
+
+        /// <summary>The attached objects in the scene, then what only the appearance message names so far.</summary>
+        internal IReadOnlyList<WornAttachment> GetOwnAttachments()
+        {
+            var worn = new List<WornAttachment>();
+            var seen = new HashSet<Guid>();
+            if (CurrentLocation is { } location && SelfAvatarLocalId != 0)
+            {
+                foreach (var child in Objects.GetChildrenOf(location.RegionHandle, SelfAvatarLocalId))
+                {
+                    if (child.AttachmentState is { } state && AttachmentStateCodec.IsAttachment(state) && seen.Add(child.Id))
+                    {
+                        worn.Add(new WornAttachment(child.Id, child.AttachmentItemId, AttachmentStateCodec.Decode(state)));
+                    }
+                }
+            }
+
+            foreach (var attachment in SelfAppearanceSnapshot?.Attachments ?? [])
+            {
+                if (seen.Add(attachment.ObjectId) == false)
+                {
+                    continue;
+                }
+
+                var itemId = Objects.TryGetObserved(attachment.ObjectId, out var observed) ? observed.AttachmentItemId : Guid.Empty;
+                worn.Add(new WornAttachment(attachment.ObjectId, itemId, (AttachmentPoint)attachment.AttachmentPoint));
+            }
+
+            return worn;
         }
 
         /// <summary>Whether an object from this inventory item is attached to the agent, read from the object store.</summary>

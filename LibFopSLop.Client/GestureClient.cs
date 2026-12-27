@@ -111,6 +111,9 @@ namespace LibFopSLop.Client
 
         public bool IsLoading => _loading;
 
+        /// <summary>True when the last refresh lacked something because of a passing trouble; another one asks only for that.</summary>
+        public bool IsIncomplete { get; private set; }
+
         /// <summary>True while one of this gesture's playbacks is running.</summary>
         public bool IsPlaying(Guid itemId)
         {
@@ -133,6 +136,7 @@ namespace LibFopSLop.Client
             {
                 _loading = true;
                 var itemIds = new HashSet<Guid>();
+                var isIncomplete = false;
                 try
                 {
                     var contents = await _client.Appearance.FetchCurrentOutfitAsync(cancellationToken).ConfigureAwait(false);
@@ -148,7 +152,9 @@ namespace LibFopSLop.Client
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
                     // The login list still lets the session play its gestures when AIS is unavailable.
-                    _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(Guid.Empty, error.GetType().Name));
+                    isIncomplete = IsPassing(error);
+                    itemIds.UnionWith(Active.Select(static gesture => gesture.ItemId));
+                    _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(Guid.Empty, error.GetType().Name, isIncomplete));
                 }
 
                 // The login reply names a gesture by its item or by a link to it (activateGestureWithAsset takes the
@@ -184,12 +190,13 @@ namespace LibFopSLop.Client
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
+                        isIncomplete |= IsPassing(error);
                         _client.GetConnectedSession().PublishGestureEvent(new GestureLoadFailedEvent(itemId, error switch
                         {
                             GridException grid => grid.Code.ToString(),
                             InvalidOperationException => error.Message,
                             _ => error.GetType().Name,
-                        }));
+                        }, IsPassing(error)));
                     }
                 }
 
@@ -197,6 +204,7 @@ namespace LibFopSLop.Client
                 {
                     _active = loaded.ToArray();
                     _loaded = true;
+                    IsIncomplete = isIncomplete;
                 }
 
                 return loaded.Count;
@@ -207,6 +215,8 @@ namespace LibFopSLop.Client
                 _loadGate.Release();
             }
         }
+
+        private static bool IsPassing(Exception error) => error is GridException { IsPassing: true } or HttpRequestException;
 
         /// <summary>
         /// Loads one gesture that was just activated and adds it to <see cref="Active"/> without reloading the rest, so
@@ -246,12 +256,15 @@ namespace LibFopSLop.Client
             }
         }
 
-        /// <summary>A new login: parsed copies may predate edits made elsewhere, so they are read again.</summary>
+        /// <summary>A new login, perhaps of another account: parsed copies may predate edits made elsewhere, so they are read again.</summary>
         internal void ResetForSession()
         {
             lock (_gate)
             {
                 _parsed.Clear();
+                _active = [];
+                _loaded = false;
+                IsIncomplete = false;
             }
         }
 
@@ -761,5 +774,6 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>An active gesture item whose asset could not be downloaded or parsed during refresh.</summary>
-    public sealed record GestureLoadFailedEvent(Guid ItemId, string ErrorCode) : ClientEvent;
+    /// <param name="IsPassing">The network or the server was in trouble; <see cref="GestureClient.RefreshActiveAsync"/> may find it later.</param>
+    public sealed record GestureLoadFailedEvent(Guid ItemId, string ErrorCode, bool IsPassing = false) : ClientEvent;
 }

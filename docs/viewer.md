@@ -179,7 +179,7 @@ Keep these unless the user changes them.
   Bonifacio 83-88%), while the swap chain lets frames queue (97% and 42.8-58.8 FPS; live 96%). `dcomp` measures
   like the default, `redirection` like the swap chain but with worse pacing. `LIBFOPSLOP_COMPOSITION=default`
   opts out; `framePriority` reports the requested mode as `composition`.
-- **Lite mode is not the official viewer.** View > Lite mode (`ViewerSettings.WorldLiteMode`, off by default) is a
+- **Lite mode is not the official viewer.** View > Lite mode, also in Preferences, World (`ViewerSettings.WorldLiteMode`, off by default) is a
   mode for weak computers and small screens that trades detail for frame rate with ordinary game techniques and
   does not follow the official renderer. Nothing below runs while it is off. Turning it on stores the current
   graphics settings in `WorldLiteRestore`, applies `GraphicsPresetStore.LiteValues` (Low tier, 64 m draw distance,
@@ -246,7 +246,9 @@ Keep these unless the user changes them.
     20 ms. Turning the camera can therefore show a surface without its texture for a moment. Avatar, HUD,
     environment and data textures load as in every mode. `LIBFOPSLOP_LITE_VISIBLE_UPLOADS=0` or `liteMode
     visibleUploads=false` turns it off; `renderer.liteMode.visibleUploads` (`waiting`, `held`, `promoted`,
-    `trickled`) and `renderer.textureCache.heldUploads` report it.
+    `trickled`, `parked`) and `renderer.textureCache.heldUploads` report it. While `MemoryBudget` reports pressure a held
+    texture lets go of its pixels after 30 s (10 s when critical, `HeldPayloadSeconds`) and is read back from the disk
+    cache when a batch draws with it.
   - *Geometry loads when its object is in range* (`MainViewModel.LiteDeferGeometry`, `ShouldDeferLiteGeometry`,
     `IsBeyondLiteGeometryRange`): outside lite the mesh or sculpt asset of every object of the region and its
     neighbours is fetched and decoded when the object arrives, and a mesh again at every LOD step the moving
@@ -298,7 +300,7 @@ Keep these unless the user changes them.
     textures, terrain and bakes. Leaving lite mode queues everything still waiting. A surface therefore shows
     its plain colour for a moment the first time its cell is built, where it used to be pre-loaded at low
     resolution while still out of range. A legacy material's normal and specular maps wait the same way
-    (`QueueLegacyMaterialMap`): materials resolve for every object in the region over the first minutes, and
+    (`QueueLegacyMaterialMap`): materials resolve for every object in the region within seconds, and
     queueing both maps of each at once kept the decoders busy (about 130 decodes every 30 s) long after the drawn
     scene had settled. Ids that are not fetched by id (standard bump codes, alpha ramps, the default avatar
     image) are never deferred.
@@ -463,7 +465,9 @@ that message (llimview.cpp:202-286, 3385-3392). Remaining link gaps are in `docs
 Few of these are in the official viewer. They change nothing for other people except the automatic answers.
 
 - **Quick switcher** (Ctrl+K, `QuickSwitchViewModel`, `QuickMatch`): menu commands come from the main menu itself, so a new
-  menu item is found without further work. A name `@shownames` hides cannot be found.
+  menu item is found without further work. A name `@shownames` hides cannot be found. Commands are also found by the words of
+  other programs (`CommandWords`: "busy", "derender", "radar"; add some for a new entry), the settings over the world view by
+  their names, and the last row looks for the typed text in Preferences. Going to a setting never changes it.
 - **Automatic answers** (Preferences > Privacy, `MainViewModel.AutoAnswers.cs`): only for residents known not to be
   friends, so nothing is answered before the friends list arrives. Items from objects and group notices are always asked
   about. The answer goes out as IM_DO_NOT_DISTURB_AUTO_RESPONSE, once per resident and login, not during Do Not Disturb.
@@ -522,7 +526,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   someone shown is missing from it, nothing is sent.
 - **Payments** (World menu, `MoneyLog`, `MoneyLogWindow`): L$ paid and received, in `money_log.jsonl` in the account's folder.
   The grid reports no transaction for some charges, uploads among them, only the new balance; `BalanceReconciler` lists such a
-  change after 5 s without a payment that explains it.
+  change after 5 s without a payment that explains it. A right-click on the balance hides it (`HidesBalance`, `ObscureBalanceInStatusBar`); windows for
+  paying and buying still show it.
 - **Protected folders** (inventory folder menu, `InventoryViewModel.Protection.cs`): the folder, its contents and the folders
   around it cannot be moved or deleted. Only this viewer knows of it. Replacing inventory links and saving an outfit are not
   stopped.
@@ -555,6 +560,26 @@ Few of these are in the official viewer. They change nothing for other people ex
   of them). The chat stays in the main list; an unsent line moves with it. Questions about a link open over it. The rows are
   drawn by `ChatTranscriptView`, which the main window uses as well; `MainViewModel.SendLineAsync` sends for any chat.
 - **Sit where I last sat** (Avatar menu, `LastSeat`): also after signing in again, only in the region of the seat.
+- **Sit on the nearest seat** (Avatar menu, `/sit nearest`; `NearestSeat`, `find_nearby_seat` in `llviewermenu.cpp`): within 10 m (officially two
+  heights of the avatar), something that is sat on with a click or has its own sit word. A seat somebody is on comes last, the user's own too, so
+  a second time takes the next one. `quickActions` `sitNearest`; event `nearest-seat`.
+- **Settings by place** (World menu; `PlaceSettings`, `PlaceLoan`, `MainViewModel.PlaceSettings.cs`): draw distance, five volumes and who is drawn, for a region or a parcel of it, for all accounts.
+  On leaving, the usual values come back (`ViewerSettings.PlaceLoans`, also after a sign-out or crash); a value the user changed meanwhile stays. Event `place-settings`; `automatic` returns `placeSettings`, `placeValues` and `lent`.
+- **Group tags by place** (Avatar menu; right-click a group, "Wear this tag by itself"; `GroupTagPlace`, `GroupTagLoan`, `MainViewModel.GroupTags.cs`):
+  a parcel goes before its region, and goes by name. On leaving, the tag from before comes back, unless the user chose another meanwhile; it is
+  kept over a sign-out. While RLV hides the place none can be added. `quickActions` `groupTagHere` (a group id, all zeros for no tag) with
+  `wholeRegion`; `automatic` shows `groupTagPlaces`, `groupTagHere` and `activeGroup`. Event `group-tag`.
+- **When the computer goes to sleep** (`SleepWatch`, `MainViewModel.Sleep.cs`): the viewer signs out first, for which Windows waits up to 1.5 s, and signs in again after waking if
+  "sign in again by itself" is on; otherwise the usual notice offers it. The official viewer quits. To test, send `WM_POWERBROADCAST` (0x218, 4 for sleep, 0x12 for waking) to the
+  main window of your own viewer, not to all windows. Event `sleep`.
+- **Sound device** (Preferences, Sound; `SoundOutputAudioDevice`, `SoundOutput`): for sounds and music; voice keeps its own. Without a choice both follow the default of Windows at
+  once when it changes: voice the one for calls, sounds the ordinary one. A chosen device that is not connected is replaced by the default one until it is back. `audio` with
+  `defaultChanged` acts as if Windows had said so; its state has `outputName` and `outputMoves`.
+- **Blocked people in the conversation log** are left out until "Also people you have blocked" is checked (`ShowBlockedConvHistory`).
+- **Timers** (`/timer 10 tea`, `1h30`, `45s`, `21:30`; `TimerReminder`, `MainViewModel.Timers.cs`): a notice with "5 more minutes", a sound and the
+  taskbar, in Do Not Disturb too (without the taskbar). They run on while the viewer is closed, and are then told late. `automatic` shows `timers`; event `timer`.
+- **Sleep timer** (World menu, `/sleeptimer 45`, `1h30 out`, `23:30`; `SleepTimer`, `MainViewModel.SleepTimer.cs`): the music gets quieter over the last minute and stops; with "out", or
+  "Sign out too" ticked, the viewer signs out as well. A notice a minute before offers 30 more minutes and closes by itself. Lasts until the viewer closes. Event `sleep-timer`.
 - **Copy a link to this place** (World menu); refused under `@showloc`.
 - **Frames on battery power** (Preferences > World, `PowerSource`): a second, lower cap for the 3D view. Looked at every 10 s.
 - **Inventory list in a file** (File menu, `InventoryListFile`): one CSV line for each item. A field that begins like a formula
@@ -572,7 +597,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   warns against paying twice. The grid sends 0 as the day an ad ends, so no such day is shown.
 - **Pictures of picks and ads** (`PictureChooser`): chosen from the inventory or taken away. A new pick starts with the parcel's.
 - **Moving and writing** (Preferences > Viewing): camera distance, letter keys that start a chat line, arrow keys that move the avatar
-  while the world view's chat box has the focus, and the typing animation. Space never starts a line; in the official viewer it does.
+  while the world view's chat box has the focus, the typing animation and the hands that move with speech (`PlayChatAnim`, `ChatClient.AnimatesSpeech`).
+  Space never starts a line; in the official viewer it does.
   The camera distance does not change a view the user saved.
 - **Object window, Features and Texture** (`ObjectEditWindow.Features.cs`, `MainViewModel.ObjectFeatures.cs`, `PartClipboard`): projector,
   softness and force of a flexible part, physics, reflection probe, animated mesh, and copy and paste of light, features and faces.
@@ -611,6 +637,10 @@ Few of these are in the official viewer. They change nothing for other people ex
   `llSetPayPrice` (up to four buttons, an amount to type unless hidden) and who owns it; L$1, 5, 10 and 20 for a resident. Payments over
   L$200 are confirmed, the limit is in Preferences, Privacy (`PayConfirmAbove`). `openPay` opens the window and pays nothing.
 - **Text floating over objects** (Preferences, Viewing): `FloatingTextDistance`, 8 m as in `llhudtext.cpp:97`, fading over 4 m more.
+- **Flying again** (`FlyAgain` in `MainViewModel.Movement.cs`, `FlyingAtExit`): who was flying when signing out or losing the connection flies again after
+  signing in at the last location, at once and also where taking off is not allowed. Not at home or elsewhere; the official viewer does it there too.
+- **Unlinking** takes the whole object apart, or with Edit linked only the selected parts (`UnlinkLinksetAsync`, `UnlinkAsync`), and asks from six prims on
+  (`MayUnlinkAsync`, `MinObjectsForUnlinkConfirm`).
 - **Seats** (`MainViewModel.Seats.cs`, both off by default): `SitWhenAway` sits on the ground while away unless already sitting or flying;
   `RevokeAnimationsOnStand` sends RevokePermissions to other people's furniture on standing up. The grid keeps that permission otherwise.
 - **Holding back strangers** (Preferences, Privacy; `MainViewModel.Strangers.cs`; `VoiceCallsFriendsOnly`, `llimprocessing.cpp:597`,
@@ -618,6 +648,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   messages are kept until sign-out and shown when a chat with the sender is opened, an open chat lets its person through, and
   one line for each person is written to nearby chat instead of a chat of its own. Group chat, Lindens and objects are not held.
 - **No land plants** (Preferences, World; Rendering Types Tree and Grass): `WorldHidePlants`, part of graphics presets.
+- **Creating a group** (`CreateGroupWindow`, `GroupCreationForm`): People and world, Groups, "Create a group…", or
+  `secondlife:///app/group/create`. Checks the group limit, the balance, the name and the charter, then asks with the fee
+  (`ViewerBenefits.CreateGroupCost`). The grid's answer goes to `/events` category `group`.
 - **Managing a group** (group window; `GroupWindowViewModel.Info/Roles/Bans/Payments.cs`, `GroupRoleEditor.cs`, `GroupPowerCatalog.cs`):
   - General: charter, picture, search, rating, enrollment and fee (`llpanelgroupgeneral.cpp`, `apply`), and the user's own title. Saving reads the
     group back and reports when it did not take the change.
@@ -641,6 +674,16 @@ Few of these are in the official viewer. They change nothing for other people ex
   sign binds tighter than `^`, `^` goes left to right, angles in degrees except `ATAN2`. Unlike there, 1/0 is refused.
 - **Texture tab units** (`World/SurfaceFields.cs`): offset -1 to 1, rotation in degrees, glow 0 to 1, transparency in percent, and planar repeats shown
   doubled (`llpanelface.cpp:1508`). Repeats per metre work on one face or every face, each from its own sides (`llselectmgr.cpp:3076`).
+- **Visual Studio Code** (contents window and script editor > File, "Edit in Visual Studio Code"; `EditorLink/`; official `llscripteditorws.cpp`, `llpublishedobjectmgr.cpp`): Linden Lab's VS Code
+  extension connects to the viewer by a web socket on this computer (`EditorLinkPort`, 9020; Preferences > Appearance). Protocol: `docs/protocol-notes.md`, "Script editor server".
+  - `EditorLinkServer`/`EditorLinkConnection`/`EditorLinkUpgrade`/`EditorLinkChallenge` know only the protocol and call `IEditorLinkHost`; `EditorLinkService` is the viewer's side, on the UI thread;
+    `EditorLinkRuntime` puts run-time errors together; `EditorLinkLauncher` opens the `vscode://` address through the scheme VS Code registered.
+  - Differences on purpose: it listens only while an object or a script is shared, never outside the loopback addresses; a program reaches shared objects only (`object.request` cannot choose one, nor can
+    commands); a foreign `Host` name is refused as well as any `Origin`; a save keeps the script's experience and the earlier text; a notecard with items inside is not overwritten; unsaved text in an open
+    editor window stays; RLV limits on viewing scripts and notecards and on editing apply; LSL goes through our preprocessor when that is on.
+  - An object script that may be changed is shared with its object; any other script lies in a file (`sl_script_NAME_ID.lsl`) that the extension subscribes to, and saving there saves the script.
+  - Diagnostics: `editorLink` (`id`, `share`, `unshare`, `contents` opens the contents window; answers with port, programs and what is shared), `scriptEditor` with `inCode:true` (shares without starting
+    VS Code), events `editor-link`.
 - **Scripts in another program** (script editor, File; `ExternalEditor.cs`, `WatchedScriptFile.cs`, `EditorWindow.External.cs`; official
   `llexternaleditor.cpp`, `llpreviewscript.cpp:1155-1260`): the command is in Preferences, Appearance (`%s` is the file; empty lets Windows choose). The
   file is in `%TEMP%\LibFopSLop-scripts` and goes when the editor closes. Saving there saves and compiles the script; the compiler's messages are in
@@ -718,7 +761,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   off the UI thread. Files that fail are named with the reason and can be tried again; what was paid for is kept. Not official: the retry, the shared textures.
 - **Accepted items** (`MainViewModel.InventoryOffers.cs`) go to the folder of their type (`llimprocessing.cpp:776,941`), and a line in nearby chat links to them.
   "Accept and open" shows notecards, landmarks, textures, sounds, animations and scripts. Items from objects and notices arrive after the answer; they are matched
-  by folder, type and name for 30 s. Preferences, Privacy: accept notecards, landmarks and pictures without asking (`AutoAcceptNewInventory`; off).
+  by folder, type and name for 30 s. Preferences, Privacy: accept notecards, landmarks and pictures without asking (`AutoAcceptNewInventory`; off), and open
+  them right away (`ShowNewInventory`; on in the official viewer, off here), at most five in ten seconds.
 - **Detail of selected meshes** (World view options; `MainViewModel.SelectionDetail.cs`): the official "Selection level of detail" (`DebugSelectionLODs`), for this
   session. Meshes only; the official applies it to prims and sculpts too.
 - **Names between sessions** (`NameCache` in the client, `names.json` in the viewer's folder, one file for all accounts): names of residents and groups count for a
@@ -726,6 +770,8 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Sounds from `.wav`** (`SoundFiles`; `LibFopSLop.Client/Sounds/`): upload asset, bulk upload and dropped files turn them into Ogg Vorbis with an encoder in the
   tree. Upload asset shows the length and size or the fault at once, and "Listen" plays what will be uploaded. Ours, not official: other sample rates than 44.1 kHz,
   24 and 32 bits, float samples, more than two channels. Sounds over 30 s are refused, as in the official viewer; the result is always mono, as there.
+- **A material of the inventory** (Open; `MaterialItemWindow`, `MaterialItemViewModel`; `LLMaterialEditor` with an item): colours are shown in sRGB and stored linear; only textures that may be copied and passed on can be picked
+  (`llmaterialeditor.cpp:561`); saving is free and makes a new asset, so objects that have the material keep the earlier one. Save as copies the item first, which keeps its permissions. Event `material-item`; driven with the `window` action.
 - **Materials from a file** (File > Upload materials; `MaterialFileWindow`, `MaterialFileViewModel`, `SurfaceTexturePreparation`, `ImportedSurfaces` in the
   client): the materials of a `.gltf` or `.glb` file with their pictures, values and price; the ticked ones become inventory items. Occlusion goes into the red
   of the metal and roughness texture, as in `LLTinyGLTFHelper::initFetchedTextures`; "both sides" starts off as in `loadMaterial`. Unlike the official
@@ -777,7 +823,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   `Services/ObjectContentsRules.cs`): new script, new Lua script (only where the region allows Lua), new notecard, add from inventory, open, play,
   rename, properties (description, next owner, group, everyone; only what changed is sent), copy to inventory, delete. "Copy all" makes a folder with
   the object's name. An item that cannot be copied is moved, after a question; a delete asks too, as there is no Trash for it. An item that is open
-  already comes forward. Notecards inside objects can be read and saved (`EditorViewModel`). Records `object-contents` events.
+  already comes forward. Notecards inside objects can be read and saved (`EditorViewModel`), and so can gestures, materials, sky, water and day cycles; sounds, animations and textures open too. A window that
+  can show an item of an object takes an `ObjectItemTarget`, which knows the rights and tells the contents window of a save. Records `object-contents` events.
+- **Scripts that ask for permissions** (`MainWindow.ScriptQuestions.cs`, `ScriptQuestionQueue`): one's own objects get a window each, those of others one at a time with "Show all" and "Deny all". Records `script-question`.
 - **PBR tab**: a material can be given to a face that has none, "Blank" gives the empty material, "Remove" takes it away, "Every face" does it for all.
   Each waits up to 5 s until the region shows it.
 - **Objects on land** (About Land, Objects; `AboutLandViewModel.Objects.cs`, `llfloaterland.cpp:1126-1870`): how much the region and the land hold, objects of
@@ -805,12 +853,18 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Copies on a surface** (`MainViewModel.PlaceCopies.cs`; the create tool's "Copy Selection", `lltoolplacer.cpp:445-500`): right-click an own object,
   "Remember for copies"; then right-click the ground or an object, Build, "Copy of …". On an object it can also be turned like that object. A right-click
   selects what it hits, so the object to copy has to be remembered first. Records `object-copies`.
+- **Take, copy, delete, put back** (`MainViewModel.TakingObjects.cs`, `ObjectArrivalWatch.cs`, `MainViewModel.PutBack.cs`): asks only with a reason (deleting several always), tells which item came
+  and into which folder, and Build > "Put back …" (also World menu) undoes the last ten in this region. Records `object-removal`. In diagnostics use `contextMenu` with `invoke`, `selection` and `autoConfirm`.
+- **Lost items** (`MainViewModel.LostItems.cs`): 20 s after signing in, items in no folder go to Lost And Found, with a message. Records `inventory`.
 - **Dragging out of an object** (`ObjectContentsWindow.Drag.cs`): items of the contents window can be dropped on a folder of the inventory, with the rules of
   `InventoryViewModel.TakesFromObject`.
 - **Rows of lists** need a text a screen reader can read: `AccessibleName` with the `roster` or `condensed` class, a name in the list's own style, or a
   `ToString` of the row. `SpokenRowTests` checks every list.
 - **Color of a list of friends** (Friends panel, "List…"; `PeopleLists.ColorsOfPeople`, `MainViewModel.ColorFor`): on name tags, both maps, Nearby, chat and the
   friends list. The color of a private label goes before it; on several lists the first by name decides. The maps show private label colors too.
+- **Renaming several items** (inventory, several rows selected, right-click > "Rename them…", or F2; `BulkRename`, `BulkRenameWindow`): a new name for all (`#` counts, as for parts), words replaced,
+  words before and after, with the result shown first. Rows are counted in the order the folder shows them. Calling cards, links, system folders and items without modify rights keep their names, here
+  and in the single "Rename…" (`LLItemBridge::isItemRenameable`). Event `inventory-rename`.
 - **Tidy up** (Inventory, Search; `InventoryViewModel.Tidy.cs`, `InventoryCopies`): items that are there more than once, links whose original is gone or in Trash, and
   landmarks of regions that are gone. The grid names no content for objects and scripts, so those "look alike" only. Several rows can be chosen and
   moved to Trash with Delete; worn ones stay.
@@ -888,6 +942,9 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Time-lapse film** (File, Film…, "Speed"; `FilmOptions.Lapse`): a picture every 1 to 60 seconds, played at the film's rate, without sound.
 - **Notes** (View, Notes…, or `/note text`; `NoteList`, `MainViewModel.Notes.cs`, `NotesWindow`): free ones and ones about a place, with teleport and map, in `notes.json` of
   the account. Typing is kept after a second. Signing in or teleporting to a region with notes says so in nearby chat; walking over a border does not, nor does anything under `@showloc`.
+- **Notes on the world map** (layer "My notes", on; `MapViewModel.Notes.cs`): a pencil for every note about a place, under the dots of people. Pointing at it reads the note, its menu opens it or
+  teleports there, and "Write a note about this place…" is in the menu of any point. Notes hold the name of the region only, since regions move, so the map asks the grid for each name once a session
+  (event `notes`, `found` and `missing`). Nothing of this under `@showloc`.
 - **By itself** (Preferences, all off at first; `MainViewModel.Automatic.cs`, `MainWindow.Away.cs`): Do Not Disturb between two times of this computer's day (`QuietHours` acts
   only where the time begins and ends, so a change by hand stays); signing out after being away for 15 minutes to 4 hours, with the chats kept and a notice that can sign in
   again, not while filming; a line in nearby chat when the running scripts of the region change by a set number (`ScriptCountWatch`, simulator statistic 15).
@@ -926,6 +983,10 @@ Few of these are in the official viewer. They change nothing for other people ex
   own `KeyBindings` run before every other handler, so a changed one gets no gesture and is run from the translation. In a text box, and outside the World tab, only keys with Ctrl or
   Alt and the function keys are translated (AltGr arrives as Ctrl+Alt and counts as writing). Arrows, Page Up, Page Down, Home, Escape and Ctrl+C/V/X/A stay. Event `own-key`.
   A new shortcut belongs in `KeyActions.All` too.
+- **The menu of a person** (`ResidentMenuRules`, `ResidentMenu`, `MainViewModel.ResidentMenu.cs`) is one and the same in chat, participants, nearby people, friends, the chat list (as a submenu) and all windows with people: new entries go into the
+  rules, not into a list's own menu. It follows the state: add or remove a friend, block or unblock, no teleports to a friend who is offline, the map for a friend who shares it, freeze and eject where the land allows it. The menu of an avatar in the world has its own
+  list (`WorldObjectContextMenu`). What turns the camera to something goes through `MainWindow.FrameInWorld`, as the world view has no camera before it is first shown.
+- **The menu of a group** (`GroupMenuRules`, `GroupMenu`, `MainViewModel.GroupMenu.cs`) is likewise the same in the groups list, the chat list (as a submenu), profiles, search results and the conversation log.
 - **What they wear** (menu of a person in the world or in the nearby list; `WornListWindow`, `MainViewModel.WornList.cs`): the objects a resident in view wears, where, and who made
   each. Clothing layers and HUDs of others are not sent. Event `worn-list`.
 - **The transcript** (`Controls/ChatLines.cs`, used by `ChatTranscriptView`): one text layout per message, and only what is in view, with a screen more each way, is drawn. A message
@@ -951,6 +1012,11 @@ Few of these are in the official viewer. They change nothing for other people ex
   so another viewer shows them as lasting. `automatic` with `blockAgent`, `name`, `blockHours`, and `blocksAfterHours` to end those over by then. Event `timed-block`.
 - **Shortcut to an account** (`StartArguments`, `AccountShortcut`): `--account "First Last"` signs in to a saved account, `--place` says where. Both are ignored on a line with a link, which a web page
   could have written. The sign-in page makes a desktop shortcut; `LIBFOPSLOP_VIEWER_TEST_DESKTOP` sends it elsewhere in tests. Events `start-arguments`, `shortcut`.
+- **Accounts in the taskbar button's menu** (Preferences, off at first; `TaskbarMenu`, `MainWindow.Accounts.cs`): each saved account with a password is a line "Sign in as ..." that starts a viewer with
+  `--account`. Windows keeps the menu, so it works while no viewer runs. A viewer with test settings writes it for the application `LibFopSLop.Test` instead. `taskbarMenu` (`enabled`, `accounts`).
+- **One window for each account** (`SignedInAccount`): a viewer started with `--account` for an account that is signed in in another one brings that window to the front and ends, since a second
+  sign-in would end the first session. A named event of the Windows session marks the account, with a hash for a name. The
+  sign-in form says so first and signs in on the second press.
 - **Side panels** (View menu; `MainWindow.SidePanels.cs`, `MainViewModel.SidePanels.cs`): each side of the main window can be hidden, and its width is remembered (at most 40 percent of the window). The
   "⋯" button chooses the buttons under the list of chats; settings keep only what differs from usual (`SideButtons`). A new button needs a row there and one in `MainWindow.axaml` with the same `Tag`.
   Events `side-panels`, `side-buttons`.
@@ -961,6 +1027,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   with everything below; links count as what they lead to. Objects and scripts only look the same, as in `InventoryCopies`. Event `folder-compare`.
 - **Empty folders** (Search tab, Tidy up; `inventorySearch` `deep:folders`): the topmost ones, each asked about at the grid before it is listed. Folders like `#RLV` at the top of the inventory are left out.
 - **Outfit by chance** ("Surprise me" in Outfits, one of the shown; Avatar menu, a favourite if there are any): never an empty folder, which would undress. `quickActions` `randomOutfit`.
+- **Saving data** (Preferences > Network; `SaveDataChoice`, `ConnectionCost`, `MainViewModel.SaveData.cs`, `WorldTextureAssetService.SavesData`): when Windows calls the connection metered (`INetworkCostManager`, asked every
+  30 s), when the monthly limit is used up, or always. World textures come one step coarser and only their beginning is fetched, never the whole asset; HUDs stay sharp, and avatar bakes, meshes and sounds are not changed. What is
+  loaded stays, and what is soft is fetched again when it ends. Event `save-data`; `saveData` (`choice`, `metered` pretends until null).
 - **Data limit** (Preferences, Network; `DataLimit`, `MainViewModel.DataLimit.cs`): a line at 80 and at 100 percent, once each in a month. `quickActions` `dataUsedGigabytes` pretends an amount. Event `data-limit`.
 - **Frame cap** (`WorldViewport.FrameCap.cs`, `FramePacer`): capped frames follow fixed times, so one that waits for the display does not push back the rest. While a capped frame waits, every other
   request for a frame (finished meshes, settings, the 250 ms watch) is left out; `frameLoop.framesLeftOut` counts them. `RequestNextFrameRendering` of the viewport hides the framework's; inside the
@@ -969,7 +1038,21 @@ Few of these are in the official viewer. They change nothing for other people ex
   `watchForeground` (follow it) and `inBackground` (pretend). Event `foreground`.
 - **My stations** (World menu, "♪" in the toolbar; `MainViewModel.Stations.cs`, `StationsWindow`): the user's own music addresses, played through the same guard as parcel music. A server of the same registered domain is followed without the
   question (`MusicStation.IsSameSite`), unless it goes from https to http; block rules still count.
+- **Music that breaks off** (`MainWindow.Music.cs`): a station whose connection ends, or that sends nothing for 20 seconds, is tried again after 2, 5, 15, 30 and 60 seconds; a minute of music starts the
+  count anew. Nothing is asked again for the same address, but block rules and new servers count as before. A file (an answer with a length) just ends.
+- **Music keys** (`Services/MediaKeys.cs`, Preferences, Sound; on): play and pause, stop, next and previous (around My stations). Taken with `RegisterHotKey`, so they work behind other
+  windows and reach the viewer alone, but only while its music plays or was paused with them.
+- **Taskbar button** (Windows; Preferences, on; `Services/TaskbarButton.cs`, `MainWindow.Taskbar.cs`): the number of unread messages, "9+" above nine; under the preview all sound, Do Not Disturb and
+  the music; the progress of a bulk upload (`MainViewModel.LongWorkProgress`). Counted are unread messages and those that came into the open chat while another window was in front
+  (`ConversationViewModel.MissedCount`); nearby chat only when it mentions the user. Windows sends `TaskbarButtonCreated` when it (re)makes the button, and everything is set again then.
+- **Messages in the corner of the screen** (Preferences, off at first because others may see the screen; `MainWindow.MessagePopups.cs`, `MessagePopupWindow`): instant messages, mentions and alert texts
+  while another program is in front, with a box to answer and a button that opens the chat. One window per chat with its last three messages, up to three windows, 12 seconds; longer under the pointer
+  and with an answer begun, which moves to the chat's own box when the viewer comes to the front. Never takes the keyboard. Not in Do Not Disturb, over a full-screen program or in a presentation
+  (`SHQueryUserNotificationState`).
+- **In front or not:** use `ForegroundWindow.Is(window)` and `IsOfThisProgram()`. Avalonia's `IsActive` is also true for a window that opened behind another program.
 - **Last seen online** (`LastSeenLog`, `friends_seen.json` in the account's folder): when this viewer last saw a friend online; in the friends list and on the person card. The grid does not tell.
+- **Notices of all groups** (Avatar menu, and the Groups panel; `AllNoticesViewModel`, `GroupNoticeBook`): one list, newest first, since the last sign-out, a day, a week or all.
+  Asks for each group's list 0.3 s apart when it opens and on "Read again"; a text only when its notice is chosen. Groups that do not answer in 10 s are counted. Event `all-notices`.
 - **Several groups at once** (`MainViewModel.SeveralGroups.cs`): notices, quiet chat, place in the profile and leaving for the selected groups. Event `groups`.
 - **What is this ID?** (View menu, or an ID typed into the quick switcher; `MainViewModel.IdLookup.cs`, `IdLookupWindow`): looks in the inventory (item, folder, asset), at the objects around (the
   object, or those that use the texture, sound or shape), then asks the grid for a resident, a group and the first 64 bytes as each of ten asset types. The simulator does not
@@ -979,10 +1062,16 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Text of scripts and notecards** (`SyntaxTextPresenter`, `SyntaxTextSource`): the presenter makes its layout anew for every move of the caret and about five times for a typed character. Its
   own text source finds a colour span by halving, and the shaped lines are kept in a `TextRunCache`, thrown away from the first line on that has another character or colour. With the
   framework's source and without the cache a character typed into a script of 64,000 took 800 ms, now under 25. `scriptLayout` compares the layout with one made anew.
-- **Repeated lines of objects** (Preferences, Chat; `ChatMessage.TryJoin`): what an object says twice or more in a row on one day is one line with "(×3)" and the last time. The saved log has every
+- **Repeated lines of objects** (Preferences, Chat; `ChatMessage.TryJoin`): what an object says twice or more in a row on one day is one line with "(×3)" and the last time. Lines said in turn count too, from the third time on, when no more than 12 lines and 30 s apart and nobody else spoke between; the lines over the world count what they still show. The same sentence (24 characters or more) from several objects of one owner counts together, except one's own objects. The saved log has every
   line. Not for residents, not across the "New messages" mark, not while objects are translated.
 - **Reading further up in a chat** (`ChatTranscriptView.Follow.cs`, `LinesBelow`; `llchathistory.cpp:1340-1375`): the transcript follows new lines only while its end is in view. Else it stays,
   also when the oldest lines go, and a button names how many came and from whom. Another button leads up to the "New messages" line when that is above the view. What you write goes to the end.
+- **Instant messages the grid keeps** (`MainViewModel.GridHistory.cs`, `ConversationViewModel.Older.cs`; `llchatservicehistory.cpp`): "Show older messages" at the top of a chat with a resident
+  reads the 100 messages before it, and the lines being read stay in place; a transcript may then hold up to 10,000. The Conversation log also lists the chats only the grid knows, from another
+  computer for example ("from the grid"; these cannot be removed), and "Save from the grid…" writes a whole chat to a file. Deliberate difference: the official viewer copies every chat to the disk
+  after the sign-in; here nothing is read before somebody asks.
+- **Closing a conference** leaves it, after a question (ConfirmLeaveAdhoc), from the menu, the chat list and `/close`. A closed conference used to stay joined.
+- **A friend's right to edit** (`ObjectController.RefreshObjectsOfAsync`): the chat says when a friend gives or takes it, and what may be done with their objects changes without a new sign-in.
 - **Card of a person** (Preferences, Chat; `PersonCardTip`, `MainViewModel.PersonCards.cs`; the official `llinspectavatar.cpp`): the pointer resting on a name in the chat, a row of the chats, nearby people,
   friends or participants shows picture, age with the rez day, friend, distance, your lists, the beginning of the profile and your note. `views:PersonCardTip.AgentId` puts it on any row.
   Profiles are kept ten minutes. Not for names RLV hides.
@@ -1010,6 +1099,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   A proxy that fails stops the sign-in; the viewer never connects directly instead. Voice always goes directly, and links open
   in the web browser with its own settings. The proxy settings stay out of the settings file.
 - **Snapshot window, timer**: "In 10 seconds" counts down on its button and then takes the picture.
+- **Snapshot window, To inventory… and Email…** (`SnapshotSharing`, `MainViewModel.SnapshotSharing.cs`): a texture in the official sizes, squeezed or cut to shape, at the grid's price; an email through `SendPostcard`, whose address is neither saved nor written to
+  diagnostics. Both leave the place out, or refuse the email, while RLV `@showloc` hides it.
+- **How textures are compressed for upload** (`BulkUploadPlanner.EncodeTexture`): an eighth of their size as the official viewer does; without loss up to 128 × 128, for normal maps, and where that needs no more room.
 - **Snapshot window**: a changed size or checkbox takes a new picture; Save and Copy use the one that is shown.
 - **Start places** (`Services/StartPlaces.cs`, `llpanellogin.cpp:343`): Choose… on the sign-in form offers last, home, the favourite
   landmarks of the typed account and the last eight regions of its teleport history. The favourites are resolved 15 s after
@@ -1034,7 +1126,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   mouselook speed, inverted mouse, own body in mouselook (the eye is then 0.18 m before the neck); holding Jump takes off.
 - **Space on disk** (same page, `DiskSpace`): one limit for downloads and decoded textures, 9 GB as usual, shared 5:4. Textures
   are trimmed at once, downloads from the next sign-in. Measure lists every file, which took minutes with a full cache in
-  `du`; it never runs by itself. Test deletion only with `LIBFOPSLOP_ASSET_CACHE_DIR`, `LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR`
+  `du`; it never runs by itself. Both leave 4 GB of the disk free (`DiskRoom`, asked at every look through the folder; at least
+  128 MB each stay): `LIBFOPSLOP_LEAST_FREE_DISK_MB` pretends another reserve, event `disk-cache`. The shader programs
+  (`GlProgramBinaryCache.Trim`, 3 minutes after the first is asked for) keep to 128 MB and 60 days without use. Test deletion only with `LIBFOPSLOP_ASSET_CACHE_DIR`, `LIBFOPSLOP_DECODED_TEXTURE_CACHE_DIR`
   and `LIBFOPSLOP_MESH_BLOCK_CACHE_DIR` set, or it empties the user's cache.
 - **Sounds for messages** (Preferences > Sound, `MessageSounds`): the official PlaySound* settings for nine kinds of message, offer
   and call; one a second at most.
@@ -1053,7 +1147,13 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.
 - **Nearby sounds** (View menu, `SoundJournal`, `MainViewModel.NearbySounds.cs`): what was heard, whose it is and how far
   away. "Silence this sound" goes by the sound, on this computer only, and stops a playing loop. Sound ids are not shown.
+  The volume box turns one sound down to 75, 50, 25 or 10 percent instead (`SilencedSound.Percent`, 0 = silent; `WorldAudioEngine.SoundLevels`), which also lowers its claim to a channel.
 - **Volume levels** (status bar, "Levels"): `panel_volume_pulldown.xml` without media, which this viewer does not play.
+- **Times in Second Life time** (`Services/GridTimes.cs`; Preferences > Chat, on by default): "8pm SLT", "20:00-22:00 SLT" or "noon PST" in chat,
+  notices and profiles is a link. Pointing at it tells the reader's own time, a click offers reminders (they are `/timer` timers) and copying.
+  The day comes from the line, or else the text ("Saturday", "tomorrow", "28 Dec"), seen from when it was written (`LinkText.WrittenAt`). Several
+  days, "27/12" or a text of unknown age: only the clock time, no reminder. "8 SLT" stays text. The library's link finder is unchanged; the match is a
+  `GridTimeMatch` without an address. Notices in the group window have links now too.
 - **Reconnecting** (`MainViewModel.Reconnect.cs`): after a lost connection "Reconnect" signs in again and keeps the
   transcript. With Preferences > Chat "Sign in again by itself" (off by default) it tries ten times, after 5 s to 5 min.
   Never by itself after signing out, after the grid ended the session, or when the grid's answer needs the user (wrong
@@ -1061,9 +1161,34 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Questions at sign-in** (`SignInDialogue`, `SignInQuestionWindow`): authenticator code, new terms, critical message.
   The terms open in the web browser. "Remember this computer" keeps the grid's proof with Windows Data Protection, per
   account and only while the account is remembered. An automatic reconnect never asks; it stops and says why.
+- **Far avatars in a crowd** (`MainViewModel.FarAvatars.cs`): the 24 nearest other avatars are drawn with what they wear, the rest as stand-in figures. Beyond the
+  nearest 32 (kept until 40) nothing worn is loaded: no shapes, materials, textures or bakes. Particles and lights are. The order is
+  looked at twice a second; an avatar that comes nearer is loaded then. Shapes load nearest first.
+- **The 3D view out of sight** (Chat tab in front, or the window minimised; `MainWindow.WorldView.cs`, `MainViewModel.WorldRest.cs`):
+  - The view lies in the panel `PART_KeptView` of the center tab control's template, not in its tab, because a tab control takes a hidden tab out of the window and the OpenGL context goes with it.
+    Hidden, it keeps its context and draws nothing (`WorldViewport.IsHeld`) for 5 minutes; then it is taken out and its graphics memory is free. It is put in when the World tab is first opened.
+  - Once it is out of the window and nothing was loaded for it for 5 minutes, the decoded textures go too (`MainViewModel.FreeUnseenWorldMemory`, `WorldScene.ReleaseUnseenTextures`), with the decoder's
+    buffers, and a compaction gives the space back (`MemoryBudget.CollectSoon`). Avatar bakes and terrain materials stay. When the view is back the renderer asks for each texture it draws, and it comes from the
+    disk cache. Measured in Ahern: 2.1 GB before, 0.9 GB after, the plaza complete 4 s after the World tab was opened.
+  - 30 s after it went out of sight, or after arriving in another region with the chat in front, loading for it rests: `WorldTextureAssetService` and `WorldGeometryAssetService` start nothing queued
+    (`SetPaused`), new objects wait in a set, and the demand scan, the texture repair and the avatar poses stop. Objects, sounds, voice, the map and the people list go on. When the view is back, what waited
+    is asked for nearest first, 8 ms in each 100.
+  - Diagnostics: action `worldRest` (`enabled` false keeps loading, to compare; `keepSeconds`) records `world-rest` and `world-view`; `/status` has it as `timers.worldRest`. A texture asked for
+    with `GET /texture` waits too while it rests.
 - **Notification area** (Preferences > Chat, off by default, Windows, `MainWindow.NotificationArea.cs`): a minimised viewer
   is an icon there, with a dot while something is unread. The window is hidden with `ShowWindow`: `Window.Hide` would
   close the windows it owns.
+- **Chats of another viewer** (`ChatLogImport`, `ChatLogImportWindow`; from "Search saved chat" and Preferences, Chat): copies the text files
+  the official viewer, or one made from it, keeps for an account (found under the roaming folder, or where `InstantMessageLogPath` says;
+  any other folder can be chosen) into our files, one a day in local time; theirs are in Second Life time. The rows of its
+  `conversation.log` come along. A second run adds only what is new. Files are written by the one log writer, which may have them open.
+  Event `chat-import`; driven with the `window` action.
+- **Reading saved chats** (View > Read saved chats, and on the sign-in form; `ChatLogLibrary`, `SavedChatsWindow`): by person and by day, with all names a chat was saved under as one entry (`ChatLogNames.Key`).
+  Before signing in only accounts remembered on this computer are offered; the search uses the same folder then. At most 20,000 lines of a day. Event `saved-chats`; driven with the `window` action.
+- **Deleting saved chats** (the same window, Delete: a day, a chat, everything; `ChatLogService.DeleteAsync`; official `delete_transcripts`, `lllogchat.cpp:865`): files go through the log writer, which may have them open;
+  what the menu asks about is listed anew first. Deleted chats leave `conversation.log` too. Preferences > Chat "Keep saved chats" deletes older days at sign-in (`KeepChatsDays`, only files named as the log names them).
+  A chat's right-click menu has "Do not save this chat on this computer" (`UnsavedChats`, by account; nearby chat, people and groups), which holds for held-back messages of strangers as well. Neither setting is in the
+  settings file for other computers. `savedChats` (`target`, `save`, `days`, `open`).
 - **Saved chat search** (`ChatLogSearch`), **hidden objects** (`HiddenObject`, View > Hidden objects) and the **settings
   file** (`SettingsBackup`; account, password, window size, devices and folders are never written or read, nor what could do harm in a file from somebody else: the external editor, the translation service and its key, web address rules).
 
@@ -1085,8 +1210,14 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
 ```
 
 - .NET 11 SDK; Windows 10+ is primary (SAPI self-voicing, DXGI VRAM query, Win32 cursor recentering).
-- Settings: `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` (camelCase; loader also accepts PascalCase).
+- Settings: `%LOCALAPPDATA%\LibFopSLop\viewer\settings.json` (camelCase; loader also accepts PascalCase). Two viewers may use it at once: a save
+  writes only what this viewer changed into the file as it is then (`SettingsMerge`, `FileTurn`); each sees the other's changes after its next start.
+  A new list of records needs its naming fields in `SettingsMerge.EntryNames` (a test says so). Event `settings` lists what was kept of the other.
+  Try it live with `tools/start-live-viewer.ps1 -SharedSettings <file>` for both; `-SecondClientIndex` instead holds a second account for `signInAs`.
   `LIBFOPSLOP_VIEWER_TEST_SETTINGS=<path>` swaps in a throwaway file (deleted on exit).
+- **Portable** (File > "Keep everything beside the program…"; `PortableData`): when a folder `LibFopSLop-data` lies beside the program, all of the above, the downloads and the mute list are kept in it
+  instead of in `%LOCALAPPDATA%\LibFopSLop`. The menu entry makes the folder with a mark in it; the next start copies settings, chats and lists there (not what can be fetched again) and removes the mark.
+  Moving or renaming the folder ends it. Use `PortableData.Root`, never `LocalApplicationData`, for anything new the viewer keeps. Diagnostics: `dataFolder` (`prepare`).
 - Remembered passwords use DPAPI. Chat logs: `%LOCALAPPDATA%\LibFopSLop\viewer\<account>\logs`.
 - Auto-login (Debug builds, or Release with diagnostics opted in; `ViewerTestHooks`): `LIBFOPSLOP_VIEWER_TEST_USER`, `_DIGEST` (base64 of the 16-byte legacy MD5
   digest, fed through `LoginCredential.FromDigest`; typing it into the login form double-hashes it and the
@@ -1096,7 +1227,12 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
   launches a live viewer on diagnostics port 18767 and prints its pid (`-ClientIndex 1` for the peer
   account, `-SettingsJson` to preload preferences, `-LogOutput` for stdout/stderr in `agent-temp/`).
 - Live testing happens in Ahern or Dore. Stop only processes you started, by PID.
-- HUD-only World view (`WorldHudOnly`; Preferences > World > World view, or View > HUD-only world view) is for
+- **Reading aloud** (`SelfVoicing`; View > Read messages aloud, or Preferences) says announcements with a voice of Windows. `SpokenText` makes them
+  fit to hear: "link to example.com" for an address, no drawings made of signs, at most 400 characters, and no time of day. `SpeechQueue` keeps
+  about 20 s of talk waiting at the usual speed; older lines are left out, and the voice says how many. Urgent ones go first and are never left out. Ctrl+Shift+M
+  (View > Stop talking) silences it until the next message. Screen readers get the full text as before. Diagnostics: `readAloud` (`on` true|false, `stop:true`;
+  answers with `isSpeaking`, `waiting`, `leftOut` and the `last` text).
+- HUD-only World view (`WorldHudOnly`; Preferences > World > World view, View > HUD-only world view, or "3D world: Chat only" on the sign-in form) is for
   text-client use on weak machines and can be chosen before the World tab is ever opened. The tab (header "HUD")
   draws only the worn HUDs, their llSetText and HUD selection handles on the tab colour, capped at 30 fps.
   World, avatar and flexible mesh builds never start, there is no world camera (clicks pick HUDs only), and
@@ -1105,7 +1241,13 @@ dotnet run --project LibFopSLop.Avalonia/LibFopSLop.Avalonia.csproj
   off queues the skipped assets; turning it on with the tab open re-attaches the viewport so its GL context
   (every world mesh and texture) is freed. Live in Dore (5.8k objects, 2026-12-19): from login 23 decoded
   textures instead of ~1500, 14 GPU textures (0.5 MB) instead of ~1100 (150-250 MB), 0.3 ms render, ~15% of
-  one core and 0.7 GB working set against ~52% and 1.6 GB for the full world.
+  one core and 0.7 GB working set against ~52% and 1.6 GB for the full world. In Ahern
+  (14.5k objects, 2026-12-26, the Chat tab in front all the time): 0.82 GB against 2.09 GB, 15 s of processor time against 23 s in the
+  first 45 s, then 3 to 4% of a core in both. A draw distance of 32 m saves nothing more: the region sends the same objects.
+
+- **Files with what belongs to the user** go through `OwnFiles` (`Write`, `Append`, `Replace`): written beside the old file, flushed to the disk (about 3 ms) and put in its place, so a full disk or a power cut leaves no half file.
+  What cannot be written with `Write` or `Append` is kept and tried again every 15 s, chat log lines too (`ChatLogWriter`, up to 16 million characters). A full disk is told at once, any other reason after 15 s, and once more when
+  everything is saved; closing the viewer asks first (`MainViewModel.Saving.cs`). Use it for every new file of that kind. The caches just go without.
 
 ## Crash reports
 
@@ -1174,13 +1316,13 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 
 | Endpoint | What it answers |
 | --- | --- |
-| `/status` (`/`, `/health`) | Everything: `renderer.*` (frameTiming, stages, stagesAverage, gpuStages(Average), frameLoop, meshBuilds, drawStats, textureCache, loadTimeline, dynamicResolution, qualityResources), `runtime.window`, `timers`, `scene`, `camera`, movement, animations, objectCache. |
+| `/status` (`/`, `/health`) | Everything: `session.attachments` and `session.hudAttachments` (what is worn: `objectId`, `itemId`, `point`), `renderer.*` (frameTiming, stages, stagesAverage, gpuStages(Average), frameLoop, meshBuilds, drawStats, textureCache, loadTimeline, dynamicResolution, qualityResources), `runtime.window`, `timers`, `scene`, `camera`, movement, animations, objectCache. |
 | `/events` (`/logs`) | Event ring (`?after=&category=&count=`). Categories include `trace` (Trace warnings/GL problems), `frame-hitch`, `pointer`, `context-menu`, `neighbor`, `environment`, `gesture`, `region` (entries, known objects queued again after a return), `connection` (login and circuit stages, capabilities granted, refreshed or refused with the missing names, why a connection failed), `inventory` (failed operations with their code and origin), `teleport`, `manipulator`, `asset-cache`, `avatar-texture`, `renderer`. |
 | `/world`, `/objects`, `/object?id=\|localId=` | Scene summary; region object list (`owned=1`, `worn=1`, `observed=1`; observed rows also filter `click=Sit` and `near=x,y,z,r` (region-local, neighbours included) and report `clickAction`/`regionHandle`); one object's full wire + scene state (volume params, TextureEntry faces, glTF overrides, composed `faceMaterials`, skin). |
 | `/nearby` | The Nearby list before its filter: id, name, distance, region handle, position; `coarse` rows have no full avatar update (beyond the draw distance or in a neighbouring region). |
 | `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `card` is the avatar's impostor card window (`centerOffset`, `halfExtent`, `bodyOffset`, lite `depth` planes, `forced`, body-joint height range); `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
-| `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread; null when no frame renders within 5 s). |
+| `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread, `largest` with the field that holds it, `staticArenaSettling`/`remoteArenaSettling`, and `textures`: textures and render targets by what they are for; null when no frame renders within 5 s: `selectWorld` first). `/nativememory?blocks=1&top=` instead lists the blocks of the largest Win32 heap by size with the start of one of each; it stops the program for a moment. |
 | `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/rlv` | RLV state: `enabled`, `preference`, `restrictions` (behaviour, sender, args), `allows` (what the restrictions leave open, `heldInSeat`), `shown` (region text, `nameTags` all shown, `nameTagsPerAvatar` when RLV filters tags one by one), the last 50 `commands`, the last 20 `replies` sent on script channels (`channel`, `text`: query answers and notifications) `renderResolutionDivisor` (`@setdebug_renderresolutiondivisor`) `camera` (RLV `limits`, `fieldOfView`, `avatarDistance`, `focusPoint`, `mouselook`), `hideSelf`/`hideSelfHead` (`@showself`, `@showselfhead`), `hideNearby`/`nearbyListed`/`localMapVisible` (`@shownearby`, `@showminimap`) and `hoverText` (the `@showhovertext*` filter, null when none). |
@@ -1207,24 +1349,30 @@ their value. Main groups:
   `open` (text or URL) clicks its first link and returns the action taken (`place`, `teleport`,
   `teleport-cancelled`, `map`, `profile`, `blocked`, `unsupported`, `web`, `balance`, `help`, ...), with `confirm`
   true|false answering the teleport question and `trusted:true` clicking as trusted text (default untrusted, like
-  chat); `menu` lists the first link's context-menu headers; `windows:true` lists every `LinkText` block in the open
+  chat); `menu` lists the first link's context-menu headers and `pick` clicks the entry that begins so; `windows:true` lists every `LinkText` block in the open
   windows (window, trust, text start, links); `hover` (part of an address, "" ends it) opens the hover of the last
   transcript link with that address and reports `hovering`; described links carry `official`, `warnings`, `badge` and
   `hover`; `mentionSound` true|false sets PlaySoundChatMention for the session. The
   result also carries `keyboardMode`, `uiSoundsPlayed` and each conversation's `unread` and `unreadMention`). Events:
   category `chat-link`; mention sounds record `audio` "UI sound." with reason `chatMention`.
-- **Events, sounds, chat size:** `eventReminders` (`test` name with `inSeconds` adds one here only), `nearbySounds` (`open`,
+- **Loaded for nothing:** `idleTextures` (`examples`) answers `census`: textures asked for that no built mesh uses, by likeliest user; `shapeless` (objects without
+  their shape, by wearer, with what became of the request); `dressed` (per near avatar its textures and how many are missing); `particles` (nearest
+  emitters and whether their picture is loaded).
+- **Trash:** `trash` answers what Trash holds, folders within it included, as far as it was read (`limit`: warn from this many on instead of 5,000,
+  0 = the usual; `check`: look now instead of five seconds after the last change). The warning records `inventory`.
+- **Events, sounds, chat size:** `eventReminders` (`test` name with `inSeconds` adds one here only), `nearbySounds` (`volume` sound id with `percent`, `open`,
   `silence` or `hear` sound id, `forget`), `volumeLevels` (`open`, `shot` path once open, `level` label with `percent` or
   `muted`), `transcriptWheel` (`delta`, `ctrl`), `transcript` (`to` an offset, -1 the end; `point` a text with `clicks` or `dragTo`; `sender` rests on the name of a line;
-  returns offset, what is below, layouts made, selection), `personCard` (`id`, `open`; the card on a row, ask twice),
+  returns offset, what is below, layouts made, selection), `personCard` (`id`, `open`; the card on a row, ask twice), `personMenu` (`id`, `name`, `invoke: "Entry"` or `"Submenu/Entry"`; the entries of a person's menu),
   `uiStalls` (`watch`, `atLeastMs`, `clear`, `note`; times in which the UI thread answered nothing, with GC and JIT in them), `scriptLayout`,
-  `messageMenu` (`text`, `choose`: the right-click menu of the last message with that text). Events: `event-reminder`, `nearby-sound`.
+  `messageMenu` (`text`, `choose`: the right-click menu of the last message with that text; or `click`: a word of the drawn line, such as `Send`). Events: `event-reminder`, `nearby-sound`.
 - **Accounts, inventory search, land, quiet groups:** `loginForm` (`account` index, `forget:true`; names only, never a
   password), `inventorySearch` (`text`, `kind`, `age`, `order` by index, `trash`, `reveal` row,
   `deep` `text`, `landmarks`, `links`, `copies` or `report`; `inventory-search` event with
   the rows and milliseconds), `landHoldings` (`land-holdings` event), `groupQuiet` (`group`, `quiet`, `seconds` for a while; returns the setting, the
   selected chat and every chat with its unread count).
-- **Chat without sending:** `hearChat` (`text`, `kind` normal/whisper/shout, `id`, `name`, `object`) acts out nearby chat on this computer only. `nameTags`
+- **Chat without sending:** `hearChat` (`text`, `kind` normal/whisper/shout, `id`, `name`, `object`) acts out nearby chat on this computer only. `hearQuestion` (`object`, `owner`, `count` up to 20) does it for objects that ask for
+  permissions; use the fixture, as the grid knows nothing of them and an answer fails there. `nameTags`
   takes `distance`. Event: `open-chats`.
 - **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
   Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.
@@ -1234,7 +1382,7 @@ their value. Main groups:
 - **Animation files, faces, uploads:** `animationFile` (`path`; opens the window, `refused` has the reason if not), `expression` (`name` such as `express_smile`,
   optional `id` of an avatar; here only; `builds` counts heads built with a face), `selectionDetail` (optional `index` 0 by distance, 1 high to 4 lowest; reply `meshes` with level and triangles of the selected ones), `nameCache` (optional `id`; how many names are known, and when that one was heard), `uploadFile` (`path`; chooses it in the open "Upload asset" window, uploads
   nothing). Events: `animation-file`, `avatar-expression`.
-- **Materials, mute file, inventory windows:** `materialFile` (`path`; opens the window, `refused` has the reason if not), `muteFile` (`save` or `add`: path, in the
+- **Materials, mute file, inventory windows:** `materialFile` (`path`; opens the window, `refused` has the reason if not), `clock` (`shift` in seconds: the clock of this computer seems off by that; `set`: as if Windows said that it was set), `changeAddress` (`reopen`: the regions hear from another port, `look`: this computer finds that it has another address), `circuitHealth`, `signInTrouble` (what the next sign-ins meet, nothing of a failed one is sent: `kind` NoSuchAddress, Stranger, Date, Silence, Unavailable or Page; `internet` NoNetwork, NoInternet, Internet or Unknown; `blockUdp`; what is left out is as usual, so call it without anything to end it), `diskFull` (`seconds`, at most 3600, 0 ends it: this viewer's writes fail as on a full disk; without `seconds` it only lists what is not saved), `networkOutage` (`seconds`, at most 600, 0 ends it: this viewer alone loses its network, packets and new web requests fail as without Wi-Fi; `connection-silence` events tell when the strip came and went), `packetLoss` (`percent`, 0 to 90: this viewer alone loses that part of its packets at random, each way; web requests are not concerned; answers `dropped` and the circuit's `health`; `LIBFOPSLOP_PACKET_LOSS_PERCENT` sets it from the start, for sign-in), `signInAs` (`second`, `start`: after `logout`, signs in the first or the second test account of `tools/start-live-viewer.ps1 -SecondClientIndex`, to test a change of accounts in one run; an `account` event tells how many chats were closed), `webFaults` (`percent`, 0 to 100, `only`: a capability name, `reset`: that part of the web requests fails without being sent, by turns with 503 and with a broken connection; signing in is left alone; answers the requests and failures by capability, `retries` and `recovered`; `LIBFOPSLOP_WEB_FAULT_PERCENT` sets it from the start, and names are known only for regions entered while it is above 0), `capsLock` (`on`: pretends the key for the hint in the sign-in form, without `on` the real one counts; answers `shown`), `muteFile` (`save` or `add`: path, in the
   open Mute list window; adding asks in a `ConfirmWindow`), `inventoryWindows` (`another`; `drop` item, `to` folder, `from`, `on`: window numbers; `watch`: a
   folder to list in each). Events: `material-file`, `mutes`, `inventory-follow`.
 - **Ages, dropped files:** `accountAge` (lists the ages known; `id` with `since`, a date, makes one up on this computer), `dropFiles` (`paths`, `x`, `y` in the main
@@ -1274,7 +1422,7 @@ their value. Main groups:
 - **Payments, hidden chat, protected folders:** `moneyLog` (`open:true`; returns the newest 50), `chatFilter` (`texts`, `objectsOnly`; returns how many lines were hidden), `protectFolder` (`protect`; the folder selected in the inventory window, and what may be done with it); events `money-log`, `chat-filter`, `inventory-protection`.
 - **Recent people, land access:** `recentPeople` (`open:true`; returns the list), `land-access` event after a list was changed.
 - **Pictures and context menus:** `picture` reports the open picture viewer (`zoom`, `size`, `offset`, `maySave`; `savePath` saves). `window` lists the entries of the context
-  menu a click opened as `menu`; `pick: "Parent/Child"` chooses one. `/object` has `hoverText`. Event: `new-script`.
+  menu a click opened as `menu`; `menu: <control>` opens the right-click menu of a control, with `menuRow: <number>` that of a row of a list; `pick: "Parent/Child"` chooses one (with the `_` of its access key). `/object` has `hoverText`. Event: `new-script`.
 - **What the viewer does by itself:** `automatic` (`clock` "22:05", `scripts` a number, `awayMinutes`; acts them out, the preferences decide). Events: `quiet-hours`, `script-count`,
   `away`, `notes`.
 - **Group moderation, window places:** `chatModeration` (`group`, `open:true` to open the chat, or `agent`, `mute`, or `agent`, `name`, `say`: a made-up line on this computer only, which also goes to its chat log;
@@ -1296,7 +1444,7 @@ their value. Main groups:
   `stopAsking` presses a button of the open question; `auto` answers later questions with that choice until "off";
   `browser:false` records pages instead of opening them; `confirmLinks` true|false; `request` url with `object` and
   `message` acts out an llLoadURL; `window:true` opens the rules window; returns the rules and the open `question`),
-  `parcelMusic` (`play` true or an address, `stop`; returns `state`, `playing`, `source`, `contentType`, `title`, `bytes`),
+  `parcelMusic` (`play` true or an address, `stop`, `station` name, `key` PlayPause|Stop|Next|Previous, `breakOff:true` ends the station's connection; returns `state`, `playing`, `source`, `contentType`, `title`, `bytes`, `retries`, `isFile`, the held `keys`),
   `translation` (`text` adds a made-up nearby line on this computer, `ask:true` translates the last line of the selected chat; point the Azure address at a loopback server to test without a real service), `chatAlerts` (`texts`, `sound`, `highlight` for the session, `sample` adds an incoming nearby line on this computer
   only; returns the settings, `uiSoundsPlayed` and the `highlighted` text). `preferences` also takes `alertTexts` (one
   per line) and `confirmLinks`. Events: `url-rule`, `web-page`, `parcel-music`, `chat-alert`.
@@ -1331,7 +1479,7 @@ their value. Main groups:
   `mouselook`, `pickAvatar`, `doubleClickAction`, `navigateMarker`.
 - **Objects/editing:** `select`, `edit`, `transform`, `manipulator`, `linkedParts`, `faceMode`, `faceSelect`,
   `contextMenu` (`id` an object, or `avatar` with optional `attachment` for the avatar/attachment menus; `invoke`
-  "Label" runs that leaf through the click handler (`point` and `camera` `"<x, y, z>"` are the clicked surface and the eye, `onLand:true` acts as the ground there), `autoConfirm` and `choice` 0|1|-1 answer the next
+  "Label" runs that leaf through the click handler (`point` and `camera` `"<x, y, z>"` are the clicked surface and the eye, `onLand:true` acts as the ground there, `selection:true` hands the selected objects on), `autoConfirm` and `choice` 0|1|-1 answer the next
   prompt once; items carry `targetId`/`Tag`; `world-menu` events), `selectNextPart` (`mode` next | previous | includeNext | includePrevious: World > Select elements;
   needs a selection with `linkedParts` or `faceMode` on; the reply's `selection` carries `stepped`, the selected
   ids and faces; `select-next-part` events), `selectionFilters` (`ownedOnly`, `movableOnly`, `copyableOnly`, `lockedOnly`, `invisible`,
@@ -1341,14 +1489,14 @@ their value. Main groups:
   `rectSelect` in build mode), `scripts` (`id`, `op` reset | start | stop | delete | mono | lsl | lsl-luau | luau: one Tools > Scripts
   queue over the clicked linkset; the reply adds `queue` {title, done, messages} with the progress floater's lines;
   `script-queue` events), `derender` (`id` or `localId`, `always` to keep it hidden, or `clear`), `quickSwitch` (`go` "text"
-  opens the first match), `chatLogSearch`, `personLabel` (`id`, `name`, `color`), `settingsFile` (`path`, `load`; events
-  `arrival`, `auto-answer`, `attention`, `person-label`), `touchObject`, `touchHud`, `createObject`, `buildPrimitive`,
+  opens the first match), `chatLogSearch`, `personLabel` (`id`, `name`, `color`), `dataFolder` (`prepare`), `settingsFile` (`path`, `load`; events
+  `arrival`, `auto-answer`, `attention`, `person-label`), `touchObject`, `touchHud`, `createObject` (`script` is the name of a script to put in it, `scriptSource` its text), `buildPrimitive`,
   `setObjectPermission`, `setObjectSale`, `shapeParams`, `pbrOverride`, `objectMotion`, `objectState`,
   `objectFlags`, `textureEntry`, `showObjectProperties`, `openObjects`, `objectTransform` (`id`, `position`
   [x,y,z] and/or `rotation` [x,y,z,w]: exact stored root values through `SetTransformsAsync`, needing only move
   rights; a worn attachment root takes its attachment-relative offset (within 3.5 m) and rotation; unlike
   `transform` it sends no scale, so it can restore a worn object after a manipulator check), `objectLifecycle` (`id`,
-  `op` attach (`point` AttachmentPoint name, default Chest) | drop | delete (to Trash, no confirmation) | link (`child` becomes a part of `id`) | take (into
+  `op` attach (`point` AttachmentPoint name, default Chest) | detach (into inventory; it also leaves the outfit) | drop | delete (to Trash, no confirmation) | link (`child` becomes a part of `id`) | take (into
   Objects; reports the new `itemId`) | wear (`id` is an inventory item, attached from inventory; use it after `take`
   when the test needs running scripts, because an object worn straight from Sandbox Cordova's no-script ground keeps
   its scripts suspended): wears a `createObject` test object and cleans it up in a sandbox;
@@ -1362,7 +1510,7 @@ their value. Main groups:
   `teleportRegion`, `teleportRegionByName`, `hoverHeight` (`height`; `ui: true` drives the View panel slider:
   local preview, then one AgentPreferences send 400 ms after the last change; records `hover-height` events),
   `away`.
-- **Social/prompts:** `scriptDialog`, `scriptPermission`, `friendOffer`/`friendRespond`/`friendRemove`,
+- **Social/prompts:** `scriptDialog`, `scriptPermission`, `friendOffer`/`friendRespond`/`friendRemove`/`friendRights` (`agent`, `mask`: 1 online, 2 map, 4 edit objects),
   `inventoryOffer`/`inventoryRespond`/`inventoryTrash` (`item` or `folder` UUID, `purge`; answers when it is done, 2-4 s for a purge, or with the error; an item records `inventory-trash`), `openIm` (`agent`, optional `name`: opens or shows a direct conversation as the IM buttons do; reply `opened`), `callingCardOffer` (`agent`: sends OfferCallingCard; `calling-card` event), `conferenceStart` (`agents` UUID list), `conversationSend` (`target` conversation UUID + `text`: selects that open conversation and sends through the composer; `conversation-send` event), `bulkPermissions` (`object` UUID with optional `typeMask`,
   `nextModify`/`nextCopy`/`nextTransfer`, `everyoneCopy`, `groupShare`; or `probe:true`, a self-cleaning two-pass check on
   a Library object worn on a HUD point; `bulk-permissions`/`bulk-permissions-probe` events), `linkReplace` (`source`/`target` item UUIDs, `scan`; or
@@ -1400,7 +1548,8 @@ their value. Main groups:
   changes, `skippedCadence` the frames lite's 20 Hz refresh skipped),
   `recaptureProbes`, `water*`
   (refraction, shoreline, blur, fog, fresnel, reflection, exclusion and their debug views), `atmosFog`,
-  `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`, `environmentPosition`,
+  `atmosphereGradient`, `atmosphereOverrides`, `cloudModel`, `sunTextureOverride`,
+  `environmentTextureBlend` (`cloud`, `sun`, `star`, `water`: ids to blend into, `blend` 0 to 1; without `blend` it ends), `environmentPosition`,
   `environmentPush`, `experiencePermission`, `transparentOrder` (`faceSort`, `particleInterleave`, `glowSuppression`,
   `glowScreenCull`, `sceneGlow`, `resortDistance`, `resortAngle`, `sceneGlowAfterWaterMask`: on water-mask frames
   run opaque glow after the mask copy instead of the separate glow mask pass; `sceneGlowWaterFrames`,
@@ -1522,9 +1671,9 @@ their value. Main groups:
   and label, selected keyframe, edit gates, clone sources, item, values), `editMs`, the local environment and the
   renderer's resolved lighting),
   `scriptedCamera` (FC1/SC1 scripted and sit cameras: `inject` `[[type, value], ...]` replaces the follow-camera
-  parameters as if a source sent those SetFollowCamProperties rows (wire `CameraPropertyType` ids), `clear:true`
+  parameters as if a source sent those SetFollowCamProperties rows (wire `CameraPropertyType` ids; `source` is the object they belong to), `clear:true`
   drops them, `sitCamera` `{id, eye:[x,y,z], at:[x,y,z]}` sets a sit camera as an AvatarSitResponse would,
-  `waitSeconds` waits; records `scripted-camera` with `following`, `followDistance` (after wheel zoom), the
+  `waitSeconds` waits; records `scripted-camera` with `following`, `followDistance` (after wheel zoom), `source`, `sourceMissing` (its 3 s are running), the
   parameters, the sit-camera spec and whether it applies, `forceMouselook`, `seated`, and the eye/focus;
   `follow-camera` events record each parameter change from the grid),
   `releaseKeys` (RK1 World > Release keys: reports whether a script holds a control and whether the menu item is enabled; `send:true` runs it when enabled and `waitSeconds` waits for the release; records `release-keys` with `heldBefore`/`heldAfter`/`enabledAfter`; `script-controls` events record each ScriptControlChange and the send), `primMedia` (MP1 media on a prim without a browser: `set` `{id, face, url}` gives a face (face -1 every face) media with the official entry defaults and `remove` `{id, face}` clears it, both as the whole-array UPDATE with undefined faces and a readback; `read` `{id}` lists each face's home URL (null = no media) and the media version; `find` `{id}` scans the viewport with the real click pick and returns a viewport point and face on the object for `press`/`release`; `click` `{id, face}` focuses directly; `clear:true` drops the focus; `waitSeconds`; records `prim-media-state` with the focused object/face/URL/strip text; `prim-media` events record focus, entry loads and updates), `renderInfo` (AR1: `scan:true` forces the AvatarRenderInfo scan (every region GETs, due ones POST), `notifyRegion`
@@ -1563,7 +1712,7 @@ their value. Main groups:
   refusal text, matching list rows and the list total; relogin with the `.cached_mute` file moved aside to read
   the simulator's own copy),
   `regionDetails` (RI1: opens the read-only Region details window, or refreshes the open one (refreshes coalesce);
-  `tab` selects Region/Debug/Terrain/Covenant; `close:true` closes; records `region-details-state` with every
+  `tab` selects Region/Debug/Terrain/Combat/Covenant; `close:true` closes; records `region-details-state` with every
   read-out: name, type, version, estate id, grid position, flag booleans, agent limit, bonus, maturity, water and
   terrain limits, `terrainTextures` with swatch state, `ElevationRanges`, estate, owner id, covenant length and
   clauses),
@@ -1595,12 +1744,15 @@ their value. Main groups:
   `signInQuestion` (`kind` MfaRequired, TermsRequired or CriticalMessageRequired, `message`: shows the window without
   signing in; the answer is a `sign-in` event with the length of the code, never the code),
   `notificationArea` (`enabled` sets the preference, `minimize`, `restore`; records `notification-area` events),
+  `messagePopups` (`enabled` sets the preference; records a `message-popup` event with the open windows, "Shown." and "Not shown." with the reason come by themselves),
+  `taskbar` (`enabled`, `press` Sound, DoNotDisturb or Music, `progress` 0 to 1 or below 0 for none, `pictures` a folder for the drawn icons with `size`; records a `taskbar` event with what is shown),
   `cancelTeleport` (presses Cancel on the teleport strip; records a `teleport` event. The strip's own "Teleport stage."
   events carry the stage, the simulator's flags, the text shown and `canCancel`),
   `objectInspect` (`ids`: root object ids; opens Object details and records the loaded rows as an
   `object-inspect` event), `cameraPreset` (`preset` 0 Rear, 1 Front, 2 Side, 3 and up the saved views; `save` name, `delete:true`; records the pose as a `camera` event, which lags one frame
   of camera smoothing), `regionRestart` (`seconds`, optional `name`: show the countdown, shake and UISndRestart as a
   RegionRestartSeconds alert would; `cancel`: close it; records `region-restart` events), `conversationLog`
+  (`grid` records the chats the grid remembers; `saveFrom`, a resident, with `path` writes one to a file)
   (`logging` sets LogChat, `open` shows the window, `save` writes now; records the rows as a
   `conversation-log` event), `avatarDrawInfo` (`enabled`; Develop avatar draw info text over remote avatars; `/status`
   `renderer.avatarDrawInfo` `{enabled, avatars, drawnLines, maxComplexity}`),
@@ -1632,9 +1784,10 @@ their value. Main groups:
   `textureChanges`, `distance`, `meshBatches`, `meshBlendBatches`, `meshTriangles`; avatar timing runs while the
   Performance window is open, auto-tune is on or a render-time cap is set; `/frames` has `avatarMs` and
   `avatarShadowMs`), and `perfTune` events log every change the tuner makes).
-- **Measurement/maintenance:** `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
+- **Measurement/maintenance:** `loseGraphics` (makes this viewer alone believe that the graphics device was removed; `window=true` for the drawing of the
+  windows too, `away=<seconds>` without a new one for that long; `renderer.graphicsLosses` counts), `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
   the sky and the main scene pass drawn that many times a frame; `ballast` 0-512: that many GPU-only full-screen draws into a private target before each frame; a field left out is reset; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
-  `invalidateStaticCells`, `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`,
+  `invalidateStaticCells`, `settleArenas` (`now`; `enabled`; `staged`: write arenas through a small buffer), `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`,
   `cpuStress` (`threads` 0-16 synthetic compute threads at `priority` lowest..highest, `duty` percent, `yield`
   ms between `Thread.Yield` calls, `paced` true: they stop at `WorldWorkBudget.Checkpoint` like budgeted jobs;
   without `threads` it reports the state with `unitsPerSecond`, the work done, in thousands of loop rounds:
@@ -1723,7 +1876,7 @@ their value. Main groups:
   events. `benchmark` does it in one call; `sl.ps1 perf` too.
 - The development laptop (Intel Iris Xe) throttles: live numbers swing 3–4x with `% Processor Performance`.
   Compare builds back to back or on the fixture.
-- A window that is not in front draws at the full rate under diagnostics; a minimised one at 5 FPS.
+- A window that is not in front draws at the full rate under diagnostics; a minimised one at 5 FPS for 30 s, then not at all.
 - Never measure pacing with `gpuTiming` on: ANGLE blocks on query reads (render 2.2 → 7.7 ms, 30 FPS lock).
   Use `gpuStagesAverage` over a reset window for GPU A/Bs. It also changes buffer behaviour: the flexible-upload
   stall (AR10b) did not happen with it on.
@@ -1913,6 +2066,7 @@ their value. Main groups:
   `LIBFOPSLOP_SHADOW_MULTIDRAW=0` (per-cell opaque shadow caster runs instead of arena multi-draws),
   `LIBFOPSLOP_SHADOW_STATIC_REFILL_MS` (static shadow tile refill pacing, default 2000),
   `LIBFOPSLOP_SHADOW_AVATAR_SMALL_CULL=0` (draw sub-texel remote-avatar shadow casters),
+  `LIBFOPSLOP_ARENA_SETTLING=0` and `LIBFOPSLOP_STAGED_ARENA_WRITES=0` (arenas keep their size and second copy; every write takes the whole arena),
   `LIBFOPSLOP_STATIC_ARENA_VERTICES=<n>` (initial static arena vertex capacity, A/B for arena write cost),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS=<s>` (seconds an undrawn texture keeps its held payload, default 20, 0 keeps
   them; `/memory` `scene.idleInactiveEvicted`/`idleInactiveBytesEvicted`/`inactiveEvictedReactivated`, and
@@ -2043,9 +2197,10 @@ their value. Main groups:
   "first/second/third/seasoned", with the seasoned reserve the shape is due, `readyTarget`; the allocator's
   `shapes` rows carry `seasoned`, `readySeasoned` and `drainingPages`) and `seasoning` (`active`, `frames`, `calls`,
   `msPerCallAverage`, `firstCallMsAverage`/`laterCallMsAverage`, `slowCalls`, `passes`, `inUsePasses`,
-  `layersSeasoned`, `byteLimit`); `loadTimeline.materialDecodes`, `materialCacheHits` and `materialSharedHits` (texture entries decoded
+  `layersSeasoned`, `byteLimit`); `loadTimeline.materialCacheEntries` and `textureDemandEntries` (caches by object id; no more than the scene
+  has objects); `loadTimeline.materialDecodes`, `materialCacheHits` and `materialSharedHits` (texture entries decoded
   to face materials; answered by the object's own cached decode; answered by equal entry bytes decoded for
-  another object or an earlier arrival); `loadTimeline.geometryLoads`, `geometryRepeatLoads` and
+  another object or an earlier arrival); `loadTimeline.assetRetries` (failed shapes, materials and the own outfit: `waiting`, `issued`, `recovered`, `kinds`), `loadTimeline.legacyMaterialRequests` (`loaded`, `unknown`, `failed`, `requests`, `refusals`), `loadTimeline.geometryLoads`, `geometryRepeatLoads` and
   `geometryLiveReuses` (geometry loads
   started; those of an asset and LOD loaded before that had left the 256-entry session cache; requests answered
   with an evicted mesh an object still used, `WorldGeometryAssetService._evicted`), `meshLodRaises` and
@@ -2054,6 +2209,9 @@ their value. Main groups:
   their milliseconds, those of 8 ms or more, those made at normal thread priority or above, and the split by
   cache; a file's first open since the system started is checked by the on-access scanner inside the call,
   about 3 ms against 0.1 ms afterwards, so compare runs only after the same files were opened before),
+  `geometryWaitingWorn` and `geometryWaitingWorld` (shapes waiting for a download slot), `meshHeaderBlocks` (LOD and skin blocks that came with
+  the header's 4 KB), `farAvatars` (`dressed` avatars whose worn things are loaded or null for all, `waitingAvatars` and `waitingObjects` too far
+  for it, `wakes`), `surfacesWaitedForShape` (times a mesh's textures and materials were held back because its shape was not here yet),
   `meshDecodeScratchRents` and `meshDecodeScratchReuses`
   (mesh LOD decodes, and those that filled face lists kept from an earlier decode); `renderer.textureCache.uploadParts` (the upload stage by part: `select`,
   `makeRoom`, `arrayWrite`, `plainCompressedWrite`, `uncompressedWrite`, `afterWrite`, each with `ms`, `slow`
@@ -2098,6 +2256,16 @@ their value. Main groups:
 - `start-world-fixture.ps1`, `start-live-viewer.ps1` and `benchmark-world-fixture.ps1` launch the Release build
   (`-Configuration Debug` to override); rebuild Release before measuring. A running viewer locks its exe, so
   stop it before building.
+- **A viewer left alone** tidies its heap (`MemoryBudget.TidyWhileQuiet`): after 2 minutes without input a background
+  collection, 15 s later a compaction (0.3-0.7 s) if the large object heap holds 128 MB of free space, and again every
+  10 minutes, up to an hour apart when it is not worth it. Not while someone talks in voice or a film is made. Every
+  diagnostics `/input` counts as input. `/memory` `memoryBudget.quietRounds`, `quietIntervalSeconds`, `lastCompaction`.
+  30 s after a region that is not next to the new one was left, a background collection runs (`releaseCollections`), and the next quiet
+  moment gets a round again. A quiet round also compacts when the collector keeps 512 MB it does not use, or 128 MB when that is
+  as much as the heap itself.
+- **Caches that empty themselves** (`ITrimmableCache.TidyIdle`, every 10 s, without any pressure): the JPEG2000 decoder's buffers after 15 s,
+  and the decoded textures of the own clothing (about 38 MB) one minute after they were last used; the appearance editor holds them while it
+  is open and loads them again. `/memory` `scene.ownClothingReleases`, `ownClothingBytesReleased`.
 - Memory: `/memory` for the budget and cache sizes (`meshAssets` counts each shared mesh, sculpt map and
   interned face material once: `uniqueMeshes`/`meshBytes`, `uniqueSculptMaps`/`sculptBytes`,
   `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
@@ -2232,6 +2400,12 @@ their value. Main groups:
   link (pass via varyings).
 - **Animation tick** (30 Hz) only runs while the World tab is selected.
 
+- **A lost graphics device** (driver update or crash, change of card, remote desktop; `WorldViewport.GraphicsLoss.cs`): Avalonia offers a new context at once and the scene is uploaded to it again. If there is none, the view
+  asks five more times (3 to 48 s apart), then shows "3D unavailable" with **Try again**. More than five losses in ten minutes end the attempts too. GPU handles added to the viewport must be cleared in `ReleaseGraphics` or
+  `ResetOpenGlHandles`; check with `loseGraphics` and a picture before and after.
+- **Fixed reflection probes are taken again** when the scene around them changed (`ProbeRounds.cs`): after a pause of 2 s in the uploads, at least 10 s apart, or once a minute without a pause
+  (`meshBuilds.auxiliaryPasses.probeRounds`). The official viewer does it round robin without end (`llreflectionmapmanager.cpp:332-516`). Not with a frozen clock.
+
 ## Caches and networking
 
 - Asset disk cache: `%LOCALAPPDATA%\LibFopSLop\assets\v1` (2 GiB LRU) for textures, bakes, meshes, glTF,
@@ -2246,7 +2420,8 @@ their value. Main groups:
   diagnostics) keep pixels; a pixel caller that meets an upload-only entry reloads it
   (`/status` `texturePixelReloads`). Object cache: `viewer/object-cache/v1` (gzipped JSON per
   region keyed by local id + CRC, with persisted material overrides); `ObjectUpdateCached` hits restore objects
-  without a simulator request. A region's file is read outside the cache's lock (`ObjectDiskCache.EnsureLoaded`):
+  without a simulator request; files are cleaned when read and regions left behind leave memory (archive,
+  "Object cache clean-up"). A region's file is read outside the cache's lock (`ObjectDiskCache.EnsureLoaded`):
   stores and removals never wait for a read, lookups and that region's flush do. Keep it so: the session thread
   stores while holding the object lock the UI thread needs, so a read under the cache lock froze the window for
   as long as a neighbour's file took to parse (3 s on two processors). Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,

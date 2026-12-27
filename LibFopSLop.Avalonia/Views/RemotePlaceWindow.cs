@@ -80,7 +80,9 @@ namespace LibFopSLop.Avalonia.Views
                 };
                 DiagnosticsHub.Record("chat-link", "Parcel shown.", new { parcelId, info.Name, info.SimName });
                 pick = PickPlace.From(target, info.Name, info.Description, info.SnapshotId, parcelId);
-                return await BuildResultAsync(owner, client, info, target).ConfigureAwait(true);
+
+                // The label may be the bare link
+                return await BuildResultAsync(owner, client, info, target).ConfigureAwait(true) with { Heading = $"Place — {target.Name}" };
             });
 
             if (target is not null)

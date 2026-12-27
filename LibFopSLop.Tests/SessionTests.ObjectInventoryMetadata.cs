@@ -301,7 +301,7 @@ namespace LibFopSLop.Tests
         [Theory]
         [InlineData("\u20ac", false)]
         [InlineData("pipe|", false)]
-        [InlineData(" padded ", true)]
+        [InlineData("\u0421\u0430\u043f\u043e\u0433\u0438", true)]
         public async Task TaskInventoryMetadataRejectsViewerSanitizedInputsBeforeConnecting(string text, bool name)
         {
             using var grid = new NameGrid(GridFixture.Agent, "fixturebot");

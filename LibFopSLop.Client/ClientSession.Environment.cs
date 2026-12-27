@@ -55,6 +55,9 @@ namespace LibFopSLop.Client
         }
 
         public string Code { get; }
+
+        /// <summary>The network or the server was in trouble: the same request may work later.</summary>
+        public bool IsPassing { get; init; }
     }
 
     internal sealed partial class ClientSession
@@ -93,9 +96,9 @@ namespace LibFopSLop.Client
             {
                 throw new EnvironmentException("ExtEnvironmentNotGranted");
             }
-            catch (GridException)
+            catch (GridException error)
             {
-                throw new EnvironmentException("ExtEnvironmentRefused");
+                throw new EnvironmentException("ExtEnvironmentRefused") { IsPassing = error.IsPassing };
             }
 
             // A document without a day cycle (including the default environment) carries no authoritative

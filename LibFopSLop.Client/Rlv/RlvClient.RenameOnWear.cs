@@ -97,7 +97,7 @@ namespace LibFopSLop.Client
 
             // The watch set is also cleared from the command pump at a relog (ForgetRenameWatch), so it is only
             // touched under the gate
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var worn = GetOwnAttachments(session);
             List<RlvWornAttachment>? added = null;
             lock (_gate)

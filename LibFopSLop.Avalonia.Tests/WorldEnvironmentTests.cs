@@ -452,7 +452,7 @@ namespace LibFopSLop.Avalonia.Tests
         {
             // A region crossing blends the outgoing sample into the incoming region's document for
             // TRANSITION_DEFAULT (5 s); the official blender mixes numeric settings linearly and
-            // switches UUID settings at the 0.5 break point (llsettingsbase.cpp:336,391).
+            // hands over the other sky's textures as the next ones (llsettingssky.cpp:677-682).
             var startCloud = Guid.Parse("11111111-1111-1111-1111-111111111111");
             var endCloud = Guid.Parse("22222222-2222-2222-2222-222222222222");
             var start = new WorldEnvironmentLighting(
@@ -494,9 +494,51 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(0.35f, quarter.MoonBrightness, 5);
             AssertVector(new Vector3(0.25f, 0, 0.75f), quarter.WaterColor);
             Assert.Equal(3f, quarter.WaterFogDensity, 5);
-            Assert.Equal(startCloud, quarter.CloudTextureId);
-            Assert.Equal(startCloud, WorldEnvironmentLighting.Lerp(start, end, 0.5f).CloudTextureId);
-            Assert.Equal(endCloud, WorldEnvironmentLighting.Lerp(start, end, 0.75f).CloudTextureId);
+            // The clouds, sun, stars and waves are drawn from both textures (cloudsF.glsl: mix(a, b, blend_factor)).
+            Assert.Equal((startCloud, endCloud, 0.25f), (quarter.CloudTextureId, quarter.NextCloudTextureId, quarter.SkyTextureBlend));
+            Assert.Equal([endCloud], quarter.NextTextureIds);
+            // Blending on from a blend starts at the texture that shows more
+            var later = WorldEnvironmentLighting.Lerp(WorldEnvironmentLighting.Lerp(start, end, 0.75f), start, 0.1f);
+            Assert.Equal((endCloud, startCloud), (later.CloudTextureId, later.NextCloudTextureId));
+        }
+
+        [Fact]
+        public void ADayCycleHandsOverTheTexturesOfTheNextSky()
+        {
+            var morningCloud = Guid.NewGuid();
+            var eveningCloud = Guid.NewGuid();
+            var calm = Guid.NewGuid();
+            var rough = Guid.NewGuid();
+            var settings = CreateSettings(
+                (0, "a", Sky(morningCloud)),
+                (0.5, "b", Sky(eveningCloud)));
+            settings = settings with
+            {
+                Tracks = [.. settings.Tracks, new EnvironmentTrack([new EnvironmentKeyframe(0, "wa", "water", null), new EnvironmentKeyframe(0.5, "wb", "water", null)])],
+                Frames = new Dictionary<string, LlsdXml.Value>(settings.Frames) { ["wa"] = Water(calm), ["wb"] = Water(rough) },
+            };
+
+            var lighting = WorldEnvironment.Resolve(settings, Epoch, forcedPosition: 0.1)!;
+
+            Assert.Equal((morningCloud, eveningCloud), (lighting.CloudTextureId, lighting.NextCloudTextureId));
+            Assert.Equal(0.2f, lighting.SkyTextureBlend, 4);
+            Assert.Equal((calm, rough), (lighting.WaterNormalTextureId, lighting.NextWaterNormalTextureId));
+            Assert.Equal(0.2f, lighting.WaterTextureBlend, 4);
+            // The stars are the same in both
+            Assert.Equal(Guid.Empty, lighting.NextBloomTextureId);
+
+            static LlsdXml.Value Sky(Guid cloud) => Frame([0, 0, 0, 1], [1, 1, 1, 0], [0.2f, 0.2f, 0.2f], [0.3f, 0.3f, 0.3f], cloudId: cloud);
+            static LlsdXml.Value Water(Guid normals) => new LlsdXml.Map(new Dictionary<string, LlsdXml.Value> { ["normal_map"] = new LlsdXml.Scalar<Guid>(normals) });
+        }
+
+        [Fact]
+        public void ATextureMissingInOneSkyIsThatOfTheOther()
+        {
+            var cloud = Guid.NewGuid();
+
+            Assert.Equal((cloud, Guid.Empty), WorldEnvironmentLighting.TexturePair(cloud, Guid.Empty));
+            Assert.Equal((cloud, Guid.Empty), WorldEnvironmentLighting.TexturePair(Guid.Empty, cloud));
+            Assert.Equal((cloud, Guid.Empty), WorldEnvironmentLighting.TexturePair(cloud, cloud));
         }
 
         [Fact]

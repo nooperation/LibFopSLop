@@ -121,4 +121,44 @@ public sealed class LiteDetailControllerTests
         Assert.Equal(1.0, controller.Detail);
         Assert.Equal("idle", controller.Reason);
     }
+
+    private static LiteDetailSample Untimed(double time, double interval, double cpu = 3)
+    {
+        return new LiteDetailSample(time, Target, Budget, false, 0, cpu, true, interval);
+    }
+
+    [Fact]
+    public void WithoutGpuTimings_SlowFramesLowerDetailButADoubledRefreshDoesNot()
+    {
+        var controller = new LiteDetailController();
+        var time = Run(controller, 0, 30, t => Untimed(t, Target * 2));
+        Assert.Equal(1.0, controller.Detail);
+
+        time = Run(controller, time, 1.5, t => Untimed(t, Target * 4));
+        Assert.Equal(1.0, controller.Detail);
+        Run(controller, time, 1, t => Untimed(t, Target * 4));
+        Assert.Equal(1.0 - controller.Step, controller.Detail, 6);
+        Assert.Equal(1, controller.Adjustments);
+    }
+
+    [Fact]
+    public void AfterSlowFrames_TheDetailComesBackOnlyAfterALongWait()
+    {
+        var controller = new LiteDetailController();
+        var time = Run(controller, 0, 2.5, t => Untimed(t, Target * 4));
+        Assert.Equal(1.0 - controller.Step, controller.Detail, 6);
+
+        time = Run(controller, time, 15, t => Untimed(t, Target));
+        Assert.Equal(1.0 - controller.Step, controller.Detail, 6);
+        Run(controller, time, 6, t => Untimed(t, Target));
+        Assert.Equal(1.0, controller.Detail);
+    }
+
+    [Fact]
+    public void WithGpuTimings_TheFrameIntervalSaysNothing()
+    {
+        var controller = new LiteDetailController();
+        Run(controller, 0, 10, t => new LiteDetailSample(t, Target, Budget, true, 3, 3, true, Target * 6));
+        Assert.Equal(1.0, controller.Detail);
+    }
 }

@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -118,11 +119,24 @@ public sealed class InventorySearchTests
     [InlineData(13, 3)]
     [InlineData(7, 4)]
     [InlineData(10, 5)]
-    [InlineData(56, 11)]
+    [InlineData(2, 11)]
+    [InlineData(56, 13)]
+    [InlineData(57, 12)]
     public void AnItemIsOfOneKind(int assetType, int kind)
     {
         var item = Item("x") with { AssetType = assetType };
-        Assert.Equal([0, kind], Enumerable.Range(0, 12).Where(candidate => InventorySearch.IsOfKind(item, candidate)));
+        Assert.Equal([0, kind], Enumerable.Range(0, 14).Where(candidate => InventorySearch.IsOfKind(item, candidate)));
+    }
+
+    [Theory]
+    [InlineData(56, null, "Settings")]
+    [InlineData(null, 25, "Settings")]
+    [InlineData(57, 26, "Material")]
+    [InlineData(49, null, "Mesh")]
+    [InlineData(99, null, "Item (99)")]
+    public void KindsHaveTheirName(int? assetType, int? inventoryType, string expected)
+    {
+        Assert.Equal(expected, InventoryText.AssetKind(assetType, inventoryType));
     }
 
     [Fact]

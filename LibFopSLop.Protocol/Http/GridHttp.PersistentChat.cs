@@ -4,7 +4,11 @@ using System.Text;
 namespace LibFopSLop.Protocol.Http
 {
     /// <summary>One row from the PersistentChatConversationsRequest list. Direct rows name the other participant.</summary>
-    public sealed record PersistentChatConversation(string ConversationType, string ConversationId, Guid OtherParticipantId, string LastMessageId);
+    public sealed record PersistentChatConversation(string ConversationType, string ConversationId, Guid OtherParticipantId, string LastMessageId)
+    {
+        /// <summary>When the last message was written, which its id tells; null for an id without a time.</summary>
+        public DateTimeOffset? LastMessageTime => GridHttp.TimeOfMessageId(LastMessageId);
+    }
 
     /// <summary>One message row from a PersistentChatHistoryRequest page.</summary>
     public sealed record PersistentChatMessage(string ConversationId, string MessageId, Guid FromId, string FromName, string Text, int Dialog, string CreatedAt);
@@ -13,6 +17,9 @@ namespace LibFopSLop.Protocol.Http
     public sealed record PersistentChatPage(string ConversationId, int Limit, string BeforeMessageId, IReadOnlyList<PersistentChatMessage> Messages)
     {
         public string? NextCursor => Messages.Count == 0 ? null : Messages[^1].MessageId;
+
+        /// <summary>A page that is not full is the last one.</summary>
+        public bool MayHaveOlder => Messages.Count >= Limit;
     }
 
     public sealed partial class GridHttp
@@ -31,7 +38,19 @@ namespace LibFopSLop.Protocol.Http
             return string.CompareOrdinal(first, second) < 0 ? first + "_" + second : second + "_" + first;
         }
 
-        /// <summary>Lists the account's persistent-chat conversations (PersistentChatConversationsRequest, no body).</summary>
+        /// <summary>The time in a message id (UUIDv1: 100 ns steps since 15 October 1582); null for another id.</summary>
+        public static DateTimeOffset? TimeOfMessageId(string messageId)
+        {
+            const long GregorianStartTicks = 499163040000000000;
+            return TryReadTimeUuid(messageId, out var ticks) && ticks <= (ulong)(DateTimeOffset.MaxValue.Ticks - GregorianStartTicks)
+                ? new DateTimeOffset(GregorianStartTicks + (long)ticks, TimeSpan.Zero)
+                : null;
+        }
+
+        /// <summary>
+        /// Lists the account's persistent-chat conversations (PersistentChatConversationsRequest, no body). Direct rows without a
+        /// resident (system messages) and with the account itself are left out.
+        /// </summary>
         public async Task<IReadOnlyList<PersistentChatConversation>> GetPersistentChatConversationsAsync(RegionCapabilities grants, Guid agentId, CancellationToken token)
         {
             if (agentId == Guid.Empty)
@@ -46,7 +65,8 @@ namespace LibFopSLop.Protocol.Http
             }
 
             // The viewer rejects the whole discovery response before extracting any row
-            // (llchatservicehistorycore.cpp:1139-1192).
+            // (llchatservicehistorycore.cpp:1139-1195). Unlike there, a row with the account itself does not make the list
+            // worthless: the live grid sends one.
             var conversations = new List<PersistentChatConversation>(rows.Items.Count);
             var residents = new HashSet<Guid>();
             foreach (var item in rows.Items)
@@ -74,7 +94,6 @@ namespace LibFopSLop.Protocol.Http
                 var residentText = Text(entry, "other_participant_id", response.Status);
                 var tokenText = Text(entry, "last_msg_id", response.Status);
                 if (TryParseCanonicalUuid(residentText, out var resident) == false
-                    || resident == agentId
                     || TryReadTimeUuid(tokenText, out _) == false
                     || conversationId != DirectConversationId(agentId, resident)
                     || residents.Add(resident) == false)
@@ -82,7 +101,10 @@ namespace LibFopSLop.Protocol.Http
                     throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
                 }
 
-                conversations.Add(new PersistentChatConversation(type, conversationId, resident, tokenText));
+                if (resident != Guid.Empty && resident != agentId)
+                {
+                    conversations.Add(new PersistentChatConversation(type, conversationId, resident, tokenText));
+                }
             }
 
             return conversations;

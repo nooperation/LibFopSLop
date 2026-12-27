@@ -85,7 +85,7 @@ namespace LibFopSLop.LiveTests.Features
                 using var cleared = owner.Subscribe<CameraFollowClearedEvent>();
 
                 var inserted = await owner.Objects.InsertScriptAsync(objectId, personal.Id, running: true, token);
-                if (inserted.State.Running != true)
+                if (inserted.State?.Running != true)
                 {
                     throw new LiveCheckException("CameraSourceNotRunning");
                 }

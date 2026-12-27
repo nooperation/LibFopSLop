@@ -235,7 +235,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // is applied, otherwise the shared one.
             var baseSettings = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             if (baseSettings is null
-                || WorldPersonalSky.Capture(baseSettings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude) is not { } sky)
+                || WorldPersonalSky.Capture(baseSettings, TrueTime.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude) is not { } sky)
             {
                 return false;
             }
@@ -324,7 +324,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var shown = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             return kind == SettingsEditorKind.Sky || shown is null ? null
-                : WorldSettingsEditorFields.CaptureWater(shown, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition);
+                : WorldSettingsEditorFields.CaptureWater(shown, TrueTime.UtcNow, EffectiveForcedEnvironmentPosition);
         }
 
         /// <summary>onCloudMapChanged and onWaterMapChanged; the water stays the shared one until its image is changed.</summary>

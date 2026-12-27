@@ -36,6 +36,8 @@
       <Button x:Name="AddButton" Content="Add from inventory…" Click="OnAddClick" />
       <Button x:Name="TakeAllButton" Content="Copy all to inventory" Click="OnTakeAllClick"
               ToolTip.Tip="Puts everything you may copy into a new inventory folder named after the object" />
+      <Button x:Name="CodeButton" Content="Edit in Visual Studio Code" Click="OnCodeClick"
+              ToolTip.Tip="Shares the scripts and notecards of this object with Visual Studio Code on this computer. Needs Linden Lab's Second Life VSCode Plugin." />
     </WrapPanel>
     <TextBox DockPanel.Dock="Top" x:Name="FilterBox" Text="{Binding Filter}" Watermark="Filter by name or kind" Margin="0,0,0,8"
              AutomationProperties.Name="Filter the contents" />
@@ -55,7 +57,7 @@
              SelectionMode="Multiple" SelectionChanged="OnSelectionChanged"
              DoubleTapped="OnItemDoubleTapped" KeyDown="OnItemsKeyDown"
              AutomationProperties.Name="Object inventory items"
-             AutomationProperties.HelpText="Enter opens a script, notecard or texture, F2 renames, Delete removes.">
+             AutomationProperties.HelpText="Enter opens an item, F2 renames, Delete removes.">
       <ListBox.ContextMenu>
         <ContextMenu Opening="OnMenuOpening">
           <MenuItem x:Name="OpenMenu" Header="_Open" Click="OnOpenClick" />

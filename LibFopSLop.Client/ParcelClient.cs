@@ -1748,7 +1748,6 @@ namespace LibFopSLop.Client
 
                     break;
                 case MessageId.ParcelDwellReply when SimMessages.TryReadParcelDwell(packet.Body, out var dwell):
-                    NoteParcelId(dwell.LocalId, dwell.ParcelId);
                     lock (_diagnosticsGate)
                     {
                         if (_parcelDwell is { } pendingDwell && pendingDwell.LocalId != dwell.LocalId && pendingDwell.LocalId != 0)

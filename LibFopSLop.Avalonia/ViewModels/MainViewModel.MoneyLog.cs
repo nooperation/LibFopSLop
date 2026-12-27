@@ -90,11 +90,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (_moneyLogPath is { } path)
             {
-                WriteMoneyLog(() =>
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.AppendAllText(path, MoneyLog.ToLine(entry) + "\n");
-                });
+                WriteMoneyLog(() => OwnFiles.Append(path, MoneyLog.ToLine(entry) + "\n"));
             }
 
             DiagnosticsHub.Record("money-log", "Payment listed.", new { entry.Amount, entry.PartyName, entry.Reason, entry.Balance });
@@ -107,14 +103,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             var amount = transaction.SourceId == _selfId ? -transaction.Amount : transaction.DestinationId == _selfId ? transaction.Amount : 0;
             if (balance.Success && amount != 0)
             {
-                _balanceReconciler.PaymentReported(balance.TransactionId, amount, DateTimeOffset.Now);
+                _balanceReconciler.PaymentReported(balance.TransactionId, amount, TrueTime.Now);
                 WatchBalance();
             }
         }
 
         private void NoteBalanceChange(int change)
         {
-            _balanceReconciler.BalanceChanged(change, DateTimeOffset.Now);
+            _balanceReconciler.BalanceChanged(change, TrueTime.Now);
             WatchBalance();
         }
 
@@ -131,7 +127,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TakeUnexplainedBalance()
         {
-            var now = DateTimeOffset.Now;
+            var now = TrueTime.Now;
             var change = _balanceReconciler.Take(now);
             if (change != 0)
             {
@@ -155,8 +151,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (_moneyLogPath is { } path)
             {
-                var lines = _moneyLog.Entries.Select(MoneyLog.ToLine).ToArray();
-                WriteMoneyLog(() => File.WriteAllLines(path, lines));
+                var lines = string.Concat(_moneyLog.Entries.Select(static entry => MoneyLog.ToLine(entry) + "\n"));
+                WriteMoneyLog(() => OwnFiles.Write(path, lines));
             }
         }
 

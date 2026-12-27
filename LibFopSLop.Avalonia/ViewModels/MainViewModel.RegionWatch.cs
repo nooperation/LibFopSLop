@@ -24,7 +24,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     _regionWatch = new RegionWatch();
                     foreach (var name in _settings.WatchedRegions)
                     {
-                        _regionWatch.Add(name, DateTimeOffset.Now);
+                        _regionWatch.Add(name, TrueTime.Now);
                     }
                 }
 
@@ -59,9 +59,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var region = await client.Map.GetRegionAsync(name, _sessionLifetime.Token).ConfigureAwait(true);
-                if (RegionWatch.Add(region.Name, DateTimeOffset.Now))
+                if (RegionWatch.Add(region.Name, TrueTime.Now))
                 {
-                    RegionWatch.Report(region.Name, region, DateTimeOffset.Now);
+                    RegionWatch.Report(region.Name, region, TrueTime.Now);
                     SaveRegionWatch();
                 }
 
@@ -94,7 +94,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TickRegionWatch()
         {
-            if (_regionWatchRunning || RegionWatch.Regions.Count == 0 || DateTimeOffset.UtcNow < _nextRegionWatch)
+            if (_regionWatchRunning || RegionWatch.Regions.Count == 0 || TrueTime.UtcNow < _nextRegionWatch)
             {
                 return;
             }
@@ -142,7 +142,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             finally
             {
                 _regionWatchRunning = false;
-                _nextRegionWatch = DateTimeOffset.UtcNow + s_regionWatchInterval;
+                _nextRegionWatch = TrueTime.UtcNow + s_regionWatchInterval;
             }
 
             RegionWatchChanged?.Invoke(this, EventArgs.Empty);
@@ -151,7 +151,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Also the diagnostics' way to act out a region going down.</summary>
         internal void ReportWatchedRegion(string name, MapRegion region)
         {
-            if (RegionWatch.Report(name, region, DateTimeOffset.Now) == false)
+            if (RegionWatch.Report(name, region, TrueTime.Now) == false)
             {
                 return;
             }
@@ -173,7 +173,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ForgetRegionWatch()
         {
             _nextRegionWatch = default;
-            _regionWatch?.Forget(DateTimeOffset.Now);
+            _regionWatch?.Forget(TrueTime.Now);
             RegionWatchChanged?.Invoke(this, EventArgs.Empty);
         }
     }

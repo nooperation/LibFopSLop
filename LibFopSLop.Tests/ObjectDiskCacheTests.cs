@@ -273,6 +273,198 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public void AReleasedRegionLeavesMemoryOnceItIsSavedAndIsReadAgainWhenUsed()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var left = 0x000003E800000131UL;
+                var current = 0x000003E800000132UL;
+                var id = Guid.NewGuid();
+                var first = CreateSnapshot(left) with { LocalId = 41 };
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                Assert.False(cache.HasEntries(left, id));
+                cache.Store(left, first.LocalId, crc: 1, first);
+                cache.StoreMaterialOverride(left, first.LocalId, [5]);
+                cache.Store(current, 42, crc: 2, CreateSnapshot(current) with { LocalId = 42 });
+                cache.Release(left);
+
+                // Not saved yet
+                Assert.Equal(0, cache.DropReleased(TimeSpan.Zero));
+                cache.Flush();
+                Assert.Equal(0, cache.DropReleased(TimeSpan.FromHours(1)));
+                Assert.Equal((2, 2), cache.InMemory);
+                Assert.Equal(1, cache.DropReleased(TimeSpan.Zero));
+                Assert.Equal((1, 1), cache.InMemory);
+
+                Assert.True(cache.HasEntries(left, id));
+                Assert.True(cache.TryGet(left, first.LocalId, 1, out var stored));
+                Assert.Equal(first.Id, stored.Id);
+                Assert.True(cache.TryGetMaterialOverride(left, first.LocalId, out _));
+
+                // Used since the release: it stays
+                Assert.Equal(0, cache.DropReleased(TimeSpan.Zero));
+                Assert.Equal((2, 2), cache.InMemory);
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void ARegionThatWasDroppedKeepsTheCacheIdOfThisSession()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000133UL;
+                var id = Guid.NewGuid();
+                var snapshot = CreateSnapshot(handle) with { LocalId = 51 };
+                using (var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root }))
+                {
+                    // Nothing to save, so no file knows the id
+                    Assert.False(cache.HasEntries(handle, id));
+                    cache.Release(handle);
+                    Assert.Equal(1, cache.DropReleased(TimeSpan.Zero));
+                    cache.Store(handle, snapshot.LocalId, crc: 1, snapshot);
+                }
+
+                using var reopened = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                Assert.True(reopened.HasEntries(handle, id));
+                Assert.True(reopened.TryGet(handle, snapshot.LocalId, 1, out _));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        private static ObjectDiskCache.CacheRowFile Row(uint localId, int seen, uint parent = 0, Guid id = default, Guid item = default, ObjectFlags flags = 0)
+        {
+            var snapshot = CreateSnapshot(1) with
+            {
+                Id = id == Guid.Empty ? Guid.NewGuid() : id,
+                LocalId = localId,
+                ParentLocalId = parent,
+                AttachmentItemId = item,
+                Flags = flags,
+            };
+            return new ObjectDiskCache.CacheRowFile { LocalId = localId, Crc = 1, Seen = seen, Snapshot = snapshot };
+        }
+
+        private static uint[] Usable(params ObjectDiskCache.CacheRowFile[] rows)
+        {
+            return [.. ObjectDiskCache.SelectUsable(rows, 1000, static _ => false).Select(static row => row.LocalId).Order()];
+        }
+
+        [Fact]
+        public void AFileLosesRowsThatCannotBeUsedAnyMore()
+        {
+            var moved = Guid.NewGuid();
+            Assert.Equal([1u, 2, 6, 10], Usable(
+                Row(1, 1000),
+                Row(2, 990, parent: 1),
+                // Not named by a simulator for too long
+                Row(3, 1000 - ObjectDiskCache.KeptDays - 1),
+                // The parent is gone, and with it the row that hangs on this one
+                Row(4, 1000, parent: 99),
+                Row(5, 1000, parent: 4),
+                // The same object under the local id from before a restart
+                Row(6, 1000, id: moved),
+                Row(7, 995, id: moved),
+                Row(8, 1000, item: Guid.NewGuid()),
+                Row(9, 1000, flags: ObjectFlags.Temporary),
+                // From before days were recorded
+                Row(10, 0)));
+        }
+
+        [Fact]
+        public void OfTooManyRowsThoseSeenLastStay()
+        {
+            var rows = Enumerable.Range(1, ObjectDiskCache.MostRows + 5).Select(static index => Row((uint)index, index <= 5 ? 980 : 1000)).ToArray();
+            var usable = Usable(rows);
+            Assert.Equal(ObjectDiskCache.MostRows, usable.Length);
+            Assert.Equal(6u, usable[0]);
+        }
+
+        [Fact]
+        public void AHitKeepsARowForAnotherMonth()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000134UL;
+                var used = CreateSnapshot(handle) with { LocalId = 61 };
+                var forgotten = CreateSnapshot(handle) with { LocalId = 62 };
+                var options = new ObjectCacheOptions { Directory = root };
+                using (var first = new ObjectDiskCache(options) { Today = static () => 1000 })
+                {
+                    first.Store(handle, 61, crc: 1, used);
+                    first.Store(handle, 62, crc: 1, forgotten);
+                }
+
+                using (var second = new ObjectDiskCache(options) { Today = static () => 1020 })
+                {
+                    Assert.True(second.TryGet(handle, 61, 1, out _));
+                }
+
+                using var third = new ObjectDiskCache(options) { Today = static () => 1040 };
+                Assert.True(third.TryGet(handle, 61, 1, out _));
+                Assert.False(third.TryGet(handle, 62, 1, out _));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void WornAndTemporaryObjectsAreNotStoredAndReplaceAnOlderRow()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000135UL;
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                var snapshot = CreateSnapshot(handle) with { LocalId = 71 };
+                cache.Store(handle, 71, crc: 1, snapshot);
+                cache.Store(handle, 71, crc: 2, snapshot with { AttachmentItemId = Guid.NewGuid() });
+                cache.Store(handle, 72, crc: 1, snapshot with { LocalId = 72, Flags = ObjectFlags.Temporary });
+                Assert.False(cache.HasEntries(handle));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void AbandonedTemporaryFilesAreDeletedButNotOneBeingWritten()
+        {
+            var root = NewDirectory();
+            try
+            {
+                Directory.CreateDirectory(root);
+                var handle = 0x000003E800000136UL;
+                var abandoned = Path.Combine(root, "0000000000000001.objects.gz.aa.tmp");
+                var current = Path.Combine(root, "0000000000000001.objects.gz.bb.tmp");
+                File.WriteAllText(abandoned, "x");
+                File.WriteAllText(current, "x");
+                File.SetLastWriteTimeUtc(abandoned, DateTime.UtcNow.AddHours(-2));
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                cache.Store(handle, 17, crc: 1, CreateSnapshot(handle) with { LocalId = 17 });
+                cache.Flush();
+                Assert.False(File.Exists(abandoned));
+                Assert.True(File.Exists(current));
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
         private static WorldObjectSnapshot CreateSnapshot(ulong regionHandle)
         {
             return new WorldObjectSnapshot(

@@ -15,6 +15,12 @@ namespace LibFopSLop.LiveTests.Features
             var before = await recipient.Inventory.FetchFolderAsync(folder.Id, cancellationToken: token);
             var existing = before.Items.Select(item => item.Id).ToHashSet();
 
+            // An offer from somebody the recipient does not see is dropped, as in the viewer (process_offer_callingcard)
+            for (var attempt = 0; attempt < 60 && recipient.Objects.FindObserved(offerer.Avatar.Id) is null; attempt++)
+            {
+                await Task.Delay(250, token);
+            }
+
             using var offers = recipient.Subscribe<CallingCardOfferedEvent>();
             var transactionId = await offerer.CallingCards.OfferAsync(recipient.Avatar.Id, cancellationToken: token);
             CallingCardOfferedEvent? observed = null;

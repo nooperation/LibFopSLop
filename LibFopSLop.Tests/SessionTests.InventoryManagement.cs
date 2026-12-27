@@ -327,6 +327,78 @@ namespace LibFopSLop.Tests
             }, queries);
         }
 
+        [Fact]
+        public async Task DamagedEntriesDoNotHideTheRestOfAFolder()
+        {
+            var item = Guid.NewGuid();
+            var inner = Guid.NewGuid();
+            var link = Guid.NewGuid();
+            var elsewhere = Guid.NewGuid();
+            var lost = Guid.NewGuid();
+            string Item(Guid key, Guid id, Guid parent) => $"<key>{key:D}</key><map><key>item_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid><key>type</key><string>object</string><key>name</key><string>Item</string></map>";
+            string Folder(Guid id, Guid parent) => $"<key>{id:D}</key><map><key>category_id</key><uuid>{id:D}</uuid><key>parent_id</key><uuid>{parent:D}</uuid><key>type_default</key><integer>-1</integer><key>name</key><string>Folder</string><key>version</key><integer>1</integer></map>";
+            var response = $"""
+                <llsd><map><key>category_id</key><uuid>{s_managementFolder:D}</uuid><key>parent_id</key><uuid>{s_managementRoot:D}</uuid>
+                <key>type_default</key><integer>FOLDERTYPE</integer><key>name</key><string>Fixture</string><key>version</key><integer>1</integer>
+                <key>_embedded</key><map>
+                <key>categories</key><map>{Folder(inner, s_managementFolder)}{Folder(Guid.NewGuid(), elsewhere)}<key>{Guid.NewGuid():D}</key><string/></map>
+                <key>items</key><map>{Item(item, item, inner)}{Item(Guid.NewGuid(), Guid.NewGuid(), inner)}{Item(elsewhere, elsewhere, elsewhere)}<key>{Guid.NewGuid():D}</key><map/></map>
+                <key>links</key><map><key>{link:D}</key><map><key>item_id</key><uuid>{link:D}</uuid><key>parent_id</key><uuid>{s_managementFolder:D}</uuid>
+                <key>type</key><string>link</string><key>linked_id</key><uuid>{lost:D}</uuid>
+                <key>_embedded</key><map><key>item</key><map><key>item_id</key><uuid>{lost:D}</uuid><key>parent_id</key><uuid>{Guid.Empty:D}</uuid><key>type</key><string>object</string></map></map></map></map>
+                </map></map></llsd>
+                """;
+            await WithInventoryManagementClientAsync((request, _) =>
+                Task.FromResult(GridFixture.Ok(response.Replace("FOLDERTYPE", request.RequestUri!.AbsolutePath.Contains("current", StringComparison.Ordinal) ? "46" : "-1"))), async (client, token) =>
+            {
+                var contents = await client.Inventory.FetchFolderAsync(s_managementFolder, InventorySource.Personal, 2, token);
+                Assert.Equal(inner, Assert.Single(contents.Folders).Id);
+                Assert.Equal(item, Assert.Single(contents.Items).Id);
+                Assert.Equal(lost, Assert.Single(contents.Links).Item?.Id);
+                Assert.Equal(5, contents.Damaged);
+
+                // What is worn is never read in part
+                var error = await Assert.ThrowsAsync<GridException>(() => client.Appearance.FetchCurrentOutfitAsync(token));
+                Assert.Equal(GridErrorCode.InvalidCapabilityResponse, error.Code);
+            });
+        }
+
+        [Fact]
+        public async Task ItemsInNoFolderAreMovedIntoLostAndFound()
+        {
+            var peer = new SimulatorFixture();
+            var lostAndFound = Guid.NewGuid();
+            var login = new LoginData(GridFixture.Agent, GridFixture.Session, GridFixture.CircuitCode, GridFixture.Simulator, GridFixture.RegionHandle, GridFixture.Seed)
+            {
+                Inventory = new LoginInventory(s_managementRoot, [new LoginInventoryFolder(lostAndFound, s_managementRoot, "Lost And Found", 16, 1)]),
+            };
+            var ids = Enumerable.Range(0, 21).Select(static _ => Guid.NewGuid()).ToArray();
+
+            // One names the null folder, one names none, and one entry is damaged
+            var rows = string.Concat(ids.Select((id, index) => $"""
+                <key>{id:D}</key><map><key>item_id</key><uuid>{id:D}</uuid>{(index == 0 ? string.Empty : $"<key>parent_id</key><uuid>{Guid.Empty:D}</uuid>")}
+                <key>type</key><string>object</string><key>name</key><string>Lost</string></map>
+                """)) + $"<key>{Guid.NewGuid():D}</key><map><key>name</key><string>Damaged</string></map>";
+            await WithInventoryManagementClientAsync((request, _) =>
+            {
+                Assert.Equal("/ais/orphans", request.RequestUri!.AbsolutePath);
+                return Task.FromResult(GridFixture.Ok($"<llsd><map><key>_embedded</key><map><key>items</key><map>{rows}</map></map></map></llsd>"));
+            }, async (client, token) =>
+            {
+                var recovering = client.Inventory.RecoverLostItemsAsync(token);
+                var first = await peer.ExpectAsync(MessageId.MoveInventoryItem, token);
+                peer.Ack(110, first.Sequence);
+                var second = await peer.ExpectAsync(MessageId.MoveInventoryItem, token);
+                peer.Ack(111, second.Sequence);
+                Assert.Equal([20, 1], new int[] { first.Body[33], second.Body[33] });
+                Assert.Equal((byte)0, first.Body[32]);
+                Assert.Equal(lostAndFound, new Guid(second.Body.AsSpan(50, 16), bigEndian: true));
+                var recovered = await recovering;
+                Assert.Equal(ids.Order(), recovered.Select(item => item.Id).Order());
+                Assert.All(recovered, item => Assert.Equal(lostAndFound, item.ParentId));
+            }, peer, login);
+        }
+
         private static async Task WithInventoryManagementClientAsync(
             Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> ais,
             Func<SecondLifeClient, CancellationToken, Task> exercise,

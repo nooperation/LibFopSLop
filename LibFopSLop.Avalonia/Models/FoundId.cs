@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text.RegularExpressions;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Models
 {
@@ -15,6 +16,8 @@ namespace LibFopSLop.Avalonia.Models
         ShowFolder,
         View,
         Play,
+        Place,
+        Experience,
     }
 
     /// <summary>One thing that has an ID: what it is, its name and how it is opened.</summary>
@@ -32,10 +35,20 @@ namespace LibFopSLop.Avalonia.Models
             FoundIdAction.ShowItem or FoundIdAction.ShowFolder => "Show in inventory",
             FoundIdAction.View => "View",
             FoundIdAction.Play => "Play for me",
+            FoundIdAction.Place => "Show place",
+            FoundIdAction.Experience => "Experience",
             _ => "Open",
         };
 
         public override string ToString() => Name.Length == 0 ? Kind : $"{Kind}: {Name}";
+
+        /// <summary>A parcel; null when the grid's answer names no region, which is how it answers for one that is gone.</summary>
+        public static FoundId? OfPlace(Guid id, ParcelInfo place)
+        {
+            return place.SimName.Length == 0
+                ? null
+                : new FoundId("Place", place.Name.Length == 0 ? place.SimName : $"{place.Name}, {place.SimName}", FoundIdAction.Place, id);
+        }
 
         /// <summary>The first ID in a text, which may be a link or a line of a script; null without one.</summary>
         public static Guid? FirstIn(string? text)

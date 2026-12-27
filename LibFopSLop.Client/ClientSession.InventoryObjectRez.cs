@@ -4,13 +4,13 @@ namespace LibFopSLop.Client
     {
         private const int TrashFolderType = 14;
 
-        public Task<WorldObjectSnapshot> RezInventoryObjectAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken token)
+        public Task<IReadOnlyList<WorldObjectSnapshot>> RezInventoryObjectsAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken token)
         {
-            return Objects.RunInventoryMutationAsync<WorldObjectSnapshot>(null, "RezInventory", ct => RezInventoryObjectCoreAsync(itemId, placement, ct), token);
+            return Objects.RunInventoryMutationAsync<IReadOnlyList<WorldObjectSnapshot>>(null, "RezInventory", ct => RezInventoryObjectsCoreAsync(itemId, placement, ct), token);
         }
 
-        /// <summary>Rezzes a personal inventory object from the viewer's drag-and-drop rules.</summary>
-        private async Task<WorldObjectSnapshot> RezInventoryObjectCoreAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken token)
+        /// <summary>Rezzes a personal inventory object from the viewer's drag-and-drop rules; one item may hold several objects.</summary>
+        private async Task<IReadOnlyList<WorldObjectSnapshot>> RezInventoryObjectsCoreAsync(Guid itemId, InventoryObjectPlacement placement, CancellationToken token)
         {
             const uint CoalescedObjectFlag = 0x200000;
             var context = GetRegionContext();
@@ -39,29 +39,29 @@ namespace LibFopSLop.Client
                 var removeItem = (ownerMask & (uint)ObjectPermissionBits.Copy) == 0 || inTrash;
                 await ReadInventoryManagementFolderAsync(details.Item.ParentId, ct, inTrash ? GetTrashId() : null).ConfigureAwait(false);
                 var flags = unchecked((uint)RequireInventoryWireField(details.Item.Flags, "InventoryObjectRez", "Flags"));
-                if ((flags & CoalescedObjectFlag) != 0)
-                {
-                    throw new ObjectException("CoalescedInventoryObjectRezUnsupported");
-                }
                 var item = ToWireInventoryItem(details, "InventoryObjectRez");
                 var creatorFallback = details.CreatorId is null || details.CreatorId == Guid.Empty;
-                var world = await Objects
-                    .RezInventoryWithinMutationAsync(item, placement, removeItem, ct, verifyCreator: creatorFallback == false)
-                    .ConfigureAwait(false);
+                IReadOnlyList<WorldObjectSnapshot> roots = (flags & CoalescedObjectFlag) != 0
+                    ? await Objects.RezTogetherWithinMutationAsync(item, placement, removeItem, ct).ConfigureAwait(false)
+                    : [await Objects.RezInventoryWithinMutationAsync(item, placement, removeItem, ct, verifyCreator: creatorFallback == false).ConfigureAwait(false)];
                 if (removeItem == false)
                 {
                     var retained = await FetchInventoryItemDetailsAsync(itemId, InventorySource.Personal, ct).ConfigureAwait(false);
                     if (retained.OwnerId != AgentId || retained.Item.ParentId != item.FolderId || retained.Item.Name != item.Name)
                     {
-                        throw new ObjectException("InventoryObjectRezOriginalRetentionUnconfirmed", world.Id);
+                        throw new ObjectException("InventoryObjectRezOriginalRetentionUnconfirmed", roots[0].Id);
                     }
                 }
 
-                _events.TryWrite(new InventoryObjectRezzedEvent(itemId, world.Id, world.Properties?.ItemId == itemId)
+                foreach (var world in roots)
                 {
-                    RemovedFromInventory = removeItem,
-                });
-                return world;
+                    _events.TryWrite(new InventoryObjectRezzedEvent(itemId, world.Id, world.Properties?.ItemId == itemId)
+                    {
+                        RemovedFromInventory = removeItem,
+                    });
+                }
+
+                return roots;
             }
             finally
             {

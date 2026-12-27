@@ -1,11 +1,16 @@
 # OpenJPEG upstream tracking
 
 This project is a C# port of the **decoder** half of OpenJPEG (BSD-2-Clause, see `LibFopSLop.Jpeg2000/LICENSE-OpenJPEG.txt`; C# file names below are in `LibFopSLop.Jpeg2000/`), plus a
-minimal lossless encoder (`Jpeg2000Encoder.cs`) whose MQ coder (`mqc.c` encode), packet-header bit writer (`bio.c`),
+compact encoder (`Jpeg2000Encoder.cs`) whose MQ coder (`mqc.c` encode), packet-header bit writer (`bio.c`),
 tag trees (`tgt.c`), packet header layout (`t2.c` `opj_t2_encode_packet`), forward 5/3 (`dwt.c`
 `opj_dwt_encode_and_deinterleave_h_one_row`) and RCT follow upstream; its tier-1 is a straightforward
 EBCOT implementation (not a port of `t1.c`'s encoder). Encoder-side upstream fixes in those functions should
 be mirrored there; `EncoderTests.OfficialDecoderAgrees` checks output against the native `opj_decompress`.
+`Jpeg2000Encoder.Lossy.cs` adds the 9/7 transform and band norms (`dwt.c`), ICT (`mct.c`), rate allocation over quality
+layers (`tcd.c` `opj_tcd_rateallocate`, `opj_tcd_makelayer`) and the pass ends of `opj_t1_encode_cblk`, with the layers and
+rates of the official viewer (`llimagej2coj.cpp:228-258`). Distortion is computed exactly instead of with `t1.c`'s tables.
+On five pictures at 8:1 it was between 0.02 dB below and 0.05 dB above `opj_compress -I -p RLCP` at the same size
+(2026-12-27; 1024 × 1024 in 190 ms).
 
 | | |
 |---|---|

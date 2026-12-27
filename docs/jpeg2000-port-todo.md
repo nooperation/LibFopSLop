@@ -1,7 +1,7 @@
 # JPEG 2000 port (OpenJPEG → C#) todo
 
 `LibFopSLop.Jpeg2000` is a managed, memory-safe, allocation-light C# port of the OpenJPEG decoder plus a
-minimal lossless encoder (profile uploads). It replaced CoreJ2K for both decoding and encoding; CoreJ2K is
+compact encoder, lossless and lossy (uploads). It replaced CoreJ2K for both decoding and encoding; CoreJ2K is
 no longer referenced. The port must run unchanged on desktop and mobile (no native code), be as fast as we
 can make it, and stay easy to re-sync with upstream OpenJPEG. The completed task list, benchmarks and
 rejected experiments are in `docs/archive/todo/jpeg2000-port-todo.md`.

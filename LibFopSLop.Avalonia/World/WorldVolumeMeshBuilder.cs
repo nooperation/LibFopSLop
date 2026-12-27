@@ -305,6 +305,28 @@ namespace LibFopSLop.Avalonia.World
             return generator.CountFaces(VolumeParams.FromParameters(EffectiveParameters(worldObject)));
         }
 
+        /// <summary>
+        /// How many of an object's face materials belong to a face that exists. A TextureEntry decodes to 45 of them whatever
+        /// the object, and what lies past its last face is never drawn, so its textures need not be fetched
+        /// (LLVOVolume::setNumTEs keeps the official list at the volume's faces, llvovolume.cpp:2101). A mesh that is not here
+        /// yet may have LL_SCULPT_MESH_MAX_FACES (llvolume.h:204).
+        /// </summary>
+        internal static int TexturedFaceCount(WorldSceneObject worldObject)
+        {
+            const int MeshMaximum = 8;
+            var all = worldObject.FaceMaterials.Count;
+            if (all <= 1 || worldObject.Shape is WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass)
+            {
+                return all;
+            }
+
+            var isMesh = worldObject.GeometryAssetId != Guid.Empty && (worldObject.SculptType & 0x07) == 0x05;
+            var count = isMesh
+                ? worldObject.Geometry?.MaterialSlotCount is > 0 and var slots ? slots : MeshMaximum
+                : VolumeFaceCount(worldObject);
+            return count > 0 ? Math.Min(all, count) : all;
+        }
+
         /// <summary>The canonical unit sphere / cylinder renderPhysicsShape draws for implicit shapes (detail 3).</summary>
         internal static VolumeParams CanonicalVolume(bool sphere)
         {
@@ -501,6 +523,9 @@ namespace LibFopSLop.Avalonia.World
             return new PrimitiveTemplate(templateVertices.ToArray(), templateIndices.ToArray());
         }
 
+        // MAX_AREA_TO_AREA_RATIO in validate_sculpt_geometry (llvolume.cpp:3223)
+        private const float MaximumSculptAreaRatio = 16f;
+
         private readonly record struct PrimitiveTemplateKey(WorldPrimitiveParameters Parameters, float Detail, bool FlatFaces);
 
         private sealed record PrimitiveTemplate(WorldVertex[] Vertices, uint[] Indices);
@@ -536,7 +561,14 @@ namespace LibFopSLop.Avalonia.World
                 return;
             }
 
-            generator.EmitFaces(vertices, indices, volume, sculptMap.SculptType, objectTransform, firstMaterialSlot, materialCount);
+            var firstVertex = vertices.Count;
+            var firstIndex = indices.Count;
+            if (generator.EmitFaces(vertices, indices, volume, sculptMap.SculptType, objectTransform, firstMaterialSlot, materialCount, checksArea: true) == false)
+            {
+                // One bad face hides the whole object (sculptGenerateEmptyPlaceholder)
+                CollectionsMarshal.SetCount(vertices, firstVertex);
+                CollectionsMarshal.SetCount(indices, firstIndex);
+            }
         }
 
         /// <summary>
@@ -1782,14 +1814,19 @@ namespace LibFopSLop.Avalonia.World
             /// LLVolume::createVolumeFaces + LLVolumeFace::create, emitting each face with its volume face
             /// index as the material slot.
             /// </summary>
-            public void EmitFaces(
+            /// <summary>
+            /// Appends every face. With <paramref name="checksArea"/> it stops with false at the first face that is no
+            /// proper surface (<see cref="HasSaneArea"/>).
+            /// </summary>
+            public bool EmitFaces(
                 List<WorldVertex> vertices,
                 List<uint> indices,
                 in VolumeParams volume,
                 byte sculptType,
                 Matrix4x4 transform,
                 int firstMaterialSlot,
-                int materialCount)
+                int materialCount,
+                bool checksArea = false)
             {
                 var normalTransform = Matrix4x4.Invert(transform, out var inverseTransform)
                     ? Matrix4x4.Transpose(inverseTransform)
@@ -1845,9 +1882,61 @@ namespace LibFopSLop.Avalonia.World
                         : CreateSide(volume, face, typeMask, numS, sculptType);
                     if (built)
                     {
+                        if (checksArea && HasSaneArea() == false)
+                        {
+                            return false;
+                        }
+
                         AppendFace(vertices, indices, transform, normalTransform, MaterialSlot(firstMaterialSlot, materialCount, faceIndex));
                     }
                 }
+
+                return true;
+            }
+
+            /// <summary>
+            /// validate_sculpt_geometry (llvolume.cpp:3170-3239): a sculpt covers about as much area as the box around it.
+            /// A picture of noise makes a ball of overlapping triangles with many times that area, which costs a lot to
+            /// draw and is mostly made to do harm. Unlike there, a face without any area passes: the end caps of a flat
+            /// sculpt on a box path are one, and they hide nothing.
+            /// </summary>
+            private bool HasSaneArea()
+            {
+                if (_faceVertexCount < 3 || _faceIndexCount < 3)
+                {
+                    return true;
+                }
+
+                var minimum = new Vector3(float.MaxValue);
+                var maximum = new Vector3(float.MinValue);
+                for (var vertex = 0; vertex < _faceVertexCount; vertex++)
+                {
+                    minimum = Vector3.Min(minimum, _facePositions[vertex]);
+                    maximum = Vector3.Max(maximum, _facePositions[vertex]);
+                }
+
+                var size = maximum - minimum;
+                var box = 2f * (size.X * size.Y + size.X * size.Z + size.Y * size.Z);
+                if (float.IsFinite(box) == false)
+                {
+                    return false;
+                }
+
+                if (box <= 1.1920929e-7f)
+                {
+                    return true;
+                }
+
+                var area = 0f;
+                for (var index = 0; index + 2 < _faceIndexCount; index += 3)
+                {
+                    var corner = _facePositions[_faceIndices[index]];
+                    area += Vector3.Cross(
+                        _facePositions[_faceIndices[index + 1]] - corner,
+                        _facePositions[_faceIndices[index + 2]] - corner).Length() * 0.5f;
+                }
+
+                return float.IsFinite(area) && area / box <= MaximumSculptAreaRatio;
             }
 
             private void ResetFace(int vertexCount, int indexCount)

@@ -1521,7 +1521,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             // The day in UTC, as the official profile shows it (panel_profile_secondlife.xml:17-21)
             var start = since.Value.UtcDateTime.Date;
-            var now = DateTime.UtcNow.Date;
+            var now = TrueTime.UtcNow.UtcDateTime.Date;
             var years = now.Year - start.Year;
             var months = now.Month - start.Month;
             var days = now.Day - start.Day;

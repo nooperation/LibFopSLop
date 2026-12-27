@@ -21,23 +21,30 @@ namespace LibFopSLop.Avalonia.ViewModels
         public event EventHandler? EnvironmentSettingsSaved;
 
         /// <summary>Asks the main window to open the fixed sky/water editor (on an item, or a copy of the current one).</summary>
-        public event EventHandler<(SettingsEditorKind Kind, InventoryItem? Item, InventorySource Source)>? EnvironmentEditorRequested;
+        public event EventHandler<(SettingsEditorKind Kind, InventoryItem? Item, InventorySource Source, ObjectItemTarget? InObject)>? EnvironmentEditorRequested;
 
-        public void RequestEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source)
+        public void RequestEnvironmentEditor(SettingsEditorKind kind, InventoryItem? item, InventorySource source, ObjectItemTarget? inObject = null)
         {
             if (RlvPermits(RlvViewerFeature.Environment) == false)
             {
                 return;
             }
 
-            EnvironmentEditorRequested?.Invoke(this, (kind, item, source));
+            EnvironmentEditorRequested?.Invoke(this, (kind, item, source, inObject));
         }
 
         /// <summary>Asks the main window to open the day cycle editor (EV3) on an item, or a copy of the shared day.</summary>
-        public event EventHandler<(InventoryItem? Item, InventorySource Source)>? DayCycleEditorRequested;
+        public event EventHandler<(InventoryItem? Item, InventorySource Source, ObjectItemTarget? InObject)>? DayCycleEditorRequested;
 
-        public void RequestDayCycleEditor(InventoryItem? item, InventorySource source) =>
-            DayCycleEditorRequested?.Invoke(this, (item, source));
+        public void RequestDayCycleEditor(InventoryItem? item, InventorySource source, ObjectItemTarget? inObject = null)
+        {
+            if (RlvPermits(RlvViewerFeature.Environment) == false)
+            {
+                return;
+            }
+
+            DayCycleEditorRequested?.Invoke(this, (item, source, inObject));
+        }
 
         /// <summary>
         /// Starts (or continues) an edit: <paramref name="frame"/>, or the sky/water now showing when null, becomes the
@@ -47,8 +54,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var baseSettings = _localDay ?? _parcelEnvironmentSettings ?? _regionEnvironmentSettings ?? _environmentSettings;
             frame ??= kind == SettingsEditorKind.Sky
-                ? (_personalSky ?? (baseSettings is null ? null : WorldPersonalSky.Capture(baseSettings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude)))
-                : (_localWater ?? (baseSettings is null ? null : WorldSettingsEditorFields.CaptureWater(baseSettings, DateTimeOffset.UtcNow, EffectiveForcedEnvironmentPosition)));
+                ? (_personalSky ?? (baseSettings is null ? null : WorldPersonalSky.Capture(baseSettings, TrueTime.UtcNow, EffectiveForcedEnvironmentPosition, CurrentEnvironmentAltitude)))
+                : (_localWater ?? (baseSettings is null ? null : WorldSettingsEditorFields.CaptureWater(baseSettings, TrueTime.UtcNow, EffectiveForcedEnvironmentPosition)));
             if (frame is null)
             {
                 return null;
@@ -154,14 +161,15 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// Save (an existing modifiable item) or Save As / first save (a new item in the Settings folder, typed by the
         /// inventory subtype): doApplyUpdateInventory, llfloatereditenvironmentbase.cpp:314-327. Returns the item.
         /// </summary>
-        public Task<InventoryItem> SaveEnvironmentSettingsAsync(SettingsEditorKind kind, LlsdXml.Map frame, string name, InventoryItem? existing) =>
-            SaveSettingsDocumentAsync((byte)kind, WorldSettingsEditorFields.Document(kind, frame, name.Trim()), name, existing);
+        public Task<InventoryItem> SaveEnvironmentSettingsAsync(SettingsEditorKind kind, LlsdXml.Map frame, string name, InventoryItem? existing, ObjectItemTarget? inObject = null) =>
+            SaveSettingsDocumentAsync((byte)kind, WorldSettingsEditorFields.Document(kind, frame, name.Trim()), name, existing, inObject);
 
         /// <summary>
         /// Saves a complete settings document (sky, water or day cycle; <paramref name="settingsType"/> 0/1/2): over
-        /// <paramref name="existing"/>, or into a new item in the Settings folder created with that subtype.
+        /// <paramref name="existing"/>, in <paramref name="inObject"/> when it is there, or into a new item in the Settings folder
+        /// created with that subtype.
         /// </summary>
-        public async Task<InventoryItem> SaveSettingsDocumentAsync(byte settingsType, LlsdXml.Map document, string name, InventoryItem? existing)
+        public async Task<InventoryItem> SaveSettingsDocumentAsync(byte settingsType, LlsdXml.Map document, string name, InventoryItem? existing, ObjectItemTarget? inObject = null)
         {
             if (_session.Client is not { } client)
             {
@@ -170,6 +178,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             name = name.Trim();
             var token = _sessionLifetime.Token;
+            if (existing is not null && inObject is not null)
+            {
+                var inside = await client.Objects.SaveSettingsAsync(inObject.ObjectId, existing.Id, document, token).ConfigureAwait(true);
+                DiagnosticsHub.Record("environment-edit", "Environment settings saved in an object.", new { settingsType, name, itemId = existing.Id, assetId = inside, inObject.ObjectId });
+                inObject.Saved?.Invoke();
+                return existing with { AssetId = inside };
+            }
+
             var item = existing;
             int? createdFlags = null;
             if (item is null)
@@ -190,11 +206,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Reads a settings item's document (sky/water frame) for editing.</summary>
-        public async Task<LlsdXml.Map?> LoadEnvironmentSettingsAsync(InventoryItem item, InventorySource source)
+        public async Task<LlsdXml.Map?> LoadEnvironmentSettingsAsync(InventoryItem item, InventorySource source, ObjectItemTarget? inObject = null)
         {
             if (_session.Client is not { } client)
             {
                 return null;
+            }
+
+            if (inObject is not null)
+            {
+                return (await client.Objects.GetSettingsAsync(inObject.ObjectId, item.Id, _sessionLifetime.Token).ConfigureAwait(true)).Settings as LlsdXml.Map;
             }
 
             var assetId = item.AssetId ?? Guid.Empty;

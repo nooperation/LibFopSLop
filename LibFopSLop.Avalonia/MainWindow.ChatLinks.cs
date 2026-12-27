@@ -83,12 +83,7 @@ public partial class MainWindow : ILinkHost
             return "refused";
         }
 
-        if (WindowState == WindowState.Minimized)
-        {
-            WindowState = WindowState.Normal;
-        }
-
-        Activate();
+        BringToFront();
         string result;
         if (viewModel.IsConnected)
         {
@@ -111,18 +106,25 @@ public partial class MainWindow : ILinkHost
     }
 
     /// <summary>The diagnostics <c>chatLinks menu</c>: the headers of the first link's context menu.</summary>
-    internal IReadOnlyList<string> DescribeChatLinkMenu(string text)
+    /// <param name="text">The text with the link.</param>
+    /// <param name="pick">The beginning of the entry to click, or empty.</param>
+    internal IReadOnlyList<string> DescribeChatLinkMenu(string text, string pick = "")
     {
-        var match = SlUrlMatcher.FindAll(text).FirstOrDefault(candidate => candidate.IsLink == true);
+        var match = GridTimes.AddTo(SlUrlMatcher.FindAll(text), text, TrueTime.Now).FirstOrDefault(candidate => candidate.IsLink == true);
         if (match is null)
         {
             return [];
         }
 
         var label = SlUrlMatcher.ResolveLabel(match, _viewModel?.ChatLinkNames);
-        return BuildChatLinkMenu(match, label, LinkSafety.Check(match, label, text)).Items
-            .OfType<MenuItem>()
-            .Select(item => item.Header?.ToString() ?? string.Empty)
+        var items = BuildChatLinkMenu(match, label, LinkSafety.Check(match, label, text)).Items.OfType<MenuItem>().ToArray();
+        if (pick.Length > 0 && items.FirstOrDefault(item => item.IsEnabled && item.Header?.ToString()?.StartsWith(pick, StringComparison.Ordinal) == true) is { } picked)
+        {
+            picked.RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        }
+
+        return items
+            .Select(item => $"{item.Header}{(item.IsEnabled ? string.Empty : " (off)")}")
             .ToArray();
     }
 
@@ -458,9 +460,8 @@ public partial class MainWindow : ILinkHost
     {
         if (first == "create")
         {
-            // This viewer has no group creation panel; the groups list is the closest place.
-            ShowViewerPanels(1);
-            return "groups";
+            viewModel.RequestCreateGroup();
+            return "group";
         }
 
         if (first == "list" && verb == "show")
@@ -547,9 +548,9 @@ public partial class MainWindow : ILinkHost
                 viewModel.RequestObjectProperties(objectId, string.Empty);
                 return "object-inspect";
             case "zoomin":
-                if (WorldViewport.Scene?.TryGetObject(objectId, out var worldObject) == true && worldObject is not null)
+                if (viewModel.RenderScene.TryGetObject(objectId, out var worldObject) && worldObject is not null)
                 {
-                    WorldViewport.FrameObjectAt(objectId, default);
+                    FrameInWorld(objectId, worldObject.Position);
                     return "object-zoom";
                 }
 
@@ -810,11 +811,37 @@ public partial class MainWindow : ILinkHost
     internal ContextMenu BuildChatLinkMenu(SlUrlMatch match, string label, LinkSafetyReport safety, bool trusted = false)
     {
         var menu = new ContextMenu();
+        void AddGridTime(GridTimeMatch time)
+        {
+            var now = TrueTime.Now;
+            var use24Hours = _viewModel?.Settings.Use24HourClock == true;
+            menu.Items.Add(new MenuItem { Header = time.Describe(now, use24Hours), IsEnabled = false });
+            foreach (var (header, minutes) in new[] { ("Remind me ten minutes before", 10), ("Remind me at that time", 0) })
+            {
+                var due = time.From.AddMinutes(-minutes);
+                Add(header, () => SetReminderAsync(due), time.IsDayKnown && due > now);
+            }
+
+            Add("Copy in my time", () => CopyTextAsync(time.OwnTime(use24Hours)));
+
+            Task SetReminderAsync(DateTimeOffset due)
+            {
+                _viewModel?.RemindOf(due, time.Line);
+                return Task.CompletedTask;
+            }
+        }
+
         void Add(string header, Func<Task> action, bool enabled = true)
         {
             var item = new MenuItem { Header = header, IsEnabled = enabled };
             item.Click += async (_, _) => await action();
             menu.Items.Add(item);
+        }
+
+        if (match is GridTimeMatch time)
+        {
+            AddGridTime(time);
+            return menu;
         }
 
         Task Open() => OpenChatLinkAsync(match, label, safety, trusted);
@@ -886,6 +913,12 @@ public partial class MainWindow : ILinkHost
                 if (_viewModel is { } objectOwner)
                 {
                     Add("Block...", () => objectOwner.MuteObjectAsync(match.Id, label));
+                    if (Guid.TryParse(slurl.AppQueryMap.GetValueOrDefault("owner"), out var blockedOwner) && blockedOwner != objectOwner.SelfId
+                        && slurl.AppQueryMap.GetValueOrDefault("groupowned") is not ("true" or "1"))
+                    {
+                        Add("Block Owner...", async () => await objectOwner.BlockResidentAsync(blockedOwner, await objectOwner.OwnerNameAsync(blockedOwner, label)));
+                    }
+
                     Add("Report Abuse...", () => ShowAbuseReportAsync(match.Id, label, isObject: true));
                 }
 

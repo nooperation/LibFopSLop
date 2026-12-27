@@ -21,8 +21,27 @@ namespace LibFopSLop.Avalonia.Views
         private void InitializeExternalEditor()
         {
             _externalTimer.Tick += async (_, _) => await TakeExternalChangeAsync();
+            if (ViewModel is { Live: { } live } editor)
+            {
+                void TakeSaved(Guid objectId, Guid itemId, string text)
+                {
+                    if (objectId == live.ObjectId && itemId == editor.ItemId)
+                    {
+                        editor.TakeSavedElsewhere(text);
+                    }
+                }
+
+                editor.Owner.EditorSharing.TextSaved += TakeSaved;
+                Closed += (_, _) => editor.Owner.EditorSharing.TextSaved -= TakeSaved;
+            }
+
             Closed += (_, _) =>
             {
+                if (ViewModel is { IsScript: true } view)
+                {
+                    view.Owner.EditorSharing.UnshareScript(view.Live?.ObjectId ?? Guid.Empty, view.ItemId);
+                }
+
                 _externalTimer.Stop();
                 _externalFile?.Dispose();
                 _externalFile = null;
@@ -31,8 +50,12 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnOpenExternallyClick(object? sender, RoutedEventArgs e) => OpenExternally();
 
-        /// <summary>Opens the script in the program from the settings; false when that did not work.</summary>
-        internal bool OpenExternally()
+        private void OnOpenInCodeClick(object? sender, RoutedEventArgs e) => _ = OpenInCodeAsync(launch: true);
+
+        /// <summary>
+        /// openInVSCode (llpreviewscript.cpp): a script in an object you may change opens together with the object, any other from a file.
+        /// </summary>
+        internal async Task<bool> OpenInCodeAsync(bool launch)
         {
             if (ViewModel is not { IsScript: true } view)
             {
@@ -45,9 +68,55 @@ namespace LibFopSLop.Avalonia.Views
                 return false;
             }
 
+            var sharing = view.Owner.EditorSharing;
+            var objectId = view.Live?.ObjectId ?? Guid.Empty;
+            var rootId = Guid.Empty;
+            string error;
+            if (view.Live is not null && view.CanSave)
+            {
+                if (view.IsDirty)
+                {
+                    view.ReportFileError("Save the script first; Visual Studio Code opens it as it is in the object.");
+                    return false;
+                }
+
+                error = sharing.IsShared(objectId) ? string.Empty : await sharing.ShareObjectAsync(objectId);
+                rootId = sharing.RootOfShared(objectId);
+            }
+            else
+            {
+                error = WriteExternalFile(view) ? await sharing.ShareScriptAsync(objectId, view.ItemId, view.ItemName) : view.ErrorMessage;
+            }
+
+            var script = rootId == Guid.Empty ? EditorLink.EditorLinkScripts.SubscriptionId(objectId, view.ItemId) : view.ItemId.ToString("D");
+            if (error.Length == 0 && launch)
+            {
+                error = EditorLink.EditorLinkLauncher.Open(EditorLink.EditorLinkLauncher.AddressFor(sharing.Port, rootId, script));
+            }
+
+            if (error.Length > 0)
+            {
+                view.ReportFileError(error);
+                return false;
+            }
+
+            if (rootId == Guid.Empty)
+            {
+                _externalTimer.Start();
+            }
+
+            view.ReportStatus(rootId != Guid.Empty ? "Open in Visual Studio Code, together with the object."
+                : view.CanSave ? "Open in Visual Studio Code. Saving there saves the script; keep this window open."
+                : "Open in Visual Studio Code. You cannot save this script, so changes there stay on this computer.");
+            return true;
+        }
+
+        /// <summary>Puts the script in the file the other program opens and watches it.</summary>
+        private bool WriteExternalFile(ViewModels.EditorViewModel view)
+        {
             try
             {
-                var folder = Path.Combine(Path.GetTempPath(), "LibFopSLop-scripts");
+                var folder = EditorLink.EditorLinkService.FileFolder;
                 Directory.CreateDirectory(folder);
                 var path = Path.Combine(folder, ExternalEditor.FileNameFor(view.ItemName, view.Live?.ObjectId ?? Guid.Empty, view.ItemId, view.IsLuauLanguage));
                 if (_externalFile is not null && _externalFile.Path != path)
@@ -64,6 +133,34 @@ namespace LibFopSLop.Avalonia.Views
             {
                 view.ReportFileError($"The script could not be written to a file: {exception.Message}");
                 return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>Opens the script in the program from the settings; false when that did not work.</summary>
+        internal bool OpenExternally()
+        {
+            if (ViewModel is not { IsScript: true } view)
+            {
+                return false;
+            }
+
+            if (view.IsBusy)
+            {
+                view.ReportStatus("Wait until the script has loaded.");
+                return false;
+            }
+
+            if (WriteExternalFile(view) == false || _externalFile is null)
+            {
+                return false;
+            }
+
+            if (EditorLink.EditorLinkLauncher.IsVisualStudioCode(view.Owner.Settings.ExternalEditor))
+            {
+                // Its Second Life extension looks for the viewer when it sees such a file
+                _ = view.Owner.EditorSharing.ShareScriptAsync(view.Live?.ObjectId ?? Guid.Empty, view.ItemId, view.ItemName);
             }
 
             var error = ExternalEditor.Open(view.Owner.Settings.ExternalEditor, _externalFile.Path);
@@ -125,6 +222,9 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            view.Owner.EditorSharing.ReportCompiled(
+                view.Live?.ObjectId ?? Guid.Empty, view.ItemId, view.Errors.Count == 0, view.IsRunning, [.. view.Errors], view.CompileTarget.Value is "luau" or "lsl-luau");
+
             try
             {
                 if (_externalSaving == false)
@@ -132,7 +232,7 @@ namespace LibFopSLop.Avalonia.Views
                     _externalFile.Write(view.Text);
                 }
 
-                _externalFile.WriteErrors(view.Errors.Select(static row => row.Text).ToArray(), DateTimeOffset.Now);
+                _externalFile.WriteErrors(view.Errors.Select(static row => row.Text).ToArray(), TrueTime.Now);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

@@ -254,8 +254,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (!client.Chat.HasLoadedServerMuteList)
                 {
                     await client.Chat.RequestServerMuteListAsync(_owner.SessionToken).ConfigureAwait(true);
-                    var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-                    while (!client.Chat.HasLoadedServerMuteList && DateTimeOffset.UtcNow < deadline)
+                    var deadline = TrueTime.UtcNow.AddSeconds(15);
+                    while (!client.Chat.HasLoadedServerMuteList && TrueTime.UtcNow < deadline)
                     {
                         await Task.Delay(250, _owner.SessionToken).ConfigureAwait(true);
                     }
@@ -322,7 +322,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 mutes,
                 Filter,
                 _owner.Settings.MuteListByKind,
-                id => _owner.BlockedUntil(id) is { } end ? TimedBlock.UntilText(end, DateTimeOffset.Now) : string.Empty);
+                id => _owner.BlockedUntil(id) is { } end ? TimedBlock.UntilText(end, TrueTime.Now) : string.Empty);
             var selected = SelectedEntry?.Entry;
             var place = SelectedEntry is { } row ? Entries.IndexOf(row) : 0;
             Entries.Clear();

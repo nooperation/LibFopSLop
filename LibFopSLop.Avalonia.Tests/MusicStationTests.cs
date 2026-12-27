@@ -23,6 +23,36 @@ public sealed class MusicStationTests
     [InlineData("ftp://radio.example/live")]
     public void OnlyWebAddressesAreTaken(string? url) => Assert.Null(MusicStation.Create("Jazz", url));
 
+    [Theory]
+    [InlineData("b", 1, "c")]
+    [InlineData("c", 1, "a")]
+    [InlineData("a", -1, "c")]
+    [InlineData("parcel", 1, "a")]
+    [InlineData("parcel", -1, "c")]
+    [InlineData(null, 1, "a")]
+    public void TheStationsGoRound(string? playing, int step, string expected)
+    {
+        MusicStation[] stations = [new("A", "a"), new("B", "b"), new("C", "c")];
+        Assert.Equal(expected, MusicStation.Beside(stations, playing, step)?.Url);
+    }
+
+    [Fact]
+    public void TheOnlyStationHasNoNeighbour()
+    {
+        Assert.Null(MusicStation.Beside([], "a", 1));
+        Assert.Null(MusicStation.Beside([new("A", "a")], "a", 1));
+        Assert.Equal("a", MusicStation.Beside([new("A", "a")], "parcel", -1)?.Url);
+    }
+
+    [Fact]
+    public void AStationThatStaysAwayIsGivenUpAfterFiveAttempts()
+    {
+        var delays = Enumerable.Range(0, 5).Select(MainWindow.MusicRetryDelay).ToArray();
+        Assert.All(delays, delay => Assert.NotNull(delay));
+        Assert.Equal(delays.Order(), delays);
+        Assert.Null(MainWindow.MusicRetryDelay(5));
+    }
+
     [Fact]
     public void ALongNameIsCut() => Assert.Equal(MusicStation.LongestName, MusicStation.Create(new string('a', 300), "http://radio.example/")!.Name.Length);
 

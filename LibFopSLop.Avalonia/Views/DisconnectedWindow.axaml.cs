@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.ViewModels;
@@ -23,6 +24,18 @@ namespace LibFopSLop.Avalonia.Views
             ReconnectButton.IsVisible = viewModel.CanReconnect;
             AutomaticBox.IsVisible = viewModel.CanReconnect;
             AutomaticBox.IsChecked = viewModel.ReconnectAutomatically;
+            viewModel.PropertyChanged += OnOwnerChanged;
+            Closed += (_, _) => viewModel.PropertyChanged -= OnOwnerChanged;
+        }
+
+        /// <summary>Signing in another way answers the question as well.</summary>
+        private void OnOwnerChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(MainViewModel.State) && _viewModel?.State == SessionState.Connecting)
+            {
+                _handled = true;
+                Close();
+            }
         }
 
         private void OnAutomaticClick(object? sender, RoutedEventArgs e)

@@ -75,7 +75,7 @@ namespace LibFopSLop.Client
                         var name = experience.ObjectName.Length != 0 ? experience.ObjectName : ReadObjectName(experience.Entry);
                         lock (_gate)
                         {
-                            _blockedObjects.Add(new BlockedObject(Guid.Empty, name, DateTimeOffset.UtcNow));
+                            _blockedObjects.Add(new BlockedObject(Guid.Empty, name, TrueTime.UtcNow));
                         }
 
                         _ = ResolveBlockedObjectsAsync(token);
@@ -183,7 +183,7 @@ namespace LibFopSLop.Client
         private void ForgetBlockedObjects(IEnumerable<Guid> detached)
         {
             var gone = detached.ToHashSet();
-            var expired = DateTimeOffset.UtcNow - UnresolvedBlockTimeout;
+            var expired = TrueTime.UtcNow - UnresolvedBlockTimeout;
             lock (_gate)
             {
                 _blockedObjects.RemoveAll(blocked => gone.Contains(blocked.Id) || (blocked.Id == Guid.Empty && blocked.At < expired));
@@ -195,7 +195,7 @@ namespace LibFopSLop.Client
         {
             lock (_gate)
             {
-                _blockedObjects.Add(new BlockedObject(id, name, DateTimeOffset.UtcNow));
+                _blockedObjects.Add(new BlockedObject(id, name, TrueTime.UtcNow));
             }
         }
 

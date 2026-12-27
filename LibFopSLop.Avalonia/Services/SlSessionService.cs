@@ -284,7 +284,7 @@ namespace LibFopSLop.Avalonia.Services
         public long DownloadCacheBytes { get; set; } = DiskSpace.DownloadBytes(DiskSpace.DefaultMegabytes);
 
         internal static string AssetCacheDirectory =>
-            Environment.GetEnvironmentVariable("LIBFOPSLOP_ASSET_CACHE_DIR") is { Length: > 0 } directory ? directory : new AssetCacheOptions().DirectoryPath;
+            Environment.GetEnvironmentVariable("LIBFOPSLOP_ASSET_CACHE_DIR") is { Length: > 0 } directory ? directory : Path.Combine(PortableData.Root, "assets");
 
         public async Task ConnectAsync(string accountName, LoginCredential credential, string startLocation, int maximumNeighborRegions, CancellationToken cancellationToken, int throttleBandwidthKbps = SimMessages.DefaultThrottleKbps, float initialDrawDistance = 256f, LoginAnswers? answers = null)
         {
@@ -310,7 +310,8 @@ namespace LibFopSLop.Avalonia.Services
                     Directory = objectCacheDirectory,
                 },
                 localUdpPort: LocalPort,
-                nameCachePath: Path.Combine(ViewerPaths.RootDirectory, "names.json"))
+                nameCachePath: Path.Combine(ViewerPaths.RootDirectory, "names.json"),
+                muteCacheDirectory: Path.Combine(PortableData.Root, "mute"))
             {
                 AutoAcceptConferenceInvitations = false,
                 AutoFetchConferenceHistory = true,
@@ -728,16 +729,18 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// Rebuilds the state a faulted stream would have delivered. The library keeps the observed object
-        /// and avatar rows, so those are replayed through the normal coalescing queues; peer appearances are
+        /// and avatar rows, each in a table of its own, so those are replayed through the normal coalescing queues; peer appearances are
         /// not retained by the library, so every observed avatar is asked to resend its appearance.
         /// </summary>
         private void Resync<T>(SecondLifeClient client)
             where T : ClientEvent
         {
             IReadOnlyList<WorldObjectSnapshot> observed;
+            IReadOnlyList<SceneEntity> avatars;
             try
             {
                 observed = client.Objects.GetObserved();
+                avatars = client.Avatar.GetObserved();
             }
             catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
             {
@@ -754,35 +757,24 @@ namespace LibFopSLop.Avalonia.Services
             }
             else if (typeof(T) == typeof(AvatarChangedEvent))
             {
-                foreach (var snapshot in observed)
+                foreach (var avatar in avatars)
                 {
-                    if (snapshot.Pcode != 47)
-                    {
-                        continue;
-                    }
-
-                    var entity = new SceneEntity(snapshot.Id, snapshot.RegionHandle, snapshot.LocalId, snapshot.ParentLocalId, snapshot.Position)
-                    {
-                        Rotation = snapshot.Rotation,
-                        Velocity = snapshot.Velocity,
-                        Acceleration = snapshot.Acceleration,
-                    };
-                    _pendingAvatarChanges[snapshot.Id] = new AvatarChangedEvent(SceneChange.Updated, entity, null);
+                    _pendingAvatarChanges[avatar.Id] = new AvatarChangedEvent(SceneChange.Updated, avatar, null);
                     Interlocked.Increment(ref _resyncedAvatars);
                 }
             }
             else if (typeof(T) == typeof(AvatarAppearanceReceivedEvent))
             {
                 var self = SelfId;
-                foreach (var snapshot in observed)
+                foreach (var avatar in avatars)
                 {
-                    if (snapshot.Pcode != 47 || snapshot.Id == self)
+                    if (avatar.Id == self)
                     {
                         continue;
                     }
 
                     Interlocked.Increment(ref _resyncedAppearanceRequests);
-                    _ = RequestAvatarTexturesQuietlyAsync(client, snapshot.Id);
+                    _ = RequestAvatarTexturesQuietlyAsync(client, avatar.Id);
                 }
             }
         }

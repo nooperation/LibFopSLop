@@ -40,12 +40,12 @@ public sealed class ExternalEditorTests
     public void ScriptNamesOfOthersMakeSafeFileNames()
     {
         var item = Guid.Parse("11111111-2222-3333-4444-555555555555");
-        Assert.Equal("sl_script_Door v2_11111111222233334444555555555555.lsl", ExternalEditor.FileNameFor("Door/v2".Replace('/', ' '), Guid.Empty, item, luau: false));
+        Assert.Equal("sl_script_Door v2_a1f1372b1a3e87f08f78e640f2934b8c.lsl", ExternalEditor.FileNameFor("Door/v2".Replace('/', ' '), Guid.Empty, item, luau: false));
         var hostile = ExternalEditor.FileNameFor("..\\..\\a\" & calc %PATH% ^|" + new string('x', 200), Guid.NewGuid(), item, luau: true);
         Assert.EndsWith(".luau", hostile);
         Assert.DoesNotContain(hostile, letter => letter is '\\' or '/' or '"' or '&' or '%' or '^' or '|');
         Assert.True(hostile.Length < 130);
-        Assert.Equal("sl_script_11111111222233334444555555555555.lsl", ExternalEditor.FileNameFor("***", Guid.Empty, item, luau: false));
+        Assert.Equal("sl_script_a1f1372b1a3e87f08f78e640f2934b8c.lsl", ExternalEditor.FileNameFor("***", Guid.Empty, item, luau: false));
     }
 
     [Fact]

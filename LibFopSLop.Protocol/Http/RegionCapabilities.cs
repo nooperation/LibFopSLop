@@ -7,6 +7,7 @@ namespace LibFopSLop.Protocol.Http
         internal RegionCapabilities(Dictionary<string, Uri> grants)
         {
             _grants = grants;
+            WebFaults.Learn(grants);
             Names = Array.AsReadOnly(grants.Keys.Order(StringComparer.Ordinal).ToArray());
         }
 

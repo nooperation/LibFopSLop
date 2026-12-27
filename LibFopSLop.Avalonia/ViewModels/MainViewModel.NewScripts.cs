@@ -41,7 +41,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var target = isLua ? "luau" : "mono";
             try
             {
-                var source = NewScriptText.Fill(isLua ? _settings.NewScriptLua : _settings.NewScriptLsl, name, SelfName, DateTime.Now);
+                var source = NewScriptText.Fill(isLua ? _settings.NewScriptLua : _settings.NewScriptLsl, name, SelfName, TrueTime.Now.LocalDateTime);
                 var upload = isLua ? source : (await PrepareScriptAsync(source, name, isMono: true, token).ConfigureAwait(true)).Upload;
                 var errors = objectId is { } parent
                     ? Errors(await client.Objects.UploadScriptAsync(parent, itemId, upload, running: true, target, Guid.Empty, token).ConfigureAwait(true))

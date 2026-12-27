@@ -10,7 +10,7 @@ namespace LibFopSLop.Tests
         {
             "UpdateGestureTaskInventory",
             "UpdateMaterialTaskInventory",
-            "UpdateSettingsAgentInventory",
+            "UpdateSettingsTaskInventory",
         };
 
         [Theory]

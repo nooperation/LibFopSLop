@@ -60,6 +60,37 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task SpeechMovesTheHandsOnlyWhenWanted()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                while (await grid.Simulator.TryExpectAsync(MessageId.AgentAnimation, TimeSpan.FromMilliseconds(300), token) is not null)
+                {
+                    // What signing in sends
+                }
+
+                client.Chat.AnimatesSpeech = false;
+                await client.Chat.SendNearbyAsync("still", token);
+                await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                Assert.Null(await grid.Simulator.TryExpectAsync(MessageId.AgentAnimation, TimeSpan.FromMilliseconds(300), token));
+
+                client.Chat.AnimatesSpeech = true;
+                await client.Chat.SendNearbyAsync("moving", token);
+                var animation = await grid.Simulator.ExpectAsync(MessageId.AgentAnimation, token);
+                Assert.Equal(Guid.Parse("5c682a95-6da4-a463-0bf6-0f5b7be129d1"), new Guid(animation.Body.AsSpan(33, 16), bigEndian: true));
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task TypingIndicatorsArePublishedAndMutedSourcesAreDropped()
         {
             using var deadline = Watchdog();

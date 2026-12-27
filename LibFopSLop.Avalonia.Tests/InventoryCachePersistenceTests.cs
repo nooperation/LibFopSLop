@@ -120,6 +120,35 @@ public sealed class InventoryCachePersistenceTests
             // No save starts sooner than the quiet time after a store, however few stores a busy machine manages
             var mostSaves = (stopwatch.Elapsed.TotalMilliseconds / 300) + 1;
             Assert.True(cache.CompletedSaveCount <= mostSaves, $"{cache.CompletedSaveCount} saves for {stores} stores were not coalesced.");
+            // The last save may still be writing in the folder that is deleted now
+            await cache.FlushAsync(CancellationToken.None);
+        }
+        finally
+        {
+            DeleteDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task FlushWaitsForASaveThatIsStillWriting()
+    {
+        // Quitting while the timer's save writes: nothing is unsaved any more then, but the file is not there yet
+        var directory = NewDirectory();
+        try
+        {
+            var cache = new InventoryCacheService(directory, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+            await cache.EnsureLoadedAsync(Guid.NewGuid(), CancellationToken.None);
+            for (var folder = 0; folder < 20000; folder++)
+            {
+                cache.Store(Contents(Guid.NewGuid(), version: 1, "Hat"), InventorySource.Personal);
+            }
+
+            var save = cache.SaveAsync(CancellationToken.None);
+            Assert.False(save.IsCompleted);
+            await cache.FlushAsync(CancellationToken.None);
+
+            Assert.Equal(1, cache.CompletedSaveCount);
+            await save;
         }
         finally
         {

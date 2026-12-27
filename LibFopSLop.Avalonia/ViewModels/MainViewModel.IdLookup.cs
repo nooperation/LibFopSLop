@@ -6,7 +6,7 @@ using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
-    /// <summary>What an ID belongs to: people, groups, objects around, the inventory, and assets by asking for the first bytes as each type.</summary>
+    /// <summary>What an ID belongs to: people, groups, places, experiences, objects around, the inventory, and assets by asking for the first bytes as each type.</summary>
     public sealed partial class MainViewModel
     {
         private const byte AvatarPcode = 47;
@@ -49,6 +49,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                     : null),
                 AskAsync(async () => await client.Names.ResolveGroupNameAsync(id, token).WaitAsync(s_nameAnswer, token).ConfigureAwait(true) is { Name: { Length: > 0 } name } && IsRealName(name)
                     ? new FoundId("Group", name, FoundIdAction.Group, id)
+                    : null),
+                AskAsync(async () => FoundId.OfPlace(id, await client.Parcels.RequestParcelInfoAsync(id, token).WaitAsync(s_nameAnswer, token).ConfigureAwait(true))),
+                AskAsync(async () => await client.Experiences.GetAsync(id, token).ConfigureAwait(true) is { Name: { Length: > 0 } name }
+                    ? new FoundId("Experience", name, FoundIdAction.Experience, id)
                     : null),
             };
             foreach (var (type, kind, action) in s_assetKinds)

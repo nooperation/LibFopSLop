@@ -63,7 +63,7 @@ namespace LibFopSLop.Avalonia.Views
             _mapsLoaded = false;
             ApplyMapsButton.IsEnabled = false;
             MapsStatusText.Text = "Reading the maps…";
-            var maps = await _owner!.LoadFaceMapsAsync(surface);
+            var maps = await _owner!.LoadFaceMapsAsync(objectId, surface);
             if (objectId != _objectId || face != _loadedFace)
             {
                 return;

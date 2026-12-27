@@ -260,7 +260,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var indexes = face is { } one ? [one] : Enumerable.Range(0, surfaces.Count).ToArray();
-                var materials = await ReadMapsAsync(client, indexes.Select(index => surfaces[index].MaterialId), token).ConfigureAwait(true);
+                var materials = await ReadMapsAsync(client, objectId, indexes.Select(index => surfaces[index].MaterialId), token).ConfigureAwait(true);
                 var pbr = client.Objects.GetPbrMaterialFaces(objectId).ToDictionary(static row => row.Face, static row => row.MaterialId);
                 var changes = client.Objects.GetMaterialOverride(objectId)?.Faces.ToDictionary(static row => row.Face);
                 var copies = new List<CopiedFace>(indexes.Length);
@@ -313,7 +313,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var part = client.Objects.FindObserved(id) ?? throw new ObjectException("ObjectNotObserved", id);
             await client.Objects.SetSurfaceFacesAsync(id, surfaces.Select((surface, index) => copies[index] is { } copy ? Models.CopiedFaces.WithTexture(surface, copy) : surface).ToArray(), token).ConfigureAwait(true);
 
-            var current = await ReadMapsAsync(client, surfaces.Where((_, index) => copies[index] is { Material: not null } copy && (copy.MayUseNormalMap && copy.MayUseSpecularMap) == false).Select(static surface => surface.MaterialId), token).ConfigureAwait(true);
+            var current = await ReadMapsAsync(client, id, surfaces.Where((_, index) => copies[index] is { Material: not null } copy && (copy.MayUseNormalMap && copy.MayUseSpecularMap) == false).Select(static surface => surface.MaterialId), token).ConfigureAwait(true);
             var maps = new List<LegacyFaceMaterialUpdate>();
             var pbrNow = client.Objects.GetPbrMaterialFaces(id).Select(static row => row.Face).ToHashSet();
             var pbr = new List<ObjectMaterialAssetUpdate>();
@@ -326,7 +326,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 if (copy.Material is not null || surfaces[index].MaterialId != Guid.Empty)
                 {
-                    maps.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, Models.CopiedFaces.MaterialFor(current.GetValueOrDefault(surfaces[index].MaterialId), copy)));
+                    maps.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, Models.CopiedFaces.MaterialFor(current.GetValueOrDefault(surfaces[index].MaterialId), copy), part.RegionHandle));
                 }
 
                 if (copy.MayUsePbr && (copy.PbrMaterial != Guid.Empty || pbrNow.Contains(index)))
@@ -418,12 +418,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private static async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> ReadMapsAsync(SecondLifeClient client, IEnumerable<Guid> materialIds, CancellationToken token)
+        private static async Task<IReadOnlyDictionary<Guid, LegacyMaterial>> ReadMapsAsync(SecondLifeClient client, Guid objectId, IEnumerable<Guid> materialIds, CancellationToken token)
         {
             var ids = materialIds.Where(static id => id != Guid.Empty).Distinct().ToArray();
             return ids.Length == 0
                 ? new Dictionary<Guid, LegacyMaterial>()
-                : await client.Objects.GetLegacyMaterialsAsync(ids, token).ConfigureAwait(true);
+                : await client.Objects.GetLegacyMaterialsForRegionAsync(client.Objects.FindObserved(objectId)?.RegionHandle ?? 0, ids, token).ConfigureAwait(true);
         }
 
         /// <summary>Puts another texture in the place of one on every face of the whole objects these parts belong to. Returns what to tell the user.</summary>

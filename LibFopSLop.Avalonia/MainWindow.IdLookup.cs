@@ -60,6 +60,12 @@ public partial class MainWindow
             case FoundIdAction.Play:
                 viewModel.PlayUiSound(found.Id);
                 break;
+            case FoundIdAction.Place:
+                await RemotePlaceWindow.ShowParcelAsync(viewModel, this, found.Id, found.Name).ConfigureAwait(true);
+                break;
+            case FoundIdAction.Experience:
+                viewModel.RequestExperienceProfile(found.Id);
+                break;
             case FoundIdAction.View:
                 await ViewTextureAsync(viewModel, found.Id).ConfigureAwait(true);
                 break;

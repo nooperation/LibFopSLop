@@ -22,6 +22,10 @@
 .PARAMETER ClientIndex
   Index into smoke-test.json `clients` (0 = badcoder, the primary; 1 = nopbot, the usual peer).
 
+.PARAMETER SecondClientIndex
+  Also hands over this account (LIBFOPSLOP_VIEWER_TEST_USER_2 / _DIGEST_2), so the diagnostics action `signInAs` can
+  change accounts in the running viewer.
+
 .PARAMETER Start
   Start location such as 'Ahern/128/128/30' or 'last'. Defaults to the account's stored location.
 
@@ -47,8 +51,11 @@
 param(
     [int]$Port = 18767,
     [int]$ClientIndex = 0,
+    [int]$SecondClientIndex = -1,
     [string]$Start,
     [string]$SettingsJson = '{}',
+    # An existing settings file to use as it is, to run two viewers with one file as two windows of a user do
+    [string]$SharedSettings,
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
     [switch]$WaitConnected,
@@ -93,7 +100,8 @@ $startLocation = if ([string]::IsNullOrWhiteSpace($Start)) {
 }
 
 $settingsPath = Join-Path ([System.IO.Path]::GetTempPath()) "fopslop-live-settings-$Port.json"
-$SettingsJson | Set-Content -LiteralPath $settingsPath -Encoding utf8
+if ($SharedSettings) { $settingsPath = (Resolve-Path -LiteralPath $SharedSettings).Path }
+else { $SettingsJson | Set-Content -LiteralPath $settingsPath -Encoding utf8 }
 $env:LIBFOPSLOP_VIEWER_TEST_SETTINGS = $settingsPath
 $env:LIBFOPSLOP_DIAGNOSTICS_PORT = [string]$Port
 Remove-Item Env:LIBFOPSLOP_WORLD_FIXTURE -ErrorAction SilentlyContinue
@@ -102,6 +110,14 @@ $env:LIBFOPSLOP_VIEWER_TEST_USER = [string]$client.username
 $env:LIBFOPSLOP_VIEWER_TEST_DIGEST = [Convert]::ToBase64String($digest)
 $env:LIBFOPSLOP_VIEWER_TEST_START = $startLocation
 [Array]::Clear($digest, 0, $digest.Length)
+if ($SecondClientIndex -ge 0) {
+    $second = @($credentials.clients)[$SecondClientIndex]
+    $digest = [System.Security.Cryptography.ProtectedData]::Unprotect(
+        [Convert]::FromBase64String([string]$second.protectedPassword), $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $env:LIBFOPSLOP_VIEWER_TEST_USER_2 = [string]$second.username
+    $env:LIBFOPSLOP_VIEWER_TEST_DIGEST_2 = [Convert]::ToBase64String($digest)
+    [Array]::Clear($digest, 0, $digest.Length)
+}
 
 try {
     if ($LogOutput) {
@@ -118,7 +134,7 @@ try {
     }
 }
 finally {
-    Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_START -ErrorAction SilentlyContinue
+    Remove-Item Env:LIBFOPSLOP_VIEWER_TEST_DIGEST_2, Env:LIBFOPSLOP_VIEWER_TEST_USER_2, Env:LIBFOPSLOP_VIEWER_TEST_DIGEST, Env:LIBFOPSLOP_VIEWER_TEST_USER, Env:LIBFOPSLOP_VIEWER_TEST_START -ErrorAction SilentlyContinue
 }
 
 if (-not $WaitConnected) {

@@ -28,7 +28,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             name = RlvNameFor(unblocked.AgentId, name.Length == 0 ? "A blocked resident" : name);
             var text = AutomaticUnblockText(name, unblocked.Reason);
             AddSystemMessage(text, ChatMessageKind.Notice);
-            Notifications.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "AutoUnmute", "Unblocked", text, string.Empty, DateTimeOffset.UtcNow));
+            Notifications.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "AutoUnmute", "Unblocked", text, string.Empty, TrueTime.UtcNow));
             DiagnosticsHub.Record("blocks", "Unblocked automatically.", new { agent = unblocked.AgentId, reason = unblocked.Reason.ToString(), text });
         }
 

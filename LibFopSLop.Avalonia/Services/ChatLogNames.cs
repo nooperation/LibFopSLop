@@ -26,10 +26,13 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public static bool IsOf(string fileTitle, string account)
         {
-            return string.Equals(
-                ResidentNameMatch.AccountName(BracketedName(fileTitle) ?? fileTitle),
-                ResidentNameMatch.AccountName(account),
-                StringComparison.Ordinal);
+            return string.Equals(Key(fileTitle), ResidentNameMatch.AccountName(account), StringComparison.Ordinal);
+        }
+
+        /// <summary>The same for every title a chat with somebody was saved under.</summary>
+        public static string Key(string fileTitle)
+        {
+            return ResidentNameMatch.AccountName(BracketedName(fileTitle) ?? fileTitle);
         }
 
         private static string? BracketedName(string title)

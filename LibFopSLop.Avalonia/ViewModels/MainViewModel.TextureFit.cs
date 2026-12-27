@@ -104,12 +104,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             await client.Objects.SetSurfaceFacesAsync(part.Id, next, token).ConfigureAwait(true);
-            var maps = await ReadMapsAsync(client, ratios.Keys.Select(face => surfaces[face].MaterialId), token).ConfigureAwait(true);
+            var maps = await ReadMapsAsync(client, part.Id, ratios.Keys.Select(face => surfaces[face].MaterialId), token).ConfigureAwait(true);
             if (maps.Count > 0 && client.Objects.FindObserved(part.Id) is { } observed)
             {
                 var updates = ratios
                     .Where(row => maps.ContainsKey(surfaces[row.Key].MaterialId))
-                    .Select(row => new LegacyFaceMaterialUpdate(observed.LocalId, row.Key, TextureFit.Fit(maps[surfaces[row.Key].MaterialId], row.Value)))
+                    .Select(row => new LegacyFaceMaterialUpdate(observed.LocalId, row.Key, TextureFit.Fit(maps[surfaces[row.Key].MaterialId], row.Value), observed.RegionHandle))
                     .ToArray();
                 await client.Objects.SetLegacyFaceMaterialsAsync(updates, token).ConfigureAwait(true);
             }

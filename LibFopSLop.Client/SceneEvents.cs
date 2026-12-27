@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Numerics;
 using LibFopSLop.Protocol.Wire;
 
@@ -57,7 +58,8 @@ namespace LibFopSLop.Client
         private readonly Dictionary<(ulong Region, uint LocalId), uint> _killed = [];
         // Child local ids by (region, parent local id), so KillEntity visits a linkset instead of every entity.
         private readonly Dictionary<(ulong Region, uint ParentLocalId), HashSet<uint>> _children = [];
-        private readonly Dictionary<Guid, (ulong Region, uint LocalId)> _avatars = [];
+        // The rows of avatars again, by agent id: other threads read them while packets arrive
+        private readonly ConcurrentDictionary<Guid, SceneEntity> _avatars = [];
         private bool _reportedLimit;
 
         /// <summary>Drops every tracked entity when the agent moves to another region.</summary>
@@ -80,20 +82,11 @@ namespace LibFopSLop.Client
             RemoveWhere(_entities, keep);
             RemoveWhere(_killed, keep);
             RemoveWhere(_children, keep);
-            List<Guid>? droppedAvatars = null;
-            foreach (var (id, key) in _avatars)
+            foreach (var avatar in _avatars)
             {
-                if (keep(key.Region) == false)
+                if (keep(avatar.Value.RegionHandle) == false)
                 {
-                    (droppedAvatars ??= []).Add(id);
-                }
-            }
-
-            if (droppedAvatars is not null)
-            {
-                foreach (var id in droppedAvatars)
-                {
-                    _avatars.Remove(id);
+                    _avatars.TryRemove(avatar);
                 }
             }
 
@@ -174,7 +167,7 @@ namespace LibFopSLop.Client
 
             if (previous is not null && previous.Entity.Id != entry.Id)
             {
-                _avatars.Remove(previous.Entity.Id);
+                ForgetAvatar(previous.Entity);
                 Publish(SceneChange.Removed, previous.Entity, null, previous.IsAvatar);
                 previous = null;
             }
@@ -245,12 +238,13 @@ namespace LibFopSLop.Client
             _entities[key] = new TrackedEntity(entity, avatar, sequence);
             if (avatar == true && entity.Id != Guid.Empty)
             {
-                _avatars[entity.Id] = (entity.RegionHandle, entity.LocalId);
+                _avatars[entity.Id] = entity;
             }
             else
             {
-                _avatars.Remove(entity.Id);
+                ForgetAvatar(entity);
             }
+
             if (previous is null)
             {
                 Publish(SceneChange.Added, entity, null, avatar);
@@ -338,7 +332,7 @@ namespace LibFopSLop.Client
             if (_entities.Remove(key, out var removed) == true)
             {
                 UnindexChild(removed.Entity);
-                _avatars.Remove(removed.Entity.Id);
+                ForgetAvatar(removed.Entity);
                 Publish(SceneChange.Removed, removed.Entity, null, removed.IsAvatar);
             }
         }
@@ -350,20 +344,13 @@ namespace LibFopSLop.Client
         /// <summary>The tracked avatar's name-value pairs; the viewer reads FirstName/LastName from them for callers.</summary>
         internal bool TryGetAvatarNameValues(Guid id, out IReadOnlyDictionary<string, string>? nameValues)
         {
-            nameValues = null;
-            if (_avatars.TryGetValue(id, out var key) == false || _entities.TryGetValue(key, out var tracked) == false
-                || tracked.IsAvatar == false)
-            {
-                return false;
-            }
-
-            nameValues = tracked.Entity.NameValues;
+            nameValues = _avatars.TryGetValue(id, out var entity) ? entity.NameValues : null;
             return nameValues is not null;
         }
 
         internal bool ApplyNameValues(Guid id, IReadOnlyList<string> pairs, bool remove)
         {
-            if (_avatars.TryGetValue(id, out var key) == false || _entities.TryGetValue(key, out var tracked) == false)
+            if (_avatars.TryGetValue(id, out var avatar) == false || _entities.TryGetValue((avatar.RegionHandle, avatar.LocalId), out var tracked) == false)
             {
                 return false;
             }
@@ -431,15 +418,36 @@ namespace LibFopSLop.Client
         /// <summary>Returns a tracked avatar row, which carries its region handle and region-local position.</summary>
         internal bool TryGetAvatar(Guid id, out SceneEntity entity)
         {
-            entity = null!;
-            if (id == Guid.Empty || _avatars.TryGetValue(id, out var key) == false
-                || _entities.TryGetValue(key, out var tracked) == false || tracked.IsAvatar == false)
+            return _avatars.TryGetValue(id, out entity!);
+        }
+
+        /// <summary>The avatar with a local id of a region: the wearer of what is parented to it.</summary>
+        internal SceneEntity? FindAvatarByLocalId(ulong region, uint localId)
+        {
+            foreach (var avatar in _avatars)
             {
-                return false;
+                if (localId != 0 && avatar.Value.LocalId == localId && avatar.Value.RegionHandle == region)
+                {
+                    return avatar.Value;
+                }
             }
 
-            entity = tracked.Entity;
-            return true;
+            return null;
+        }
+
+        /// <summary>Every tracked avatar, the agent's own included.</summary>
+        internal IReadOnlyList<SceneEntity> GetAvatars()
+        {
+            return [.. _avatars.Values];
+        }
+
+        /// <summary>An avatar that is known somewhere else already keeps that row.</summary>
+        private void ForgetAvatar(SceneEntity entity)
+        {
+            if (_avatars.TryGetValue(entity.Id, out var known) && known.RegionHandle == entity.RegionHandle && known.LocalId == entity.LocalId)
+            {
+                _avatars.TryRemove(entity.Id, out _);
+            }
         }
 
         private void Publish(SceneChange change, SceneEntity entity, SceneEntity? previous, bool avatar)

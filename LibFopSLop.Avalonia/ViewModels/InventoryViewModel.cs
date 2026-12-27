@@ -81,7 +81,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     13 => "Body part",
                     20 => "Animation",
                     21 => "Gesture",
-                    25 => "Material",
+                    49 => "Mesh",
+                    56 => "Settings",
+                    57 => "Material",
                     _ => null,
                 };
                 if (kind is not null)
@@ -105,7 +107,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     13 => "Body part",
                     19 => "Animation",
                     20 => "Gesture",
-                    25 => "Material",
+                    22 => "Mesh",
+                    25 => "Settings",
+                    26 => "Material",
                     _ => null,
                 };
                 if (kind is not null)
@@ -127,7 +131,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         InventorySource Source,
         Guid? AssetId,
         int? AssetType,
-        int? InventoryType);
+        int? InventoryType)
+    {
+        /// <summary>The object the item is in, or null for one of the inventory.</summary>
+        public ObjectItemTarget? InObject { get; init; }
+    }
 
     /// <summary>
     /// Second Life style inventory: one tree containing folders and their items, lazy folder loading with
@@ -190,6 +198,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             "Textures",
             "Landmarks",
             "Other items",
+            "Materials",
+            "Settings",
         ];
 
         public IReadOnlyList<string> OutfitTypeFilters { get; } =
@@ -602,6 +612,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddFavoriteCommand.RaiseCanExecuteChanged();
             RemoveFavoriteCommand.RaiseCanExecuteChanged();
             TrashSelectedCommand.RaiseCanExecuteChanged();
+            RenameSelectedCommand.RaiseCanExecuteChanged();
             PurgeSelectedCommand.RaiseCanExecuteChanged();
             RestoreSelectedCommand.RaiseCanExecuteChanged();
             CopyClipboardCommand.RaiseCanExecuteChanged();
@@ -1050,7 +1061,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
-            var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            var stamp = TrueTime.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             var created = await client.Inventory.CreateFolderAsync(notecards.Id, $"LibFopSLop drop probe {stamp}", _owner.SessionToken).ConfigureAwait(true);
             AddSubfolderIndexed(notecards, InventoryTreeNodeViewModel.Folder(
                 this, created.Id, notecards.Id, created.Name, notecards.Source, created.PreferredType, notecards, created.Version));
@@ -1142,9 +1153,14 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Diagnostics: selects an item or folder row the way Find original does.</summary>
-        internal Task<bool> RevealForDiagnosticsAsync(Guid id, bool isFolder)
+        internal async Task<bool> RevealForDiagnosticsAsync(Guid id, bool isFolder)
         {
-            return RevealTargetAsync(InventorySource.Personal, id, isFolder);
+            if (_owner.InventoryCache.TryGetItem(InventorySource.Library, id, out _))
+            {
+                return await RevealTargetAsync(InventorySource.Library, id, isFolder).ConfigureAwait(true);
+            }
+
+            return await RevealTargetAsync(InventorySource.Personal, id, isFolder).ConfigureAwait(true);
         }
 
         /// <summary>
@@ -1196,7 +1212,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return null;
             }
 
-            var stamp = DateTimeOffset.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            var stamp = TrueTime.UtcNow.ToString("HHmmss", System.Globalization.CultureInfo.InvariantCulture);
             var item = await client.Inventory.CreateNotecardAsync(folder.Id, $"LibFopSLop favorite probe {stamp}", cancellationToken: _owner.SessionToken).ConfigureAwait(true);
             _owner.InventoryCache.RememberItemInFolder(folder.Id, item, folder.Source);
             folder.IsExpanded = true;
@@ -2644,16 +2660,17 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private bool CanRenameSelected()
         {
-            return SelectedNode switch
-            {
-                { IsFolder: true, IsRoot: false, Source: InventorySource.Personal } folder => IsProtectedFolderType(folder.PreferredType) == false,
-                { IsItem: true, IsLink: false, Source: InventorySource.Personal } => true,
-                _ => false,
-            };
+            return CanRenameSeveral() || BulkRename.CanRename(SelectedNode);
         }
 
         private async Task RenameSelectedAsync()
         {
+            if (CanRenameSeveral())
+            {
+                RequestBulkRename(SelectionTargets());
+                return;
+            }
+
             if (_owner.Client is not { } client || SelectedNode is not { } node)
             {
                 return;
@@ -2669,11 +2686,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (node.IsFolder == true)
                 {
-                    await client.Inventory.RenameFolderAsync(node.Id, name, _owner.SessionToken).ConfigureAwait(true);
+                    name = (await client.Inventory.RenameFolderAsync(node.Id, name, _owner.SessionToken).ConfigureAwait(true)).Name;
                 }
                 else
                 {
-                    await client.Inventory.UpdateItemMetadataAsync(node.TargetId, name, null, _owner.SessionToken).ConfigureAwait(true);
+                    name = (await client.Inventory.UpdateItemMetadataAsync(node.TargetId, name, null, _owner.SessionToken).ConfigureAwait(true)).Name;
                 }
 
                 node.ApplyRename(name);
@@ -3363,7 +3380,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 node.IsExpanded = true;
                 SelectedNode = node;
                 ApplyFilter();
-                Status = $"Created folder {name}.";
+                Status = $"Created folder {node.Name}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -3414,7 +3431,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var problem = kind == EditorKind.Script
                     ? await _owner.StartNewScriptAsync(client, item.Id, item.Name, ScriptLanguage.Lsl, null, _owner.SessionToken).ConfigureAwait(true)
                     : null;
-                Status = $"Created {name}.{(problem is null ? string.Empty : $" {problem}")}";
+                Status = $"Created {item.Name}.{(problem is null ? string.Empty : $" {problem}")}";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 var node = FindItemNode(folder, item.Id);
                 if (node is not null)
@@ -3490,7 +3507,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var confirmed = await _owner.ConfirmAsync(
                 "Empty Trash?",
-                "Every item in your Trash folder will be permanently deleted. This cannot be undone.").ConfigureAwait(true);
+                (_owner.CountTrash()?.Describe() is { } content ? $"Everything in your Trash folder ({content})" : "Every item in your Trash folder")
+                    + " will be permanently deleted. This cannot be undone.").ConfigureAwait(true);
             if (confirmed == false)
             {
                 return;
@@ -4666,32 +4684,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return TypeFilterIndex == 1;
             }
 
-            var asset = node.Item?.AssetType;
-            var inventory = node.Item?.InventoryType;
-            return TypeFilterIndex switch
-            {
-                0 => true,
-                1 => false,
-                2 => node.IsObject,
-                3 => asset is 5 or 13 or 18 || inventory is 5 or 13 or 18,
-                4 => node.IsNotecard,
-                5 => node.IsScript,
-                6 => node.IsGesture,
-                7 => node.IsAnimation,
-                8 => node.IsSound,
-                9 => node.IsTexture,
-                10 => node.IsLandmark,
-                11 => !node.IsObject
-                    && !node.IsNotecard
-                    && !node.IsScript
-                    && !node.IsGesture
-                    && !node.IsAnimation
-                    && !node.IsSound
-                    && !node.IsTexture
-                    && !node.IsLandmark
-                    && !(asset is 5 or 13 or 18 || inventory is 5 or 13 or 18),
-                _ => true,
-            };
+            return node.Item is { } item ? InventorySearch.IsOfKind(item, TypeFilterIndex) : TypeFilterIndex is 0 or InventorySearch.OtherKind;
         }
 
         private void ExpandLoaded()

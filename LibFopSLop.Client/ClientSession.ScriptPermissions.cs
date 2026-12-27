@@ -71,6 +71,26 @@ namespace LibFopSLop.Client
             }
         }
 
+        /// <summary>
+        /// Whether a blocked resident owns the object that asks. The message has only the name, and the official viewer does not
+        /// look at the owner at all (process_script_question), though it does for dialogs.
+        /// </summary>
+        private bool IsOwnerMuted(string ownerName)
+        {
+            var owner = CleanFullName(ownerName);
+            return owner.Length > 0 && _appliedMutes.Values.Concat(_serverMutes).Any(mute => mute.Type == ObjectMuteType.Agent
+                && (mute.Flags & ObjectMuteFlags.DontMuteTextChat) == 0
+                && string.Equals(CleanFullName(mute.Name), owner, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void DropQuestionsOfMutedOwners()
+        {
+            foreach (var pending in _scriptPermissions.Snapshot.Where(item => IsOwnerMuted(item.OwnerName)))
+            {
+                _scriptPermissions.Close(pending.Id, "Muted");
+            }
+        }
+
         private void ObserveScriptQuestion(Packet packet, ulong senderRegionHandle)
         {
             if (SimMessages.TryReadScriptQuestion(packet.Body, out var question) == false)
@@ -78,7 +98,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptPermissionDiagnosticEvent("MalformedScriptPermissionRequest"));
                 return;
             }
-            if (IsMuted(question.ObjectId) == true)
+            if (IsMuted(question.ObjectId) == true || IsOwnerMuted(question.OwnerName) == true)
             {
                 return;
             }
@@ -196,16 +216,17 @@ namespace LibFopSLop.Client
         {
             // The viewer throttles by owner full name, except when the owner is this resident,
             // in which case it keys on the object id so one resident's many objects are separated.
-            const string ResidentSuffix = " Resident";
-            var owner = question.OwnerName;
-            if (owner.EndsWith(ResidentSuffix, StringComparison.Ordinal) == true)
-            {
-                owner = owner[..^ResidentSuffix.Length];
-            }
-
+            var owner = CleanFullName(question.OwnerName);
             return string.Equals(owner, _accountName, StringComparison.Ordinal) == true
                 ? question.ObjectId.ToString("D")
                 : owner;
+        }
+
+        /// <summary>LLCacheName::cleanFullName: "first Resident" is "first".</summary>
+        private static string CleanFullName(string name)
+        {
+            const string ResidentSuffix = " Resident";
+            return name.EndsWith(ResidentSuffix, StringComparison.Ordinal) ? name[..^ResidentSuffix.Length] : name;
         }
 
         private sealed class ScriptQuestionThrottleEntry

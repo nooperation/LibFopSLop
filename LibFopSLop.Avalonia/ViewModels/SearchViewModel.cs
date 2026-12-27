@@ -220,7 +220,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>An event that has not begun can be remembered (LLFloaterEvent's Notify button).</summary>
         public bool ShowReminderAction => SelectedResult?.Payload is DirectoryEvent searchEvent
-            && (IsReminded(searchEvent) || DateTimeOffset.FromUnixTimeSeconds(searchEvent.UnixTime) > DateTimeOffset.UtcNow);
+            && (IsReminded(searchEvent) || DateTimeOffset.FromUnixTimeSeconds(searchEvent.UnixTime) > TrueTime.UtcNow);
 
         public string ReminderLabel => SelectedResult?.Payload is DirectoryEvent searchEvent && IsReminded(searchEvent) ? "Don't remind me" : "Remind me";
 

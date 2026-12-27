@@ -939,7 +939,7 @@ namespace LibFopSLop.Client
             var place = Classify(session, root);
             Guid? wearer = null;
             if (place == RlvPermissionsService.TouchLocation.AttachedOther
-                && session.Objects.TryGetObjectByLocalId(root.RegionHandle, root.ParentLocalId, out var avatar) == true)
+                && session.FindAvatarByLocalId(root.RegionHandle, root.ParentLocalId) is { } avatar)
             {
                 wearer = avatar.Id;
             }
@@ -989,7 +989,7 @@ namespace LibFopSLop.Client
                 return null;
             }
 
-            if (session.Objects.TryGetObserved(agentId, out var avatar) == true && GetWorldPosition(session, avatar) is { } position)
+            if (session.FindAvatar(agentId) is { } avatar && session.GetAvatarPosition(avatar) is { } position)
             {
                 var offset = RegionOffset(avatar.RegionHandle, location.RegionHandle);
                 return Vector3.Distance(location.Position, position + offset);
@@ -1027,6 +1027,12 @@ namespace LibFopSLop.Client
             if (target.ParentLocalId == 0)
             {
                 return position;
+            }
+
+            // What somebody wears is where they are; its own offset counts from a point of the body
+            if (session.FindAvatarByLocalId(target.RegionHandle, target.ParentLocalId) is { } wearer)
+            {
+                return session.GetAvatarPosition(wearer);
             }
 
             if (session.Objects.TryGetObjectByLocalId(target.RegionHandle, target.ParentLocalId, out var parent) == false

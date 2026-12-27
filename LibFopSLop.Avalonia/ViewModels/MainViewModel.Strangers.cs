@@ -50,7 +50,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // As it would have been shown now. The log gets it at once: a message is delivered only one time
             var title = NameWithoutLabel(message.SenderId, senderName);
             var line = ChatMessage.Create(
-                message.SentAt ?? DateTimeOffset.Now,
+                message.SentAt ?? TrueTime.Now,
                 message.SenderId,
                 message.IsOffline ? $"{title} (offline)" : title,
                 message.IsOffline ? message.Text : RlvFilterIncomingInstantMessage(message.Text, message.SenderId),
@@ -58,15 +58,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                 isOwn: false,
                 _settings,
                 title);
-            ChatLogService.Append(_settings, LogNameOf(message.SenderId, message.SenderName, title), line);
+            if (IsChatSaved(message.SenderId))
+            {
+                ChatLogService.Append(_settings, LogNameOf(message.SenderId, message.SenderName, title), line);
+            }
+
             if (_heldMessages.TryAdd(message.SenderId, line, out var isFirstLost) == false && isFirstLost)
             {
-                var rest = _settings.LogChat ? "Further ones are only in your chat log." : "Further ones are not kept.";
+                var rest = _settings.LogChat && IsChatSaved(message.SenderId) ? "Further ones are only in your chat log." : "Further ones are not kept.";
                 AddMessageTo(_nearbyConversation, "System", Guid.Empty, $"Too many messages wait from people who are not your friends, the last from secondlife:///app/agent/{message.SenderId}/about. {rest}", ChatMessageKind.System, markUnread: false, isOwn: false);
             }
 
             TellAboutStranger(message.SenderId, senderName, "sent you a message");
-            if (message.IsOffline == false)
+            if (message.IsOffline == false && message.NoticeId is null)
             {
                 _ = AutoRespondAsync(message.SenderId, conversation: null);
             }

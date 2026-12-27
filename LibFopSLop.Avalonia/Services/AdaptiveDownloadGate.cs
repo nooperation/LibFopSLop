@@ -3,12 +3,14 @@ namespace LibFopSLop.Avalonia.Services
     /// <summary>
     /// Async permit gate whose width follows an <see cref="AdaptiveDownloadConcurrency"/> window. Callers wait
     /// for a permit instead of a fixed semaphore, so the measured link can shrink concurrency without
-    /// cancelling downloads that are already in flight.
+    /// cancelling downloads that are already in flight. The nearest waiting download goes first, and of two
+    /// equally near ones the one that came first.
     /// </summary>
     public sealed class AdaptiveDownloadGate
     {
         private readonly Lock _gate = new();
-        private readonly Queue<Waiter> _waiters = new();
+        private readonly List<Waiter> _waiters = [];
+        private long _sequence;
         private readonly AdaptiveDownloadConcurrency _concurrency;
         private int _active;
 
@@ -33,8 +35,24 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        public Task AcquireAsync(CancellationToken cancellationToken = default)
+        /// <summary>Downloads waiting for a permit.</summary>
+        public int Waiting
         {
+            get
+            {
+                lock (_gate)
+                {
+                    return _waiters.Count;
+                }
+            }
+        }
+
+        public Task AcquireAsync(CancellationToken cancellationToken = default) => AcquireAsync(new DownloadUrgency(0), cancellationToken);
+
+        /// <param name="urgency">May come nearer while the download waits.</param>
+        public Task AcquireAsync(DownloadUrgency urgency, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(urgency);
             if (cancellationToken.IsCancellationRequested)
             {
                 return Task.FromCanceled(cancellationToken);
@@ -48,7 +66,7 @@ namespace LibFopSLop.Avalonia.Services
                     return Task.CompletedTask;
                 }
 
-                var waiter = new Waiter();
+                var waiter = new Waiter(urgency, ++_sequence);
                 if (cancellationToken.CanBeCanceled)
                 {
                     waiter.Registration = cancellationToken.Register(
@@ -56,7 +74,7 @@ namespace LibFopSLop.Avalonia.Services
                         waiter);
                 }
 
-                _waiters.Enqueue(waiter);
+                _waiters.Add(waiter);
                 return waiter.Task;
             }
         }
@@ -66,20 +84,81 @@ namespace LibFopSLop.Avalonia.Services
         {
             lock (_gate)
             {
-                _active--;
                 _concurrency.Record(elapsed, succeeded);
-                while (_active < _concurrency.Limit && _waiters.TryDequeue(out var waiter))
+                ReleaseLocked();
+            }
+        }
+
+        /// <summary>Releases one permit of a download that was called off, which says nothing about the connection.</summary>
+        public void ReleaseUnmeasured()
+        {
+            lock (_gate)
+            {
+                ReleaseLocked();
+            }
+        }
+
+        private void ReleaseLocked()
+        {
+            _active--;
+            while (_active < _concurrency.Limit && TakeNearestLocked() is { } waiter)
+            {
+                if (waiter.Grant())
                 {
-                    if (waiter.Grant())
-                    {
-                        _active++;
-                    }
+                    _active++;
                 }
             }
         }
 
-        private sealed class Waiter
+        private Waiter? TakeNearestLocked()
         {
+            var nearest = -1;
+            var nearestDistance = float.PositiveInfinity;
+            for (var index = _waiters.Count - 1; index >= 0; index--)
+            {
+                var waiter = _waiters[index];
+                if (waiter.Task.IsCompleted)
+                {
+                    // Called off while it waited
+                    RemoveLocked(index);
+                    if (nearest == _waiters.Count)
+                    {
+                        nearest = index;
+                    }
+
+                    continue;
+                }
+
+                var distance = waiter.Urgency.Distance;
+                if (nearest < 0 || distance < nearestDistance || (distance == nearestDistance && waiter.Sequence < _waiters[nearest].Sequence))
+                {
+                    nearest = index;
+                    nearestDistance = distance;
+                }
+            }
+
+            if (nearest < 0)
+            {
+                return null;
+            }
+
+            var taken = _waiters[nearest];
+            RemoveLocked(nearest);
+            return taken;
+        }
+
+        private void RemoveLocked(int index)
+        {
+            _waiters[index] = _waiters[^1];
+            _waiters.RemoveAt(_waiters.Count - 1);
+        }
+
+        private sealed class Waiter(DownloadUrgency urgency, long sequence)
+        {
+            public DownloadUrgency Urgency { get; } = urgency;
+
+            public long Sequence { get; } = sequence;
+
             private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public CancellationTokenRegistration Registration { get; set; }

@@ -178,6 +178,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void BeginAppearanceEditing()
         {
             _customizingAppearance = true;
+            _selfWearables.IsEditing = true;
             // changeCameraToCustomizeAvatar (llagentcamera.cpp:2512-2580): force stand up, then ANIM_AGENT_CUSTOMIZE turns
             // the avatar toward the camera behind it.
             if (_session.Client is { } client)
@@ -307,6 +308,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public void EndAppearanceEditing(bool saved)
         {
             _customizingAppearance = false;
+            _selfWearables.IsEditing = false;
             RenderScene.AppearanceHints.Clear();
             CustomizeCameraRequested?.Invoke(this, null);
             if (_session.Client is { } animationClient && _holdsStill == false)
@@ -449,6 +451,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         }
                     }
 
+                    textures &= _selfWearables.HasWornTextures;
                     var fetchMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     started = Stopwatch.GetTimestamp();
                     var composition = await Task.Run(() => _selfWearables.Recompose(edits, textures, regions));

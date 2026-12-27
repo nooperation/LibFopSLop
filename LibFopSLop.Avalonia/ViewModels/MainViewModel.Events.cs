@@ -36,12 +36,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            _editorLink?.Observe(clientEvent);
             switch (clientEvent)
             {
                 case ConnectionEvent connection:
                     HandleConnectionStage(connection);
                     break;
                 case ConnectionFailureEvent failure:
+                    _lossReason = failure.Code == "NetworkAddressChanged" ? NetworkChangedText : null;
                     StatusDetail = $"Connection failed during {failure.Stage} ({failure.Code}).";
                     DiagnosticsHub.Record("connection", "Connection failed.", new { stage = failure.Stage.ToString(), failure.Code, failure.HttpStatus, socket = failure.SocketError?.ToString(), failure.Circuit });
                     break;
@@ -67,7 +69,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                     RecordCapabilities("Capabilities refreshed.", refreshed.Names);
                     break;
                 case CapabilityRefreshFailedEvent refreshFailed:
-                    DiagnosticsHub.Record("connection", "Capability request failed.", new { refreshFailed.Code, refreshFailed.HttpStatus });
+                    DiagnosticsHub.Record("connection", "Capability request failed.", new { refreshFailed.Code, refreshFailed.HttpStatus, refreshFailed.NextAttempt });
+                    if (State == SessionState.Connecting && refreshFailed.NextAttempt > 0)
+                    {
+                        // LoginRetrySeedCapGrant
+                        StatusDetail = $"The region did not answer; asking for its capabilities again, attempt {refreshFailed.NextAttempt}…";
+                        Login.ReportStage(StatusDetail);
+                    }
+
                     break;
                 case AssetCacheDiagnosticEvent cache:
                     DiagnosticsHub.Record("asset-cache", "Persistent asset cache operation failed; downloads remain available.", new { cache.Operation, cache.Message });
@@ -202,7 +211,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                     break;
                 case GestureLoadFailedEvent gestureFailed:
                     DiagnosticsHub.Record("gestures", "A gesture could not be loaded.", gestureFailed);
-                    NoteGestureLoadFailed(gestureFailed.ItemId);
+                    if (gestureFailed.IsPassing == false || _tellsPassingGestureTroubles)
+                    {
+                        NoteGestureLoadFailed(gestureFailed.ItemId);
+                    }
+
                     break;
                 case MuteListEntryRemovedEvent:
                 case MuteListDownloadedEvent:
@@ -260,8 +273,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 case DoNotDisturbMessageEvent doNotDisturb:
                     HandleDoNotDisturb(doNotDisturb);
                     break;
-                case ChatDeliveryUnconfirmedEvent:
-                    AddSystemMessage("The simulator did not confirm a recent chat delivery.", ChatMessageKind.Error);
+                case ChatDeliveryUnconfirmedEvent unconfirmed:
+                    NoteUndelivered(unconfirmed);
                     break;
                 case ChatSessionStartedEvent started:
                     HandleConferenceStarted(started);
@@ -534,6 +547,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     if (clientEvent is InventoryItemNotifiedEvent arrived)
                     {
                         NoteAcceptedArrival(arrived);
+                        NoteObjectArrival(arrived);
                     }
 
                     break;
@@ -757,10 +771,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                     else
                     {
                         RenderScene.ClearPreservingSelfAvatar(_selfId);
+                        // Before anything of the new place is asked for; the retry sweep sees to the own avatar's.
+                        _worldGeometryAssets.DropWaiting();
+                        ForgetFarAvatars();
                         // The cleared regions' objects are gone, so their scene ids can be reused.
                         _sceneLocalIds.RetainRegions(static _ => false);
-                        // The old region's objects are released: compact the large-object heap once (budget-gated).
-                        MemoryBudget.Shared.RequestCompaction("region-change");
+                        if (previousRegionHandle != 0)
+                        {
+                            MemoryBudget.Shared.NoteRegionReleased();
+                        }
+
                         // Client-side derender ids belong to the replaced region's object set.
                         ClearDerenderedObjects();
                         // A non-adjacent entry discards the old patches, so their region materials go too. Adjacent
@@ -816,6 +836,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_nextRegionEntryIsTeleport == true)
             {
                 SwitchToSharedEnvironmentAfterTeleport();
+                // Worn objects may take longer than the grace period to arrive in the new region
+                _followSourceWatch.Reset();
 
                 _nextRegionEntryIsTeleport = false;
                 BeginWorldSettling();
@@ -834,6 +856,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
         }
+
+        private const string NetworkChangedText = "Second Life no longer recognises this connection, so the session ended. That happens when the network changes: another Wi-Fi, a VPN, or a new address from your provider.";
+
+        // Why the session is ending, when that is known better than the outcome of the logout
+        private string? _lossReason;
 
         private void HandleLogout(LogoutEvent logout)
         {
@@ -857,6 +884,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            reason = isLost ? _lossReason ?? reason : reason;
             State = SessionState.Disconnecting;
             ConnectionStatus = "Disconnected";
             AddSystemMessage(reason, ChatMessageKind.Error);
@@ -865,7 +893,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             EndSessionState(reason, preserveChat: true);
             if (isLost && ReconnectAutomatically && CanReconnect)
             {
-                _ = KeepReconnectingAsync();
+                _ = KeepReconnectingAsync(_lossReason is null ? "The connection was lost." : "Your network changed.");
                 return;
             }
 
@@ -892,7 +920,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 senderName,
                 text,
                 string.Empty,
-                DateTimeOffset.UtcNow));
+                TrueTime.UtcNow));
             if (_settings.AnnounceSystemMessages == true)
             {
                 Announcer.Announce(text, AnnouncementPriority.Polite);

@@ -27,7 +27,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            _worldChatLines.Add(message, WorldChatLineClock);
+            _worldChatLines.Add(message, WorldChatLineClock, _settings.JoinRepeatedChat, _selfId);
             _worldChatLineTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, OnWorldChatLineTick);
             _worldChatLineTimer.Start();
         }

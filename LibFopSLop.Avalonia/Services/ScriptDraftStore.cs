@@ -47,10 +47,7 @@ namespace LibFopSLop.Avalonia.Services
             var path = PathFor(itemId, objectId);
             try
             {
-                Directory.CreateDirectory(_directory);
-                var temporary = path + ".tmp";
-                File.WriteAllText(temporary, text, new UTF8Encoding(false));
-                File.Move(temporary, path, overwrite: true);
+                OwnFiles.Replace(path, text);
                 return true;
             }
             catch (IOException)

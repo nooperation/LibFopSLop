@@ -53,7 +53,7 @@ public partial class MainWindow
             (int)Math.Round(WorldViewport.Bounds.Width * scaling),
             (int)Math.Round(WorldViewport.Bounds.Height * scaling),
             settings.FilmHeight);
-        var name = DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture) + ".mp4";
+        var name = TrueTime.Now.LocalDateTime.ToString("yyyy-MM-dd HH-mm-ss", CultureInfo.InvariantCulture) + ".mp4";
         var lapse = TimeSpan.FromSeconds(settings.FilmLapse);
         // The sounds of an hour do not fit a time-lapse film of a minute
         var withSound = settings.FilmSound && lapse == TimeSpan.Zero;

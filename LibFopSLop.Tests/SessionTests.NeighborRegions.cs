@@ -798,6 +798,9 @@ namespace LibFopSLop.Tests
                 var uploaded = NotecardCodec.DecodeContents(grid.NeighborUploadedBytes);
                 Assert.Equal("replacement", uploaded.Text);
                 Assert.Equal("Embedded", Assert.Single(uploaded.Items).Name);
+
+                // So is a script's experience (llpreviewscript.cpp:2329-2335)
+                Assert.Equal(GridFixture.Session, await client.Objects.GetScriptExperienceAsync(s_objectId, Guid.NewGuid(), token));
             }
             finally
             {

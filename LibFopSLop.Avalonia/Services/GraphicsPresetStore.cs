@@ -87,11 +87,7 @@ namespace LibFopSLop.Avalonia.Services
                 json[key] = JsonSerializer.SerializeToNode(property.GetValue(settings), property.PropertyType, ViewerSettings.SerializerOptions);
             }
 
-            System.IO.Directory.CreateDirectory(Directory);
-            var path = PathOf(name);
-            var temporary = path + ".tmp";
-            File.WriteAllText(temporary, json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temporary, path, overwrite: true);
+            OwnFiles.Replace(PathOf(name), json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             return true;
         }
 

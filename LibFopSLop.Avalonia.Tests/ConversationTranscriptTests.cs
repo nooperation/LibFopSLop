@@ -147,6 +147,60 @@ public sealed class ConversationTranscriptTests
     }
 
     [Fact]
+    public void OlderPagesGoAboveAndKeepWhatIsRepeatedInThem()
+    {
+        var sender = Guid.NewGuid();
+        var conversation = new ConversationViewModel(ConversationKind.Direct, sender, "Alex");
+        var known = Message("known", sender, BaseTime.AddHours(-1), isHistory: true);
+        var away = Message("while you were away", sender, BaseTime.AddHours(-3));
+        conversation.PrependHistory([known]);
+        conversation.AddMessage(away, markUnread: false, isActive: true);
+        conversation.NoteOlder("cursor", hasOlder: true);
+        var inserting = false;
+        conversation.DisplayMessages.CollectionChanged += (_, _) => inserting = conversation.IsInsertingOlder;
+
+        // Two equal lines close together are two messages; the one that also came as an offline message is one
+        var added = conversation.InsertOlder(
+        [
+            Message("ok", sender, BaseTime.AddHours(-5), isHistory: true),
+            Message("ok", sender, BaseTime.AddHours(-5).AddSeconds(20), isHistory: true),
+            Message("while you were away", sender, BaseTime.AddHours(-3), isHistory: true),
+        ]);
+
+        Assert.Equal(2, added);
+        Assert.True(inserting);
+        Assert.False(conversation.IsInsertingOlder);
+        Assert.Equal(["ok", "ok", "known", "while you were away"], conversation.Messages.Select(static message => message.Text));
+    }
+
+    [Fact]
+    public void OlderPagesRaiseTheCapSoThatNewLinesDoNotDropThem()
+    {
+        var conversation = new ConversationViewModel(ConversationKind.Direct, Guid.NewGuid(), "Alex");
+        for (var page = 0; page < 12; page++)
+        {
+            conversation.InsertOlder([.. Enumerable.Range(0, 100).Select(index => Message($"{page} {index}", timestamp: BaseTime.AddDays(-page), isHistory: true))]);
+        }
+
+        conversation.AddMessage(Message("new"), markUnread: false, isActive: true);
+
+        Assert.Equal(1201, conversation.Messages.Count);
+        Assert.Equal("11 0", conversation.Messages[0].Text);
+    }
+
+    [Fact]
+    public void AClearedChatCanShowWhatTheGridKeepsAgain()
+    {
+        var conversation = new ConversationViewModel(ConversationKind.Direct, Guid.NewGuid(), "Alex");
+        conversation.NoteOlder("cursor", hasOlder: false);
+
+        conversation.ClearTranscript();
+
+        Assert.True(conversation.HasOlder);
+        Assert.Null(conversation.OlderCursor);
+    }
+
+    [Fact]
     public void PrependHistoryRespectsTheTranscriptCap()
     {
         var conversation = new ConversationViewModel(ConversationKind.Nearby, Guid.Empty, "Nearby");

@@ -14,6 +14,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             internal set => SetProperty(ref _isMusicOn, value);
         }
 
+        public bool UsesMediaKeys => _settings.UseMediaKeys;
+
         public IReadOnlyList<MusicStation> MusicStations => [.. _settings.MusicStations.OrderBy(static station => station.Name, StringComparer.CurrentCultureIgnoreCase)];
 
         /// <summary>A station with the same address takes the new name.</summary>

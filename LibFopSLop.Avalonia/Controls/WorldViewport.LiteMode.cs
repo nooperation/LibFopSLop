@@ -279,7 +279,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// in a still room) is not churn and builds at once in every mode; only churn waits the stretched cadence.
         /// </summary>
         private readonly HashSet<Guid> _liteWornDynamicScratch = [];
-        private HashSet<Guid>? _liteWornDynamicAvatars;
+        private IReadOnlySet<Guid>? _liteWornDynamicAvatars;
         private long _liteWornDynamicRevision;
         private long _preparedFlexibleWornDynamicRevision;
 
@@ -287,20 +287,21 @@ namespace LibFopSLop.Avalonia.Controls
         /// Lite mode: the avatars whose worn flexible, script-animated and glTF-animated attachments the dynamic
         /// mesh builds: the agent's own and those of the built overlay that are not cards. A card is a picture
         /// baked from the overlay alone and a proxy is a doll, so neither shows that geometry, yet in a crowd it
-        /// was most of the dynamic vertex buffer, re-sent whole whenever a flexible prim swayed. Null outside lite
-        /// mode (every avatar). The set is replaced, and its revision advanced, only when its members change.
+        /// was most of the dynamic vertex buffer, re-sent whole whenever a flexible prim swayed. Outside lite mode the
+        /// avatars whose worn things are loaded (<see cref="WorldScene.DressedAvatars"/>), or null for everyone. The set is replaced, and its revision advanced, only when its members change.
         /// </summary>
         private IReadOnlySet<Guid>? LiteWornDynamicAvatars(Guid selfAvatarId)
         {
             if (_liteMode == false)
             {
-                if (_liteWornDynamicAvatars is not null)
+                var dressed = Scene?.DressedAvatars;
+                if (ReferenceEquals(_liteWornDynamicAvatars, dressed) == false)
                 {
-                    _liteWornDynamicAvatars = null;
+                    _liteWornDynamicAvatars = dressed;
                     _liteWornDynamicRevision++;
                 }
 
-                return null;
+                return dressed;
             }
 
             var drawn = _liteWornDynamicScratch;
@@ -387,11 +388,25 @@ namespace LibFopSLop.Avalonia.Controls
                 || (renderMilliseconds > 0 && renderMilliseconds <= LiteHeldUploadRenderMilliseconds);
         }
 
-        private readonly Queue<WorldTextureAsset> _textureUploadsHeld = new();
+        /// <summary>
+        /// How long a held texture keeps its decoded pixels. On a machine that is rarely on time the trickle hardly runs,
+        /// and a city's held textures were 180 MB. When memory is short the pixels go after this, as they do after an
+        /// upload, and come back from the disk cache when a batch draws with the texture; its faces are plain for up to a
+        /// second then, so with memory to spare they stay.
+        /// </summary>
+        internal static double HeldPayloadSeconds(MemoryPressure pressure) => pressure switch
+        {
+            MemoryPressure.Critical => 10.0,
+            MemoryPressure.Elevated => 30.0,
+            _ => double.PositiveInfinity,
+        };
+
+        private readonly Queue<(WorldTextureAsset Texture, long Since)> _textureUploadsHeld = new();
         private readonly Queue<WorldTextureAsset> _textureUploadsPromoted = new();
         private long _liteUploadsHeld;
         private long _liteUploadsPromoted;
         private long _liteUploadsTrickled;
+        private long _liteUploadsParked;
 
         /// <summary>
         /// Whether a held texture may upload now: a batch drew with it, or nothing else is waiting and the frame
@@ -438,17 +453,19 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 while (_textureUploadsHeld.Count > 0)
                 {
-                    _textureUploads.Enqueue(_textureUploadsHeld.Dequeue());
+                    _textureUploads.Enqueue(_textureUploadsHeld.Dequeue().Texture);
                 }
 
                 return false;
             }
 
             var active = ActiveTextureIds();
+            var now = Stopwatch.GetTimestamp();
             var scan = Math.Min(_textureUploadsHeld.Count, MaximumHeldUploadScan);
+            var payloadSeconds = scan > 0 ? HeldPayloadSeconds(MemoryBudget.Shared.Level) : 0;
             for (var index = 0; index < scan; index++)
             {
-                var texture = _textureUploadsHeld.Dequeue();
+                var (texture, since) = _textureUploadsHeld.Dequeue();
                 if (active.Contains(texture.Id) == false)
                 {
                     // Its mesh left the build ring while it waited.
@@ -461,7 +478,14 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 else
                 {
-                    _textureUploadsHeld.Enqueue(texture);
+                    if (Stopwatch.GetElapsedTime(since, now).TotalSeconds >= payloadSeconds)
+                    {
+                        // Looked at again after the same time: a demand upgrade may have brought new pixels
+                        since = now;
+                        _liteUploadsParked += Scene?.ReleaseTexturePayload(texture.Id) == true ? 1 : 0;
+                    }
+
+                    _textureUploadsHeld.Enqueue((texture, since));
                 }
             }
 
@@ -469,13 +493,31 @@ namespace LibFopSLop.Avalonia.Controls
                 && _textureUploads.Count == 0
                 && _lastFrameMilliseconds > 0f
                 && HasRoomForOptionalUploads(_lastFrameMilliseconds, _dynamicLastRenderMilliseconds) == true;
-            if (_textureUploadsHeld.Count > 0 && IsHeldUploadDue(drawnLately: false, idleAndOnTime) == true)
+            if (IsHeldUploadDue(drawnLately: false, idleAndOnTime) == true)
             {
-                _textureUploadsPromoted.Enqueue(_textureUploadsHeld.Dequeue());
-                _liteUploadsTrickled++;
+                TrickleHeldTextureUpload();
             }
 
             return true;
+        }
+
+        /// <summary>Lets the oldest held texture that still has its pixels upload. The others wait until something draws with them.</summary>
+        private void TrickleHeldTextureUpload()
+        {
+            var scan = Math.Min(_textureUploadsHeld.Count, MaximumHeldUploadScan);
+            for (var index = 0; index < scan; index++)
+            {
+                var held = _textureUploadsHeld.Dequeue();
+                if (held.Texture.Compressed is { IsReleased: true })
+                {
+                    _textureUploadsHeld.Enqueue(held);
+                    continue;
+                }
+
+                _textureUploadsPromoted.Enqueue(held.Texture);
+                _liteUploadsTrickled++;
+                return;
+            }
         }
 
         private void ClearHeldTextureUploads()
@@ -591,7 +633,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// the draw distance (to <see cref="LiteDetailMinimumDistanceScale"/> of it at 0) and raises the
         /// small-object cull (to <see cref="LiteDetailMaximumPixelCull"/> px at 0). The culls are tested per batch
         /// at draw time and a card needs one bake, so a change rebuilds no mesh. <see cref="LiteDetailController"/>
-        /// drives it while the dynamic resolution is on; set a value in 0-1 to pin it (<c>liteMode detail=</c>),
+        /// drives it; set a value in 0-1 to pin it (<c>liteMode detail=</c>),
         /// negative for automatic.
         /// </summary>
         public float LiteDetailOverride
@@ -617,9 +659,9 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
-        /// Feeds the detail controller from the dynamic resolution controller's state, once per adapted frame.
+        /// Feeds the detail controller from the measurements of the resolution controller in use, once per adapted frame.
         /// </summary>
-        private void AdaptLiteDetail(double timeSeconds, double targetMilliseconds)
+        private void AdaptLiteDetail(DynamicResolutionController frameCost, double timeSeconds, double targetMilliseconds)
         {
             if (_liteMode == false)
             {
@@ -630,25 +672,26 @@ namespace LibFopSLop.Avalonia.Controls
             _liteDetailController.Update(new LiteDetailSample(
                 timeSeconds,
                 targetMilliseconds,
-                _dynamicResolution.BudgetMilliseconds,
-                _dynamicResolution.Mode == DynamicResolutionMode.Gpu && _dynamicResolution.GpuSamples >= _dynamicResolution.WarmupSamples,
-                _dynamicResolution.SmoothedGpuMilliseconds,
-                _dynamicResolution.SmoothedCpuMilliseconds,
-                _dynamicResolution.Scale <= _dynamicResolution.MinimumScale + 1e-6));
+                frameCost.BudgetMilliseconds,
+                frameCost.Mode == DynamicResolutionMode.Gpu && frameCost.GpuSamples >= frameCost.WarmupSamples,
+                frameCost.SmoothedGpuMilliseconds,
+                frameCost.SmoothedCpuMilliseconds,
+                frameCost.Scale <= frameCost.MinimumScale + 1e-6,
+                frameCost.SmoothedFrameMilliseconds));
             _liteDetail = (float)_liteDetailController.Detail;
 
             // Leaves go first: as soon as the render scale has had to leave its maximum (or the detail level is
             // down, also when pinned), and well before the picture is drawn at half resolution.
-            var gpuMeasured = _dynamicResolution.Mode == DynamicResolutionMode.Gpu
-                && _dynamicResolution.GpuSamples >= _dynamicResolution.WarmupSamples;
+            var gpuMeasured = frameCost.Mode == DynamicResolutionMode.Gpu
+                && frameCost.GpuSamples >= frameCost.WarmupSamples;
             var detail = EffectiveLiteDetail;
-            var underPressure = _dynamicResolution.Scale < _dynamicResolution.MaximumScale - 1e-6 || detail < 1f;
+            var underPressure = frameCost.Scale < frameCost.MaximumScale - 1e-6 || detail < 1f;
             var changed = _liteLeafGovernor.Update(
                 timeSeconds,
                 underPressure,
                 gpuMeasured,
-                _dynamicResolution.SmoothedGpuMilliseconds,
-                _dynamicResolution.BudgetMilliseconds);
+                frameCost.SmoothedGpuMilliseconds,
+                frameCost.BudgetMilliseconds);
 
             // Second stage with a dead band wider than one detail step (0.125), so a level that hovers does not
             // re-tessellate the trees back and forth.
@@ -1136,6 +1179,9 @@ namespace LibFopSLop.Avalonia.Controls
                     held = _liteUploadsHeld,
                     promoted = _liteUploadsPromoted,
                     trickled = _liteUploadsTrickled,
+                    // Held textures whose pixels were let go of, and all reloads that uploaded on arrival (any mode)
+                    parked = _liteUploadsParked,
+                    reloadsArrived = _textureReloadsArrived,
                 },
                 leafThinning = _liteLeafThinning,
                 leafThinningActive = WorldFoliageMeshBuilder.LiteLeafThinning,

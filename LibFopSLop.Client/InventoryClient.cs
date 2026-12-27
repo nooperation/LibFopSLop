@@ -85,6 +85,15 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// Puts the items that are in no folder into Lost And Found, where they can be seen again. Returns them; empty when
+        /// nothing was lost.
+        /// </summary>
+        public Task<IReadOnlyList<InventoryItem>> RecoverLostItemsAsync(CancellationToken cancellationToken = default)
+        {
+            return GetConnectedSession().RecoverLostInventoryItemsAsync(cancellationToken);
+        }
+
+        /// <summary>
         /// Copies a Library folder into personal inventory through the LibraryAPIv3 AIS COPY route. Pass
         /// <paramref name="copySubfolders"/> false for the viewer's depth=0 outfit copy. Returns the new category id.
         /// </summary>
@@ -114,7 +123,7 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("A parent folder ID is required.", nameof(parentId));
             }
 
-            ValidateInventoryName(name);
+            name = InventoryNames.Usable(name);
             return GetConnectedSession().CreateInventoryFolderAsync(parentId, name, cancellationToken);
         }
 
@@ -155,24 +164,16 @@ namespace LibFopSLop.Client
                 throw new ArgumentException("A folder ID is required.", nameof(folderId));
             }
 
-            ValidateInventoryName(name);
+            name = InventoryNames.Usable(name);
             return RlvClient.Then(_client.Rlv.DemandRenameFolderAsync(folderId, cancellationToken), () => GetConnectedSession().RenameInventoryFolderAsync(folderId, name, cancellationToken));
-        }
-
-        internal static void ValidateInventoryName(string name)
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
-            if (name.Contains('|') || name.Any(char.IsControl) || System.Text.Encoding.UTF8.GetByteCount(name) > 63)
-            {
-                throw new ArgumentException("Use an inventory name of up to 63 UTF-8 bytes, without pipes or control characters.", nameof(name));
-            }
         }
 
         /// <summary>Creates a personal notecard once. Inspect the destination before retrying an ambiguous failure.</summary>
         public Task<InventoryItem> CreateNotecardAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
-            ValidateInventoryCreationMetadata(name, description);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return GetConnectedSession().CreatePersonalNotecardAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
 
@@ -180,27 +181,9 @@ namespace LibFopSLop.Client
         public Task<InventoryItem> CreateScriptAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
-            ValidateInventoryCreationMetadata(name, description);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return GetConnectedSession().CreatePersonalScriptAsync(folderId, name, description, cancellationToken, nextOwnerMask);
-        }
-
-        private static void ValidateInventoryCreationMetadata(string name, string description)
-        {
-            ValidateInventoryName(name);
-            ArgumentNullException.ThrowIfNull(description);
-            var utf8 = new System.Text.UTF8Encoding(false, true);
-            try
-            {
-                _ = utf8.GetByteCount(name);
-                if (description.Contains('\0') == true || description.Contains('|') == true || description.Any(char.IsControl) == true || utf8.GetByteCount(description) > 127)
-                {
-                    throw new ArgumentException("Use a description of up to 127 UTF-8 bytes without pipes or control characters.", nameof(description));
-                }
-            }
-            catch (System.Text.EncoderFallbackException)
-            {
-                throw new ArgumentException("Inventory names and descriptions must contain valid Unicode.");
-            }
         }
 
         /// <summary>
@@ -298,7 +281,8 @@ namespace LibFopSLop.Client
         public Task<InventoryItem> CreateGestureAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return GetConnectedSession().CreatePersonalGestureAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
         /// <summary>Uploads raw gesture asset bytes to an owned personal gesture item (exact restore or external encoder).</summary>
@@ -345,7 +329,8 @@ namespace LibFopSLop.Client
         public Task<InventoryItem> CreateSettingsAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, byte settingsType = 0)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(settingsType, (byte)2);
             return GetConnectedSession().CreatePersonalSettingsAsync(folderId, name, description, cancellationToken, settingsType);
         }
@@ -387,7 +372,8 @@ namespace LibFopSLop.Client
         public Task<InventoryItem> CreateMaterialAsync(Guid folderId, string name, string description = "", CancellationToken cancellationToken = default, uint nextOwnerMask = 0x7FFFFFFF)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(folderId, Guid.Empty);
-            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            name = InventoryNames.Usable(name);
+            description = InventoryNames.UsableDescription(description);
             return GetConnectedSession().CreatePersonalMaterialAsync(folderId, name, description, cancellationToken, nextOwnerMask);
         }
 
@@ -593,12 +579,12 @@ namespace LibFopSLop.Client
 
             if (name is not null)
             {
-                ValidateInventoryName(name);
+                name = InventoryNames.Usable(name);
             }
 
-            if (description is not null && (description.Length > 127 || description.Any(character => character is < ' ' or > '~' or '|')))
+            if (description is not null)
             {
-                throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
+                description = InventoryNames.UsableDescription(description);
             }
 
             if (name is not null)
@@ -632,12 +618,12 @@ namespace LibFopSLop.Client
 
             if (name is not null)
             {
-                ValidateInventoryName(name);
+                name = InventoryNames.Usable(name);
             }
 
-            if (description is not null && (description.Length > 127 || description.Any(character => character is < ' ' or > '~' or '|')))
+            if (description is not null)
             {
-                throw new ArgumentException("Use a description of up to 127 printable ASCII characters, without pipes.", nameof(description));
+                description = InventoryNames.UsableDescription(description);
             }
 
             if (name is not null)
@@ -932,7 +918,7 @@ namespace LibFopSLop.Client
                 EnableMultipleHttp2Connections = true,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(10),
             };
-            var client = new HttpClient(handler)
+            var client = new HttpClient(new WebRetryHandler(new NetworkOutageHandler(handler)))
             {
                 Timeout = TimeSpan.FromSeconds(45),
                 DefaultRequestVersion = HttpVersion.Version20,

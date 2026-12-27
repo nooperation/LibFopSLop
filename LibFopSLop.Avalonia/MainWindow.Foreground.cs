@@ -31,6 +31,16 @@ public partial class MainWindow
         }
 
         viewModel.SetMinimized(_film is null && WindowState == global::Avalonia.Controls.WindowState.Minimized);
+        UpdateWorldView();
+        var isInFront = ForegroundWindow.Is(this);
+        if (viewModel.IsWindowActive != isInFront)
+        {
+            // Windows says nothing when it opens the viewer behind another program
+            viewModel.SetWindowActive(isInFront);
+        }
+
+        CloseReadMessagePopups(isInFront);
+
         if (WatchesForeground == false)
         {
             return;
@@ -38,6 +48,6 @@ public partial class MainWindow
 
         var windows = (global::Avalonia.Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Windows;
         // A film keeps its own rate, also when the user works on something else meanwhile
-        viewModel.SetInBackground(_film is null && windows?.Any(static window => window.IsActive) == false);
+        viewModel.SetInBackground(_film is null && (ForegroundWindow.IsOfThisProgram() ?? windows?.Any(static window => window.IsActive)) == false);
     }
 }

@@ -18,7 +18,7 @@ namespace LibFopSLop.Client
             _map = map;
         }
 
-        public DateTimeOffset ReadAt { get; } = DateTimeOffset.UtcNow;
+        public DateTimeOffset ReadAt { get; } = TrueTime.UtcNow;
 
         /// <summary>Whether a worn item may be taken off. An item RLV does not see as worn is held by nothing.</summary>
         public bool CanRemoveItem(Guid itemId)

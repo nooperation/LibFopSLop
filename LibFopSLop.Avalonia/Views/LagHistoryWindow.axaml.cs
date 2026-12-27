@@ -44,7 +44,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var length = TimeSpan.FromMinutes(RangeBox.SelectedIndex switch { 1 => 30, 2 => 120, _ => 10 });
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var hides = _owner.RlvHidesLocation;
             _shown = [.. _owner.LagHistory.Samples.Where(sample => sample.Time >= now - length).Select(sample => hides ? sample with { Region = string.Empty } : sample)];
             Chart.Show(_shown, now - length, now, _owner.Settings.Use24HourClock);

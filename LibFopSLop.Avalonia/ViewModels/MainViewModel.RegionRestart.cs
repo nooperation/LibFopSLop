@@ -80,7 +80,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             seconds = Math.Max(0, seconds);
             regionName = RlvLocationText(regionName);
-            var warning = new RegionRestartWarning(regionName, seconds, DateTimeOffset.UtcNow.AddSeconds(seconds), _renderRegionHandle);
+            var warning = new RegionRestartWarning(regionName, seconds, TrueTime.UtcNow.AddSeconds(seconds), _renderRegionHandle);
             RegionRestart = warning;
             PlanRestartEscape(warning);
             var notice = minutes is { } wholeMinutes

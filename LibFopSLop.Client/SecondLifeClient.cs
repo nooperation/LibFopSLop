@@ -199,8 +199,9 @@ namespace LibFopSLop.Client
 
         public SecondLifeClient(bool receiveNearbyChat, bool enableDisplayNames, bool receiveSimulatorEvents = false,
             IEnumerable<string>? additionalCapabilities = null, IAgentPreferencesStore? agentPreferencesStore = null, AssetCacheOptions? assetCacheOptions = null,
-            ObjectCacheOptions? objectCacheOptions = null, int localUdpPort = 0, string? nameCachePath = null) : this(
-                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions, objectCacheOptions, localUdpPort, nameCachePath),
+            ObjectCacheOptions? objectCacheOptions = null, int localUdpPort = 0, string? nameCachePath = null,
+            string? muteCacheDirectory = null) : this(
+                CreateServices(enableDisplayNames, receiveSimulatorEvents, additionalCapabilities, agentPreferencesStore, assetCacheOptions, objectCacheOptions, localUdpPort, nameCachePath, muteCacheDirectory),
                 receiveNearbyChat, ownsHttp: true)
         {
         }
@@ -240,6 +241,21 @@ namespace LibFopSLop.Client
             lock (_gate)
             {
                 return _disposal is null ? _session : null;
+            }
+        }
+
+        /// <summary>
+        /// The session, also while it is still signing in. The first region's events reach their readers a moment before
+        /// <see cref="ClientSession.Connected"/> is set, and what they ask of the session's own tables is known by then.
+        /// </summary>
+        internal ClientSession GetStartedSession()
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposal is not null, this);
+                return _session is { } session && session.Finished.IsCompleted == false
+                    ? session
+                    : throw new InvalidOperationException("This operation requires a connected session.");
             }
         }
 
@@ -312,7 +328,7 @@ namespace LibFopSLop.Client
             Rlv = new RlvClient(this);
         }
 
-        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions, int localUdpPort, string? nameCachePath)
+        private static SessionServices CreateServices(bool enableDisplayNames, bool receiveSimulatorEvents, IEnumerable<string>? additionalCapabilities, IAgentPreferencesStore? agentPreferencesStore, AssetCacheOptions? assetCacheOptions, ObjectCacheOptions? objectCacheOptions, int localUdpPort, string? nameCachePath, string? muteCacheDirectory)
         {
             var cacheOptions = assetCacheOptions ?? new AssetCacheOptions();
             if (cacheOptions.Enabled)
@@ -332,18 +348,18 @@ namespace LibFopSLop.Client
                 http.LoginAsync,
                 http.GrantSeedAsync,
                 hub.Open,
-                TimeProvider.System,
+                TrueTime.Provider,
                 http,
                 enableDisplayNames,
                 receiveSimulatorEvents,
                 requested,
                 hub,
-                Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
+                muteCacheDirectory ?? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
                 AutoFetchConferenceHistory: true,
                 AgentPreferencesStore: agentPreferencesStore,
                 AssetCacheOptions: cacheOptions,
                 ObjectCache: objectCache,
-                Names: new NameCache(TimeProvider.System, nameCachePath));
+                Names: new NameCache(TrueTime.Provider, nameCachePath));
         }
 
         /// <summary>Completes only after the simulator confirms initial region entry.</summary>

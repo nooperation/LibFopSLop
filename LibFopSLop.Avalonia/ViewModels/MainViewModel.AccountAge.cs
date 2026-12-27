@@ -23,7 +23,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string AccountAgeText(Guid agentId)
         {
             return _accountDates.TryGetValue(agentId, out var since) && since is { } day && RlvHidesName(agentId) == false
-                ? AccountAge.Text(day, DateOnly.FromDateTime(DateTime.UtcNow))
+                ? AccountAge.Text(day, DateOnly.FromDateTime(TrueTime.UtcNow.UtcDateTime))
                 : string.Empty;
         }
 
@@ -71,7 +71,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void TellAboutNewAccounts(ulong region)
         {
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = DateOnly.FromDateTime(TrueTime.UtcNow.UtcDateTime);
             foreach (var avatar in _avatarMap.Values)
             {
                 if (avatar.RegionHandle != region || avatar.AgentId == _selfId || avatar.Name.Length == 0 || avatar.IsFriend || RlvHidesName(avatar.AgentId)

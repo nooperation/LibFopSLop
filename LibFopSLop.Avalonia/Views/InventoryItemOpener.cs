@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Views
@@ -13,6 +14,7 @@ namespace LibFopSLop.Avalonia.Views
 
         public static async Task OpenAsync(Window owner, MainViewModel viewer, InventoryItemOpenRequest request, Action<string>? renamed = null)
         {
+            var holder = request.InObject?.ObjectId ?? Guid.Empty;
             if (request.AssetType is NotecardAsset or ScriptAsset)
             {
                 var script = request.AssetType == ScriptAsset;
@@ -33,16 +35,22 @@ namespace LibFopSLop.Avalonia.Views
                         await OpenTextureAsync(owner, viewer, request);
                         return;
                     case 1:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new SoundWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new SoundWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 20:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new AnimationWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new AnimationWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 21:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new GestureWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new GestureWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 3:
                         await OpenLandmarkAsync(viewer, request);
+                        return;
+                    case 56:
+                        await OpenSettingsAsync(viewer, request);
+                        return;
+                    case 57:
+                        OpenItemWindows.Show(owner, request.ItemId, () => new MaterialItemWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                 }
             }
@@ -54,13 +62,13 @@ namespace LibFopSLop.Avalonia.Views
                         await OpenTextureAsync(owner, viewer, request);
                         return;
                     case 1:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new SoundWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new SoundWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 19:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new AnimationWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new AnimationWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 20:
-                        OpenItemWindows.Show(owner, request.ItemId, () => new GestureWindow(viewer, request.ItemId, request.Name, request.Source));
+                        OpenItemWindows.Show(owner, request.ItemId, () => new GestureWindow(viewer, request.ItemId, request.Name, request.Source, inObject: request.InObject), holder);
                         return;
                     case 3:
                         await OpenLandmarkAsync(viewer, request);
@@ -79,6 +87,37 @@ namespace LibFopSLop.Avalonia.Views
                 request.Name,
                 request.Source,
                 name => renamed?.Invoke(name)));
+        }
+
+        /// <summary>A sky, water or day cycle in its editor (LLSettingsBridge::openItem); one of the library can be saved as a new one there.</summary>
+        private static async Task OpenSettingsAsync(MainViewModel viewer, InventoryItemOpenRequest request)
+        {
+            if (viewer.Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                var item = request.InObject?.Item
+                    ?? (await client.Inventory.FetchItemDetailsAsync(request.ItemId, request.Source, viewer.SessionToken).ConfigureAwait(true)).Item;
+                switch (MyEnvironmentsViewModel.KindOf(item))
+                {
+                    case EnvironmentItemKind.Sky:
+                        viewer.RequestEnvironmentEditor(SettingsEditorKind.Sky, item, request.Source, request.InObject);
+                        break;
+                    case EnvironmentItemKind.Water:
+                        viewer.RequestEnvironmentEditor(SettingsEditorKind.Water, item, request.Source, request.InObject);
+                        break;
+                    default:
+                        viewer.RequestDayCycleEditor(item, request.Source, request.InObject);
+                        break;
+                }
+            }
+            catch (Exception exception)
+            {
+                viewer.Announcer.Announce($"{request.Name} could not be opened: {ErrorText.Describe(exception)}", AnnouncementPriority.Assertive);
+            }
         }
 
         private static async Task OpenTextureAsync(Window owner, MainViewModel viewer, InventoryItemOpenRequest request)
@@ -164,7 +203,8 @@ namespace LibFopSLop.Avalonia.Views
             const uint everything = (uint)(ObjectPermissionBits.Modify | ObjectPermissionBits.Copy | ObjectPermissionBits.Transfer);
             try
             {
-                var details = await client.Inventory.FetchItemDetailsAsync(request.ItemId, request.Source, viewer.SessionToken).ConfigureAwait(true);
+                var details = request.InObject?.Details
+                    ?? await client.Inventory.FetchItemDetailsAsync(request.ItemId, request.Source, viewer.SessionToken).ConfigureAwait(true);
                 return ((details.OwnerMask ?? 0) & everything) == everything;
             }
             catch (Exception exception)

@@ -1,4 +1,6 @@
+using System.Numerics;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Protocol.Wire;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -23,4 +25,15 @@ public sealed class FoundIdTests
     [InlineData("a1e74751f-3c45-44a1-8726-cf424b3c0403")]
     [InlineData("1e74751f-3c45-44a1-8726-cf424b3c04031")]
     public void ATextWithoutOneHasNone(string? text) => Assert.Null(FoundId.FirstIn(text));
+
+    [Theory]
+    [InlineData("Garden", "Dore", "Place: Garden, Dore")]
+    [InlineData("", "Dore", "Place: Dore")]
+    [InlineData("", "", null)]
+    public void APlaceIsNamedWithItsRegion(string name, string region, string? expected)
+    {
+        var id = Guid.Parse(Id);
+        var place = new ParcelInfo(id, Guid.Empty, name, string.Empty, 0, 0, 0, Vector3.Zero, region, Guid.Empty, 0, 0, 0);
+        Assert.Equal(expected, FoundId.OfPlace(id, place)?.ToString());
+    }
 }

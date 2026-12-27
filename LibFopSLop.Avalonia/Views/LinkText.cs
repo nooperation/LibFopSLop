@@ -42,6 +42,10 @@ namespace LibFopSLop.Avalonia.Views
         public static readonly AttachedProperty<bool> TrustedProperty =
             AvaloniaProperty.RegisterAttached<TextBlock, bool>("Trusted", typeof(LinkText));
 
+        /// <summary>When the text was written, for the day of a time in it (<see cref="GridTimes"/>); null when that is not known.</summary>
+        public static readonly AttachedProperty<DateTimeOffset?> WrittenAtProperty =
+            AvaloniaProperty.RegisterAttached<TextBlock, DateTimeOffset?>("WrittenAt", typeof(LinkText));
+
         private static readonly AttachedProperty<LinkState?> StateProperty =
             AvaloniaProperty.RegisterAttached<TextBlock, LinkState?>("State", typeof(LinkText));
 
@@ -49,6 +53,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             TextProperty.Changed.AddClassHandler<TextBlock>((block, _) => Render(block));
             TrustedProperty.Changed.AddClassHandler<TextBlock>((block, _) => Render(block));
+            WrittenAtProperty.Changed.AddClassHandler<TextBlock>((block, _) => Render(block));
         }
 
         /// <summary>Set by the main window when it starts.</summary>
@@ -61,6 +66,10 @@ namespace LibFopSLop.Avalonia.Views
         public static bool GetTrusted(TextBlock block) => block.GetValue(TrustedProperty);
 
         public static void SetTrusted(TextBlock block, bool value) => block.SetValue(TrustedProperty, value);
+
+        public static DateTimeOffset? GetWrittenAt(TextBlock block) => block.GetValue(WrittenAtProperty);
+
+        public static void SetWrittenAt(TextBlock block, DateTimeOffset? value) => block.SetValue(WrittenAtProperty, value);
 
         /// <summary>The links drawn in a block now, for diagnostics.</summary>
         public static IReadOnlyList<(SlUrlMatch Match, string Label)> RenderedLinks(TextBlock block)
@@ -154,7 +163,7 @@ namespace LibFopSLop.Avalonia.Views
                 _waitsForNames = false;
                 var text = GetText(_block) ?? string.Empty;
                 var trusted = GetTrusted(_block);
-                var matches = text.Length == 0 ? [] : SlUrlMatcher.FindAll(text, trusted);
+                var matches = text.Length == 0 ? [] : GridTimes.AddTo(SlUrlMatcher.FindAll(text, trusted), text, GetWrittenAt(_block));
                 var inlines = _block.Inlines;
                 if (matches.Count == 0 || inlines is null)
                 {
@@ -382,6 +391,12 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 e.Handled = true;
+                if (link.Match is GridTimeMatch)
+                {
+                    host.BuildLinkMenu(link.Match, link.Label, link.Safety, GetTrusted(_block)).Open(_block);
+                    return;
+                }
+
                 _ = host.OpenLinkAsync(link.Match, link.Label, link.Safety, GetTrusted(_block));
             }
 

@@ -62,7 +62,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            var today = DateTimeOffset.Now.Date;
+            var today = TrueTime.Now.Date;
             DateTimeOffset? since = RangeBox.SelectedIndex switch
             {
                 0 => new DateTimeOffset(today),

@@ -99,7 +99,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         "Do Not Disturb",
                         "Do Not Disturb is on.  You will not be notified of incoming communications.\n\n- Other residents will receive your Do Not Disturb response (set in Preferences > Chat).\n- Voice calls will be rejected.",
                         string.Empty,
-                        DateTimeOffset.UtcNow));
+                        TrueTime.UtcNow));
                 }
                 else
                 {

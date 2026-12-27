@@ -29,10 +29,13 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public ChatLogSearchWindow(string folder)
+        /// <param name="folder">The folder with the saved chats.</param>
+        /// <param name="canImport">Whether an account is there to copy other chats to.</param>
+        public ChatLogSearchWindow(string folder, bool canImport)
             : this()
         {
             _folder = folder;
+            ImportButton.IsVisible = canImport;
             HitList.SelectionChanged += OnHitSelected;
             Opened += (_, _) => QueryBox.Focus();
             Closed += (_, _) => _search?.Cancel();
@@ -40,6 +43,8 @@ namespace LibFopSLop.Avalonia.Views
                 ? "Type a word or phrase and press Enter."
                 : "There are no saved chats. Turn on chat logging in Preferences to keep them.";
         }
+
+        public string Folder => _folder;
 
         private async void OnSearchClick(object? sender, RoutedEventArgs e)
         {
@@ -109,6 +114,8 @@ namespace LibFopSLop.Avalonia.Views
                 ContextBox.Text = "This chat can no longer be read: " + exception.Message;
             }
         }
+
+        private void OnImportClick(object? sender, RoutedEventArgs e) => (Owner as MainWindow)?.ShowChatLogImport();
 
         private void OnCloseClick(object? sender, RoutedEventArgs e)
         {

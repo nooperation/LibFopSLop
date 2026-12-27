@@ -51,6 +51,10 @@
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show places I have been"
                   AutomationProperties.HelpText="Marks the places of your teleport history." />
+        <CheckBox Content="My notes" IsChecked="{Binding ShowNotes, Mode=TwoWay}"
+                  Margin="0,0,10,0"
+                  AutomationProperties.Name="Show my notes"
+                  AutomationProperties.HelpText="Marks the places you wrote a note about. Point at a mark to read it, right-click to open it." />
         <CheckBox Content="Land for sale" IsChecked="{Binding ShowLandForSale, Mode=TwoWay}"
                   Margin="0,0,10,0"
                   AutomationProperties.Name="Show land for sale"

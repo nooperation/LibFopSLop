@@ -377,6 +377,41 @@ public sealed class WorldVolumeMeshBuilderTests
         Assert.All(lowest, vertex => Assert.True(Sl(vertex.Position).Length() < 0.01f));
     }
 
+    /// <summary>Every point in another corner: the triangles overlap in many times the area of the box around them.</summary>
+    private static WorldSculptMap NoiseMap()
+    {
+        var random = new Random(5);
+        var pixels = new byte[64 * 64 * 4];
+        for (var index = 0; index < pixels.Length; index++)
+        {
+            pixels[index] = random.Next(2) == 0 ? byte.MinValue : byte.MaxValue;
+        }
+
+        return new WorldSculptMap(pixels, 64, 64, 3);
+    }
+
+    [Fact]
+    public void ASculptMadeOfNoiseIsNotDrawn()
+    {
+        Assert.Empty(BuildSculpt(NoiseMap(), 2.5f));
+        // Up close it exceeds the older limit for the whole area and is the sphere
+        Assert.All(BuildSculpt(NoiseMap(), 4f), vertex => Assert.Equal(0.3f, Sl(vertex.Position).Length(), 3));
+    }
+
+    [Fact]
+    public void ANoisySculptLeavesOtherShapesOfTheSameMeshAlone()
+    {
+        var vertices = new List<WorldVertex>();
+        var indices = new List<uint>();
+        var sculpt = CreateObject(new WorldPrimitiveParameters { PathCurve = 0x20, ProfileCurve = 0x00, PathScaleY = 150 });
+        WorldVolumeMeshBuilder.AddSculpt(vertices, indices, sculpt, GradientMap(64, 3), Matrix4x4.Identity, 0, 8, 2.5f);
+        var before = (vertices.Count, indices.Count);
+
+        WorldVolumeMeshBuilder.AddSculpt(vertices, indices, sculpt, NoiseMap(), Matrix4x4.Identity, 0, 8, 2.5f);
+
+        Assert.Equal(before, (vertices.Count, indices.Count));
+    }
+
     [Fact]
     public void SculptMapIsStoredBottomUp()
     {

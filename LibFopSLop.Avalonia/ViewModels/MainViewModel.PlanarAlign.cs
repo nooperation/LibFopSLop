@@ -35,7 +35,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var chosen = chosenPart[face];
-            var maps = await ReadMapsAsync(client, [chosen.MaterialId], _sessionLifetime.Token).ConfigureAwait(true);
+            var maps = await ReadMapsAsync(client, objectId, [chosen.MaterialId], _sessionLifetime.Token).ConfigureAwait(true);
             var chosenMaps = maps.GetValueOrDefault(chosen.MaterialId);
             var outcome = await EditPartsAsync("texture-align", RenderScene.CollectLinksetInOrder(objectId), async (_, id, token) =>
             {
@@ -65,7 +65,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     return;
                 }
 
-                var own = await ReadMapsAsync(client, targets.Select(index => surfaces[index].MaterialId), token).ConfigureAwait(true);
+                var own = await ReadMapsAsync(client, id, targets.Select(index => surfaces[index].MaterialId), token).ConfigureAwait(true);
                 var part = client.Objects.FindObserved(id) ?? throw new ObjectException("ObjectNotObserved", id);
                 var updates = new List<LegacyFaceMaterialUpdate>();
                 foreach (var index in targets)
@@ -74,7 +74,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         && PlaceMaps(material, chosenMaps, placement => PlanarAlign.Continue(pattern, placement, flat[index])) is var placed
                         && placed != material)
                     {
-                        updates.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, placed));
+                        updates.Add(new LegacyFaceMaterialUpdate(part.LocalId, index, placed, part.RegionHandle));
                     }
                 }
 

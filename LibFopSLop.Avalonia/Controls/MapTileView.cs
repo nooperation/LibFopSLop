@@ -98,6 +98,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly Pen SelfPen = new(new ImmutableSolidColorBrush(Colors.White), 2);
         private static readonly Pen OtherPen = new(new ImmutableSolidColorBrush(Color.Parse("#CC000000")), 1.5);
         private static readonly IBrush VisitedBrush = new ImmutableSolidColorBrush(Color.Parse("#7FDBCA"));
+        private static readonly IBrush NoteBrush = new ImmutableSolidColorBrush(Color.Parse("#FFE27A"));
         private static readonly IBrush InfohubBrush = new ImmutableSolidColorBrush(Color.Parse("#2D9CDB"));
         private static readonly IBrush LandSaleBrush = new ImmutableSolidColorBrush(Color.Parse("#F2C94C"));
         private static readonly IBrush GeneralEventBrush = new ImmutableSolidColorBrush(Color.Parse("#27AE60"));
@@ -337,11 +338,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (ShowDots == true)
             {
                 // Under the dots: people stand where they arrived last
-                DrawMarkers(context, scale, viewLeft, viewTop, visited: true);
+                DrawMarkers(context, scale, viewLeft, viewTop, underPeople: true);
                 DrawDots(context, scale, viewLeft, viewTop);
             }
 
-            DrawMarkers(context, scale, viewLeft, viewTop, visited: false);
+            DrawMarkers(context, scale, viewLeft, viewTop, underPeople: false);
             DrawTargetMarker(context, scale, viewLeft, viewTop);
         }
 
@@ -392,7 +393,8 @@ namespace LibFopSLop.Avalonia.Controls
             return Markers?
                 .Select(marker => (Marker: marker, Distance: Math.Sqrt(Math.Pow(marker.RegionX - regionX, 2) + Math.Pow(marker.RegionY - regionY, 2))))
                 .Where(entry => entry.Distance <= reach)
-                .OrderBy(static entry => entry.Distance)
+                .OrderByDescending(static entry => entry.Marker.Kind == MapMarkerKind.Note)
+                .ThenBy(static entry => entry.Distance)
                 .Select(static entry => entry.Marker)
                 .FirstOrDefault();
         }
@@ -618,7 +620,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var visible = new List<(MapDot Dot, double X, double Y)>();
-            foreach (var dot in Dots)
+            // Friends lie on top of strangers, and the own dot on top of everybody (llnetmap.cpp, "Sort avatars so non-friends are drawn first")
+            foreach (var dot in Dots.OrderBy(static dot => dot.IsSelf ? 3 : dot.IsLandmark ? 2 : dot.IsFriend ? 1 : 0))
             {
                 var (x, y) = ToScreen(dot.RegionX, dot.RegionY, scale, viewLeft, viewTop);
                 if (x < -30 || x > Bounds.Width + 30 || y < -30 || y > Bounds.Height + 30)
@@ -668,7 +671,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private void DrawMarkers(DrawingContext context, double scale, double viewLeft, double viewTop, bool visited)
+        private void DrawMarkers(DrawingContext context, double scale, double viewLeft, double viewTop, bool underPeople)
         {
             if (Markers is null)
             {
@@ -680,7 +683,7 @@ namespace LibFopSLop.Avalonia.Controls
             var viewport = new Rect(Bounds.Size);
             foreach (var marker in Markers)
             {
-                if (visited || marker.Kind != MapMarkerKind.LandForSale || marker.Area <= 0)
+                if (underPeople || marker.Kind != MapMarkerKind.LandForSale || marker.Area <= 0)
                 {
                     continue;
                 }
@@ -701,7 +704,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             foreach (var marker in Markers)
             {
-                if (marker.Kind == MapMarkerKind.Visited != visited)
+                if ((marker.Kind is MapMarkerKind.Visited or MapMarkerKind.Note) != underPeople)
                 {
                     continue;
                 }
@@ -719,6 +722,7 @@ namespace LibFopSLop.Avalonia.Controls
                     MapMarkerKind.GeneralEvent => (GeneralEventBrush, "E", MarkerGlyphBrush),
                     MapMarkerKind.ModerateEvent => (ModerateEventBrush, "E", MarkerGlyphBrush),
                     MapMarkerKind.AdultEvent => (AdultEventBrush, "E", MarkerGlyphBrush),
+                    MapMarkerKind.Note => (NoteBrush, "✎", MarkerDarkGlyphBrush),
                     MapMarkerKind.Visited => (VisitedBrush, "✓", MarkerDarkGlyphBrush),
                     _ => (OtherBrush, "?", MarkerGlyphBrush),
                 };

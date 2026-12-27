@@ -164,11 +164,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private OverriderSurroundings OverriderSurroundings(SecondLifeClient client)
         {
             // IsSeated is also true on the ground
-            var self = client.Objects.FindObserved(SelfId);
-            var sitsOnObject = self is { ParentLocalId: not 0 };
-            var seatRoot = sitsOnObject && client.Objects.TryGetObservedByLocalId(self!.RegionHandle, self.ParentLocalId, out var seat)
-                ? RootOf(client, seat)
-                : null;
+            var sitsOnObject = client.Avatar.FindObserved(SelfId) is { ParentLocalId: not 0 };
+            var seatRoot = client.Avatar.FindSeat(SelfId);
             var isUnderWater = sitsOnObject == false
                 && RenderScene.WaterHeight is { } water
                 && client.Avatar.Location is { } location
@@ -239,10 +236,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 await previous.ConfigureAwait(false);
                 try
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    var temporary = path + ".tmp";
-                    await File.WriteAllTextAsync(temporary, json).ConfigureAwait(false);
-                    File.Move(temporary, path, overwrite: true);
+                    OwnFiles.Write(path, json);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {

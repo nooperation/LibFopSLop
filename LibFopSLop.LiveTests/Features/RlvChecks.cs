@@ -541,6 +541,8 @@ namespace LibFopSLop.LiveTests.Features
                 // @tpto to a region by name, a few metres away: a local teleport, so @tploc held by someone else (the
                 // peer stands in for a second object; it is in the scene, so the restriction is not collected) does not
                 // stop it, while @tplocal does
+                // A worn script may move the avatar on after a teleport (a skating HUD glides it 3 m)
+                await WaitAtRestAsync(owner, token);
                 var beforeRegionTp = owner.Avatar.Location ?? throw new LiveCheckException("RlvLocationUnavailable");
                 var regionName = (await owner.Map.GetRegionByHandleAsync(beforeRegionTp.RegionHandle, token))?.Name ?? throw new LiveCheckException("RlvRegionNameUnavailable");
                 var nearbyX = Math.Clamp(beforeRegionTp.Position.X + (beforeRegionTp.Position.X < 128f ? 5f : -5f), 4f, 250f);
@@ -549,7 +551,10 @@ namespace LibFopSLop.LiveTests.Features
                 var regionTeleport = string.Create(CultureInfo.InvariantCulture, $"{regionName}/{nearbyX:0.###}/{beforeRegionTp.Position.Y:0.###}/{beforeRegionTp.Position.Z:0.###}");
                 await CommandAsync(owner, $"@tpto:{regionTeleport}=force", token);
                 await Task.Delay(4000, token);
-                Require(owner.Avatar.Location is { } held && MathF.Abs(held.Position.X - beforeRegionTp.Position.X) < 1.5f, "RlvRegionTpLocalNotApplied", "moved under @tplocal:2");
+                Require(
+                    owner.Avatar.Location is { } held && MathF.Abs(held.Position.X - beforeRegionTp.Position.X) < 1.5f,
+                    "RlvRegionTpLocalNotApplied",
+                    string.Create(CultureInfo.InvariantCulture, $"under @tplocal:2 from {beforeRegionTp.Position} to {owner.Avatar.Location?.Position}, asked for x {nearbyX}, limited {owner.Rlv.Permissions.CanTpLocal(out var limit)} {limit}"));
                 await owner.Rlv.ProcessCommandAsync("@tplocal:2=y", observer.Avatar.Id, "peer", token);
                 await CommandAsync(owner, $"@tpto:{regionTeleport}=force", token);
                 await WaitAsync(() => owner.Avatar.Location is { } now && MathF.Abs(now.Position.X - nearbyX) < 2.5f, "RlvRegionTeleportNotObserved", token);
@@ -674,6 +679,20 @@ namespace LibFopSLop.LiveTests.Features
             finally
             {
                 owner.Rlv.Enabled = false;
+            }
+        }
+
+        /// <summary>Waits until the avatar has not moved for a second, at most ten.</summary>
+        private static async Task WaitAtRestAsync(SecondLifeClient client, CancellationToken token)
+        {
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                var before = client.Avatar.Location?.Position;
+                await Task.Delay(1000, token);
+                if (before is { } from && client.Avatar.Location is { } now && (now.Position - from).Length() < 0.05f)
+                {
+                    return;
+                }
             }
         }
 

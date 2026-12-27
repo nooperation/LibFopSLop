@@ -27,6 +27,7 @@ namespace LibFopSLop.LiveTests.Features
                 }
                 await WaitForPositionAsync(observer, first.Avatar.Id, arrival.Position, stop.Token);
                 Console.WriteLine(JsonSerializer.Serialize(new { kind = "teleport-local", code = "PeerArrivalAndSecondBotPositionConfirmed" }));
+                await RequireStaysAsync(first, arrival.Position, stop.Token);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested == true && token.IsCancellationRequested == false)
             {
@@ -42,6 +43,23 @@ namespace LibFopSLop.LiveTests.Features
                 }
                 await WaitForPositionAsync(observer, first.Avatar.Id, restored.Position, cleanup.Token);
                 Console.WriteLine(JsonSerializer.Serialize(new { kind = "teleport-local", code = "OriginalPositionRestoredAndObserved" }));
+            }
+        }
+
+        /// <summary>
+        /// Nobody presses a key, so the avatar must still be where it arrived some seconds later, unless something scripted
+        /// it wears moves it (a skating HUD glides it 3 m after every teleport).
+        /// </summary>
+        private static async Task RequireStaysAsync(SecondLifeClient client, Vector3 arrival, CancellationToken token)
+        {
+            await Task.Delay(5000, token);
+            var offset = (client.Avatar.Location?.Position ?? arrival) - arrival;
+            var scripted = client.Appearance.GetWornAttachments().Count(attachment =>
+                client.Objects.TryGetObservedById(attachment.ObjectId, out var worn) && worn.Flags.HasFlag(ObjectFlags.Scripted));
+            Console.WriteLine(JsonSerializer.Serialize(new { kind = "teleport-local", code = "MovedAfterArrival", x = offset.X, y = offset.Y, z = offset.Z, scriptedAttachments = scripted }));
+            if (scripted == 0 && new Vector2(offset.X, offset.Y).Length() > 0.5f)
+            {
+                throw new LiveCheckException("LocalTeleportWalkedAway");
             }
         }
 

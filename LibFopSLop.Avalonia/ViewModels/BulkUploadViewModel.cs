@@ -228,6 +228,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var entry = _plan.Entries[index];
                     Status = $"Uploading {index + 1} of {_plan.Entries.Count}: {entry.AssetName}…";
+                    _owner.LongWorkProgress = (double)index / _plan.Entries.Count;
                     try
                     {
                         await UploadEntryAsync(client, entry, permissions, token).ConfigureAwait(true);
@@ -261,6 +262,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _failures = failures;
                 _plan = new BulkUploadPlan(left, left.Count, CostOf(left), 0, 0);
                 IsBusy = false;
+                _owner.LongWorkProgress = null;
                 DiagnosticsHub.Record("upload", "Bulk upload finished.", new { uploaded = _uploaded, failed = Failed, charged = _charged, folder = _localDirectory });
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 Completed?.Invoke(this, EventArgs.Empty);

@@ -30,7 +30,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (what is not null && senderId != _selfId)
             {
                 // A message that waited has "(offline)" behind the name
-                _recentPeople.Add(senderId, kind == ChatMessageKind.Direct ? conversation.Title : name, DateTimeOffset.Now, what);
+                _recentPeople.Add(senderId, kind == ChatMessageKind.Direct ? conversation.Title : name, TrueTime.Now, what);
             }
         }
 
@@ -38,7 +38,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             if (conversation.Kind == ConversationKind.Direct && conversation.TargetId != _selfId)
             {
-                _recentPeople.Add(conversation.TargetId, conversation.Title, DateTimeOffset.Now, "You sent a message");
+                _recentPeople.Add(conversation.TargetId, conversation.Title, TrueTime.Now, "You sent a message");
             }
         }
     }

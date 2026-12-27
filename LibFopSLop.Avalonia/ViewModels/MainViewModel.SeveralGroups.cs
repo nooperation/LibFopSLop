@@ -8,6 +8,11 @@ namespace LibFopSLop.Avalonia.ViewModels
     {
         private const int NamedGroups = 12;
 
+        public event EventHandler? AllNoticesRequested;
+
+        /// <summary>Opens the list with the notices of all groups.</summary>
+        public void RequestAllNotices() => AllNoticesRequested?.Invoke(this, EventArgs.Empty);
+
         private void RefreshGroupStatus(Guid groupId)
         {
             if (_groupMap.TryGetValue(groupId, out var group))

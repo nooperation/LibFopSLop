@@ -28,8 +28,10 @@ namespace LibFopSLop.Tests
             Assert.False(ClientSession.TaskCopyDescriptionMatches("Hat", "(No Description)"));
         }
 
-        [Fact]
-        public async Task PersonalInventoryItemIsInsertedIntoTaskContentsAndReadBack()
+        [Theory]
+        [InlineData(0x7fffffff, false)]
+        [InlineData(0x2000, true)]
+        public async Task PersonalInventoryItemIsInsertedIntoTaskContentsAndReadBack(int ownerMask, bool moves)
         {
             var peer = new SimulatorFixture();
             var itemId = Guid.Parse("12340000-0000-0000-0000-0000000000b1");
@@ -42,13 +44,13 @@ namespace LibFopSLop.Tests
                 if (path == "/task-inventory")
                 {
                     var inserted = Interlocked.Increment(ref reads) > 1;
-                    var contents = inserted ? InsertableItemXml(taskItemId, s_objectId, assetId) : "";
+                    var contents = inserted ? WithMask(InsertableItemXml(taskItemId, s_objectId, assetId)) : "";
                     return Task.FromResult(GridFixture.Ok($"<llsd><map><key>inventory_serial</key><integer>{(inserted ? 2 : 1)}</integer><key>contents</key><array>{contents}</array></map></llsd>"));
                 }
 
                 if (path == ManagementItemPath(itemId))
                 {
-                    return Task.FromResult(GridFixture.Ok("<llsd>" + InsertableItemXml(itemId, s_managementFolder, assetId) + "</llsd>"));
+                    return Task.FromResult(GridFixture.Ok("<llsd>" + WithMask(InsertableItemXml(itemId, s_managementFolder, assetId)) + "</llsd>"));
                 }
 
                 return Task.FromResult(ManagementOrdinaryFolder(request));
@@ -56,6 +58,7 @@ namespace LibFopSLop.Tests
             {
                 var incoming = 210u;
                 using var changes = client.Subscribe<ObjectChangedEvent>();
+                using var all = client.Subscribe<ClientEvent>();
                 await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
                 peer.Send(MessageId.ObjectUpdate, incoming++, ObjectFull(43, s_objectId, new Vector3(120, 130, 25), ObjectFlags.None));
                 await ExpectEventAsync<ObjectChangedEvent>(reader, _ => true);
@@ -79,7 +82,21 @@ namespace LibFopSLop.Tests
                 Assert.Equal(s_objectId, result.Details.Item.ParentId);
                 Assert.Equal(assetId, result.Details.AssetId);
                 Assert.Equal("Inserted texture", result.Details.Item.Name);
+                var removed = false;
+                await foreach (var change in all.ReadAllAsync(token))
+                {
+                    removed |= change is InventoryItemRemovedEvent gone && gone.ItemId == itemId;
+                    if (change is ObjectInventoryItemInsertedEvent)
+                    {
+                        break;
+                    }
+                }
+
+                // The grid moves an item without the right to copy
+                Assert.Equal(moves, removed);
             }, peer, taskInventory: true);
+
+            string WithMask(string item) => item.Replace("<key>owner_mask</key><integer>2147483647</integer>", $"<key>owner_mask</key><integer>{ownerMask}</integer>");
         }
 
         [Fact]

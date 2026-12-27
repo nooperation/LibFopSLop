@@ -17,11 +17,11 @@ namespace LibFopSLop.Avalonia.Views
             InitializeComponent();
         }
 
-        public SoundWindow(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public SoundWindow(MainViewModel owner, Guid itemId, string name, InventorySource source, ObjectItemTarget? inObject = null)
             : this()
         {
             _owner = owner;
-            _viewModel = new SoundWindowViewModel(owner, itemId, name, source);
+            _viewModel = new SoundWindowViewModel(owner, itemId, name, source, inObject);
             DataContext = _viewModel;
             Title = $"Sound — {name}";
             Opened += async (_, _) => await _viewModel.LoadAsync();

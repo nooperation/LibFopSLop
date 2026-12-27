@@ -46,6 +46,8 @@ namespace LibFopSLop.Client
             uint nextOwnerMask = 0x7FFFFFFF,
             byte inventorySubtype = 0)
         {
+            name = InventoryNames.Corrected(name);
+            description = InventoryNames.Corrected(description);
             var operation = type switch { 10 => "PersonalScript", 21 => "PersonalGesture", 56 => "PersonalSettings", 57 => "PersonalMaterial", _ => "Notecard" };
             var context = GetRegionContext();
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, context.Token);

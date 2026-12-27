@@ -202,7 +202,6 @@ namespace LibFopSLop.Tests
         }
 
         [Theory]
-        [InlineData("coalesced", "CoalescedInventoryObjectRezUnsupported")]
         [InlineData("metadata", "InventoryObjectRezMissingBaseMask")]
         public async Task InventoryObjectRezRejectsUnsafeSourcesBeforeSending(string variant, string error)
         {
@@ -245,6 +244,66 @@ namespace LibFopSLop.Tests
                     Assert.Equal(s_managementItem, confirmation.ItemId);
                     Assert.True(confirmation.RemovedFromInventory);
                 }, peer);
+        }
+
+        [Fact]
+        public async Task AnItemOfSeveralObjectsGivesThemAll()
+        {
+            var peer = new SimulatorFixture();
+            var clock = new ManualClock();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem) ? InventoryRezItem(GridFixture.Agent, "coalesced") : ManagementOrdinaryFolder(request)),
+                async (client, token) =>
+                {
+                    using var changes = client.Subscribe<ObjectChangedEvent>();
+                    await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    var creating = client.Objects.RezInventoryObjectsAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25)), token);
+                    var packet = await peer.ExpectAsync(MessageId.RezObject, token);
+                    Assert.Equal(0x200000, packet.Body[108] | packet.Body[109] << 8 | packet.Body[110] << 16 | packet.Body[111] << 24);
+                    peer.Ack(110, packet.Sequence);
+                    Guid[] ids = [Guid.NewGuid(), Guid.NewGuid()];
+                    var foreign = Guid.NewGuid();
+                    peer.Send(MessageId.ObjectUpdate, 111, ObjectFull(43, ids[0], new Vector3(110, 130, 25), ObjectFlags.OwnedByYou));
+                    peer.Send(MessageId.ObjectUpdate, 112, ObjectFull(44, foreign, new Vector3(120, 130, 25), ObjectFlags.None));
+                    peer.Send(MessageId.ObjectUpdate, 113, ObjectFull(45, ids[1], new Vector3(140, 130, 25), ObjectFlags.OwnedByYou));
+                    await ExpectEventAsync<ObjectChangedEvent>(reader, update => update.Object.Id == ids[1]);
+                    Assert.False(creating.IsCompleted);
+                    while (creating.IsCompleted == false)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        clock.Advance(TimeSpan.FromMilliseconds(100));
+                        await Task.Delay(1, token);
+                    }
+
+                    Assert.Equal(ids, (await creating).Select(static root => root.Id));
+                }, peer, time: clock);
+        }
+
+        [Theory]
+        [InlineData("success")]
+        [InlineData("coalesced")]
+        public async Task ARefusedRezNamesTheActiveGroupAndEndsAtOnce(string variant)
+        {
+            var peer = new SimulatorFixture();
+            await WithInventoryManagementClientAsync((request, _) => Task.FromResult(
+                request.RequestUri!.AbsolutePath == ManagementItemPath(s_managementItem) ? InventoryRezItem(GridFixture.Agent, variant) : ManagementOrdinaryFolder(request)),
+                async (client, token) =>
+                {
+                    var group = Guid.NewGuid();
+                    using var active = client.Subscribe<ActiveGroupEvent>();
+                    await using var reader = active.ReadAllAsync(token).GetAsyncEnumerator(token);
+                    peer.Send(MessageId.AgentDataUpdate, 109, ActiveGroupBody(group, "Fixture Group", "Member", 0));
+                    await ExpectEventAsync<ActiveGroupEvent>(reader, item => item.GroupId == group);
+
+                    var creating = client.Objects.RezInventoryAsync(s_managementItem, new InventoryObjectPlacement(new Vector3(120, 130, 25)), token);
+                    var packet = await peer.ExpectAsync(MessageId.RezObject, token);
+                    Assert.Equal(group, new Guid(packet.Body.AsSpan(32, 16), bigEndian: true));
+                    peer.Ack(110, packet.Sequence);
+                    var text = "Can't rez object: failed to calculate rez position."u8;
+                    peer.Send(MessageId.AlertMessage, 111, [(byte)(text.Length + 1), .. text, 0, 0, 0]);
+                    var error = await Assert.ThrowsAsync<ObjectException>(() => creating.WaitAsync(TimeSpan.FromSeconds(10), token));
+                    Assert.Equal("ObjectRezRefused", error.Code);
+                }, peer, time: TimeProvider.System);
         }
 
         private static HttpResponseMessage InventoryRezItem(Guid owner, string variant = "success")

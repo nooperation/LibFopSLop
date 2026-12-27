@@ -20,4 +20,7 @@
     <EmbeddedResource Include="..\LibFopSLop.Avalonia\Character\Assets\avatar_skeleton.xml" LogicalName="LibFopSLop.Client.Models.avatar_skeleton.xml" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Using Include="LibFopSLop.Protocol.TrueTime" Alias="TrueTime" />
+  </ItemGroup>
 </Project>

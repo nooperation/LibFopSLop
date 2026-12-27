@@ -22,6 +22,28 @@ namespace LibFopSLop.Avalonia.Controls
         private long _framesLeftOut;
         private readonly FramePacer _framePacer = new();
 
+        // Read from other threads
+        private volatile bool _isHeld;
+
+        /// <summary>
+        /// Hidden with its OpenGL context: no frames. A finished mesh asks for one, and the toolkit draws a hidden control
+        /// that asks, which starts the next mesh.
+        /// </summary>
+        internal bool IsHeld
+        {
+            get => _isHeld;
+            set
+            {
+                if (_isHeld == value)
+                {
+                    return;
+                }
+
+                _isHeld = value;
+                RestartCappedFrames();
+            }
+        }
+
         /// <summary>Another program is in front; the auto-tuner does not judge the frame rate then.</summary>
         public bool IsInBackground
         {
@@ -41,7 +63,7 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Asks for a frame; one that is due under the cap is enough.</summary>
         public new void RequestNextFrameRendering()
         {
-            if (IsCappedFrameWaiting)
+            if (_isHeld || IsCappedFrameWaiting)
             {
                 Interlocked.Increment(ref _framesLeftOut);
                 return;

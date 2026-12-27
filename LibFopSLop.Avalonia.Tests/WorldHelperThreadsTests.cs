@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -22,6 +23,27 @@ public sealed class WorldHelperThreadsTests
 
         Assert.Equal(150, runs);
         Assert.True(WorldHelperThreads.Created - created <= 3, $"created {WorldHelperThreads.Created - created} new helpers");
+    }
+
+    [Fact]
+    public void AnIdleHelperKeepsNothingOfItsLastWork()
+    {
+        var scene = Work();
+        Assert.True(SpinWait.SpinUntil(
+            () =>
+            {
+                GC.Collect();
+                return scene.IsAlive == false;
+            },
+            TimeSpan.FromSeconds(10)));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference Work()
+        {
+            var scene = new byte[100_000];
+            WorldHelperThreads.Start(3, () => GC.KeepAlive(scene)).Wait();
+            return new WeakReference(scene);
+        }
     }
 
     [Fact]

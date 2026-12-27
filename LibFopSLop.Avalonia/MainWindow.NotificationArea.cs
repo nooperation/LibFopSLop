@@ -46,6 +46,9 @@ public partial class MainWindow
             // Something else brought the window back
             LeaveNotificationArea();
         }
+
+        // Not only at the next look at the foreground: the 3D view would be blank until then
+        CheckForeground();
     }
 
     private void MoveToNotificationArea()
@@ -79,6 +82,12 @@ public partial class MainWindow
 
     private void LeaveNotificationArea()
     {
+        if (IsInNotificationArea == false)
+        {
+            // The change of the window's state was here first
+            return;
+        }
+
         IsInNotificationArea = false;
         if (_viewModel is { } model)
         {
@@ -115,7 +124,7 @@ public partial class MainWindow
 
     private void OnUnreadChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainViewModel.UnreadSummary) or nameof(MainViewModel.State) && sender is MainViewModel model)
+        if (e.PropertyName is nameof(MainViewModel.UnreadSummary) or nameof(MainViewModel.UnreadForTaskbar) or nameof(MainViewModel.State) && sender is MainViewModel model)
         {
             RefreshTrayIcon(model);
         }
@@ -128,10 +137,10 @@ public partial class MainWindow
             return;
         }
 
-        icon.Icon = model.HasUnreadConversations
+        icon.Icon = model.HasUnreadConversations || model.UnreadForTaskbar > 0
             ? _trayUnreadIcon ??= DrawTrayIcon(hasUnread: true)
             : _trayPlainIcon ??= DrawTrayIcon(hasUnread: false);
-        icon.ToolTipText = TrayText(model.IsConnected, model.HasUnreadConversations ? model.UnreadSummary : string.Empty);
+        icon.ToolTipText = TrayText(model.IsConnected, model.HasUnreadConversations ? model.UnreadSummary : model.UnreadForTaskbar > 0 ? $"{model.UnreadForTaskbar} unread in the open chat." : string.Empty);
     }
 
     /// <summary>Windows shows at most 127 characters.</summary>

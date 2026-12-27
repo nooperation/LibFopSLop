@@ -1202,7 +1202,10 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var outcome = await _owner.ApplyObjectClickActionAsync(_rootIds, choice.Value);
-            SetStatus(Describe(outcome, "Click action"));
+            var note = outcome.Success && choice.Value == ObjectClickAction.Pay && _owner.TakeMoney(_rootIds) == false
+                ? " It will only work with a script that has a money() event."
+                : string.Empty;
+            SetStatus(Describe(outcome, "Click action") + note);
             RefreshFromScene();
         }
 
@@ -1244,6 +1247,11 @@ namespace LibFopSLop.Avalonia.Views
         private async void OnUnlinkClick(object? sender, RoutedEventArgs e)
         {
             if (_owner is null || _canModify == false)
+            {
+                return;
+            }
+
+            if (await _owner.MayUnlinkAsync([_objectId]) == false)
             {
                 return;
             }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using LibFopSLop.Avalonia.World;
 
@@ -82,11 +83,32 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>ExternalEditor (settings.xml:14190): the command that opens a script file, with %s for the file. Empty is Windows' choice.</summary>
         public string ExternalEditor { get; set; } = string.Empty;
 
+        /// <summary>ExternalWebsocketSyncPort (settings.xml): where Visual Studio Code finds the viewer on this computer.</summary>
+        public int EditorLinkPort { get; set; } = EditorLink.EditorLinkServer.DefaultPort;
+
         /// <summary>What each account sat on last.</summary>
         public List<LastSeat> LastSeats { get; set; } = [];
 
+        /// <summary>The timers that run (/timer).</summary>
+        public List<TimerReminder> Timers { get; set; } = [];
+
+        /// <summary>Where each account wears which group tag by itself.</summary>
+        public List<GroupTagPlace> GroupTagPlaces { get; set; } = [];
+
+        /// <summary>The accounts that wear a tag because of the place they are at, with the tag from before.</summary>
+        public Dictionary<Guid, GroupTagLoan> GroupTagLoans { get; set; } = [];
+
+        /// <summary>The places with settings of their own.</summary>
+        public List<PlaceSettings> PlaceSettings { get; set; } = [];
+
+        /// <summary>The settings that are in force because of the place, with the values from before.</summary>
+        public Dictionary<PlaceSetting, PlaceLoan> PlaceLoans { get; set; } = [];
+
         /// <summary>When each account was last signed in here, for the inventory search "Since I last signed out".</summary>
         public Dictionary<Guid, DateTimeOffset> LastSignedOut { get; set; } = [];
+
+        /// <summary>The accounts that were flying when they signed out (FlyingAtExit), so that they do not fall when they come back.</summary>
+        public HashSet<Guid> SignedOutFlying { get; set; } = [];
 
         /// <summary>The chats each account keeps at the top of its list.</summary>
         public List<PinnedChat> PinnedChats { get; set; } = [];
@@ -122,6 +144,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Lines in a chat where another day begins and where the messages you have not seen begin.</summary>
         public bool ShowChatDividers { get; set; } = true;
         public bool Use24HourClock { get; set; }
+
+        /// <summary>"8pm SLT" in chat and notices is a link that tells the user's own time.</summary>
+        public bool LinkGridTimes { get; set; } = true;
         public bool ShowSeconds { get; set; }
         public bool AutoScrollTranscript { get; set; } = true;
 
@@ -290,6 +315,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The data the user allows for a month, in thousands of millions of bytes; 0 for no limit. Only a warning.</summary>
         public int MonthlyDataLimitGigabytes { get; set; }
 
+        /// <summary>When textures are loaded less sharp to need less data.</summary>
+        public SaveDataChoice SaveData { get; set; } = SaveDataChoice.WhenNeeded;
+
         /// <summary>The month, limit and share of the last warning (<see cref="DataLimit"/>).</summary>
         public string DataLimitWarned { get; set; } = string.Empty;
 
@@ -307,6 +335,9 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>The places of the teleport history on the world map.</summary>
         public bool MapShowVisited { get; set; }
+
+        /// <summary>The user's notes about places on the world map.</summary>
+        public bool MapShowNotes { get; set; } = true;
 
         /// <summary>
         /// HUD-only World view for text-client use: the World tab draws only the worn HUD attachments, and world
@@ -824,6 +855,12 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public bool LogChat { get; set; } = true;
 
+        /// <summary>Chats an account does not save although <see cref="LogChat"/> is on.</summary>
+        public List<UnsavedChat> UnsavedChats { get; set; } = [];
+
+        /// <summary>Saved chats older than this many days are deleted at sign-in; 0 keeps them.</summary>
+        public int KeepChatsDays { get; set; }
+
         // Audio (official settings.xml defaults; audio_update_volume, llvieweraudio.cpp:403-470)
         public double AudioLevelMaster { get; set; } = 1.0;
         public double AudioLevelSfx { get; set; } = 0.5;
@@ -840,6 +877,13 @@ namespace LibFopSLop.Avalonia.Services
         public bool MuteUi { get; set; }
         public bool MuteAmbient { get; set; }
         public bool MuteMusic { get; set; }
+
+        /// <summary>The device for sounds and music (its endpoint id), or "Default". Voice has its own.</summary>
+        public string SoundOutputAudioDevice { get; set; } = "Default";
+
+        /// <summary>The keyboard's music keys steer the viewer's music while it plays.</summary>
+        public bool UseMediaKeys { get; set; } = true;
+
         public bool MuteMedia { get; set; }
         public bool MuteWhenMinimized { get; set; }
         public bool EnableGestureSounds { get; set; } = true;
@@ -895,6 +939,9 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>PlayTypingAnim (default on): the avatar types in the air while the user writes nearby chat.</summary>
         public bool PlayTypingAnimation { get; set; } = true;
+
+        /// <summary>PlayChatAnim (default on): the avatar moves its hands when nearby chat is said, whispered or shouted.</summary>
+        public bool PlayTalkAnimation { get; set; } = true;
 
         /// <summary>AutomaticFly (default on): holding Jump takes off.</summary>
         public bool JumpTakesOff { get; set; } = true;
@@ -989,6 +1036,24 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Flash the taskbar button on an instant message, mention or alert text while another program is in front.</summary>
         public bool FlashTaskbar { get; set; } = true;
 
+        /// <summary>The number of unread messages on the taskbar button, and buttons under its preview.</summary>
+        public bool ShowTaskbarState { get; set; } = true;
+
+        /// <summary>The sleep timer signs out as well, not only stops the music.</summary>
+        public bool SleepTimerSignsOut { get; set; }
+
+        /// <summary>
+        /// The saved accounts in the menu of the taskbar button. Off at first: Windows keeps that menu, with the names, and
+        /// shows it while no viewer runs.
+        /// </summary>
+        public bool ShowAccountsInTaskbarMenu { get; set; }
+
+        /// <summary>
+        /// Instant messages, mentions and alert texts in a small window in the corner of the screen while another program is in
+        /// front. Off at first: others may see the screen.
+        /// </summary>
+        public bool ShowMessagePopups { get; set; }
+
         /// <summary>A minimised viewer is an icon in the notification area instead of a taskbar button (QL11).</summary>
         public bool MinimizeToNotificationArea { get; set; }
 
@@ -1030,6 +1095,12 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>AutoAcceptNewInventory: notecards, landmarks and textures are taken without asking.</summary>
         public bool AutoAcceptInventoryOffers { get; set; }
+
+        /// <summary>ShowNewInventory (on upstream, off here): what was accepted without asking is opened as well.</summary>
+        public bool OpenAcceptedItems { get; set; }
+
+        /// <summary>ObscureBalanceInStatusBar (default off): the L$ balance in the main window is covered.</summary>
+        public bool HideBalance { get; set; }
 
         /// <summary>
         /// Hold back instant messages, calls, conferences and teleport requests of people who are not friends, until the user opens
@@ -1227,49 +1298,153 @@ namespace LibFopSLop.Avalonia.Services
             return settings is null ? null : Sanitize(settings);
         }
 
+        /// <summary>
+        /// The file to read the settings from. Those of a test never come from the usual or the former place: a test without a
+        /// file yet would otherwise start with the accounts of the person at the computer.
+        /// </summary>
+        internal static string? FindFile(string path, string usualPath, string formerPath)
+        {
+            if (File.Exists(path))
+            {
+                return path;
+            }
+
+            return path == usualPath && File.Exists(formerPath) ? formerPath : null;
+        }
+
+        // What the file held when this viewer read or wrote it last; null for settings that did not come from the file.
+        private JsonObject? _known;
+        // The file's text as this viewer left it, and whether another viewer's values are in it
+        private string? _fileText;
+        private bool _hasOthers;
+        private readonly Lock _saveGate = new();
+
         public static ViewerSettings Load()
         {
-            string? path = null;
+            var path = FindFile(SettingsPath, ViewerPaths.SettingsPath, ViewerPaths.LegacySettingsPath);
+            return path is null ? CreateFirst() : Load(path);
+        }
+
+        internal static ViewerSettings Load(string path)
+        {
             try
             {
-                path = File.Exists(SettingsPath)
-                    ? SettingsPath
-                    : File.Exists(ViewerPaths.LegacySettingsPath) ? ViewerPaths.LegacySettingsPath : null;
-                if (path is null)
+                using var turn = FileTurn.Wait(path);
+                var json = File.ReadAllText(path);
+                if (Parse(json) is not { } settings)
                 {
-                    return new ViewerSettings();
+                    return CreateFirst();
                 }
 
-                var json = File.ReadAllText(path);
-                return Parse(json) ?? new ViewerSettings();
+                settings._known = ReadObject(json);
+                if (settings._known is { } known)
+                {
+                    // A setting the file does not name yet has its usual value, or it would look changed here
+                    foreach (var (name, value) in WriteObject(new ViewerSettings()))
+                    {
+                        if (known.ContainsKey(name) == false)
+                        {
+                            known[name] = value?.DeepClone();
+                        }
+                    }
+                }
+
+                settings._fileText = json;
+                return settings;
             }
             catch (JsonException exception)
             {
                 Debug.WriteLine($"Could not parse viewer settings: {exception}");
-                UnreadableCopyPath = MoveAside(path!, DateTime.Now) ?? UnreadableCopyPath;
-                return new ViewerSettings();
+                UnreadableCopyPath = MoveAside(path, DateTime.Now) ?? UnreadableCopyPath;
+                return CreateFirst();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 Debug.WriteLine($"Could not read viewer settings: {exception}");
-                return new ViewerSettings();
+                return CreateFirst();
             }
         }
 
-        public void Save()
+        /// <summary>The usual settings, for a file that is missing or cannot be read now. Saving them changes only what was changed.</summary>
+        private static ViewerSettings CreateFirst()
+        {
+            var settings = new ViewerSettings();
+            settings._known = WriteObject(settings);
+            return settings;
+        }
+
+        private static JsonObject WriteObject(ViewerSettings settings) => JsonSerializer.SerializeToNode(settings, SerializerOptions)!.AsObject();
+
+        private static JsonObject? ReadObject(string json)
         {
             try
             {
-                Directory.CreateDirectory(SettingsDirectory);
-                RenderDefaultsRevision = CurrentRenderDefaultsRevision;
-                var json = JsonSerializer.Serialize(this, SerializerOptions);
-                var temporary = SettingsPath + ".tmp";
-                File.WriteAllText(temporary, json);
-                File.Move(temporary, SettingsPath, overwrite: true);
+                return JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) as JsonObject;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (JsonException)
             {
-                Debug.WriteLine($"Could not write viewer settings: {exception}");
+                return null;
+            }
+        }
+
+        public void Save() => Save(SettingsPath);
+
+        /// <summary>Writes what was changed here; what another viewer has written meanwhile stays (<see cref="SettingsMerge"/>).</summary>
+        internal void Save(string path)
+        {
+            lock (_saveGate)
+            {
+                try
+                {
+                    RenderDefaultsRevision = CurrentRenderDefaultsRevision;
+                    var mine = JsonSerializer.Serialize(this, SerializerOptions);
+                    using var turn = FileTurn.Wait(path);
+                    var file = File.Exists(path) ? File.ReadAllText(path) : null;
+                    var next = file is null || (file == _fileText && _hasOthers == false) ? mine : WithChangesOfOthers(mine, file);
+                    if (next != file)
+                    {
+                        OwnFiles.Replace(path, next);
+                    }
+
+                    // What the other viewer changed is not known here, so it never looks like a change of this one
+                    _known = ReadObject(mine);
+                    _fileText = next;
+                    _hasOthers = next != mine;
+                    OwnFiles.NoteSaved(path);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Debug.WriteLine($"Could not write viewer settings: {exception}");
+                    OwnFiles.NoteUnsaved(path, exception);
+                }
+            }
+        }
+
+        private string WithChangesOfOthers(string mine, string file)
+        {
+            if (_known is null || ReadObject(file) is not { } saved || ReadObject(mine) is not { } own)
+            {
+                return mine;
+            }
+
+            try
+            {
+                var merged = SettingsMerge.Merge(_known, own, saved);
+                if (file != _fileText)
+                {
+                    DiagnosticsHub.Record("settings", "Another viewer changed the settings file; both changes are kept.", new
+                    {
+                        kept = merged.Where(entry => JsonNode.DeepEquals(entry.Value, own[entry.Key]) == false).Select(static entry => entry.Key).ToArray(),
+                    });
+                }
+
+                return merged.ToJsonString(SerializerOptions);
+            }
+            catch (ArgumentException exception)
+            {
+                // The file names a setting twice, which only happens by hand
+                Debug.WriteLine($"Could not merge the viewer settings: {exception}");
+                return mine;
             }
         }
 
@@ -1380,6 +1555,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.NewScriptLsl ??= string.Empty;
             settings.NewScriptLua ??= string.Empty;
             settings.ExternalEditor ??= string.Empty;
+            settings.EditorLinkPort = settings.EditorLinkPort is >= 1024 and <= 65535 ? settings.EditorLinkPort : EditorLink.EditorLinkServer.DefaultPort;
             settings.ScriptIncludeFolder ??= string.Empty;
             settings.HiddenObjects = [.. (settings.HiddenObjects ?? []).Where(entry => entry is { Parts: not null })];
             settings.SavedAccounts = [.. (settings.SavedAccounts ?? []).Where(static account => string.IsNullOrWhiteSpace(account?.Name) == false)];
@@ -1406,7 +1582,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.TeleportAcceptList ??= string.Empty;
             settings.QuietGroups ??= [];
             settings.PausedGroups = (settings.PausedGroups ?? [])
-                .Where(static pause => pause.Value > DateTimeOffset.UtcNow)
+                .Where(static pause => pause.Value > TrueTime.UtcNow)
                 .ToDictionary();
             settings.ScriptLanguage ??= string.Empty;
             settings.MessageSounds &= MessageSounds.All;
@@ -1424,19 +1600,29 @@ namespace LibFopSLop.Avalonia.Services
             settings.PayConfirmAbove = Math.Max(settings.PayConfirmAbove, PayChoices.NeverConfirm);
             settings.DiskCacheMegabytes = Math.Clamp(settings.DiskCacheMegabytes, 512, 262144);
             settings.LastSignedOut ??= [];
+            settings.SignedOutFlying ??= [];
             settings.LastSeats = [.. (settings.LastSeats ?? []).Where(static seat => seat is { Name: not null, RegionName: not null })];
+            settings.Timers = [.. (settings.Timers ?? []).Where(static timer => timer is { Text: not null }).Take(TimerReminder.MostReminders)];
+            settings.GroupTagPlaces = [.. (settings.GroupTagPlaces ?? []).Where(static place => place is { GroupName: not null, RegionName: not null })];
+            settings.GroupTagLoans = (settings.GroupTagLoans ?? []).Where(static loan => loan.Value is not null).ToDictionary();
+            settings.PlaceSettings = [.. (settings.PlaceSettings ?? []).Where(Services.PlaceSettings.IsValid)];
+            settings.PlaceLoans = (settings.PlaceLoans ?? []).Where(static loan => Enum.IsDefined(loan.Key)).ToDictionary();
             settings.BackgroundFrameRate = settings.BackgroundFrameRate <= 0 ? 0 : Math.Clamp(settings.BackgroundFrameRate, 5, 360);
             settings.MonthlyDataLimitGigabytes = Math.Clamp(settings.MonthlyDataLimitGigabytes, 0, 100_000);
             settings.DataLimitWarned ??= string.Empty;
+            settings.SaveData = Enum.IsDefined(settings.SaveData) ? settings.SaveData : SaveDataChoice.WhenNeeded;
             settings.SideButtonChanges ??= [];
             settings.TimedBlocks = [.. (settings.TimedBlocks ?? []).Where(static block => block is { Name: not null } && block.AgentId != Guid.Empty)];
             settings.BatteryFrameRate = settings.BatteryFrameRate <= 0 ? 0 : Math.Clamp(settings.BatteryFrameRate, 10, 360);
             settings.PinnedChats = [.. (settings.PinnedChats ?? []).Where(static chat => chat is not null && chat.TargetId != Guid.Empty)];
+            settings.UnsavedChats = [.. (settings.UnsavedChats ?? []).Where(static chat => chat is not null)];
+            settings.KeepChatsDays = Math.Clamp(settings.KeepChatsDays, 0, 36_500);
             settings.OpenChats = [.. (settings.OpenChats ?? []).Where(static chat => chat is not null && chat.TargetId != Guid.Empty)];
             settings.ChatDrafts = [.. (settings.ChatDrafts ?? []).Where(static draft => draft is { Text: not null })];
             settings.NewObjects = (settings.NewObjects ?? new NewObjectDefaults()).Checked();
             settings.MusicStations = [.. (settings.MusicStations ?? []).Where(static station => station is { Name: not null, Url: not null })];
-            settings.SilencedSounds = [.. (settings.SilencedSounds ?? []).Where(static sound => sound is not null && sound.Id != Guid.Empty)];
+            settings.SilencedSounds = [.. (settings.SilencedSounds ?? []).Where(static sound => sound is not null && sound.Id != Guid.Empty)
+                .Select(static sound => sound with { Percent = Math.Clamp(sound.Percent, 0, 99) })];
             settings.NewAccountDays = Math.Clamp(settings.NewAccountDays, 0, 365);
             settings.ArrivalAlertRange = (ArrivalAlertRange)Math.Clamp((int)settings.ArrivalAlertRange, 0, (int)ArrivalAlertRange.Region);
             settings.AutoResponseText ??= string.Empty;

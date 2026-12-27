@@ -162,6 +162,11 @@ namespace LibFopSLop.Protocol.Wire
                 };
             }
 
+            else
+            {
+                SkipEmptyBlock(ref reader);
+            }
+
             probe = reader;
             if (TryReadCombatSettings(ref probe, out var combat) && IsBlockBoundary(probe))
             {
@@ -235,6 +240,16 @@ namespace LibFopSLop.Protocol.Wire
 
             combat = (flags, onDeath, throttle, regeneration, invulnerability, damageLimit);
             return true;
+        }
+
+        // A region without chat ranges can still tell its combat settings behind them.
+        private static void SkipEmptyBlock(ref FieldReader reader)
+        {
+            var probe = reader;
+            if (probe.TryBlockCount(out var count) == true && count == 0)
+            {
+                reader = probe;
+            }
         }
 
         private static bool IsBlockBoundary(FieldReader reader)

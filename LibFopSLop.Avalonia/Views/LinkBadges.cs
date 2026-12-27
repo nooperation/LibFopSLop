@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Views
@@ -23,6 +24,9 @@ namespace LibFopSLop.Avalonia.Views
         public static readonly IBrush OfficialForeground = Brushes.White;
         public static readonly IBrush WarningBackground = new SolidColorBrush(Color.Parse("#FFB900")).ToImmutable();
         public static readonly IBrush WarningForeground = Brushes.Black;
+
+        /// <summary>The user's clock, for the times in Second Life time.</summary>
+        public static bool Use24HourClock { get; set; }
 
         static LinkBadges()
         {
@@ -60,6 +64,12 @@ namespace LibFopSLop.Avalonia.Views
         public static ToolTip CreateHover(SlUrlMatch match, LinkSafetyReport report)
         {
             var stack = new StackPanel { Spacing = 8, Margin = new Thickness(6) };
+            if (match is GridTimeMatch time)
+            {
+                stack.Children.Add(new TextBlock { Text = time.Describe(TrueTime.Now, Use24HourClock), FontSize = 17, TextWrapping = TextWrapping.Wrap });
+                return new ToolTip { Content = stack, MaxWidth = 760 };
+            }
+
             AddStatus(stack, report);
             stack.Children.Add(CreateAddress(match.Url, report, 22));
             var note = HoverNote(match, report);
@@ -75,6 +85,11 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>The hover as plain text, for diagnostics.</summary>
         public static string DescribeHover(SlUrlMatch match, LinkSafetyReport report)
         {
+            if (match is GridTimeMatch time)
+            {
+                return time.Describe(TrueTime.Now, Use24HourClock);
+            }
+
             var lines = new List<string>();
             lines.AddRange(LinkSafety.Describe(report));
             if (report.IsOfficial == true)

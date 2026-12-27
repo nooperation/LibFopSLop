@@ -35,10 +35,19 @@ namespace LibFopSLop.Avalonia.Services
 
         private static byte[] EncodeWithSkia(WorldViewportCapture capture, SKEncodedImageFormat format, int quality)
         {
-            var width = capture.Width;
+            var topDown = ToTopDown(capture);
+            var info = new SKImageInfo(capture.Width, capture.Height, SKColorType.Rgba8888, SKAlphaType.Opaque);
+            using var image = SKImage.FromPixelCopy(info, topDown, capture.Width * 4);
+            using var data = image.Encode(format, quality);
+            return data.ToArray();
+        }
+
+        /// <summary>The pixels from the top row down, opaque.</summary>
+        internal static byte[] ToTopDown(WorldViewportCapture capture)
+        {
             var height = capture.Height;
             var source = capture.RgbaPixelsBottomUp;
-            var stride = width * 4;
+            var stride = capture.Width * 4;
             var topDown = GC.AllocateUninitializedArray<byte>(stride * height);
             for (var row = 0; row < height; row++)
             {
@@ -51,10 +60,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
-            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque);
-            using var image = SKImage.FromPixelCopy(info, topDown, stride);
-            using var data = image.Encode(format, quality);
-            return data.ToArray();
+            return topDown;
         }
 
         /// <summary>24-bit BI_RGB bitmap: rows are stored bottom-up, the same order glReadPixels returns.</summary>

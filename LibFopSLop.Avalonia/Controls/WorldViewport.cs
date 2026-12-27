@@ -1355,6 +1355,10 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly Queue<WorldTextureAsset> _textureUploads = new();
         private readonly Dictionary<Guid, long> _textureUploadRetryAfter = new();
         private readonly HashSet<Guid> _queuedTextureUploads = [];
+
+        // Textures asked for again because their pixels had been let go of; they upload as soon as those are back
+        private readonly HashSet<Guid> _textureReloadWaits = [];
+        private long _textureReloadsArrived;
         private WorldMesh? _activeMesh;
         private readonly List<GpuStaticCell> _gpuStaticCells = [];
         private readonly Dictionary<int, GpuStaticCell> _gpuStaticCellsByIndex = [];
@@ -1464,6 +1468,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private readonly AuxiliaryPassLimiter _probeCaptureLimiter = new(0.10);
         private long _regionProbeFacesCaptured;
+        private readonly ProbeRounds _probeRounds = new();
         private readonly AuxiliaryPassLimiter _spotShadowLimiter = new(0.10);
 
         // Frame on which the last static mesh upload completed (impostor slow-bake attribution).
@@ -2104,7 +2109,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint _gpuTimingFirstQuery;
         private long _lastReportedFrames;
         private long _lastReportedUploads;
-        private DateTimeOffset _lastStatusUpdate = DateTimeOffset.UtcNow;
+        private DateTimeOffset _lastStatusUpdate = TrueTime.UtcNow;
         private string _backendName = "OpenGL initializing";
         private string _statusText = "3D initializing…";
         private string _selectedObjectText = string.Empty;
@@ -2243,7 +2248,10 @@ namespace LibFopSLop.Avalonia.Controls
                     bytes = pair.Value.Bytes,
                 }).ToArray(),
                 largest = sizes.OrderByDescending(entry => entry.Bytes).Take(16)
-                    .Select(entry => new { id = entry.Id, bytes = entry.Bytes, usage = $"0x{entry.Usage:x}" }).ToArray(),
+                    .Select(entry => new { id = entry.Id, bytes = entry.Bytes, usage = $"0x{entry.Usage:x}", name = NameBuffer(entry.Id) }).ToArray(),
+                staticArenaSettling = _staticArenaSettling.Describe(),
+                remoteArenaSettling = _remoteArenaSettling.Describe(),
+                textures = DescribeTextureCensus(api),
                 milliseconds = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
             });
         }
@@ -2447,9 +2455,10 @@ namespace LibFopSLop.Avalonia.Controls
             int Ambiance,
             int ClipDistance,
             long TimeBucket,
-            long EnvironmentRevision)
+            long EnvironmentRevision,
+            long Round)
         {
-            public static ProbeCaptureKey FromProbe(WorldReflectionProbe probe, long environmentRevision)
+            public static ProbeCaptureKey FromProbe(WorldReflectionProbe probe, long environmentRevision, long round)
             {
                 var dynamic = (probe.Flags & 0x2) != 0;
                 return new ProbeCaptureKey(
@@ -2460,7 +2469,8 @@ namespace LibFopSLop.Avalonia.Controls
                     (int)MathF.Round(probe.Ambiance * 100f),
                     (int)MathF.Round(probe.ClipDistance * 10f),
                     dynamic ? System.Environment.TickCount64 / 2000 : 0,
-                    environmentRevision);
+                    environmentRevision,
+                    dynamic ? 0 : round);
             }
         }
 
@@ -3569,6 +3579,8 @@ namespace LibFopSLop.Avalonia.Controls
                 probes = _probeCaptureLimiter.Describe(),
                 // Region probe faces (radiance + irradiance) captured; probes.totalMs / this is the cost per face.
                 regionProbeFaces = _regionProbeFacesCaptured,
+                // How often the fixed probes were taken again because the scene around them changed
+                probeRounds = _probeRounds.Round,
                 spotShadows = _spotShadowLimiter.Describe(),
             },
             staticCellsRebuiltLastBuild = WorldMeshBuilder.LastCellsRebuilt,
@@ -4120,6 +4132,8 @@ namespace LibFopSLop.Avalonia.Controls
                 // Pooled overlay builds (capped at 4) and per-avatar work-unit scratch (capped per core, trimmed).
                 pooledOverlayBuilds = WorldAvatarOverlayBuilder.PooledOverlayBuildCounts.Builds,
                 pooledOverlayUnitScratch = WorldAvatarOverlayBuilder.PooledOverlayBuildCounts.UnitScratch,
+                pooledOverlayUnitScratchBytes = WorldAvatarOverlayBuilder.PooledUnitScratchMemory.Bytes,
+                pooledOverlayUnitScratchDropped = WorldAvatarOverlayBuilder.PooledUnitScratchMemory.Dropped,
                 gpuTextures = _gpuTextures.Count,
                 gpuTextureBytes = _gpuTextureBytes,
             };
@@ -4969,6 +4983,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _environmentMoonBrightness = 0.5f;
                 _environmentBloomTextureId = Guid.Empty;
                 _environmentCloudTextureId = Guid.Empty;
+                ApplyNextEnvironmentTextures(null);
                 _environmentCloudColor = new Vector3(0.4099f);
                 _environmentCloudScale = 0.4199f;
                 _environmentCloudPosDensity1 = new Vector4(1f, 0.526f, 1f, 0f);
@@ -5058,6 +5073,7 @@ namespace LibFopSLop.Avalonia.Controls
             _environmentMoonBrightness = float.IsFinite(lighting.MoonBrightness) ? MathF.Max(0f, lighting.MoonBrightness) : 0.5f;
             _environmentBloomTextureId = lighting.BloomTextureId;
             _environmentCloudTextureId = lighting.CloudTextureId;
+            ApplyNextEnvironmentTextures(lighting);
             _environmentCloudColor = ClampEnvironmentColor(lighting.CloudColor);
             _environmentCloudScale = MathF.Max(0.001f, lighting.CloudScale);
             _environmentCloudPosDensity1 = lighting.CloudPosDensity1;
@@ -5109,6 +5125,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (lighting.BloomTextureId != Guid.Empty)
             {
                 _activeEnvironmentTextureIds.Add(lighting.BloomTextureId);
+            }
+
+            foreach (var nextId in lighting.NextTextureIds)
+            {
+                _activeEnvironmentTextureIds.Add(nextId);
             }
 
             _activeTextureIdCache = null;
@@ -6269,6 +6290,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         protected override void OnOpenGlInit(GlInterface gl)
         {
+            if (_graphicsGivenUp || Environment.TickCount64 < _graphicsAwayUntil)
+            {
+                return;
+            }
+
             try
             {
                 _api = new OpenGlApi(gl);
@@ -6313,8 +6339,9 @@ namespace LibFopSLop.Avalonia.Controls
 
                 InitializeGpuTiming(_api, extensions);
                 InitializeResources(_api, gl);
+                _probeRounds.Restart(System.Environment.TickCount64);
                 Volatile.Write(ref _reportQualityLevel, QualityLevel);
-                PostRendererReady($"OpenGL {GlVersion}");
+                PostRendererReady($"OpenGL {(GlVersion.Type == global::Avalonia.OpenGL.GlProfileType.OpenGLES ? "ES " : string.Empty)}{GlVersion.Major}.{GlVersion.Minor}");
                 QueueMeshBuild();
                 QueueFlexibleMeshBuild();
                 QueueAvatarMeshBuild();
@@ -6877,6 +6904,7 @@ namespace LibFopSLop.Avalonia.Controls
             CompletePendingImpostorBake(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
             CompleteAppearanceHint(api, renderFramebuffer, pixelWidth, pixelHeight);
             CompletePendingBufferCensus(api);
+            SettleQuietArenas(api);
             UpdateImpostorBakes(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
             ProfileAvatarRenderTimes(api, renderCameraPosition, renderCameraFocus, renderFramebuffer, pixelWidth, pixelHeight);
             // Both bake paths bind the world program and upload their own framed projection; put the
@@ -8146,6 +8174,14 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            ReleaseGraphics(api);
+            _api = null;
+            ResetOpenGlHandles();
+        }
+
+        /// <summary>Deletes everything on the graphics card and forgets it.</summary>
+        private void ReleaseGraphics(OpenGlApi api)
+        {
             foreach (var texture in _gpuTextures.Values)
             {
                 if (texture.ArrayPage is null)
@@ -8328,19 +8364,6 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteGpuSceneSplitQueries(api);
             ReleaseDynamicResolutionGpuQueries(api);
             _particles.Clear();
-
-            _api = null;
-            ResetOpenGlHandles();
-        }
-
-        protected override void OnOpenGlLost()
-        {
-            CancelMeshBuild();
-            WorldTextureCompressionSupport.ContextLost();
-            _api = null;
-            ResetOpenGlHandles();
-            PostRendererFailure("3D unavailable", "The Avalonia OpenGL context was lost.");
-            Trace.TraceError("3D rendering stopped because the Avalonia OpenGL context was lost.");
         }
 
         private void OnRenderTick(object? sender, EventArgs e)
@@ -8357,7 +8380,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UpdateFrameScheduling()
         {
-            if (_isAttached == false || IsEffectivelyVisible == false || InitializationError is not null)
+            if (_isAttached == false || _isHeld || IsEffectivelyVisible == false || InitializationError is not null)
             {
                 _animationFrameGeneration++;
                 _animationFramePending = false;
@@ -8374,7 +8397,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void ScheduleAnimationFrame()
         {
-            if (_isAttached == false || IsEffectivelyVisible == false || InitializationError is not null || _animationFramePending)
+            if (_isAttached == false || _isHeld || IsEffectivelyVisible == false || InitializationError is not null || _animationFramePending)
             {
                 return;
             }
@@ -10023,6 +10046,7 @@ namespace LibFopSLop.Avalonia.Controls
             _waterRefractionBlurLocation = api.GetUniformLocation(_program, "uWaterRefractionBlur");
             _cameraNearFarLocation = api.GetUniformLocation(_program, "uCameraNearFar");
             _waterNormalTexturedLocation = api.GetUniformLocation(_program, "uWaterNormalTextured");
+            _waterNormalBlendLocation = api.GetUniformLocation(_program, "uWaterNormalBlend");
             _ambientScaleLocation = api.GetUniformLocation(_program, "uAmbientScale");
             _amblitLocation = api.GetUniformLocation(_program, "uAmblit");
             _lightModelLocation = api.GetUniformLocation(_program, "uLightModel");
@@ -10491,6 +10515,7 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform vec4 uWaterWaveDirections;
                 uniform vec2 uCameraNearFar;
                 uniform int uWaterNormalTextured;
+                uniform float uWaterNormalBlend;
                 uniform int uLightCount;
                 uniform vec3 uLightPosition0;
                 uniform vec3 uLightPosition1;
@@ -12145,6 +12170,14 @@ namespace LibFopSLop.Avalonia.Controls
                             vec3 tangentWave1 = TEX(uEmissiveTexture, bigWave).xyz * 2.0 - 1.0;
                             vec3 tangentWave2 = TEX(uEmissiveTexture, littleWaveA).xyz * 2.0 - 1.0;
                             vec3 tangentWave3 = TEX(uEmissiveTexture, littleWaveB).xyz * 2.0 - 1.0;
+                            if (uWaterNormalBlend > 0.0)
+                            {
+                                // The next water setting's normal_map, on the normal sampler: water faces
+                                // have no normal map of their own.
+                                tangentWave1 = mix(tangentWave1, TEX(uNormalTexture, bigWave).xyz * 2.0 - 1.0, uWaterNormalBlend);
+                                tangentWave2 = mix(tangentWave2, TEX(uNormalTexture, littleWaveA).xyz * 2.0 - 1.0, uWaterNormalBlend);
+                                tangentWave3 = mix(tangentWave3, TEX(uNormalTexture, littleWaveB).xyz * 2.0 - 1.0, uWaterNormalBlend);
+                            }
                             // Tangent space (east, north, up) to render space (x, up, -north); the
                             // samples stay unnormalized like the official wave1..3.
                             waterWave1 = vec3(tangentWave1.x, tangentWave1.z, -tangentWave1.y);
@@ -13094,6 +13127,8 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform float uMoonBrightness;
                 uniform sampler2D uStarTexture;
                 uniform int uStarTextured;
+                uniform sampler2D uNextStarTexture;
+                uniform float uStarBlend;
                 uniform float uStarAlpha;
                 // Exact sRGB transfer (srgb_to_linear).
                 vec3 srgbToLinear(vec3 color)
@@ -13138,6 +13173,8 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform float uSkyBrightness;
                 uniform sampler2D uCloudTexture;
                 uniform int uCloudTextured;
+                uniform sampler2D uNextCloudTexture;
+                uniform float uCloudBlend;
                 uniform vec3 uCloudColor;
                 uniform float uCloudScale;
                 uniform vec4 uCloudPosDensity1;
@@ -13150,6 +13187,8 @@ namespace LibFopSLop.Avalonia.Controls
                 uniform int uMoonTextured;
                 uniform sampler2D uSunTexture;
                 uniform int uSunTextured;
+                uniform sampler2D uNextSunTexture;
+                uniform float uSunBlend;
                 uniform float uMoistureLevel;
                 uniform float uDropletRadius;
                 uniform float uIceLevel;
@@ -13186,11 +13225,16 @@ namespace LibFopSLop.Avalonia.Controls
                     result += noise2(value * 4.07 + vec2(-7.3, 31.7)) * 0.15;
                     return result;
                 }
+                vec4 cloudTexel(vec2 value)
+                {
+                    vec4 texel = texture(uCloudTexture, value);
+                    return uCloudBlend > 0.0 ? mix(texel, texture(uNextCloudTexture, value), uCloudBlend) : texel;
+                }
                 float cloudSample(vec2 value)
                 {
                     // cloudsF.glsl reads the noise map's red channel; without the authored
                     // cloud_id texture the procedural noise is the fallback.
-                    return uCloudTextured != 0 ? texture(uCloudTexture, value).x : cloudNoise(value);
+                    return uCloudTextured != 0 ? cloudTexel(value).x : cloudNoise(value);
                 }
                 // cloudsV.glsl: texcoord0 is the sky box face's own 0..1 UV, flipped in X ("SL-13084 EEP
                 // added support for custom cloud textures -- flip them horizontally") and zoomed by
@@ -13468,7 +13512,7 @@ namespace LibFopSLop.Avalonia.Controls
                             // replaces the procedural noise fallback so the sky matches the estate.
                             // The official cloudsF.glsl density model is available through
                             // uCloudModel (the cloudModel diagnostics action).
-                            float coverage = dot(texture(uCloudTexture, cloudUv * 0.5 + uTime * vec2(0.004, 0.0015)).rgb, vec3(0.299, 0.587, 0.114));
+                            float coverage = dot(cloudTexel(cloudUv * 0.5 + uTime * vec2(0.004, 0.0015)).rgb, vec3(0.299, 0.587, 0.114));
                             cloud = smoothstep(0.35, 0.72, coverage);
                         }
                         else
@@ -13495,6 +13539,10 @@ namespace LibFopSLop.Avalonia.Controls
                     if (uStarTextured != 0)
                     {
                         star = texture(uStarTexture, vStarUv);
+                        if (uStarBlend > 0.0)
+                        {
+                            star = mix(star, texture(uNextStarTexture, vStarUv), uStarBlend);
+                        }
                     }
                     else
                     {
@@ -13597,6 +13645,10 @@ namespace LibFopSLop.Avalonia.Controls
                             if (insideHeavenlyQuad(sunOffset))
                             {
                                 vec4 sunSample = texture(uSunTexture, sunOffset * 0.5 + 0.5);
+                                if (uSunBlend > 0.0)
+                                {
+                                    sunSample = mix(sunSample, texture(uNextSunTexture, sunOffset * 0.5 + 0.5), uSunBlend);
+                                }
                                 color = mix(color, sunSample.rgb, clamp(sunSample.a, 0.0, 1.0));
                             }
                         }
@@ -14338,6 +14390,7 @@ namespace LibFopSLop.Avalonia.Controls
             InitializeSkyStarLocations(api);
             _skyCloudTextureLocation = api.GetUniformLocation(_skyProgram, "uCloudTexture");
             _skyCloudTexturedLocation = api.GetUniformLocation(_skyProgram, "uCloudTextured");
+            ReadSkyTextureBlendLocations(api);
             _skyCloudColorLocation = api.GetUniformLocation(_skyProgram, "uCloudColor");
             _skyCloudScaleLocation = api.GetUniformLocation(_skyProgram, "uCloudScale");
             _skyCloudPosDensity1Location = api.GetUniformLocation(_skyProgram, "uCloudPosDensity1");
@@ -17402,11 +17455,15 @@ namespace LibFopSLop.Avalonia.Controls
             // reflection-map reset on sky/water changes; the old cubemap stays bound until the six
             // faces complete.
             var environmentRevision = Scene?.GetProbeRevision() ?? 0;
+            // With a frozen clock the pictures stay as they are, for captures that can be compared
+            var round = _timeFrozen
+                ? _probeRounds.Round
+                : _probeRounds.Update(System.Environment.TickCount64, _meshUploadTimings[3].Count, _gpuTextureBytes, _probeCapturesPending > 0);
             var anyPending = false;
             var pendingSlots = 0;
             for (var slot = 0; slot < probeLimit; slot++)
             {
-                keys[slot] = ProbeCaptureKey.FromProbe(probes[slot], environmentRevision);
+                keys[slot] = ProbeCaptureKey.FromProbe(probes[slot], environmentRevision, round);
                 if (keys[slot] != _capturedProbeKeys[slot])
                 {
                     anyPending = true;
@@ -17473,7 +17530,11 @@ namespace LibFopSLop.Avalonia.Controls
                     // the new chain is generated.
                     _probeCaptureTargetKeys[slot] = key;
                     _probeCaptureFace[slot] = 0;
-                    _probeMipReady[slot] = false;
+                    if ((_capturedProbeKeys[slot] with { Round = key.Round }) != key)
+                    {
+                        _probeMipReady[slot] = false;
+                    }
+                    // else the same view a little later: its old mip levels fit well enough until the new ones are there
                 }
 
                 // Steps 0-5 capture the radiance faces into the probe cube; steps 6-11 the irradiance
@@ -18167,9 +18228,9 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_waterFresnelScaleLocation, _environmentWaterFresnelScale);
             api.Uniform1f(_waterFresnelOffsetLocation, _environmentWaterFresnelOffset);
             api.Uniform4f(_waterWaveDirectionsLocation, _environmentWaterWave1.X, _environmentWaterWave1.Y, _environmentWaterWave2.X, _environmentWaterWave2.Y);
-            var waterNormalResident = _environmentWaterNormalTextureId != Guid.Empty
-                && _gpuTextures.ContainsKey(_environmentWaterNormalTextureId);
-            api.Uniform1i(_waterNormalTexturedLocation, waterNormalResident ? 1 : 0);
+            var waterNormals = ResolveBlendedTexture(_environmentWaterNormalTextureId, _environmentNextWaterNormalTextureId, _environmentWaterTextureBlend);
+            api.Uniform1i(_waterNormalTexturedLocation, waterNormals.First != 0 ? 1 : 0);
+            api.Uniform1f(_waterNormalBlendLocation, waterNormals.Blend);
             // lldrawpoolwater.cpp:283-290: scale_below while the camera is under the surface.
             api.Uniform1f(
                 _waterRefractionScaleLocation,
@@ -18214,20 +18275,21 @@ namespace LibFopSLop.Avalonia.Controls
             api.Uniform1f(_skyHdrScaleLocation, _environmentSkyHdrScale);
             // Cloud layer: sample the region's authored cloud_id map when it has finished uploading;
             // until then (or below water) the fragment shader falls back to procedural noise.
-            var cloudResident = false;
-            var cloudHandle = 0u;
-            if (!_underwater
-                && _environmentCloudTextureId != Guid.Empty
-                && TryGetPlainGpuTexture(_environmentCloudTextureId, out var cloudTexture))
-            {
-                cloudResident = true;
-                cloudHandle = cloudTexture.Handle;
-            }
-
+            // Clouds that stand still do not blend (LLDrawPoolWLSky::renderSkyCloudsDeferred).
+            var clouds = _underwater
+                ? default
+                : ResolveBlendedTexture(
+                    _environmentCloudTextureId,
+                    _environmentNextCloudTextureId,
+                    _environmentCloudScrollRate == Vector2.Zero ? 0f : _environmentSkyTextureBlend);
+            api.ActiveTexture(OpenGlApi.Texture0 + 6);
+            api.BindTexture(OpenGlApi.Texture2D, clouds.Next);
+            api.Uniform1i(_skyNextCloudTextureLocation, 6);
+            api.Uniform1f(_skyCloudBlendLocation, clouds.Blend);
             api.ActiveTexture(OpenGlApi.Texture0);
-            api.BindTexture(OpenGlApi.Texture2D, cloudHandle);
+            api.BindTexture(OpenGlApi.Texture2D, clouds.First);
             api.Uniform1i(_skyCloudTextureLocation, 0);
-            api.Uniform1i(_skyCloudTexturedLocation, cloudResident ? 1 : 0);
+            api.Uniform1i(_skyCloudTexturedLocation, clouds.First != 0 ? 1 : 0);
             api.Uniform3f(_skyCloudColorLocation, _environmentCloudColor.X, _environmentCloudColor.Y, _environmentCloudColor.Z);
             // The shader treats a scale below 0.001 as "no cloud layer"; underwater suppresses it.
             api.Uniform1f(_skyCloudScaleLocation, _underwater ? 0f : _environmentCloudScale);
@@ -18262,20 +18324,16 @@ namespace LibFopSLop.Avalonia.Controls
             api.BindTexture(OpenGlApi.Texture2D, moonHandle);
             api.Uniform1i(_skyMoonTextureLocation, 1);
             api.Uniform1i(_skyMoonTexturedLocation, moonResident ? 1 : 0);
-            var sunTextureResident = false;
-            var sunTextureHandle = 0u;
-            if (!_underwater
-                && _environmentSunTextureId != Guid.Empty
-                && TryGetPlainGpuTexture(_environmentSunTextureId, out var sunTexture))
-            {
-                sunTextureResident = true;
-                sunTextureHandle = sunTexture.Handle;
-            }
-
+            var suns = _underwater ? default : ResolveBlendedTexture(_environmentSunTextureId, _environmentNextSunTextureId, _environmentSkyTextureBlend);
+            api.ActiveTexture(OpenGlApi.Texture0 + 7);
+            api.BindTexture(OpenGlApi.Texture2D, suns.Next);
+            api.Uniform1i(_skyNextSunTextureLocation, 7);
+            api.Uniform1f(_skySunBlendLocation, suns.Blend);
+            api.Uniform1i(_skyNextStarTextureLocation, 5);
             api.ActiveTexture(OpenGlApi.Texture0 + 4);
-            api.BindTexture(OpenGlApi.Texture2D, sunTextureHandle);
+            api.BindTexture(OpenGlApi.Texture2D, suns.First);
             api.Uniform1i(_skySunTextureLocation, 4);
-            api.Uniform1i(_skySunTexturedLocation, sunTextureResident ? 1 : 0);
+            api.Uniform1i(_skySunTexturedLocation, suns.First != 0 ? 1 : 0);
             var rainbowResident = false;
             var rainbowHandle = 0u;
             if (!_underwater
@@ -20471,7 +20529,7 @@ namespace LibFopSLop.Avalonia.Controls
                     if (holdUnseen == true && IsUnseenWorldTexture(texture.Id) == true)
                     {
                         // Stays in _queuedTextureUploads, so the refill does not queue it again.
-                        _textureUploadsHeld.Enqueue(texture);
+                        _textureUploadsHeld.Enqueue((texture, Stopwatch.GetTimestamp()));
                         _liteUploadsHeld++;
                         upload--;
                         if (++examined >= MaximumHeldUploadScan)
@@ -20771,6 +20829,7 @@ namespace LibFopSLop.Avalonia.Controls
                 // or a new GL context brought us back): ask for it again instead of uploading empty levels.
                 Scene?.RequestTextureReload(texture.Id);
                 _textureUploadRetryAfter[texture.Id] = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
+                _textureReloadWaits.Add(texture.Id);
                 return false;
             }
 
@@ -20892,22 +20951,38 @@ namespace LibFopSLop.Avalonia.Controls
             var now = Stopwatch.GetTimestamp();
             foreach (var textureId in textureIds)
             {
-                if (textureId == Guid.Empty || (activeFilter is not null && activeFilter.Contains(textureId) == false))
+                // One that is queued or held is there already. Asking about a held one whose pixels are gone would load it again.
+                if (textureId == Guid.Empty
+                    || (activeFilter is not null && activeFilter.Contains(textureId) == false)
+                    || _queuedTextureUploads.Contains(textureId) == true)
                 {
                     continue;
                 }
 
+                WorldTextureAsset? texture = null;
                 if (_textureUploadRetryAfter.TryGetValue(textureId, out var retryAfter))
                 {
                     if (now < retryAfter)
                     {
-                        continue;
+                        if (_textureReloadWaits.Contains(textureId) == false)
+                        {
+                            continue;
+                        }
+
+                        texture = ResolveActiveTexture(textureId);
+                        if (texture is not { Compressed: null or { IsReleased: false } })
+                        {
+                            continue;
+                        }
+
+                        _textureReloadsArrived++;
                     }
 
                     _textureUploadRetryAfter.Remove(textureId);
+                    _textureReloadWaits.Remove(textureId);
                 }
 
-                var texture = ResolveActiveTexture(textureId);
+                texture ??= ResolveActiveTexture(textureId);
                 if (texture is null)
                 {
                     continue;
@@ -22848,9 +22923,16 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             if (material.IsWater
-                && _environmentWaterNormalTextureId != Guid.Empty
-                && TryGetPlainGpuTexture(_environmentWaterNormalTextureId, out var waterNormalTexture))
+                && ResolveBlendedTexture(_environmentWaterNormalTextureId, _environmentNextWaterNormalTextureId, _environmentWaterTextureBlend) is { First: not 0 } waterNormals)
             {
+                if (waterNormals.Blend > 0f)
+                {
+                    api.ActiveTexture(OpenGlApi.Texture0 + 1);
+                    _activeMaterialTextureUnit = 1;
+                    api.BindTexture(OpenGlApi.Texture2D, waterNormals.Next);
+                    _boundMaterialTextureHandles[1] = 0;
+                }
+
                 // Water faces have no emissive map, so the emissive sampler (unit 3) is reused for
                 // the region water normal_map without exceeding the 16-sampler shader budget. The
                 // bind cache is invalidated so the next batch rebinds its own emissive texture.
@@ -22860,8 +22942,7 @@ namespace LibFopSLop.Avalonia.Controls
                     _activeMaterialTextureUnit = 3;
                 }
 
-                api.BindTexture(OpenGlApi.Texture2D, waterNormalTexture.Handle);
-                waterNormalTexture.LastAccess = ++_textureAccessSequence;
+                api.BindTexture(OpenGlApi.Texture2D, waterNormals.First);
                 _boundMaterialTextureHandles[3] = 0;
             }
             if (material.IsWater)
@@ -24054,6 +24135,7 @@ namespace LibFopSLop.Avalonia.Controls
         private void ResetGpuTextureBudget()
         {
             _textureUploadRetryAfter.Clear();
+            _textureReloadWaits.Clear();
             _maximumGpuTextureDimension = QualityLevel >= 3 ? UltraGpuTextureDimension : MaximumGpuTextureDimension;
             _gpuTextureDimensionLimit = _maximumGpuTextureDimension;
             _gpuTextureBias = 0;
@@ -24098,6 +24180,7 @@ namespace LibFopSLop.Avalonia.Controls
             _gpuTextureDimensionLimit /= 2;
             _gpuTextureResolutionReductions++;
             _textureUploadRetryAfter.Clear();
+            _textureReloadWaits.Clear();
 
             // Reclaim space before trying new uploads at this dimension. The refill picks up
             // discarded queue entries once these replacements have been processed.
@@ -24270,7 +24353,7 @@ namespace LibFopSLop.Avalonia.Controls
                 Scene?.EvictIdleInactiveTextures(timestamp, IdleInactiveTextureSeconds);
             }
 
-            LibFopSLop.Avalonia.Services.DecoderBufferTrim.Instance.TrimIfIdle(15_000);
+            WorldAvatarOverlayBuilder.TrimUnitScratch(Stopwatch.GetElapsedTime(0, timestamp));
 
             var idle = _idleGpuTextures;
             var scratch = _idleGpuTextureScratch;
@@ -24367,7 +24450,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _backendName = backendName;
                 InitializationError = null;
                 FailureDetail = null;
-                _lastStatusUpdate = DateTimeOffset.UtcNow;
+                _lastStatusUpdate = TrueTime.UtcNow;
                 StatusText = $"{_backendName} · waiting for scene";
                 DiagnosticsHub.Record("renderer", "OpenGL renderer ready.", new
                 {
@@ -24403,7 +24486,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void UpdateStatusText()
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var elapsed = now - _lastStatusUpdate;
             if (elapsed < TimeSpan.FromSeconds(1))
             {

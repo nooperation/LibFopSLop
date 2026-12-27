@@ -36,7 +36,7 @@ namespace LibFopSLop.Avalonia.Services
                 if (_cache.TryGetValue(assetId, out var failed)
                     && failed.Task.IsCompletedSuccessfully
                     && failed.Task.Result is null
-                    && DateTimeOffset.UtcNow - failed.CreatedAt >= FailureRetryDelay)
+                    && TrueTime.UtcNow - failed.CreatedAt >= FailureRetryDelay)
                 {
                     _cache.Remove(assetId);
                 }
@@ -110,7 +110,7 @@ namespace LibFopSLop.Avalonia.Services
         private sealed class CacheEntry(Task<WorldSurfaceMaterial?> task, long lastAccess)
         {
             public Task<WorldSurfaceMaterial?> Task { get; } = task;
-            public DateTimeOffset CreatedAt { get; } = DateTimeOffset.UtcNow;
+            public DateTimeOffset CreatedAt { get; } = TrueTime.UtcNow;
             public long LastAccess { get; set; } = lastAccess;
         }
     }

@@ -59,6 +59,74 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task MaterialsOfANeighboursObjectsAreReadAndWrittenInTheirOwnRegion()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var materialId = new Guid("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+            var asked = new List<HttpMethod>();
+            grid.RenderMaterialsHandler = (_, _) => throw new InvalidOperationException("The agent's region does not hold the object.");
+            grid.NeighborRenderMaterialsHandler = (request, _) =>
+            {
+                asked.Add(request.Method);
+                return Task.FromResult(GridFixture.Ok(request.Method == HttpMethod.Put ? "<llsd><map/></llsd>" : MaterialsResponse(materialId, MaterialMap())));
+            };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                var early = await Assert.ThrowsAsync<GridException>(() => client.Objects.GetLegacyMaterialsForRegionAsync(NeighborHandle, [materialId], token));
+                Assert.Equal(GridErrorCode.CapabilityNotGranted, early.Code);
+
+                var rootPoll = await grid.Polls.Reader.ReadAsync(token);
+                rootPoll.Batch.SetResult(Batch(2, $$"""
+                    <map><key>message</key><string>EstablishAgentCommunication</string><key>body</key><map>
+                    <key>agent-id</key><uuid>{{GridFixture.Agent:D}}</uuid>
+                    <key>seed-capability</key><string>https://example.invalid/neighbor-seed</string>
+                    <key>sim-ip-and-port</key><string>127.0.0.1:9100</string>
+                    </map></map>
+                    """));
+                await grid.NeighborPolls.Reader.ReadAsync(token);
+
+                // A region takes only so many requests a second, by the fixture's clock
+                async Task<T> Paced<T>(Task<T> request)
+                {
+                    await PacedAsync(request);
+                    return await request;
+                }
+
+                async Task PacedAsync(Task request)
+                {
+                    while (request.IsCompleted == false)
+                    {
+                        grid.Clock.Advance(TimeSpan.FromMilliseconds(500));
+                        await Task.Delay(5, token);
+                    }
+
+                    await request;
+                }
+
+                AssertLegacyMaterial(Assert.Single(await Paced(client.Objects.GetAllLegacyMaterialsForRegionAsync(NeighborHandle, token))).Value);
+                AssertLegacyMaterial(Assert.Single(await Paced(client.Objects.GetLegacyMaterialsForRegionAsync(NeighborHandle, [materialId], token))).Value);
+                await PacedAsync(client.Objects.SetLegacyFaceMaterialsAsync([new LegacyFaceMaterialUpdate(1234, 2, LegacyMaterial.Default, NeighborHandle)], token));
+                Assert.Equal([HttpMethod.Get, HttpMethod.Post, HttpMethod.Put], asked);
+                await Assert.ThrowsAsync<ArgumentException>(() => client.Objects.SetLegacyFaceMaterialsAsync(
+                    [new LegacyFaceMaterialUpdate(1, 0, null), new LegacyFaceMaterialUpdate(1, 0, null, NeighborHandle)], token));
+            }
+            finally
+            {
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task RenderMaterialsGetsAllAndByMaterialId()
         {
             using var deadline = Watchdog();

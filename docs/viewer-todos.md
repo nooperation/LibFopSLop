@@ -6,7 +6,7 @@ in the generated `coverage-todos.md`.
 
 ## Current UI work
 
-QL1-QL289 (features other viewers have) are done, see the archive.
+QL1-QL331 (features other viewers have) are done, see the archive.
 
 - [ ] **LO1. Objects on land, with rights.** Setting the return time, Show, Return and the owner list in About Land are coded and unit tested, but no test
   account has land. To check on land of the user: the outline after Show, one Return, a changed return time, an owner list of more than one page.
@@ -17,6 +17,13 @@ QL1-QL289 (features other viewers have) are done, see the archive.
 - [ ] **MU2. Mesh upload, the paid step.** Everything up to the price works (MU1, archive). The upload itself has only
   run against the test grid: both smoke accounts lack the right (`MeshUploadFlag` `invalid`; payment information and
   the IP tutorial on the website). Needs an account with the right and the user's go-ahead for the fee.
+
+- [ ] **CA1. Placing a classified ad: the grid stores nothing.** Tried twice live with the user's leave (2026-12-26, badcoder, L$50 of
+  L$67, General, no renewal, no picture; Dore and Ahern). Both times no answer, no alert, no charge, and no ad in the list 10 minutes
+  after the second try. The fields are those of `LLPanelProfileClassified::sendUpdate` (`llpanelprofileclassifieds.cpp:1303-1339`) and
+  `sendClassifiedInfoUpdate` (`llavatarpropertiesprocessor.cpp:641-669`). The cause is not known. Next: the same ad from the official
+  viewer with the same account (tells account from message), then compare. Ask the user before any further paid try. Editing, deleting
+  and the clicks of an own ad are unproven until one exists.
 
 User reports (2026-12-19):
 
@@ -100,7 +107,8 @@ does not expose, plus build-grid parity. Gesture autocomplete, default permissio
 editor (TH1b), build grid snapping (BG1), inventory favourites/settings (IS1), the notification well (NH1) and the
 inventory gallery and combination views (IS3) from the same scan are done (archive "Gesture autocomplete", "Default
 permissions", "Item thumbnail editor", "Build grid", "Inventory settings", "Inventory gallery"). Skipped on purpose:
-- estate- and region-owner floaters (combat settings, restart schedule): smoke accounts own neither;
+- changing estate and region settings (combat settings, restart schedule): smoke accounts own neither. The combat
+  settings are shown in Region details since round 101;
 - web-only floaters (grid status, destinations, marketplace);
 - Toybox: our toolbar layout is our own.
 
@@ -132,9 +140,6 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
 
 - [ ] **UL1. Chat links: remaining gaps.** Links, trust and mentions are done on every text surface the viewer has
       (see `docs/viewer.md`, "Chat links"; history in `docs/archive/todo/viewer-ui-verification.md`). Still open:
-      - `secondlife:///app/group/create` opens the groups list; the official viewer opens group creation
-        (`LLGroupActions::createGroup`, llgroupactions.cpp:460-468). Needs a create-group panel
-        (`GroupsClient.CreateAsync` exists); creating a group costs L$, so live checks need the user's go-ahead.
       - Icons (`LLUrlEntryIcon`, `<icon>` tags) only come from notification templates in trusted text; our toasts
         compose their own text without them, so none render yet.
 
@@ -161,6 +166,10 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
   not support report a playback error; no audio is sent into the region.
 
 ## Recurring release checks
+
+Last run of the live features: 2026-12-26, 82 of them, all passed in the end (archive `viewer-todo.md`). Not run then:
+`group-chat` (writes to a group with other people), everything that pays, and the GUI checks (`gui-live-smoke.ps1` takes over
+mouse and keyboard).
 
 - [ ] Spot-check dark and high-contrast themes with a screen reader on each release.
 - [ ] Run the live `script-dialogs` and `script-permissions` features on each release. They create

@@ -265,6 +265,37 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>Removes the rows <paramref name="isGone"/> names; false when there was none.</summary>
+        public bool RemoveWhere(Predicate<ConversationLogEntry> isGone)
+        {
+            lock (_gate)
+            {
+                if (_entries.RemoveAll(isGone) == 0)
+                {
+                    return false;
+                }
+
+                Interlocked.Increment(ref _revision);
+                return true;
+            }
+        }
+
+        /// <summary>The same in a file no signed-in account has open.</summary>
+        public static void RemoveFromFile(string path, Predicate<ConversationLogEntry> isGone)
+        {
+            if (File.Exists(path) == false)
+            {
+                return;
+            }
+
+            var log = new ConversationLog();
+            log.Load(File.ReadLines(path), TrueTime.UtcNow.ToUnixTimeSeconds());
+            if (log.RemoveWhere(isGone))
+            {
+                OwnFiles.Replace(path, log.Serialize());
+            }
+        }
+
         public void Clear()
         {
             lock (_gate)

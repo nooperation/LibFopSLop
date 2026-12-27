@@ -10,6 +10,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly MainViewModel _owner;
         private readonly Guid _itemId;
         private readonly InventorySource _source;
+        private readonly ObjectItemTarget? _inObject;
         private readonly SoundPreviewService _preview = new();
         private InventoryItemDetails? _details;
         private byte[]? _bytes;
@@ -22,9 +23,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _creatorName = string.Empty;
         private string _ownerName = string.Empty;
 
-        public SoundWindowViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source)
+        public SoundWindowViewModel(MainViewModel owner, Guid itemId, string name, InventorySource source, ObjectItemTarget? inObject = null)
         {
             _owner = owner;
+            _inObject = inObject;
             _itemId = itemId;
             _source = source;
             Title = name;
@@ -120,7 +122,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Status = "Loading sound…";
             try
             {
-                _details = await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
+                _details = _inObject?.Details ?? await client.Inventory.FetchItemDetailsAsync(_itemId, _source, _owner.SessionToken).ConfigureAwait(true);
                 await ResolveCreatorOwnerAsync().ConfigureAwait(true);
                 if (_details.AssetId is not { } assetId || assetId == Guid.Empty)
                 {
@@ -132,7 +134,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 NotifyDetailsChanged();
                 try
                 {
-                    _bytes = await client.Inventory.GetInventoryAssetAsync(_itemId, _source, ViewerAssetType.Sound, _owner.SessionToken).ConfigureAwait(true);
+                    _bytes = _inObject is null
+                        ? await client.Inventory.GetInventoryAssetAsync(_itemId, _source, ViewerAssetType.Sound, _owner.SessionToken).ConfigureAwait(true)
+                        : await client.Inventory.GetAssetAsync(assetId, ViewerAssetType.Sound, _owner.SessionToken).ConfigureAwait(true);
                     var info = SoundPreviewService.ReadInfo(_bytes);
                     _durationText = info.Duration.TotalSeconds < 0.1
                         ? "Unknown duration"

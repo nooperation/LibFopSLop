@@ -106,6 +106,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 CanBuyObjects: RlvAllowsBuying,
                 CanPayResidents: RlvAllowsPayingResidents,
                 CopySourceName: CopySourceName,
+                PutBackName: PutBackName,
                 EditPermitted: RlvAllowsEditing(roots.Length > 0 ? roots : [objectId]));
             return WorldObjectContextMenu.Build(info);
         }
@@ -125,6 +126,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var isSelf = avatarId == SelfId;
             var isAttachment = attachmentObjectId != Guid.Empty;
             var isSelfAttachment = isSelf && isAttachment;
+            var resident = DescribeForMenu(avatarId);
             var attachmentItem = isSelfAttachment ? ResolveAttachmentItem(attachmentObjectId) : default;
             var land = ResolveLandInteraction();
             var pbrMenu = isSelfAttachment
@@ -150,6 +152,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ShowPbrMaterial: pbrMenu.Show,
                 CanEditPbrMaterial: pbrMenu.Enabled,
                 CanModerate: isSelf == false && CanModerateAvatar(avatarId),
+                CanGive: resident.CanGive,
+                IsMuted: resident.IsBlocked,
                 InviteGroups: isSelf ? null : ResolveInviteGroups(),
                 IsOtherAttachment: isSelf == false && isAttachment,
                 HasAttachmentItem: attachmentItem.ItemId != Guid.Empty,

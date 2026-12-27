@@ -19,6 +19,7 @@ namespace LibFopSLop.Avalonia.Services
     {
         private const int MaximumHops = 8;
         private const int MaximumPlaylistBytes = 64 * 1024;
+        private static readonly TimeSpan LongestSilence = TimeSpan.FromSeconds(20);
 
         private static readonly HttpClient Http = CreateClient();
 
@@ -28,6 +29,7 @@ namespace LibFopSLop.Avalonia.Services
         private readonly StreamHopApproval _approve;
         private TcpListener? _listener;
         private HttpResponseMessage? _firstResponse;
+        private HttpResponseMessage? _playing;
         private string _contentType = string.Empty;
         private long _bytesRelayed;
 
@@ -50,6 +52,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>A new song title came in. Raised on a pool thread.</summary>
         public event Action? TitleChanged;
 
+        /// <summary>A file with an end, not a station that goes on.</summary>
+        public bool IsFile { get; private set; }
+
         public long BytesRelayed => Interlocked.Read(ref _bytesRelayed);
 
         /// <summary>
@@ -64,6 +69,7 @@ namespace LibFopSLop.Avalonia.Services
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stream._lifetime.Token);
                 stream._approvedHosts.Add(LinkSafety.HostOf(address));
                 stream._firstResponse = await stream.ConnectAsync(address, askForHops: true, linked.Token).ConfigureAwait(false);
+                stream.IsFile = stream._firstResponse.Content.Headers.ContentLength is not null;
                 stream.Listen();
                 return stream;
             }
@@ -79,6 +85,13 @@ namespace LibFopSLop.Avalonia.Services
             _lifetime.Cancel();
             _listener?.Stop();
             Interlocked.Exchange(ref _firstResponse, null)?.Dispose();
+        }
+
+        /// <summary>Diagnostics: ends the connection from the far side, as a server does that goes away.</summary>
+        internal void EndConnection()
+        {
+            _listener?.Stop();
+            _playing?.Dispose();
         }
 
         private async Task<HttpResponseMessage> ConnectAsync(Uri address, bool askForHops, CancellationToken cancellationToken)
@@ -234,11 +247,13 @@ namespace LibFopSLop.Avalonia.Services
                         return;
                     }
 
+                    _playing = upstream;
                     await using var input = await upstream.Content.ReadAsStreamAsync(_lifetime.Token).ConfigureAwait(false);
                     var buffer = new byte[16 * 1024];
                     while (true)
                     {
-                        var read = await input.ReadAsync(buffer, _lifetime.Token).ConfigureAwait(false);
+                        // A lost network does not end the connection: without a limit the music would be silent for good.
+                        var read = await input.ReadAsync(buffer, _lifetime.Token).AsTask().WaitAsync(LongestSilence, _lifetime.Token).ConfigureAwait(false);
                         if (read == 0)
                         {
                             break;

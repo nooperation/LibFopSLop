@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using LibFopSLop.Avalonia.World;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -729,6 +730,7 @@ namespace LibFopSLop.Avalonia.Services
                     4096,
                     FileOptions.Asynchronous))
                 {
+                    LibFopSLop.Client.DiskRoom.ThrowIfPretendedFull();
                     await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
                     if (slim == true)
                     {
@@ -895,6 +897,7 @@ namespace LibFopSLop.Avalonia.Services
         private void Trim()
         {
             long bytes = 0;
+            var limit = MaximumBytes;
             try
             {
                 if (Directory.Exists(_directory) == false)
@@ -908,12 +911,19 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     bytes += file.Length;
                 }
-                if (bytes <= MaximumBytes)
+
+                limit = DiskRoom.LimitFor(limit, bytes, _directory);
+                if (bytes <= limit)
                 {
                     return;
                 }
 
-                var target = DiskCacheTrimSchedule.TrimTarget(MaximumBytes);
+                if (limit < MaximumBytes)
+                {
+                    DiagnosticsHub.Record("disk-cache", "The disk is nearly full: fewer textures are kept.", new { bytes, limit });
+                }
+
+                var target = DiskCacheTrimSchedule.TrimTarget(limit);
                 foreach (var file in files.OrderBy(candidate => candidate.LastWriteTimeUtc))
                 {
                     bytes -= file.Length;
@@ -940,7 +950,7 @@ namespace LibFopSLop.Avalonia.Services
             }
             finally
             {
-                _trimSchedule.Scanned(bytes, MaximumBytes);
+                _trimSchedule.Scanned(bytes, limit);
             }
         }
 

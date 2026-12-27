@@ -26,7 +26,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The links in a chat line, with the label each shows now.</summary>
         public IReadOnlyList<(SlUrlMatch Match, string Label, LinkSafetyReport Safety)> DescribeChatLinks(string text)
         {
-            return SlUrlMatcher.FindAll(text)
+            return GridTimes.AddTo(SlUrlMatcher.FindAll(text), text, TrueTime.Now)
                 .Select(match =>
                 {
                     var label = SlUrlMatcher.ResolveLabel(match, _chatLinkNames);

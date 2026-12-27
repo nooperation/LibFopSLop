@@ -16,6 +16,9 @@ namespace LibFopSLop.Client
             _client = client;
         }
 
+        /// <summary>PlayChatAnim (default on): the avatar talks, whispers or shouts with its hands when nearby chat is sent.</summary>
+        public bool AnimatesSpeech { get; set; } = true;
+
         private ClientSession GetConnectedSession()
         {
             return _client.GetConnectedSession();
@@ -521,7 +524,9 @@ namespace LibFopSLop.Client
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            return _client.GetActiveSession().SendChatAsync(text, kind, target, conference, channel, offline, cancellationToken);
+            var session = _client.GetActiveSession();
+            session.AnimatesSpeech = AnimatesSpeech;
+            return session.SendChatAsync(text, kind, target, conference, channel, offline, cancellationToken);
         }
     }
 }

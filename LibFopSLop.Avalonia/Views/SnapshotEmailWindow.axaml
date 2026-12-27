@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="LibFopSLop.Avalonia.Views.SnapshotEmailWindow"
+        Title="Snapshot by email"
+        Width="440"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False"
+        Background="{DynamicResource ViewerWindowBackground}"
+        AutomationProperties.Name="Snapshot by email">
+  <StackPanel Margin="14" Spacing="10">
+    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="10">
+      <TextBlock Text="To" VerticalAlignment="Center" />
+      <TextBox x:Name="ToBox" Grid.Column="1" PlaceholderText="name@example.com, another@example.com" AutomationProperties.Name="Email addresses of the recipients" />
+      <TextBlock Grid.Row="1" Text="From" VerticalAlignment="Center" />
+      <TextBox x:Name="FromBox" Grid.Row="1" Grid.Column="1" MaxLength="100" AutomationProperties.Name="Name of the sender" />
+      <TextBlock Grid.Row="2" Text="Subject" VerticalAlignment="Center" />
+      <TextBox x:Name="SubjectBox" Grid.Row="2" Grid.Column="1" MaxLength="100" AutomationProperties.Name="Subject" />
+      <TextBlock Grid.Row="3" Text="Message" Margin="0,6,0,0" />
+      <TextBox x:Name="MessageBox" Grid.Row="3" Grid.Column="1" MaxLength="700" AcceptsReturn="True" TextWrapping="Wrap" Height="110" AutomationProperties.Name="Message" />
+    </Grid>
+    <TextBlock TextWrapping="Wrap" Classes="muted" Text="Second Life sends the email. It also tells where the picture was taken." />
+    <TextBlock x:Name="Status" TextWrapping="Wrap" Classes="muted" AutomationProperties.LiveSetting="Assertive" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" />
+      <Button x:Name="SendButton" Content="Send" Classes="accent" />
+    </StackPanel>
+  </StackPanel>
+</Window>

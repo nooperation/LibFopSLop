@@ -17,6 +17,22 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>Everything that can be set, read from the pages themselves so that a new setting is found without a list to keep.</summary>
         internal IReadOnlyList<PreferenceEntry> Entries => _entries ??= ReadEntries();
 
+        /// <summary>Opens with this in the search box, ready to choose from what was found.</summary>
+        internal void LookFor(string text)
+        {
+            if (text.Length == 0)
+            {
+                return;
+            }
+
+            SearchBox.Text = text;
+            Opened += (_, _) =>
+            {
+                SearchBox.Focus();
+                SearchBox.CaretIndex = text.Length;
+            };
+        }
+
         private void OnSearchTextChanged(object? sender, TextChangedEventArgs e)
         {
             var typed = SearchBox.Text?.Trim() ?? string.Empty;

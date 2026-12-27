@@ -86,14 +86,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             return result;
         }
 
-        public async Task<IReadOnlyList<ObjectInspectRow>> LoadObjectInspectRowsAsync(IReadOnlyList<Guid> rootIds, bool wholeLinksets = true)
+        /// <summary>
+        /// The properties of objects, which the simulator only sends for selected ones: what is not selected is selected for a moment.
+        /// Objects that could not be read are missing.
+        /// </summary>
+        internal async Task<Dictionary<Guid, ObjectProperties>> ReadPropertiesAsync(SecondLifeClient client, IReadOnlyList<Guid> ids)
         {
-            if (Client is not { } client || rootIds.Count == 0)
-            {
-                return [];
-            }
-
-            var ids = wholeLinksets ? ExpandLinksetPrims(rootIds) : rootIds;
             var alreadySelected = client.Objects.SelectedIds.ToHashSet();
             var toSelect = ids.Where(id => alreadySelected.Contains(id) == false).ToArray();
             var properties = new Dictionary<Guid, ObjectProperties>(ids.Count);
@@ -131,6 +129,18 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
+            return properties;
+        }
+
+        public async Task<IReadOnlyList<ObjectInspectRow>> LoadObjectInspectRowsAsync(IReadOnlyList<Guid> rootIds, bool wholeLinksets = true)
+        {
+            if (Client is not { } client || rootIds.Count == 0)
+            {
+                return [];
+            }
+
+            var ids = wholeLinksets ? ExpandLinksetPrims(rootIds) : rootIds;
+            var properties = await ReadPropertiesAsync(client, ids).ConfigureAwait(true);
             var people = properties.Values
                 .SelectMany(item => new[] { item.OwnerId, item.CreatorId })
                 .Where(id => id != Guid.Empty)
@@ -175,7 +185,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 roots = rootIds.Count,
                 prims = rows.Count,
-                selected = toSelect.Length,
                 rows = rows.Take(8).Select(row => new { row.LinkNumber, row.Name, row.OwnerName, row.CreatorName, row.CreationDate }).ToArray(),
             });
             return rows;

@@ -128,6 +128,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             PanDownCommand = new RelayCommand(() => CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY - PanStep));
             _owner.PropertyChanged += OnOwnerPropertyChanged;
             _owner.MapOverlays.PropertyChanged += OnOverlaysPropertyChanged;
+            _owner.NotesChanged += OnNotesChanged;
+            _ = PlaceNotesAsync();
         }
 
         private void OnOverlaysPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -1060,7 +1062,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void RebuildAgentLocationDots(IReadOnlyList<MapRegion> regions)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var dots = new List<MapDot>();
             var here = _owner.Client?.Avatar.Location is { } at ? ((int)(at.GlobalX / 256), (int)(at.GlobalY / 256)) : (-1, -1);
             foreach (var row in Regions)
@@ -1123,7 +1125,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var visible = allVisible.Take(MaximumDotRequestRegions).ToArray();
-            var now = DateTimeOffset.UtcNow;
+            var now = TrueTime.UtcNow;
             var missing = visible
                 .Where(region => _agentDotCache.TryGetValue(region.RegionHandle, out var cached) == false || cached.ExpiresAt <= now)
                 .Select(region => region.RegionHandle)
@@ -1202,7 +1204,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 list.Add(new MapDot(x, y, string.Empty));
             }
 
-            var expires = DateTimeOffset.UtcNow + AgentDotLifetime;
+            var expires = TrueTime.UtcNow + AgentDotLifetime;
             var requested = batch.ToHashSet();
             foreach (var region in visible)
             {
@@ -1284,6 +1286,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             _owner.PropertyChanged -= OnOwnerPropertyChanged;
             _owner.MapOverlays.PropertyChanged -= OnOverlaysPropertyChanged;
+            _owner.NotesChanged -= OnNotesChanged;
             _regionReloadCancellation?.Cancel();
             _agentLocationCancellation?.Cancel();
         }

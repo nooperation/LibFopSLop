@@ -7,7 +7,7 @@ namespace LibFopSLop.Avalonia.Services
     {
         private const int WholeText = 1000;
         private const int Prefix = 800;
-        private const int WordStart = 600;
+        internal const int WordStart = 600;
         private const int Inside = 400;
         internal const int Initials = 300;
         private const int Scattered = 100;

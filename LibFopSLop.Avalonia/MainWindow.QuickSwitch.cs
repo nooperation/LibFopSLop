@@ -3,6 +3,8 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -34,7 +36,7 @@ public partial class MainWindow
             return existing;
         }
 
-        var window = new QuickSwitchWindow(new QuickSwitchViewModel(BuildQuickSwitchEntries(_viewModel), typed => FindMoreEntries(_viewModel, typed)));
+        var window = new QuickSwitchWindow(new QuickSwitchViewModel(BuildQuickSwitchEntries(_viewModel), typed => FindMoreEntries(_viewModel, typed), typed => new QuickSwitchEntry($"Look for “{typed}” in Preferences", "Settings", () => ShowPreferences(typed))));
         window.Show(this);
         return window;
     }
@@ -46,21 +48,84 @@ public partial class MainWindow
             : FindInventoryEntries(model, typed);
     }
 
-    /// <summary>Opens (or focuses) the search through saved chat.</summary>
-    public ChatLogSearchWindow? ShowChatLogSearch()
+    private void OnSavedChatsMenuClick(object? sender, RoutedEventArgs e) => ShowSavedChats();
+
+    /// <summary>
+    /// Whose saved chats can be read: those of the account that is signed in, and on the sign-in form those of the remembered
+    /// accounts, with the one in the form chosen.
+    /// </summary>
+    private static (IReadOnlyList<SavedChatSource> Sources, SavedChatSource? Chosen) FindSavedChats(MainViewModel model)
+    {
+        if (model.ShowLogin == false)
+        {
+            var own = new SavedChatSource(model.Settings.PathAccountName, model.Settings.ResolvedChatLogDirectory);
+            return ([own], own);
+        }
+
+        var sources = ChatLogLibrary.FindSources(model.Settings);
+        return (sources, sources.FirstOrDefault(source => SavedAccount.IsSame(source.Account, model.Login.AccountName)) ?? sources.FirstOrDefault());
+    }
+
+    /// <summary>Opens (or focuses) the window to read saved chats in, also before signing in.</summary>
+    public SavedChatsWindow? ShowSavedChats()
     {
         if (_viewModel is null)
         {
             return null;
         }
 
-        if (OwnedWindows.OfType<ChatLogSearchWindow>().FirstOrDefault() is { } existing)
+        if (OwnedWindows.OfType<SavedChatsWindow>().FirstOrDefault() is { } existing)
         {
             existing.Activate();
             return existing;
         }
 
-        var window = new ChatLogSearchWindow(_viewModel.Settings.ResolvedChatLogDirectory);
+        var (sources, chosen) = FindSavedChats(_viewModel);
+        var window = new SavedChatsWindow(sources, chosen, _viewModel);
+        window.Show(this);
+        return window;
+    }
+
+    /// <summary>Opens (or focuses) the search through saved chat.</summary>
+    public ChatLogSearchWindow? ShowChatLogSearch(string? folder = null)
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        folder ??= FindSavedChats(_viewModel).Chosen?.Folder ?? string.Empty;
+        if (OwnedWindows.OfType<ChatLogSearchWindow>().FirstOrDefault() is { } existing)
+        {
+            if (existing.Folder == folder)
+            {
+                existing.Activate();
+                return existing;
+            }
+
+            existing.Close();
+        }
+
+        var window = new ChatLogSearchWindow(folder, canImport: _viewModel.ShowLogin == false);
+        window.Show(this);
+        return window;
+    }
+
+    /// <summary>Opens (or focuses) the window that copies the chats another viewer saved.</summary>
+    public ChatLogImportWindow? ShowChatLogImport()
+    {
+        if (_viewModel is null)
+        {
+            return null;
+        }
+
+        if (OwnedWindows.OfType<ChatLogImportWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return existing;
+        }
+
+        var window = new ChatLogImportWindow(_viewModel);
         window.Show(this);
         return window;
     }
@@ -423,22 +488,34 @@ public partial class MainWindow
         composer.Focus();
     }
 
+    internal bool ClickWordInChat(string text, string word) => Transcript.ClickWord(text, word);
+
     internal IReadOnlyList<string> UseMessageMenu(string text, string choose) => Transcript.UseMessageMenu(text, choose);
 
-    private void OnNotesMenuClick(object? sender, RoutedEventArgs e)
+    private void OnNotesMenuClick(object? sender, RoutedEventArgs e) => ShowNotes();
+
+    /// <summary>Opens the notes, at one of them when wanted.</summary>
+    internal void ShowNotes(Guid? selected = null)
     {
         if (_viewModel is null)
         {
             return;
         }
 
-        if (OwnedWindows.OfType<NotesWindow>().FirstOrDefault() is { } existing)
+        if (OwnedWindows.OfType<NotesWindow>().FirstOrDefault() is { } window)
         {
-            existing.Activate();
-            return;
+            window.Activate();
+        }
+        else
+        {
+            window = new NotesWindow(_viewModel);
+            window.Show(this);
         }
 
-        new NotesWindow(_viewModel).Show(this);
+        if (selected is { } id)
+        {
+            window.ShowNote(id);
+        }
     }
 
     private void OnKeptMessagesMenuClick(object? sender, RoutedEventArgs e)
@@ -673,7 +750,58 @@ public partial class MainWindow
         }
 
         AddMenuEntries(MainMenu.Items, string.Empty, entries);
+        AddWorldViewEntries(entries);
         return entries;
+    }
+
+    /// <summary>The settings that lie over the world view and in its options, which no menu has.</summary>
+    private void AddWorldViewEntries(List<QuickSwitchEntry> entries)
+    {
+        if (_worldView is not { } view || WorldViewMenuButton.IsVisible == false)
+        {
+            return;
+        }
+
+        var known = entries.Select(static entry => entry.Name).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+        foreach (var control in view.GetLogicalDescendants().OfType<Control>())
+        {
+            if (control is CheckBox or ComboBox or Slider
+                && control.IsEnabled
+                && AutomationProperties.GetName(control) is { Length: > 0 } name
+                && known.Add(name))
+            {
+                var isOption = control.GetLogicalAncestors().Contains(WorldViewOptions);
+                entries.Add(new QuickSwitchEntry(
+                    name,
+                    isOption ? "World view options" : "World view",
+                    () => GoToWorldViewSetting(control, isOption),
+                    OtherNames: CommandWords.For(name)));
+            }
+        }
+    }
+
+    /// <summary>Goes to a setting without changing it: a box to tick is only marked, a list is opened.</summary>
+    private void GoToWorldViewSetting(Control setting, bool isOption)
+    {
+        CenterTabs.SelectedItem = WorldTab;
+        if (isOption)
+        {
+            WorldViewMenuButton.IsChecked = true;
+        }
+
+        DiagnosticsHub.Record("window", "Went to a setting of the world view.", new { name = AutomationProperties.GetName(setting), isOption });
+        // It has a place only after the view was laid out
+        Dispatcher.UIThread.Post(
+            () =>
+            {
+                setting.BringIntoView();
+                setting.Focus(NavigationMethod.Tab);
+                if (setting is ComboBox list)
+                {
+                    list.IsDropDownOpen = true;
+                }
+            },
+            DispatcherPriority.Background);
     }
 
     private static void TeleportToFavorite(MainViewModel model, FavoritePlace place)
@@ -752,14 +880,19 @@ public partial class MainWindow
             else if (item.IsEnabled && item.IsVisible && item.Command?.CanExecute(item.CommandParameter) != false)
             {
                 // The item's own click runs its command or handler, and ticks it when it is a toggle
-                entries.Add(new QuickSwitchEntry(header, menu + " menu", () => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item))));
+                var kind = item.InputGesture is { } keys ? $"{menu} menu, {keys.ToString("p", null)}" : menu + " menu";
+                entries.Add(new QuickSwitchEntry(
+                    header,
+                    kind,
+                    () => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item)),
+                    OtherNames: CommandWords.For(header)));
             }
         }
     }
 
     private void OnAttentionRequested(object? sender, string reason)
     {
-        if (IsActive || OwnedWindows.Any(window => window.IsActive))
+        if (ForegroundWindow.IsOfThisProgram() ?? (IsActive || OwnedWindows.Any(window => window.IsActive)))
         {
             return;
         }

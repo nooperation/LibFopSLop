@@ -174,6 +174,7 @@ namespace LibFopSLop.Tests
             var secondSeedStarted = NewSignal();
             var oldSeed = new TaskCompletionSource();
             var currentSeed = NewSignal();
+            var cancelledSimulator = new SimulatorFixture();
             var simulator = new SimulatorFixture();
             var grants = 0;
             var openings = 0;
@@ -192,8 +193,7 @@ namespace LibFopSLop.Tests
                 },
                 _ =>
                 {
-                    Interlocked.Increment(ref openings);
-                    return simulator;
+                    return Interlocked.Increment(ref openings) == 1 ? cancelledSimulator : simulator;
                 },
                 TimeProvider.System);
             await using var client = new SecondLifeClient(services);
@@ -205,19 +205,27 @@ namespace LibFopSLop.Tests
                 await firstSeedStarted.Task.WaitAsync(token);
                 firstCancellation.Cancel();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(token));
-                Assert.Equal(LogoutOutcome.TransportClosed, await client.DisconnectAsync(token));
+                // The grid had made a session already, so it is told
+                await cancelledSimulator.ExpectAsync(MessageId.UseCircuitCode, token);
+                await cancelledSimulator.ExpectAsync(MessageId.LogoutRequest, token);
+                cancelledSimulator.Send(MessageId.LogoutReply, 100, LogoutBody());
+                Assert.Equal(LogoutOutcome.PeerConfirmed, await client.DisconnectAsync(token));
                 await ExpectEventAsync<LogoutEvent>(events, _ => true);
 
                 var second = client.ConnectAsync("Example", "abc", cancellationToken: secondCancellation.Token);
                 await secondSeedStarted.Task.WaitAsync(token);
                 // Complete the ignored HTTP operation only after the next session has started its own seed request.
                 await Task.Run(() => oldSeed.SetResult(), token);
-                Assert.Equal(0, Volatile.Read(ref openings));
+                Assert.Equal(1, Volatile.Read(ref openings));
                 Assert.False(second.IsCompleted);
 
                 currentSeed.SetResult();
                 await simulator.ExpectAsync(MessageId.UseCircuitCode, token);
-                Assert.Equal(1, Volatile.Read(ref openings));
+                Assert.Equal(2, Volatile.Read(ref openings));
+                // The first events of a region are read before the session counts as connected
+                Assert.False(second.IsCompleted);
+                Assert.Empty(client.Objects.GetObserved());
+                Assert.Equal(GridFixture.Agent, client.Avatar.Id);
                 secondCancellation.Cancel();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(token));
                 await simulator.ExpectAsync(MessageId.LogoutRequest, token);
