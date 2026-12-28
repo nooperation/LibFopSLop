@@ -76,7 +76,7 @@ namespace LibFopSLop.Avalonia.Controls
                     return default;
                 }
 
-                DiskCacheTrimSchedule.DeleteAbandonedTemporaryFiles(directory, utcNow);
+                DiskCacheFolder.DeleteAbandonedTemporaryFiles(directory, utcNow);
                 long kept = 0;
                 foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.bin").OrderByDescending(static file => file.LastWriteTimeUtc).ToArray())
                 {

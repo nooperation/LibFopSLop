@@ -242,6 +242,108 @@ public sealed class WorldParticleParityTests
         Assert.True(fallback.Rgba[3] < 8);
     }
 
+    [Fact]
+    public void ParticlesOutsideTheViewAreLeftOutAndRibbonsAreNot()
+    {
+        // Looking along +X (render space), 90 degrees wide
+        var view = Matrix4x4.CreateLookAt(Vector3.Zero, Vector3.UnitX, Vector3.UnitY);
+        var visible = WorldFrustum.FromViewProjection(view * Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 2f, 1f, 0.1f, 200f));
+        WorldParticleEmitter At(float x, float y, uint flags)
+        {
+            var system = CreateSystem() with { Particle = CreateSystem().Particle with { Flags = flags } };
+            return new WorldParticleEmitter(Guid.NewGuid(), new Vector3(x, y, 0), Quaternion.Identity, system, Vector3.Zero);
+        }
+
+        int Drawn(params WorldParticleEmitter[] emitters)
+        {
+            var simulator = new WorldParticleSimulator();
+            simulator.SyncEmitters(emitters, generation: 1);
+            simulator.Update(0.01f, Vector3.Zero);
+            var all = simulator.CaptureBatches(Vector3.Zero, 1000, -Vector3.UnitX).Sum(batch => batch.VertexCount / 6);
+            var seen = simulator.CaptureBatches(Vector3.Zero, 1000, -Vector3.UnitX, visible: visible).Sum(batch => batch.VertexCount / 6);
+            Assert.Equal(simulator.ParticleCount, all);
+            Assert.Equal(all - seen, simulator.LastOutsideView);
+            return seen;
+        }
+
+        Assert.Equal(5, Drawn(At(10, 0, 0)));
+        Assert.Equal(0, Drawn(At(-10, 0, 0)));
+        Assert.Equal(5, Drawn(At(10, 0, 0), At(-10, 0, 0), At(10, 30, 0)));
+        // Its middle is just outside, its corner reaches in
+        Assert.Equal(5, Drawn(At(10, 10.2f, 0)));
+        Assert.Equal(5, Drawn(At(-10, 0, 0x400)));
+    }
+
+    [Fact]
+    public void TheSearchForDrawGroupsGoesOnFromTheLastFrameAndFindsItsWayBack()
+    {
+        WorldParticleEmitter Emitter()
+        {
+            var system = CreateSystem() with { Pattern = 0x02, BurstRadius = 1f, BurstPartCount = 60, BurstSpeedMinimum = 1, BurstSpeedMaximum = 6, TextureId = Guid.NewGuid() };
+            return new WorldParticleEmitter(Guid.NewGuid(), new Vector3(20, 0, 0), Quaternion.Identity, system, Vector3.Zero);
+        }
+
+        var simulator = new WorldParticleSimulator();
+        var emitters = Enumerable.Range(0, 4).Select(_ => Emitter()).ToArray();
+        simulator.SyncEmitters(emitters, generation: 1);
+        simulator.Update(0.2f, Vector3.Zero);
+        var first = simulator.CaptureBatches(Vector3.Zero, 1000, -Vector3.UnitX).Select(batch => batch.VertexCount).ToArray();
+        var needed = simulator.LastRunOverlapTolerance;
+        Assert.True(needed > 0.125f);
+        Assert.Equal(first, simulator.CaptureBatches(Vector3.Zero, 1000, -Vector3.UnitX).Select(batch => batch.VertexCount));
+        Assert.Equal(needed, simulator.LastRunOverlapTolerance);
+
+        simulator.SyncEmitters([], generation: 2);
+        simulator.SyncEmitters([emitters[0]], generation: 2);
+        simulator.Update(0.2f, Vector3.Zero);
+        for (var frame = 0; frame < 8; frame++)
+        {
+            simulator.CaptureBatches(Vector3.Zero, 1000, -Vector3.UnitX);
+        }
+
+        Assert.Equal(0f, simulator.LastRunOverlapTolerance);
+    }
+
+    [Theory]
+    [InlineData(new[] { 2f, 5f, 20f }, 100f, float.PositiveInfinity)]
+    [InlineData(new[] { 500f, 5f, 300f, 15f }, 100f, 40f)]
+    [InlineData(new[] { 50f, 50f }, 20f, 10f)]
+    [InlineData(new float[0], 20f, float.PositiveInfinity)]
+    public void EverySourceMayKeepTheSameNumber(float[] wanted, float available, float share)
+    {
+        Assert.Equal(share, WorldParticleSimulator.FindFairShare([.. wanted], available));
+    }
+
+    [Fact]
+    public void ALowLimitThinsTheCloudAndLeavesTheSmallEffectWhole()
+    {
+        var small = CreateSystem() with { BurstPartCount = 1, BurstRate = 0.2f };
+        var cloud = CreateSystem() with { BurstPartCount = 50, BurstRate = 0.05f };
+        (int Small, int Cloud) Count(bool fair)
+        {
+            var simulator = new WorldParticleSimulator { Limit = 100, SharesFairly = fair };
+            simulator.SyncEmitters(
+                [
+                    new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, cloud, Vector3.Zero),
+                    new WorldParticleEmitter(Guid.NewGuid(), Vector3.One, Quaternion.Identity, small, Vector3.Zero),
+                ],
+                generation: 1);
+            for (var step = 0; step < 400; step++)
+            {
+                simulator.Update(0.02f, Vector3.Zero);
+            }
+
+            var batches = simulator.CaptureBatches(Vector3.Zero, 1000);
+            int Of(Guid texture) => batches.Where(batch => batch.TextureId == texture).Sum(batch => batch.VertexCount / 6);
+            return (Of(small.TextureId), Of(cloud.TextureId));
+        }
+
+        var fair = Count(true);
+        Assert.InRange(fair.Small, 4, 6);
+        Assert.InRange(fair.Cloud, 40, 95);
+        Assert.True(Count(false).Small < fair.Small);
+    }
+
     private static WorldParticleSystem CreateSystem()
     {
         return new WorldParticleSystem

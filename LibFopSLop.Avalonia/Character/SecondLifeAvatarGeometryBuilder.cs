@@ -237,6 +237,14 @@ namespace LibFopSLop.Avalonia.Character
         {
             ArgumentNullException.ThrowIfNull(pose);
             var definition = s_defaultDefinition.Value;
+            // Physics writes its weights in place, so only a shape without them can be known again
+            var isPlainShape = weightOverrides is null or { Count: 0 };
+            if (isPlainShape && pose.Shape is { } known && known.IsOf(visualParameters, baseWeightOverrides))
+            {
+                definition.Skeleton.PopulatePose(pose, known.PositionOffsets, known.ScaleOffsets, animationSample, jointOverrides: jointOverrides);
+                return;
+            }
+
             var weights = t_poseWeights;
             if (weights is null || weights.Capacity < definition.ParametersById.Count)
             {
@@ -249,6 +257,9 @@ namespace LibFopSLop.Avalonia.Character
             ApplyDrivers(definition, weights);
             ApplyWeightOverrides(definition, weights, weightOverrides);
             var (positionOffsets, scaleOffsets) = BuildSkeletonOffsets(definition, weights, sex);
+            pose.Shape = isPlainShape
+                ? new SecondLifeSkeletonShape(visualParameters.ToArray(), baseWeightOverrides, [.. positionOffsets], [.. scaleOffsets])
+                : null;
             definition.Skeleton.PopulatePose(pose, positionOffsets, scaleOffsets, animationSample, jointOverrides: jointOverrides);
         }
 

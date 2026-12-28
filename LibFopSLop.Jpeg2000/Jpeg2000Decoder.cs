@@ -178,6 +178,7 @@ public static class Jpeg2000Decoder
         try
         {
             decoder.DeferDcShift = true;
+            decoder.ComponentLimit = 4;
             var comps = decoder.Decode(Unwrap(codestream), reduce, layers, maxThreads);
             if (comps.Length == 0)
             {
@@ -203,6 +204,7 @@ public static class Jpeg2000Decoder
         finally
         {
             decoder.DeferDcShift = false;
+            decoder.ComponentLimit = int.MaxValue;
             decoder.TrimBuffers();
         }
     }
@@ -210,15 +212,18 @@ public static class Jpeg2000Decoder
     /// <summary>
     /// Decodes the raw component samples (after DC level shift; one int per sample). For tests and tools.
     /// </summary>
-    public static int[][] DecodeComponents(ReadOnlySpan<byte> codestream, int reduce, int layers, out int[] widths, out int[] heights, out int[] precisions, out bool[] signed, int maxThreads = 1)
+    /// <param name="dropCutBlocks">Treats blocks the file breaks off in as OpenJPEG does (<see cref="J2kDecoder.DropsCutBlocks"/>).</param>
+    public static int[][] DecodeComponents(ReadOnlySpan<byte> codestream, int reduce, int layers, out int[] widths, out int[] heights, out int[] precisions, out bool[] signed, int maxThreads = 1, bool dropCutBlocks = false)
     {
         var decoder = Instance;
         try
         {
+            decoder.DropsCutBlocks = dropCutBlocks;
             return CopyComponents(decoder.Decode(Unwrap(codestream), reduce, layers, maxThreads), out widths, out heights, out precisions, out signed);
         }
         finally
         {
+            decoder.DropsCutBlocks = false;
             decoder.TrimBuffers();
         }
     }

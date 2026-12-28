@@ -106,8 +106,9 @@ namespace LibFopSLop.Avalonia.Controls
                         ref _staticArenaIndexBuffer,
                         (indices.End * sizeof(uint), indices.Capacity * sizeof(uint)),
                         isSkinned: false);
-                    // It points at the vertex buffer too
+                    // They point at the vertex buffer too
                     _sortedBlendVertexArrayStale = true;
+                    _materialTableVertexArrayStale = true;
                     Record(_staticArenaSettling, before, (vertices.Capacity * VertexStride) + (indices.Capacity * sizeof(uint)), started);
                 }
 

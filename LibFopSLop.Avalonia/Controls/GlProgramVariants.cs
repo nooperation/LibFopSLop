@@ -17,15 +17,30 @@ namespace LibFopSLop.Avalonia.Controls
     /// set of cached locations. Uniform values are mirrored here and replayed when the bound variant changes,
     /// so the renderer's own redundant-set caches stay valid: logically there is still one program. The variant
     /// for a draw is chosen from the mirrored values of the key uniforms, which is exactly equivalent to the
-    /// uber program. Variants link in the background (KHR_parallel_shader_compile); until one is ready the
-    /// uber program draws.
+    /// whole program. Variants link in the background (KHR_parallel_shader_compile).
+    /// </para>
+    /// <para>
+    /// The whole program takes the D3D compiler 10-40 s, so the one a session starts with is a stand-in that holds
+    /// the lite shading alone (<see cref="CreateStandInFragment"/>) and compiles in about a second. A draw whose variant is not ready
+    /// takes one that draws the same picture, then the whole program if there is one, then the stand-in; the whole
+    /// one is compiled last, and never while everything is drawn in lite shading. The locations are numbered here
+    /// (<see cref="AssignLocations"/>), as the stand-in has no use for most uniforms and could not tell them.
     /// </para>
     /// </summary>
     internal sealed class GlProgramVariantGroup
     {
         private const uint CompletionStatusKhr = 0x91B1;
         private const int MaximumVariants = 128;
+
+        /// <summary>Programs the graphics layer may compile at the same time.</summary>
+        internal static int MostCompiles { get; set; } = SelectMostCompiles(Environment.ProcessorCount, Environment.GetEnvironmentVariable("LIBFOPSLOP_SHADER_COMPILES"));
+
+        internal static int SelectMostCompiles(int processors, string? overrideValue)
+        {
+            return int.TryParse(overrideValue, out var chosen) && chosen > 0 ? chosen : Math.Clamp(processors / 2, 1, 4);
+        }
         private const int Matrix = 16;
+        private const int WholeMissingFrames = 60;
 
         private static readonly Regex s_uniformDeclaration = new(
             @"uniform\s+(?:(?:lowp|mediump|highp)\s+)?(?<type>\w+)\s+(?<name>\w+)\s*;",
@@ -37,6 +52,7 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly bool _alphaOnlyMerge;
         private readonly bool _parallelCompile;
         private readonly (string Name, int Location)[] _bindings;
+        private readonly Dictionary<string, int> _locations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _types = new(StringComparer.Ordinal);
         private readonly string _bindingTag;
 
@@ -48,6 +64,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private readonly KeyUniform[] _keyUniforms;
         private readonly int _renderModeLocation;
+        private readonly int _mergeLayerModeLocation;
         private readonly int _lightCountLocation;
         private readonly int _spotCountLocation;
         private readonly int _probeCountLocation;
@@ -55,14 +72,56 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly int _maskPassLocation;
         private readonly int _materialFlagsLocation;
         private readonly int _liteShadingLocation;
-        private readonly Variant _uber;
+        private readonly Variant _standIn;
+        private Variant? _whole;
+        private bool _wholeMissing;
+        private int _wholeMissingFrames;
+        private int _readyVersion;
         private readonly Dictionary<int, Variant> _variants = [];
         private readonly List<Variant> _pending = [];
         private Variant _current;
         // Program last bound through this group; uint.MaxValue forces the next bind to reach the driver.
         private uint _glProgram = uint.MaxValue;
 
-        public GlProgramVariantGroup(OpenGlApi api, uint logicalProgram, string vertexSource, string fragmentSource, bool parallelCompile)
+        /// <summary>A location of its own for every uniform of the two sources, from 0.</summary>
+        public static (string Name, int Location)[] AssignLocations(string vertexSource, string fragmentSource)
+        {
+            return s_uniformDeclaration.Matches(vertexSource)
+                .Concat(s_uniformDeclaration.Matches(fragmentSource))
+                .Select(static match => match.Groups["name"].Value)
+                .Distinct(StringComparer.Ordinal)
+                .Select(static (name, index) => (name, index))
+                .ToArray();
+        }
+
+        /// <summary>
+        /// The world shader with nothing but lite shading, for every kind of surface: water comes out as a plain tinted one,
+        /// and there are no bumps and no debug views.
+        /// </summary>
+        public static string CreateStandInFragment(string fragmentSource)
+        {
+            var constants = new Dictionary<string, string>(StringComparer.Ordinal) { ["uLiteShading"] = "1", ["uLegacyBump"] = "0" };
+            foreach (var name in KeySpecs.First(static spec => spec.Bit == DebugZeroBit).Names)
+            {
+                constants[name] = "0";
+            }
+
+            var source = ReplaceUniforms(fragmentSource, constants)
+                .Replace(LiteShadingTest, "if (true)", StringComparison.Ordinal)
+                .Replace("uMaterialFlags.y", "0.0", StringComparison.Ordinal);
+            return AfterVersion(source, "#define WORLD_LIGHT_SLOTS 4\n#define WORLD_SPOT_SLOTS 1\n");
+        }
+
+        // Directives must follow #version
+        private static string AfterVersion(string source, string text)
+        {
+            var newline = source.IndexOf('\n');
+            return newline < 0 ? source + "\n" + text : source.Insert(newline + 1, text);
+        }
+
+        /// <param name="logicalProgram">The linked stand-in, with its uniforms at <paramref name="bindings"/>.</param>
+        public GlProgramVariantGroup(
+            OpenGlApi api, uint logicalProgram, string vertexSource, string fragmentSource, (string Name, int Location)[] bindings, bool parallelCompile)
         {
             _api = api;
             Logical = logicalProgram;
@@ -71,29 +130,18 @@ namespace LibFopSLop.Avalonia.Controls
             _alphaOnlyMerge = fragmentSource.Contains(SuppressionPassTest, StringComparison.Ordinal);
             _parallelCompile = parallelCompile;
 
-            var bindings = new List<(string, int)>();
-            var maximum = -1;
-            foreach (var source in new[] { vertexSource, fragmentSource })
+            foreach (var match in s_uniformDeclaration.Matches(vertexSource).Concat(s_uniformDeclaration.Matches(fragmentSource)))
             {
-                foreach (Match match in s_uniformDeclaration.Matches(source))
-                {
-                    var name = match.Groups["name"].Value;
-                    if (_types.TryAdd(name, match.Groups["type"].Value) == false)
-                    {
-                        continue;
-                    }
-
-                    var location = api.GetUniformLocation(logicalProgram, name);
-                    if (location >= 0)
-                    {
-                        bindings.Add((name, location));
-                        maximum = Math.Max(maximum, location);
-                    }
-                }
+                _types.TryAdd(match.Groups["name"].Value, match.Groups["type"].Value);
             }
 
-            _bindings = [.. bindings];
-            LocationCount = maximum + 1;
+            _bindings = bindings;
+            foreach (var (name, location) in bindings)
+            {
+                _locations.Add(name, location);
+            }
+
+            LocationCount = bindings.Length;
             _kinds = new byte[LocationCount];
             _values = new float[LocationCount * Matrix];
             _versions = new long[LocationCount];
@@ -106,6 +154,7 @@ namespace LibFopSLop.Avalonia.Controls
             _bindingTag = "// variant-bindings " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(tag.ToString())))[..16];
 
             _renderModeLocation = LocationOf("uRenderMode");
+            _mergeLayerModeLocation = LocationOf("uMergeLayerMode");
             _lightCountLocation = LocationOf("uLightCount");
             _spotCountLocation = LocationOf("uSpotCount");
             _probeCountLocation = LocationOf("uProbeCount");
@@ -135,11 +184,11 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _keyUniforms = [.. keys];
-            _uber = new Variant(-1, logicalProgram).Initialize(LocationCount);
-            _uber.Ready = true;
-            _uber.Active = ActiveFor(logicalProgram) ?? new bool[LocationCount];
-            _current = _uber;
-            Enabled = _renderModeLocation >= 0 && api.BindUniformLocationChromium is not null;
+            _standIn = new Variant(-1, logicalProgram).Initialize(LocationCount);
+            _standIn.Ready = true;
+            _standIn.Active = ActiveFor(logicalProgram) ?? throw new NotSupportedException("The uniform locations were not taken.");
+            _current = _standIn;
+            Enabled = _renderModeLocation >= 0;
         }
 
         private const int LightsZeroBit = 0;
@@ -208,6 +257,7 @@ namespace LibFopSLop.Avalonia.Controls
         private const int SingleEnvironmentBit = 18;
         private const int MaskPassShift = 19;
         private const int AlphaOnlyMaskPass = 2;
+        internal const string LiteShadingTest = "if (uLiteShading != 0 && uRenderMode != 2 && uDebugView == 0 && uShadowDebug < 0.5 && uDebugTintPbr < 0.5)";
         internal const string SuppressionPassTest = "if (uWaterExclusionMaskPass > 2.5)";
         // Bits 26-27: uLiteShading (0 official shading, 1 lite, 2 lite cost bound), compiled as that constant so
         // a lite variant holds the lite path alone. Not a zero bit: a variant serves only its own level.
@@ -215,15 +265,18 @@ namespace LibFopSLop.Avalonia.Controls
         // Bit 28: only texture coordinate set 0 is read and the draw is not instanced particles (a zero bit, see
         // KeySpecs). Terrain keeps its band coordinates in set 1, so the bit exists in render mode 0 alone.
         internal const int PlainCoordinatesBit = 28;
-        // Render modes 0-2 (ComputeKey refuses others) in bits 29-30.
+        // Render modes 0-2 (ComputeKey refuses others) in bits 29-30; 3 is render mode 0 with the materials read from a
+        // table in the vertex stage (uMergeLayerMode 3).
         internal const int RenderModeShift = 29;
+        internal const int MaterialTableMode = 3;
+        internal const string MaterialTableTest = "if (uMergeLayerMode > 2.5)";
         private const int KeyBitsMask = (1 << RenderModeShift) - 1;
 
         public uint Logical { get; }
 
         public int LocationCount { get; }
 
-        /// <summary>When false every draw uses the uber program (A/B switch and missing-extension fallback).</summary>
+        /// <summary>When false every draw uses the whole program, once it is there (A/B switch).</summary>
         public bool Enabled { get; set; }
 
         /// <summary>True while the logical program is the bound program.</summary>
@@ -256,7 +309,10 @@ namespace LibFopSLop.Avalonia.Controls
         private double _switchesPerFrame;
         private double _drawsPerFrame;
 
+        /// <summary>Draws no variant was ready for: by the whole program or the stand-in.</summary>
         public long UberDraws { get; private set; }
+
+        public long StandInDraws { get; private set; }
 
         public long VariantDraws { get; private set; }
 
@@ -294,7 +350,11 @@ namespace LibFopSLop.Avalonia.Controls
             uberDraws = UberDraws,
             variantDraws = VariantDraws,
             linkMs = Math.Round(LinkMilliseconds, 1),
-            uberSamplers = ActiveSamplers(_uber),
+            wholeProgram = _whole is null ? "none" : _whole.Ready ? "ready" : _whole.Started == false ? "not compiled" : _whole.Program == 0 ? "failed" : "compiling",
+            standInDraws = StandInDraws,
+            withoutSubstitute = _pending.Count(static variant => variant.Key >= 0 && variant.Substitute is null),
+            mostCompiles = MostCompiles,
+            uberSamplers = _whole is { Ready: true } whole ? ActiveSamplers(whole) : [],
             switchesByPass = PassNames.Select((name, index) => new { pass = name, switches = _switchesByPass[index], draws = _drawsByPass[index], keyBits = SwitchBits(index) }).ToArray(),
             keys = _variants.Values
                 .Where(variant => variant.Ready)
@@ -540,7 +600,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             _drawsThisFrame += draws;
             _drawsByPass[(uint)PassTag < (uint)_drawsByPass.Length ? PassTag : 0] += draws;
-            var target = _uber;
+            Variant? target = null;
             if (Enabled == true)
             {
                 var key = ComputeKey();
@@ -566,8 +626,26 @@ namespace LibFopSLop.Avalonia.Controls
                         {
                             target = variant;
                         }
+                        else if (variant is not null)
+                        {
+                            target = FindSubstitute(variant);
+                            variant.WaitingDraws += draws;
+                            variant.MissingDraws += target is null ? draws : 0;
+                        }
                     }
                 }
+            }
+
+            if (target is null)
+            {
+                // Lite shading looks the same in the stand-in, all but water
+                if (_wholeMissing == false && (_liteShadingLocation < 0 || IntValue(_liteShadingLocation) == 0 || Enabled == false))
+                {
+                    _wholeMissing = true;
+                    LoadWhole();
+                }
+
+                target = _whole is { Ready: true } whole ? whole : _standIn;
             }
 
             _exactNext = false;
@@ -581,9 +659,10 @@ namespace LibFopSLop.Avalonia.Controls
                 Bind(target);
             }
 
-            if (ReferenceEquals(target, _uber))
+            if (target.Key < 0)
             {
                 UberDraws += draws;
+                StandInDraws += ReferenceEquals(target, _standIn) ? draws : 0;
             }
             else
             {
@@ -592,10 +671,57 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        /// <summary>A ready variant that draws the same picture as one that is still to come: it folds away less.</summary>
+        private Variant? FindSubstitute(Variant wanted)
+        {
+            if (wanted.SubstituteVersion != _readyVersion)
+            {
+                wanted.SubstituteVersion = _readyVersion;
+                wanted.Substitute = null;
+                wanted.MissingDraws = 0;
+                foreach (var candidate in _variants.Values)
+                {
+                    if (candidate.Ready && CanServe(candidate.Key, wanted.Key))
+                    {
+                        wanted.Substitute = candidate;
+                        break;
+                    }
+                }
+            }
+
+            return wanted.Substitute;
+        }
+
+        /// <summary>Counts the variants that have become ready.</summary>
+        public int ReadyVersion => _readyVersion;
+
+        /// <summary>Whether something drawn before would still get the stand-in.</summary>
+        public bool NeedsStandIn()
+        {
+            foreach (var variant in _pending)
+            {
+                if (variant.Key < 0 || FindSubstitute(variant) is null)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void LoadWhole()
+        {
+            if (_whole is null)
+            {
+                _whole = new Variant(-1, 0).Initialize(LocationCount);
+                TryLoadCached(_whole);
+            }
+        }
+
         /// <summary>
         /// Call once at the start of each frame: forgets the tracked GL program (other code may have bound one
-        /// between frames) and advances background links. With parallel compile up to four links run at once;
-        /// without it one variant links synchronously per frame.
+        /// between frames) and advances background links. With parallel compile <see cref="MostCompiles"/> links run at
+        /// once (<see cref="SelectNext"/> says which); without it one variant links synchronously per frame.
         /// </summary>
         public void Pump()
         {
@@ -605,34 +731,56 @@ namespace LibFopSLop.Avalonia.Controls
             _switchesThisFrame = 0;
             PassTag = 0;
             _drawsThisFrame = 0;
+            if (_wholeMissing)
+            {
+                // Not for the few frames before lite mode is on, or between two of its programs
+                _wholeMissing = false;
+                if (++_wholeMissingFrames == WholeMissingFrames && _whole is { Started: false } whole)
+                {
+                    _pending.Add(whole);
+                }
+            }
+
             if (_pending.Count == 0)
             {
                 return;
             }
 
-            var startBudget = _parallelCompile ? 4 : 1;
+            // A compile keeps a processor busy for seconds, at a priority above the frame's own threads where there are only two
+            var startBudget = 1;
+            if (_parallelCompile)
+            {
+                startBudget = MostCompiles;
+                foreach (var variant in _pending)
+                {
+                    if (variant.Started)
+                    {
+                        startBudget--;
+                    }
+                }
+            }
+
+            while (startBudget > 0 && FindNext() is { } next)
+            {
+                startBudget--;
+                next.Started = true;
+                Start(next);
+                if (next.Program == 0)
+                {
+                    _pending.Remove(next);
+                    Failed++;
+                }
+            }
+
             for (var index = 0; index < _pending.Count; index++)
             {
                 var variant = _pending[index];
                 if (variant.Started == false)
                 {
-                    if (startBudget == 0)
-                    {
-                        continue;
-                    }
-
-                    startBudget--;
-                    variant.Started = true;
-                    Start(variant);
-                    if (variant.Program == 0)
-                    {
-                        _pending.RemoveAt(index--);
-                        Failed++;
-                        continue;
-                    }
+                    continue;
                 }
 
-                if (_parallelCompile == true && variant.FromCache == false)
+                if (_parallelCompile == true)
                 {
                     _api.GetProgramiv(variant.Program, CompletionStatusKhr, out var complete);
                     if (complete == 0)
@@ -646,6 +794,49 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
+        private Variant? FindNext()
+        {
+            var waiting = _pending.Where(static variant => variant.Started == false).ToArray();
+            if (waiting.Length == 0)
+            {
+                return null;
+            }
+
+            return waiting[SelectNext(waiting.Select(static variant => (variant.Key, variant.MissingDraws, variant.WaitingDraws)).ToArray())];
+        }
+
+        /// <summary>
+        /// What to compile next. A variant also serves the draws of narrower ones, so the first is the one that ends the
+        /// stand-in for most draws; once none of them needs it, the one most draws are waiting for. The whole program (-1) is the last.
+        /// </summary>
+        internal static int SelectNext(ReadOnlySpan<(int Key, long Missing, long Waiting)> variants)
+        {
+            var best = 0;
+            var bestValue = (long.MinValue, long.MinValue);
+            for (var index = 0; index < variants.Length; index++)
+            {
+                var (key, _, waiting) = variants[index];
+                var value = (-1L, 0L);
+                if (key >= 0)
+                {
+                    var served = 0L;
+                    foreach (var (wanted, missing, _) in variants)
+                    {
+                        served += wanted >= 0 && missing > 0 && CanServe(key, wanted) ? missing : 0;
+                    }
+
+                    value = (served, waiting);
+                }
+
+                if (value.CompareTo(bestValue) > 0)
+                {
+                    (best, bestValue) = (index, value);
+                }
+            }
+
+            return best;
+        }
+
         public void Delete()
         {
             foreach (var variant in _variants.Values)
@@ -655,6 +846,12 @@ namespace LibFopSLop.Avalonia.Controls
                     _api.DeleteProgram(variant.Program);
                     variant.Program = 0;
                 }
+            }
+
+            if (_whole is { Program: not 0 } whole)
+            {
+                _api.DeleteProgram(whole.Program);
+                whole.Program = 0;
             }
 
             _variants.Clear();
@@ -776,7 +973,9 @@ namespace LibFopSLop.Avalonia.Controls
             // into a program switch on every fourth draw. Only the bits that still remove a sampler stay. Both
             // passes write alpha only and the normal map changes rgb and the normal, never alpha, so they always
             // take the no-normal-map program (the suppression pass otherwise split on it and kept the sampler).
-            return (renderMode << RenderModeShift) | CollapseAlphaOnlyPass(bits, renderMode);
+            var collapsed = CollapseAlphaOnlyPass(bits, renderMode);
+            var program = renderMode == 0 && _mergeLayerModeLocation >= 0 && _values[_mergeLayerModeLocation * Matrix] > 2.5f ? MaterialTableMode : renderMode;
+            return (program << RenderModeShift) | collapsed;
         }
 
         /// <summary>
@@ -867,26 +1066,45 @@ namespace LibFopSLop.Avalonia.Controls
 
             var variant = new Variant(key, 0).Initialize(LocationCount);
             _variants[key] = variant;
-            _pending.Add(variant);
+            if (TryLoadCached(variant) == false)
+            {
+                _pending.Add(variant);
+            }
+
             return variant;
+        }
+
+        private (string Vertex, string Fragment) SourcesOf(Variant variant)
+        {
+            return variant.Key < 0
+                ? (_vertexSource, AfterVersion(_fragmentSource, _bindingTag + "\n"))
+                : (SpecializeVertex(_vertexSource, variant.Key), SpecializeFragment(variant.Key));
+        }
+
+        /// <summary>Takes the program an earlier session has stored, which is ready at once (about half a millisecond).</summary>
+        private bool TryLoadCached(Variant variant)
+        {
+            var (vertex, fragment) = SourcesOf(variant);
+            variant.CacheKey = GlProgramBinaryCache.ComputeKey(_api, vertex, fragment);
+            var started = Stopwatch.GetTimestamp();
+            variant.Program = GlProgramBinaryCache.TryLoad(_api, variant.CacheKey);
+            LinkMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (variant.Program == 0)
+            {
+                return false;
+            }
+
+            variant.Started = true;
+            variant.FromCache = true;
+            Finish(variant);
+            return true;
         }
 
         private void Start(Variant variant)
         {
-            var fragment = SpecializeFragment(variant.Key);
-            var vertex = SpecializeVertex(_vertexSource, variant.Key);
-            var cacheKey = GlProgramBinaryCache.ComputeKey(_api, vertex, fragment);
+            var (vertex, fragment) = SourcesOf(variant);
+            var cacheKey = variant.CacheKey;
             var started = Stopwatch.GetTimestamp();
-            var cached = GlProgramBinaryCache.TryLoad(_api, cacheKey);
-            if (cached != 0)
-            {
-                variant.Program = cached;
-                variant.FromCache = true;
-                LinkMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                return;
-            }
-
-            variant.CacheKey = cacheKey;
             variant.CompileStarted = started;
             CompiledVariants++;
             var vertexShader = Compile(OpenGlApi.VertexShader, vertex);
@@ -948,6 +1166,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             variant.Active = active;
             variant.Ready = true;
+            _readyVersion++;
         }
 
         /// <summary>
@@ -981,7 +1200,7 @@ namespace LibFopSLop.Avalonia.Controls
             var active = new bool[LocationCount];
             foreach (var (name, location) in _bindings)
             {
-                var actual = _api.GetUniformLocation(program, name);
+                var actual = _api.RawGetUniformLocation(program, name);
                 if (actual == location)
                 {
                     active[location] = true;
@@ -1031,6 +1250,8 @@ namespace LibFopSLop.Avalonia.Controls
         internal static string SpecializeVertex(string source, int key)
         {
             Dictionary<string, string>? constants = null;
+            var tableDraw = (key >> RenderModeShift) == MaterialTableMode;
+            source = source.Replace(MaterialTableTest, tableDraw ? "if (true)" : "if (false)", StringComparison.Ordinal);
             if ((key & (1 << SkinZeroBit)) != 0)
             {
                 (constants ??= new Dictionary<string, string>(StringComparer.Ordinal))["uSkinEnabled"] = "0";
@@ -1056,11 +1277,20 @@ namespace LibFopSLop.Avalonia.Controls
 
         private string SpecializeFragment(int key)
         {
-            var renderMode = key >> RenderModeShift;
+            var tableDraw = key >> RenderModeShift == MaterialTableMode;
+            var renderMode = tableDraw ? 0 : key >> RenderModeShift;
             var constants = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["uRenderMode"] = renderMode.ToString(System.Globalization.CultureInfo.InvariantCulture),
             };
+            if (tableDraw)
+            {
+                // The vertex stage has done these; what is left of transformUv folds away
+                constants["uTextureRotation"] = "0";
+                constants["uFlipTextureV"] = "0";
+                constants["uFlipTextureInputV"] = "0";
+            }
+
             if (_liteShadingLocation >= 0)
             {
                 constants["uLiteShading"] = ((key >> LiteShadingShift) & 3).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -1120,11 +1350,8 @@ namespace LibFopSLop.Avalonia.Controls
                 defines.Append("#define WORLD_ENVIRONMENT_SLOTS 1\n");
             }
 
-            // Directives must follow #version; the binding table is part of the program binary's identity.
-            var newline = specialized.IndexOf('\n');
-            return newline < 0
-                ? specialized + "\n" + defines
-                : specialized.Insert(newline + 1, defines.ToString());
+            // The binding table is part of the program binary's identity
+            return AfterVersion(specialized, defines.ToString());
         }
 
         private uint Compile(uint kind, string source)
@@ -1191,18 +1418,8 @@ namespace LibFopSLop.Avalonia.Controls
             }
         }
 
-        private int LocationOf(string name)
-        {
-            foreach (var (bound, location) in _bindings)
-            {
-                if (bound == name)
-                {
-                    return location;
-                }
-            }
-
-            return -1;
-        }
+        /// <summary>Where the logical program has a uniform, whether or not the bound variant reads it; -1 when it has none.</summary>
+        public int LocationOf(string name) => _locations.GetValueOrDefault(name, -1);
 
         private sealed record KeyUniform(int Bit, int[] Locations, bool[] IsFloat, string[] Names);
 
@@ -1236,6 +1453,16 @@ namespace LibFopSLop.Avalonia.Controls
             public float[]? MatrixScratch { get; set; }
 
             public long Draws { get; set; }
+
+            /// <summary>Draws that had to do with another program so far.</summary>
+            public long WaitingDraws { get; set; }
+
+            /// <summary>Those of them for which there was none with the same picture.</summary>
+            public long MissingDraws { get; set; }
+
+            public Variant? Substitute { get; set; }
+
+            public int SubstituteVersion { get; set; } = -1;
 
             public Variant Initialize(int locationCount)
             {

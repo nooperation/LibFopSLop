@@ -293,6 +293,7 @@ internal sealed class CodeBlock
     public Segment[] Segs = [];
     public DataChunk[] Chunks = [];
     public uint NumChunks;
+    /// <summary>Data was missing: later packets add nothing to this block any more.</summary>
     public bool Corrupted;
 
     /// <summary>opj_tcd_code_block_dec_allocate: keep the buffers, reset the state.</summary>

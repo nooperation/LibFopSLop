@@ -244,7 +244,8 @@ public sealed class AnimeshGeometryTests
         {
             AttachmentPoint = 6,
         };
-        IReadOnlyList<WorldSceneObject> worn = [root, child, plain];
+        var avatar = new WorldSceneObject(Guid.NewGuid(), 1, 0, Vector3.Zero, Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Avatar, Vector4.One);
+        var worn = new[] { avatar, root, child, plain }.ToDictionary(static item => item.LocalId);
 
         Assert.True(LibFopSLop.Avalonia.ViewModels.MainViewModel.IsInWornAnimatedLinkset(root, worn));
         Assert.True(LibFopSLop.Avalonia.ViewModels.MainViewModel.IsInWornAnimatedLinkset(child, worn));

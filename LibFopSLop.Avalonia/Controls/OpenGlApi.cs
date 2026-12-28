@@ -149,7 +149,8 @@ namespace LibFopSLop.Avalonia.Controls
             DeleteProgram = Load<GlDeleteProgram>(gl, "glDeleteProgram");
             RawUseProgram = Load<GlUseProgram>(gl, "glUseProgram");
             UseProgram = UseProgramRouted;
-            GetUniformLocation = Load<GlGetUniformLocation>(gl, "glGetUniformLocation");
+            RawGetUniformLocation = Load<GlGetUniformLocation>(gl, "glGetUniformLocation");
+            GetUniformLocation = (program, name) => VariantGroup is { } group && group.Logical == program ? group.LocationOf(name) : RawGetUniformLocation(program, name);
             RawUniformMatrix4fv = Load<GlUniformMatrix4fv>(gl, "glUniformMatrix4fv");
             RawUniform1i = Load<GlUniform1i>(gl, "glUniform1i");
             RawUniform1f = Load<GlUniform1f>(gl, "glUniform1f");
@@ -211,6 +212,7 @@ namespace LibFopSLop.Avalonia.Controls
             TexStorage2D = CountTexStorage2D(TryLoad<GlTexStorage2D>(gl, "glTexStorage2D"));
             CompressedTexSubImage2D = TryLoad<GlCompressedTexSubImage2D>(gl, "glCompressedTexSubImage2D");
             TexStorage3D = CountTexStorage3D(TryLoad<GlTexStorage3D>(gl, "glTexStorage3D"));
+            TexSubImage3D = TryLoad<GlTexSubImage3D>(gl, "glTexSubImage3D");
             CompressedTexSubImage3D = TryLoad<GlCompressedTexSubImage3D>(gl, "glCompressedTexSubImage3D");
             GenQueries = TryLoad<GlGenQueries>(gl, "glGenQueries");
             DeleteQueries = TryLoad<GlDeleteQueries>(gl, "glDeleteQueries");
@@ -495,6 +497,9 @@ namespace LibFopSLop.Avalonia.Controls
         public GlGetProgramInfoLog GetProgramInfoLog { get; }
         public GlDeleteProgram DeleteProgram { get; }
         public GlUseProgram UseProgram { get; }
+        public GlGetUniformLocation RawGetUniformLocation { get; }
+
+        /// <summary>For the world program the location every variant of it has.</summary>
         public GlGetUniformLocation GetUniformLocation { get; }
         public GlUniformMatrix4fv UniformMatrix4fv { get; }
         public GlUniform1i Uniform1i { get; }
@@ -554,6 +559,9 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <summary>glTexStorage3D (ES 3.0): immutable storage for the base-colour texture array pages.</summary>
         public GlTexStorage3D? TexStorage3D { get; }
+
+        /// <summary>glTexSubImage3D (ES 3.0): fills the array of average colours.</summary>
+        public GlTexSubImage3D? TexSubImage3D { get; }
 
         /// <summary>glCompressedTexSubImage3D (ES 3.0): writes one mip level of one texture array layer.</summary>
         public GlCompressedTexSubImage3D? CompressedTexSubImage3D { get; }
@@ -692,6 +700,7 @@ namespace LibFopSLop.Avalonia.Controls
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexStorage2D(uint target, int levels, int internalFormat, int width, int height);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexSubImage2D(uint target, int level, int xOffset, int yOffset, int width, int height, int format, int imageSize, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexStorage3D(uint target, int levels, int internalFormat, int width, int height, int depth);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlTexSubImage3D(uint target, int level, int xOffset, int yOffset, int zOffset, int width, int height, int depth, uint format, uint type, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexSubImage3D(uint target, int level, int xOffset, int yOffset, int zOffset, int width, int height, int depth, int format, int imageSize, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlCompressedTexImage2D(uint target, int level, int internalFormat, int width, int height, int border, int imageSize, IntPtr data);
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void GlGenQueries(int count, out uint queries);

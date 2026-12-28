@@ -153,6 +153,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _qualityAuto;
         private int _worldRendererIndex;
         private bool _liteMode;
+        private bool _ultraLite;
         private int _nameTagModeIndex;
         private bool _useChatBubbles;
         private int _doubleClickActionIndex;
@@ -323,6 +324,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _qualityAuto = settings.WorldQualityAuto;
             _worldRendererIndex = settings.WorldHudOnly ? 1 : 0;
             _liteMode = settings.WorldLiteMode;
+            _ultraLite = settings.WorldLiteMode && settings.WorldUltraLite;
             _nameTagModeIndex = settings.WorldShowNameTags ? (settings.WorldBriefNameTags ? 2 : 1) : 0;
             _useChatBubbles = settings.WorldUseChatBubbles;
             _doubleClickActionIndex = Math.Clamp(settings.WorldDoubleClickAction, 0, 2);
@@ -490,7 +492,26 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool LiteMode
         {
             get => _liteMode;
-            set => SetProperty(ref _liteMode, value);
+            set
+            {
+                if (SetProperty(ref _liteMode, value) && value == false)
+                {
+                    UltraLite = false;
+                }
+            }
+        }
+
+        /// <summary>For an old computer (<see cref="MainViewModel.WorldUltraLite"/>); includes <see cref="LiteMode"/>.</summary>
+        public bool UltraLite
+        {
+            get => _ultraLite;
+            set
+            {
+                if (SetProperty(ref _ultraLite, value) && value)
+                {
+                    LiteMode = true;
+                }
+            }
         }
 
         public IReadOnlyList<string> WorldRendererOptions { get; } = ["Full world", "HUD attachments only"];
@@ -1485,6 +1506,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _owner.WorldHudOnly = hudOnly;
             // Last: turning it on remembers the graphics settings from this window, turning it off brings the earlier ones back.
             _owner.WorldLiteMode = LiteMode;
+            _owner.WorldUltraLite = UltraLite;
             return true;
         }
 

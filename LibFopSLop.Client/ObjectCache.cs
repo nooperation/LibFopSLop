@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -72,7 +73,7 @@ namespace LibFopSLop.Client
     }
 
     /// <summary>
-    /// Gzipped JSON object cache, one bounded file per region. Rows are written when full or compressed updates
+    /// Object cache with one bounded file per region (<see cref="ObjectCacheFile"/>). Rows are written when full or compressed updates
     /// arrive. The timer writes a region once it has been quiet for <see cref="s_quietInterval"/>, or at most every
     /// <see cref="s_maximumDirtyAge"/> while it keeps changing (a busy region used to be re-serialised in full every
     /// five seconds); <see cref="Flush"/> and dispose write everything. A crash loses at most a minute of updates,
@@ -93,11 +94,16 @@ namespace LibFopSLop.Client
     /// not confirmed in ten minutes (llviewerregion.cpp:820, llvocache.cpp:1829); a region here is often seen in part, so
     /// a row stays for <see cref="KeptDays"/> days after a simulator last named it.
     /// </para>
+    /// <para>
+    /// The files used to be gzipped JSON, 36 MB of text for the 25,000 objects of a city region. One of those is read when
+    /// there is no other for the region, and gives way to a new one with the next write.
+    /// </para>
     /// </summary>
     public sealed class ObjectDiskCache : IObjectCacheStore, IDisposable
     {
-        // 2: terse texture entries are stored without their S32 length prefix, and the file records the CacheID.
-        private const int FormatVersion = 2;
+        private const string Extension = ".objects";
+        private const string OldExtension = ".objects.gz";
+        private const int OldFormatVersion = 2;
         private const long MaximumFileBytes = 64L * 1024 * 1024;
         internal const int KeptDays = 30;
         // A hit alone does not rewrite the file until the day it records is this old
@@ -111,7 +117,7 @@ namespace LibFopSLop.Client
         // Long enough that walking back and forth over a border does not read the file each time
         private static readonly TimeSpan s_releasedInterval = TimeSpan.FromSeconds(60);
 
-        private static readonly JsonSerializerOptions s_serializerOptions = new()
+        private static readonly JsonSerializerOptions s_oldSerializerOptions = new()
         {
             IncludeFields = true,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -432,7 +438,7 @@ namespace LibFopSLop.Client
                 EnsureLoaded(handle, isUse: false);
             }
 
-            List<(ulong Handle, CacheFile File)> writes = [];
+            List<(ulong Handle, ObjectCacheFile File)> writes = [];
             lock (_gate)
             {
                 if (_disposed == true)
@@ -447,10 +453,10 @@ namespace LibFopSLop.Client
                         continue;
                     }
 
-                    var rows = new List<CacheRowFile>(region.Rows.Count);
+                    var rows = new List<ObjectCacheFile.Row>(region.Rows.Count);
                     foreach (var pair in region.Rows)
                     {
-                        rows.Add(new CacheRowFile
+                        rows.Add(new ObjectCacheFile.Row
                         {
                             LocalId = pair.Key,
                             Crc = pair.Value.Crc,
@@ -459,10 +465,10 @@ namespace LibFopSLop.Client
                         });
                     }
 
-                    List<CacheOverrideFile>? overrides = null;
+                    List<ObjectCacheFile.Override>? overrides = null;
                     foreach (var pair in region.MaterialOverrides)
                     {
-                        (overrides ??= new List<CacheOverrideFile>(region.MaterialOverrides.Count)).Add(new CacheOverrideFile
+                        (overrides ??= new List<ObjectCacheFile.Override>(region.MaterialOverrides.Count)).Add(new ObjectCacheFile.Override
                         {
                             LocalId = pair.Key,
                             Message = pair.Value,
@@ -470,9 +476,8 @@ namespace LibFopSLop.Client
                     }
 
                     region.IsWriting = true;
-                    writes.Add((handle, new CacheFile
+                    writes.Add((handle, new ObjectCacheFile
                     {
-                        Version = FormatVersion,
                         RegionHandle = handle,
                         CacheId = region.CacheId,
                         Objects = rows,
@@ -487,7 +492,7 @@ namespace LibFopSLop.Client
                 {
                     WriteFile(handle, file);
                 }
-                catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
+                catch (Exception exception) when (IsStorageFailure(exception))
                 {
                     lock (_gate)
                     {
@@ -558,7 +563,7 @@ namespace LibFopSLop.Client
                 return region;
             }
 
-            CacheFile? cached = null;
+            ObjectCacheFile? cached = null;
             try
             {
                 cached = ReadFile(regionHandle);
@@ -579,6 +584,10 @@ namespace LibFopSLop.Client
                     if (cached is not null && _disposed == false && cached.CacheId == cacheId)
                     {
                         MergeLocked(region, regionHandle, cached);
+                        if (cached.Version == OldFormatVersion)
+                        {
+                            MarkDirtyLocked(regionHandle);
+                        }
                     }
 
                     region.Loaded = true;
@@ -604,9 +613,9 @@ namespace LibFopSLop.Client
         /// The rows of a file that can still be of use: not older than <see cref="KeptDays"/>, one for each object (it gets
         /// a new local id when the region restarts), none whose parent is gone, and at most <see cref="MostRows"/>.
         /// </summary>
-        internal static List<CacheRowFile> SelectUsable(IReadOnlyList<CacheRowFile> rows, int today, Func<uint, bool> isStored)
+        internal static List<ObjectCacheFile.Row> SelectUsable(IReadOnlyList<ObjectCacheFile.Row> rows, int today, Func<uint, bool> isStored)
         {
-            var newest = new Dictionary<Guid, CacheRowFile>(rows.Count);
+            var newest = new Dictionary<Guid, ObjectCacheFile.Row>(rows.Count);
             foreach (var row in rows)
             {
                 if (row.Snapshot is not { } snapshot || IsPassing(snapshot))
@@ -627,7 +636,7 @@ namespace LibFopSLop.Client
                 }
             }
 
-            IEnumerable<CacheRowFile> kept = newest.Values;
+            IEnumerable<ObjectCacheFile.Row> kept = newest.Values;
             if (newest.Count > MostRows)
             {
                 kept = newest.Values.OrderByDescending(static row => row.Seen).Take(MostRows);
@@ -657,7 +666,7 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Rows of the file join the region unless this session already stored or removed them.</summary>
-        private void MergeLocked(RegionCache region, ulong regionHandle, CacheFile cached)
+        private void MergeLocked(RegionCache region, ulong regionHandle, ObjectCacheFile cached)
         {
             region.CacheId = cached.CacheId;
             var alreadyStored = region.Rows.Values.Select(static row => row.Snapshot.Id).ToHashSet();
@@ -690,30 +699,13 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>The region's file, or null when there is none or it cannot be used. Takes no lock.</summary>
-        private CacheFile? ReadFile(ulong regionHandle)
+        private ObjectCacheFile? ReadFile(ulong regionHandle)
         {
-            var path = PathFor(regionHandle);
             BeforeFileRead?.Invoke(regionHandle);
             try
             {
-                var info = new FileInfo(path);
-                if (info.Exists == false || info.Length <= 0 || info.Length > MaximumFileBytes)
-                {
-                    return null;
-                }
-
-                using var file = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read | FileShare.Delete,
-                    65536,
-                    FileOptions.SequentialScan);
-                using var gzip = new GZipStream(file, CompressionMode.Decompress);
-                var cached = JsonSerializer.Deserialize<CacheFile>(gzip, s_serializerOptions);
-                return cached is { Version: FormatVersion, Objects: not null } && cached.RegionHandle == regionHandle
-                    ? cached
-                    : null;
+                var file = File.Exists(PathFor(regionHandle)) ? ReadFile(PathFor(regionHandle)) : ReadOldFile(OldPathFor(regionHandle));
+                return file?.RegionHandle == regionHandle ? file : null;
             }
             catch (Exception exception) when (IsStorageFailure(exception) || exception is JsonException)
             {
@@ -722,7 +714,59 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void WriteFile(ulong regionHandle, CacheFile file)
+        private static ObjectCacheFile? ReadFile(string path)
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+            var length = RandomAccess.GetLength(file);
+            if (length <= 0 || length > MaximumFileBytes)
+            {
+                return null;
+            }
+
+            var buffer = ArrayPool<byte>.Shared.Rent((int)length);
+            try
+            {
+                var bytes = buffer.AsSpan(0, (int)length);
+                for (var done = 0; done < bytes.Length;)
+                {
+                    var read = RandomAccess.Read(file, bytes[done..], done);
+                    if (read <= 0)
+                    {
+                        return null;
+                    }
+
+                    done += read;
+                }
+
+                return ObjectCacheFile.Read(bytes);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        private static ObjectCacheFile? ReadOldFile(string path)
+        {
+            var info = new FileInfo(path);
+            if (info.Exists == false || info.Length <= 0 || info.Length > MaximumFileBytes)
+            {
+                return null;
+            }
+
+            using var file = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                65536,
+                FileOptions.SequentialScan);
+            using var gzip = new GZipStream(file, CompressionMode.Decompress);
+            var cached = JsonSerializer.Deserialize<ObjectCacheFile>(gzip, s_oldSerializerOptions);
+            return cached is { Version: OldFormatVersion, Objects: not null } ? cached : null;
+        }
+
+        private void WriteFile(ulong regionHandle, ObjectCacheFile file)
         {
             Directory.CreateDirectory(_directory);
             var path = PathFor(regionHandle);
@@ -734,15 +778,15 @@ namespace LibFopSLop.Client
                     FileMode.CreateNew,
                     FileAccess.Write,
                     FileShare.None,
-                    65536,
+                    bufferSize: 0,
                     FileOptions.None))
-                using (var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: false))
                 {
                     DiskRoom.ThrowIfPretendedFull();
-                    JsonSerializer.Serialize(gzip, file, s_serializerOptions);
+                    file.Write(stream);
                 }
 
                 File.Move(temporary, path, overwrite: true);
+                File.Delete(OldPathFor(regionHandle));
             }
             finally
             {
@@ -769,7 +813,8 @@ namespace LibFopSLop.Client
                 }
 
                 DeleteAbandonedWrites();
-                var files = new DirectoryInfo(_directory).EnumerateFiles("*.objects.gz").ToArray();
+                var directory = new DirectoryInfo(_directory);
+                FileInfo[] files = [.. directory.EnumerateFiles("*" + Extension), .. directory.EnumerateFiles("*" + OldExtension)];
                 long bytes = 0;
                 foreach (var file in files)
                 {
@@ -806,7 +851,7 @@ namespace LibFopSLop.Client
         /// <summary>A viewer that is ended while it writes leaves its temporary file; another one may be writing right now.</summary>
         private void DeleteAbandonedWrites()
         {
-            foreach (var file in new DirectoryInfo(_directory).EnumerateFiles("*.objects.gz.*.tmp"))
+            foreach (var file in new DirectoryInfo(_directory).EnumerateFiles("*" + Extension + ".*.tmp"))
             {
                 if (DateTime.UtcNow - file.LastWriteTimeUtc < s_abandonedAge)
                 {
@@ -825,7 +870,12 @@ namespace LibFopSLop.Client
 
         private string PathFor(ulong regionHandle)
         {
-            return Path.Combine(_directory, $"{regionHandle:X16}.objects.gz");
+            return Path.Combine(_directory, $"{regionHandle:X16}{Extension}");
+        }
+
+        private string OldPathFor(ulong regionHandle)
+        {
+            return Path.Combine(_directory, $"{regionHandle:X16}{OldExtension}");
         }
 
         private static bool IsStorageFailure(Exception exception)
@@ -919,32 +969,5 @@ namespace LibFopSLop.Client
 
         /// <summary><paramref name="Seen"/>: the day a simulator last sent or confirmed this row.</summary>
         private readonly record struct CacheRowState(uint Crc, WorldObjectSnapshot Snapshot, int Seen);
-
-        private sealed class CacheFile
-        {
-            public int Version { get; set; }
-            public ulong RegionHandle { get; set; }
-            public Guid CacheId { get; set; }
-            public List<CacheRowFile> Objects { get; set; } = [];
-
-            // Optional: files written before overrides were persisted simply have none.
-            public List<CacheOverrideFile>? MaterialOverrides { get; set; }
-        }
-
-        private sealed class CacheOverrideFile
-        {
-            public uint LocalId { get; set; }
-            public byte[]? Message { get; set; }
-        }
-
-        internal sealed class CacheRowFile
-        {
-            public uint LocalId { get; set; }
-            public uint Crc { get; set; }
-
-            /// <summary>Day number, or 0 in files from before it was recorded.</summary>
-            public int Seen { get; set; }
-            public WorldObjectSnapshot? Snapshot { get; set; }
-        }
     }
 }

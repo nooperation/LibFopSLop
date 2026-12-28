@@ -165,7 +165,7 @@ internal sealed unsafe class Tier1Decoder
         }
         var passType = 2u;
         ResetStates();
-        if (cblk.Corrupted || cblk.NumChunks == 0)
+        if (cblk.NumChunks == 0)
         {
             return;
         }

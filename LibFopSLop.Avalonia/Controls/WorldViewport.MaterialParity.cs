@@ -43,6 +43,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DeletePendingTexture(OpenGlApi api)
         {
+            ForgetColorPage(api);
             if (_pendingTexture != 0)
             {
                 api.DeleteTextures(1, ref _pendingTexture);

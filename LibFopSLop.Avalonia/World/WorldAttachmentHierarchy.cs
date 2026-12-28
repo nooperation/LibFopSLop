@@ -56,6 +56,41 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// True when the object and all its parents are known and none is an avatar or worn: it stays where the region
+        /// put it.
+        /// </summary>
+        public static bool IsPlacedInWorld(
+            WorldSceneObject worldObject,
+            IReadOnlyDictionary<uint, WorldSceneObject> objectsByLocalId)
+        {
+            ArgumentNullException.ThrowIfNull(worldObject);
+            ArgumentNullException.ThrowIfNull(objectsByLocalId);
+
+            var current = worldObject;
+            for (var depth = 0; depth < MaximumDepth; depth++)
+            {
+                if (current.Shape == WorldPrimitiveShape.Avatar || current.AttachmentPoint != 0)
+                {
+                    return false;
+                }
+
+                if (current.ParentLocalId == 0)
+                {
+                    return true;
+                }
+
+                if (objectsByLocalId.TryGetValue(current.ParentLocalId, out var parent) == false)
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Finds the linkset root whose attachment point places this object. Returns false for region objects and for
         /// objects whose attachment subtree has no root. HUDs group by this root before their screen transform is applied.
         /// </summary>

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Avalonia;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
@@ -26,8 +27,13 @@ namespace LibFopSLop.Avalonia.Controls
         private const float DefaultLitePixelCull = 3f;
         private const double DefaultLiteCadenceScale = 2.5;
 
+        private const float UltraLiteAvatarPixels = 2.5f;
+        private const int UltraLiteAvatarTriangles = 60_000;
+        private const int UltraLiteAvatarDraws = 60;
+        private const float UltraLitePixelCull = 4f;
 
         private bool _liteMode;
+        private bool _ultraLite;
         private bool _liteDepthCards = true;
         private float _litePixelCull;
         private bool _liteCardPoseThrottle = true;
@@ -64,6 +70,22 @@ namespace LibFopSLop.Avalonia.Controls
             get => _liteMode;
             set => SetValue(LiteModeProperty, value);
         }
+
+        /// <summary>On top of <see cref="LiteMode"/>, and only with it: the world layer and smaller avatar budgets.</summary>
+        public static readonly StyledProperty<bool> UltraLiteProperty =
+            AvaloniaProperty.Register<WorldViewport, bool>(nameof(UltraLite));
+
+        public bool UltraLite
+        {
+            get => _ultraLite;
+            set => SetValue(UltraLiteProperty, value);
+        }
+
+        /// <summary>
+        /// The most particles in ultra-lite. The official viewer draws none with its lowest setting and 2048 with the next
+        /// (featuretable.txt). Large clouds are thinned for it and small effects stay whole.
+        /// </summary>
+        internal int UltraLiteParticleLimit { get; set; } = 1024;
 
         /// <summary>
         /// Lite mode's ring of static geometry built beyond the draw distance (not official behaviour). The usual
@@ -108,20 +130,21 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             _liteMode = value;
+            _textureArrays.PageByteLimit = value
+                ? WorldTextureArrayAllocator.LitePageBytes
+                : WorldTextureArrayAllocator.MaximumPageBytes;
             // The build ring changes with the mode: re-centre the static build. The dynamic mesh changes its proxy
             // dolls, and the remote avatar build its range.
             _preparedCameraPosition = new System.Numerics.Vector3(float.NaN);
             _flexibleRebuildRequested = true;
             _preparedRemoteAvatarGeometryVersion = -1;
-            LiteAvatarPixels = value ? DefaultLiteAvatarPixels : 0f;
-            _liteAvatarTriangleBudget = value ? DefaultLiteAvatarTriangles : 0;
-            _liteAvatarDrawBudget = value ? DefaultLiteAvatarDraws : 0;
-            _litePixelCull = value ? DefaultLitePixelCull : 0f;
+            ApplyLiteBudgets();
             _liteLeafThinning = LiteLeafThinningAutomatic;
             _liteLeafGovernor.Reset();
             _liteLeafEveryTree = false;
             PublishLiteLeafThinning();
             PublishLiteFlatFaces();
+            PublishSurfaceMapUse();
             if (value == false)
             {
                 WorldAvatarOverlayBuilder.ClearSimplifyCache();
@@ -130,6 +153,83 @@ namespace LibFopSLop.Avalonia.Controls
 
             DiagnosticsHub.Record("renderer", "Lite mode changed.", new { liteMode = value });
             RequestNextFrameRendering();
+        }
+
+        private void ApplyLiteBudgets()
+        {
+            LiteAvatarPixels = _liteMode == false ? 0f : _ultraLite ? UltraLiteAvatarPixels : DefaultLiteAvatarPixels;
+            _liteAvatarTriangleBudget = _liteMode == false ? 0 : _ultraLite ? UltraLiteAvatarTriangles : DefaultLiteAvatarTriangles;
+            _liteAvatarDrawBudget = _liteMode == false ? 0 : _ultraLite ? UltraLiteAvatarDraws : DefaultLiteAvatarDraws;
+            _litePixelCull = _liteMode == false ? 0f : _ultraLite ? UltraLitePixelCull : DefaultLitePixelCull;
+        }
+
+        private void ApplyUltraLite(bool value)
+        {
+            if (_ultraLite == value)
+            {
+                return;
+            }
+
+            _ultraLite = value;
+            ApplyLiteBudgets();
+            SkylineDistance = value ? s_skylineDistance : 0f;
+            CutsOutAlpha = value && s_cutsOutAlpha;
+            ResetWorldLayer();
+            DiagnosticsHub.Record("renderer", "Ultra-lite changed.", new { ultraLite = value });
+            RequestNextFrameRendering();
+        }
+
+        private static readonly bool s_cutsOutAlpha = Environment.GetEnvironmentVariable("LIBFOPSLOP_ALPHA_CUTOUT") != "0";
+
+        /// <summary><see cref="WorldAlphaCutout"/>; a change builds the static cells again.</summary>
+        public bool CutsOutAlpha
+        {
+            get => WorldAlphaCutout.IsEnabled;
+            set
+            {
+                if (WorldAlphaCutout.IsEnabled == value)
+                {
+                    return;
+                }
+
+                WorldAlphaCutout.IsEnabled = value;
+                Scene?.NoteAlphaRuleChanged();
+                ResetWorldLayer();
+                RequestNextFrameRendering();
+            }
+        }
+
+        // A graphics chip that needed three steps down of the detail level goes without the skyline, until all is well again.
+        // A city that comes and goes would be worse than what it costs.
+        private const float SkylineLowestDetail = 0.7f;
+        private const float SkylineReturnsAtDetail = 0.95f;
+        private bool _isSkylineShown = true;
+
+        internal static bool SelectSkylineShown(bool isShown, float detail) =>
+            detail >= (isShown ? SkylineLowestDetail : SkylineReturnsAtDetail);
+
+        private static readonly float s_skylineDistance =
+            float.TryParse(Environment.GetEnvironmentVariable("LIBFOPSLOP_SKYLINE"), CultureInfo.InvariantCulture, out var skyline) && skyline >= 0f
+                ? skyline
+                : WorldSkyline.DefaultDistance;
+
+        /// <summary><see cref="WorldSkyline.Distance"/>; a change builds the static cells again.</summary>
+        public float SkylineDistance
+        {
+            get => WorldSkyline.Distance;
+            set
+            {
+                if (WorldSkyline.Distance == value)
+                {
+                    return;
+                }
+
+                WorldSkyline.Distance = value;
+                _preparedCameraPosition = new System.Numerics.Vector3(float.NaN);
+                _lastMeshBuildCompletedTimestamp = 0;
+                ResetWorldLayer();
+                RequestNextFrameRendering();
+            }
         }
 
         /// <summary><see cref="LiteLeafThinning"/> value that leaves the decision to <see cref="LiteLeafThinningGovernor"/>.</summary>
@@ -1112,6 +1212,7 @@ namespace LibFopSLop.Avalonia.Controls
                 if (_liteShading != level)
                 {
                     _liteShading = level;
+                    PublishSurfaceMapUse();
                     RequestNextFrameRendering();
                 }
             }
@@ -1145,6 +1246,45 @@ namespace LibFopSLop.Avalonia.Controls
             : EffectiveLiteDetail < 0.5f ? Math.Min(_litePointLights, LowDetailLitePointLights)
             : _litePointLights;
 
+        private bool _liteSurfaceMaps = Environment.GetEnvironmentVariable("LIBFOPSLOP_LITE_MAPS") == "1";
+        private bool _surfaceMapsUnread;
+
+        /// <summary>
+        /// Diagnostics: true loads and binds the normal, specular, roughness and occlusion maps in the lite modes too, which nothing reads there
+        /// (<c>LIBFOPSLOP_LITE_MAPS=1</c>, <c>liteMode surfaceMaps=true</c>).
+        /// </summary>
+        public bool LiteSurfaceMaps
+        {
+            get => _liteSurfaceMaps;
+            set
+            {
+                _liteSurfaceMaps = value;
+                PublishSurfaceMapUse();
+            }
+        }
+
+        /// <summary>Tells the scene whether the shading reads the surfaces' maps, and collects the textures in use anew when that changed.</summary>
+        private void PublishSurfaceMapUse()
+        {
+            var isUnread = EffectiveLiteShading != 0 && _liteSurfaceMaps == false;
+            if (Scene is { } scene)
+            {
+                scene.AreSurfaceMapsUnread = isUnread;
+            }
+
+            if (_surfaceMapsUnread == isUnread)
+            {
+                return;
+            }
+
+            _surfaceMapsUnread = isUnread;
+            _preparedCameraPosition = new System.Numerics.Vector3(float.NaN);
+            _flexibleRebuildRequested = true;
+            _preparedAvatarGeometryVersion = -1;
+            _preparedRemoteAvatarGeometryVersion = -1;
+            RequestNextFrameRendering();
+        }
+
         /// <summary>The value of the world shader's <c>uLiteShading</c> this frame.</summary>
         private int EffectiveLiteShading => _liteMode ? _liteShading : 0;
 
@@ -1164,6 +1304,17 @@ namespace LibFopSLop.Avalonia.Controls
                 detailReason = _liteDetailController.Reason,
                 detailAdjustments = _liteDetailController.Adjustments,
                 staticBuildMargin = StaticBuildMargin,
+                skylineDistance = SkylineDistance,
+                cutsOutAlpha = CutsOutAlpha,
+                nearSearch = new { enabled = NearDepthSearch, unavailable = _nearDepthUnavailable, sharp = SharpWarp },
+                skylineShown = _isSkylineShown,
+                stillWorld = DescribeStillWorld(),
+                textureColors = DescribeTextureColors(),
+                ultraLite = _ultraLite,
+                restingFrameRate = _restingFrameRate,
+                framesRest = _framesRest,
+                worldLayer = DescribeWorldLayer(),
+                betweenFrames = DescribeBetweenFrames(),
                 wornDynamicAvatars = _liteWornDynamicAvatars?.Count ?? -1,
                 // Uploads held to 256 px by their demand bucket, and uploads that replaced a smaller resident copy.
                 demandUploads = new

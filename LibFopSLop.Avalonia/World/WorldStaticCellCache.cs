@@ -32,6 +32,9 @@ namespace LibFopSLop.Avalonia.World
             PickTable = pickTable;
         }
 
+        private readonly int? _vertexCount;
+        private readonly int? _indexCount;
+
         public WorldVertex[] Vertices { get; }
 
         /// <summary>GPU-packed vertices retained from the build (44 bytes each), or null for legacy cells.</summary>
@@ -49,13 +52,25 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The object table <see cref="PickTags"/> indexes.</summary>
         public IReadOnlyList<WorldPickVertexObject>? PickVertexObjects { get; init; }
 
-        /// <summary>Vertices in the cached cell, whichever storage it uses.</summary>
-        public int VertexCount => PackedVertices is { Length: > 0 } packed
-            ? packed.Length / WorldVertexPacker.Stride
-            : Vertices.Length;
+        /// <summary>
+        /// Vertices in the cached cell, whichever storage it uses. Set for packed cells: a pooled
+        /// <see cref="PackedVertices"/> or <see cref="PickTags"/> can be longer than the cell needs.
+        /// </summary>
+        public int VertexCount
+        {
+            get => _vertexCount ?? (PackedVertices is { Length: > 0 } packed ? packed.Length / WorldVertexPacker.Stride : Vertices.Length);
+            init => _vertexCount = value;
+        }
 
-        /// <summary>Batched vertex indices local to <see cref="Vertices"/>.</summary>
+        /// <summary>Batched vertex indices local to <see cref="Vertices"/>; only the first <see cref="IndexCount"/> are the cell's.</summary>
         public uint[] LocalIndices { get; }
+
+        /// <summary>Indices in use in <see cref="LocalIndices"/>.</summary>
+        public int IndexCount
+        {
+            get => _indexCount ?? LocalIndices.Length;
+            init => _indexCount = value;
+        }
 
         public IReadOnlyList<WorldSurfaceMaterial> Materials { get; }
 
@@ -110,12 +125,13 @@ namespace LibFopSLop.Avalonia.World
     /// scene records (geometry asset, primitive parameters, face-material list, avatar geometry) that
     /// WorldScene replaces rather than mutates; value fields cover pose, shape, camera-dependent LOD
     /// choices and (for grass) the terrain revision that blade heights depend on. Any change makes the
-    /// object tessellate again instead of reusing stale geometry.
+    /// object tessellate again instead of reusing stale geometry. The asset's level of detail is not part of it: a level
+    /// that is asked for changes nothing before its mesh is here, and that is another instance.
     /// </summary>
     public readonly record struct StaticObjectCacheKey(
         Matrix4x4 Transform,
         Guid GeometryAssetId,
-        int GeometryLod,
+        int GeometryIndices,
         int GeometryRef,
         int ParametersRef,
         int FaceMaterialsRef,
@@ -287,7 +303,7 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public long BuildSequence => Interlocked.Read(ref _buildSequence);
 
-        /// <summary>Exact-length pool for retired cell assembly arrays (see <see cref="StaticCellBufferPool"/>).</summary>
+        /// <summary>Pool for retired cell assembly arrays (see <see cref="StaticCellBufferPool"/>).</summary>
         internal StaticCellBufferPool BufferPool => _bufferPool;
 
         /// <summary>
@@ -352,6 +368,42 @@ namespace LibFopSLop.Avalonia.World
         public long ObjectMisses => Interlocked.Read(ref _objectMisses);
 
         internal void NoteObjectReuse() => Interlocked.Increment(ref _objectHits);
+
+        // Diagnostics: why objects were tessellated, by the first part of the key that differs
+        private static readonly string[] s_tessellationReasons =
+            ["newCell", "newInCell", "mesh", "firstMesh", "detail", "tree", "materials", "transform", "duplicates", "other"];
+        private static readonly long[] s_tessellations = new long[s_tessellationReasons.Length];
+
+        /// <summary>Diagnostics: objects tessellated, by what had changed since the cell was built last.</summary>
+        public static IReadOnlyDictionary<string, long> TessellationReasons => s_tessellationReasons
+            .Select(static (name, index) => (name, count: Interlocked.Read(ref s_tessellations[index])))
+            .ToDictionary(static pair => pair.name, static pair => pair.count);
+
+        private readonly long[] _contentSerials = new long[WorldScene.StaticCellCount];
+        private static readonly long[] s_missReasons = new long[4];
+
+        /// <summary>Diagnostics: cells a build could not take over as they were: not built before, seen from too different a distance, changed in the scene, or with other objects in reach.</summary>
+        public static object MissReasons => new
+        {
+            first = Interlocked.Read(ref s_missReasons[0]),
+            distance = Interlocked.Read(ref s_missReasons[1]),
+            scene = Interlocked.Read(ref s_missReasons[2]),
+            reach = Interlocked.Read(ref s_missReasons[3]),
+        };
+
+        internal static void NoteTessellation(bool hadCell, StaticObjectCacheKey? built, in StaticObjectCacheKey wanted)
+        {
+            var reason = hadCell == false ? 0
+                : built is not { } old ? 1
+                : old.GeometryRef != wanted.GeometryRef || old.GeometryIndices != wanted.GeometryIndices ? old.GeometryRef == 0 ? 3 : 2
+                : old.Detail != wanted.Detail ? 4
+                : old.TreeLod != wanted.TreeLod || old.GrassBlades != wanted.GrassBlades ? 5
+                : old.FaceMaterialsRef != wanted.FaceMaterialsRef || old.FaceMaterialCount != wanted.FaceMaterialCount || old.Color != wanted.Color ? 6
+                : old.Transform != wanted.Transform ? 7
+                : old.DuplicateCount != wanted.DuplicateCount ? 8
+                : 9;
+            Interlocked.Increment(ref s_tessellations[reason]);
+        }
 
         internal void NoteObjectTessellated() => Interlocked.Increment(ref _objectMisses);
 
@@ -447,9 +499,9 @@ namespace LibFopSLop.Avalonia.World
         long LibFopSLop.Avalonia.Services.ITrimmableCache.EstimatedBytes => CachedBytes;
 
         /// <summary>
-        /// Records the request and returns 0; the trim (Elevated: object caches down to half their
-        /// budget; Critical: every object cache plus the pooled assembly buffers) runs at the next
-        /// build start, on the build thread.
+        /// Records the request and returns 0; the trim (object caches down to <see cref="ObjectCacheBytesUnderPressure"/>;
+        /// Critical: also the pooled assembly buffers when they hold more than that) runs at the next build start, on the
+        /// build thread.
         /// </summary>
         long LibFopSLop.Avalonia.Services.ITrimmableCache.Trim(LibFopSLop.Avalonia.Services.MemoryPressure level)
         {
@@ -473,6 +525,13 @@ namespace LibFopSLop.Avalonia.World
             return 0;
         }
 
+        /// <summary>
+        /// What a memory-budget trim leaves of the object caches, the most recently used cells, and of the pooled arrays. A
+        /// computer with little memory stays Critical and is trimmed every 4 s: emptying the caches each time freed 40 MB
+        /// and had every cell in reach built anew, which made far more garbage than that.
+        /// </summary>
+        internal const long ObjectCacheBytesUnderPressure = 64L * 1024 * 1024;
+
         /// <summary>Applies a pending memory-budget trim. Build thread only (start of a build).</summary>
         private void ApplyPendingTrim()
         {
@@ -483,8 +542,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var before = Interlocked.Read(ref _objectCacheBytes);
-            var target = level >= 2 ? 0 : MaximumObjectCacheBytes / 2;
-            while (Interlocked.Read(ref _objectCacheBytes) > target)
+            while (Interlocked.Read(ref _objectCacheBytes) > ObjectCacheBytesUnderPressure)
             {
                 var victim = -1;
                 var oldest = long.MaxValue;
@@ -508,7 +566,7 @@ namespace LibFopSLop.Avalonia.World
                 Interlocked.Add(ref _objectCacheBytes, -evicted.Bytes);
             }
 
-            if (level >= 2)
+            if (level >= 2 && _bufferPool.PendingBytes + _bufferPool.PooledBytes > ObjectCacheBytesUnderPressure)
             {
                 // Pooled retired assembly arrays are only an allocation saving; the GC takes them.
                 _bufferPool.Clear();
@@ -728,6 +786,68 @@ namespace LibFopSLop.Avalonia.World
                 || ReferenceEquals(geometry.Vertices, buffer);
         }
 
+        /// <summary>
+        /// Diagnostics: what the built cells hold that is no longer what the scene has, and still objects that no built
+        /// cell holds. A cell waits a moment for its next build, so a difference counts only if it stays.
+        /// </summary>
+        internal object CompareWithScene(WorldSceneSnapshot scene, Vector3 camera, float reach, int limit)
+        {
+            var objects = scene.Objects.ToDictionary(static worldObject => worldObject.Id);
+            var byLocalId = WorldSnapshotIndex.ObjectsByLocalId(scene);
+            var built = new HashSet<Guid>();
+            var rows = new List<object>();
+            var stale = 0;
+            var known = new HashSet<int>();
+            for (var cell = 0; cell < _assemblies.Length; cell++)
+            {
+                if (_assemblies[cell] is not { } assembly)
+                {
+                    continue;
+                }
+
+                known.Add(cell);
+                foreach (var (id, geometry) in assembly.Fragments)
+                {
+                    built.Add(id);
+                    objects.TryGetValue(id, out var current);
+                    var reason = current is null ? "gone"
+                        : geometry.Key.GeometryRef != (current.Geometry is null ? 0 : RuntimeHelpers.GetHashCode(current.Geometry)) ? "shape"
+                        : geometry.Key.FaceMaterialsRef != (current.FaceMaterials.Count == 0 ? 0 : RuntimeHelpers.GetHashCode(current.FaceMaterials)) ? "materials"
+                        : null;
+                    if (reason is null)
+                    {
+                        continue;
+                    }
+
+                    stale++;
+                    if (rows.Count < limit)
+                    {
+                        rows.Add(new { cell, id, reason, builtIndices = geometry.IndexCount, sceneIndices = current?.Geometry?.Indices.Length, level = current?.GeometryLod });
+                    }
+                }
+            }
+
+            var missing = scene.Objects
+                .Where(worldObject => built.Contains(worldObject.Id) == false
+                    && worldObject.Shape != WorldPrimitiveShape.Avatar
+                    && worldObject.IsApart == false
+                    && WorldAttachmentHierarchy.IsPlacedInWorld(worldObject, byLocalId))
+                .Select(worldObject => (Object: worldObject, Position: Vector3.Transform(Vector3.Zero, SecondLifeCoordinates.ResolveObjectTransform(worldObject, byLocalId))))
+                .Select(entry => (entry.Object, Cell: WorldScene.StaticCellIndex(entry.Position), Distance: Vector3.Distance(entry.Position, camera)))
+                .Where(entry => entry.Distance <= reach && known.Contains(entry.Cell))
+                .OrderBy(static entry => entry.Distance)
+                .ToArray();
+            return new
+            {
+                cells = known.Count,
+                cellsLetGo = _cells.Count(static entry => entry is not null) - known.Count,
+                stale,
+                rows,
+                missing = missing.Length,
+                missingRows = missing.Take(limit).Select(static entry => new { cell = entry.Cell, id = entry.Object.Id, distance = MathF.Round(entry.Distance, 1), shape = entry.Object.Shape.ToString(), hasGeometry = entry.Object.Geometry is not null, flexible = entry.Object.Flexible is not null }).ToArray(),
+            };
+        }
+
         internal IReadOnlyDictionary<Guid, StaticObjectGeometry>? GetObjectCache(int cell)
         {
             if ((uint)cell >= (uint)_objectCaches.Length || _objectCaches[cell] is not { } cache)
@@ -819,12 +939,12 @@ namespace LibFopSLop.Avalonia.World
         /// shifted enough to change the baked LOD choices. <paramref name="cameraPosition"/> is render space,
         /// matching <see cref="WorldStaticCellGeometry.Center"/>.
         /// </summary>
-        internal bool TryGet(int cell, long serial, Vector3 cameraPosition, out WorldStaticCellGeometry geometry)
+        internal bool TryGet(int cell, long serial, Vector3 cameraPosition, out WorldStaticCellGeometry geometry, long contentSerial = 0)
         {
             if ((uint)cell < (uint)_cells.Length
                 && _cells[cell] is { } entry
                 && entry.Serial == serial
-                && (entry.Geometry.VertexCount == 0 || IsCameraCloseEnough(entry.Geometry, cameraPosition) == true))
+                && (entry.Geometry.VertexCount == 0 || IsCameraCloseEnough(entry.Geometry.CameraPosition, cameraPosition, entry.Geometry.Center, entry.Geometry.BoundsRadius) == true))
             {
                 Interlocked.Increment(ref _hits);
                 geometry = entry.Geometry;
@@ -839,14 +959,38 @@ namespace LibFopSLop.Avalonia.World
             }
 
             Interlocked.Increment(ref _misses);
+            if ((uint)cell < (uint)_cells.Length)
+            {
+                var why = _cells[cell] is not { } old ? 0
+                    : old.Serial == serial ? 1
+                    : _contentSerials[cell] != contentSerial ? 2
+                    : 3;
+                Interlocked.Increment(ref s_missReasons[why]);
+                _contentSerials[cell] = contentSerial;
+            }
+
             geometry = null!;
             return false;
         }
 
-        private static bool IsCameraCloseEnough(WorldStaticCellGeometry geometry, Vector3 cameraPosition)
+        /// <summary>
+        /// Whether the detail chosen for one camera position still fits another. The distance is taken at the heights of
+        /// both cameras, as far as the cell reaches: a cell with one object high in the sky has its centre hundreds of
+        /// metres up, and measured from there a walk to a fence on the ground was no change at all, so the fence kept the
+        /// coarsest detail it had been built with from afar.
+        /// </summary>
+        internal static bool IsCameraCloseEnough(Vector3 previousCamera, Vector3 camera, Vector3 center, float boundsRadius)
         {
-            var previousDistance = Vector3.Distance(geometry.CameraPosition, geometry.Center);
-            var currentDistance = Vector3.Distance(cameraPosition, geometry.Center);
+            var lowest = center.Y - MathF.Max(0f, boundsRadius);
+            var highest = center.Y + MathF.Max(0f, boundsRadius);
+            return IsSimilarDistance(previousCamera, camera, center with { Y = Math.Clamp(camera.Y, lowest, highest) })
+                && IsSimilarDistance(previousCamera, camera, center with { Y = Math.Clamp(previousCamera.Y, lowest, highest) });
+        }
+
+        private static bool IsSimilarDistance(Vector3 previousCamera, Vector3 camera, Vector3 point)
+        {
+            var previousDistance = Vector3.Distance(previousCamera, point);
+            var currentDistance = Vector3.Distance(camera, point);
             // Cell geometry bakes distance-dependent LOD. The old additive tolerance (4 m or 15%)
             // invalidated essentially every cell beyond ~27 m on a 48 m camera-margin rebuild, so a
             // walk re-tessellated most of the region. A smooth multiplicative band (25%) reuses far

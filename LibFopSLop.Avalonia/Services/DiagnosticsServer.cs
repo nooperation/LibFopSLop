@@ -340,6 +340,9 @@ namespace LibFopSLop.Avalonia.Services
                     ("GET", "/impostor") => await ImpostorResponse(request).ConfigureAwait(false),
                     ("GET", "/hudmesh") => await HudMeshResponse().ConfigureAwait(false),
                     ("GET", "/batches") => await DrawBatchesResponse(request.Query).ConfigureAwait(false),
+                    ("GET", "/cells") when request.Query.ContainsKey("far") => await FarObjectsResponse().ConfigureAwait(false),
+                    ("GET", "/cells") when request.Query.ContainsKey("stale") => await Dispatcher.UIThread.InvokeAsync(() =>
+                        JsonResponse(200, _viewportAccessor()?.CompareStaticCells(64) ?? new { available = false })),
                     ("GET", "/cells") => request.Query.TryGetValue("census", out _) == true ? StaticCensusResponse() : StaticCellsResponse(),
                     ("POST", "/input") => await HandleInputAsync(request, token).ConfigureAwait(false),
                     ("GET", "/config") => JsonResponse(200, new
@@ -460,6 +463,8 @@ namespace LibFopSLop.Avalonia.Services
                     nameTagMode = viewport is null ? (int?)null : viewport.ShowNameTags == false ? 0 : viewport.BriefNameTags ? 2 : 1,
                     briefNameTagTimers = viewport?.BriefNameTagTimers,
                     nameTagsDrawn = viewport?.NameTagsDrawn,
+                    hoverTextsKnown = viewport?.HoverTextsKnown,
+                    hoverTextsResting = viewport?.HoverTextsResting,
                     voiceDotsDrawn = viewport?.VoiceDotsDrawn,
                     voiceWavesDrawn = viewport?.VoiceWavesDrawn,
                     wireframeBuffers = viewport?.WireframeBufferCount,
@@ -1957,6 +1962,8 @@ namespace LibFopSLop.Avalonia.Services
                     texturesReleased = scene.ReleasedTexturePixels,
                     idleInactiveEvicted = scene.IdleInactiveTexturesEvicted,
                     idleInactiveBytesEvicted = scene.IdleInactiveTextureBytesEvicted,
+                    orphanedChainsReleased = scene.OrphanedChainsReleased.Count,
+                    orphanedChainBytesReleased = scene.OrphanedChainsReleased.Bytes,
                     idleInactiveChainsReleased = scene.IdleInactiveChainsReleased.Count,
                     idleInactiveChainBytesReleased = scene.IdleInactiveChainsReleased.Bytes,
                     inactiveEvictedReactivated = scene.InactiveEvictedTexturesReactivated,
@@ -2449,6 +2456,22 @@ namespace LibFopSLop.Avalonia.Services
         /// Diagnostics (<c>/cells?census=1</c>): triangles of the tessellated static objects by geometry kind and
         /// level of detail (see <see cref="WorldMeshBuilder.StaticCensus"/>).
         /// </summary>
+        private async Task<HttpResponse> FarObjectsResponse()
+        {
+            var rows = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.FarObjectCensus());
+            return JsonResponse(200, new
+            {
+                rows = rows.Select(row => new
+                {
+                    within = row.Within == float.MaxValue ? (float?)null : row.Within,
+                    kind = row.Kind,
+                    radius = row.Radius == float.MaxValue ? (float?)null : row.Radius,
+                    objects = row.Objects,
+                    colored = row.Colored,
+                }),
+            });
+        }
+
         private static HttpResponse StaticCensusResponse()
         {
             var rows = WorldMeshBuilder.StaticCensus();
@@ -7835,6 +7858,16 @@ namespace LibFopSLop.Avalonia.Services
                     uiThread = UiThreadPriority.Current.ToString(),
                     renderThread = FrameThreadPolicy.AppliedRenderThreadPriority?.ToString(),
                     composition = FrameThreadPolicy.Composition,
+                    windowPresent = OperatingSystem.IsWindows()
+                        ? new
+                        {
+                            state = RetainedSwapChain.State,
+                            direct = RetainedSwapChain.Direct,
+                            frames = RetainedSwapChain.Frames,
+                            wholeFrames = RetainedSwapChain.WholeFrames,
+                            pictures = _viewportAccessor()?.PictureRoute,
+                        }
+                        : null,
                 });
             }
 
@@ -9622,6 +9655,20 @@ namespace LibFopSLop.Avalonia.Services
 
                         break;
                     }
+                    case "frameBurst":
+                        // `frames` (60 at most) shown one after the other, as pictures in `folder`; a sweep moves as at `rate` frames per second
+                        RequireViewport().StartFrameBurst(
+                            TryReadNumber(root, "frames", out var burstFrames) ? (int)burstFrames : 24, ReadString(root, "folder"),
+                            TryReadNumber(root, "rate", out var burstRate) ? (float)burstRate : 60f);
+                        break;
+                    case "cameraSweep":
+                        // Moves the camera evenly, there and back: `turn` degrees and `speed` metres a second, `period`
+                        // seconds one way. Without turn and speed it stops.
+                        RequireViewport().StartCameraSweep(
+                            TryReadNumber(root, "turn", out var sweepTurn) ? (float)sweepTurn : 0f,
+                            TryReadNumber(root, "speed", out var sweepSpeed) ? (float)sweepSpeed : 0f,
+                            TryReadNumber(root, "period", out var sweepPeriod) ? (float)sweepPeriod : 4f);
+                        break;
                     case "focusCamera":
                         // The camera works in region coordinates (the same space as its status eye/focus),
                         // so this frames a peer avatar without driving the UI.
@@ -9898,6 +9945,13 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "hoverText":
                         // A/B the llSetText hover-text pass (enabled=false hides it for captures).
+                        // `rest=` alone holds the passing over of far texts on or off.
+                        if (root.TryGetProperty("rest", out _))
+                        {
+                            RequireViewport().HoverTextRestEnabled = ReadFlag(root, "rest");
+                            break;
+                        }
+
                         RequireViewport().ShowHoverText = root.TryGetProperty("enabled", out var hoverTextProperty) == true
                             && hoverTextProperty.ValueKind == JsonValueKind.True;
                         break;
@@ -10250,7 +10304,7 @@ namespace LibFopSLop.Avalonia.Services
                             voices = engine.Mixer.VoiceCount,
                             master = engine.Mixer.MasterGain,
                             listener = new[] { engine.Listener.Position.X, engine.Listener.Position.Y, engine.Listener.Position.Z },
-                            clips = new { count = clips.Clips, bytes = clips.Bytes, loading = clips.Loading },
+                            clips = new { count = clips.Clips, bytes = clips.Bytes, loading = clips.Loading, bytesReleased = engine.ClipBytesReleased },
                             updateMicroseconds = _viewModel.TakeAudioUpdateMicroseconds() is var audioTick
                                 ? new { last = audioTick.Last, max = audioTick.Max }
                                 : null,
@@ -11939,6 +11993,10 @@ namespace LibFopSLop.Avalonia.Services
                         });
                         break;
                     }
+                    case "particleView":
+                        // Leaves particles outside the view out of the frame (`enabled`, on unless a comparison turns it off).
+                        RequireViewport().ParticleViewCulling = ReadFlag(root, "enabled");
+                        break;
                     case "particleEditor":
                     {
                         // Opens the particle editor on `object`, or with `close` closes it; the `window` action (type
@@ -12271,6 +12329,26 @@ namespace LibFopSLop.Avalonia.Services
                             ? (int)ballastDraws
                             : 0;
                         break;
+                    case "windowPresent":
+                        // A/B: `direct` draws the changed part straight into the window's buffer (RetainedSwapChain),
+                        // `lend` draws the window from the world's picture without a copy (LentPictures)
+                        // `fail` lets the next lent picture fail, after which the copies are used
+                        if (ReadOptionalFlag(root, "fail") is { } fail)
+                        {
+                            LentPictures.FailNext = fail;
+                        }
+
+                        if (ReadOptionalFlag(root, "lend") is { } lend)
+                        {
+                            GlSurfaceControl.LendsPictures = lend;
+                        }
+
+                        if (OperatingSystem.IsWindows() && ReadOptionalFlag(root, "direct") is { } direct)
+                        {
+                            RetainedSwapChain.Direct = direct;
+                        }
+
+                        break;
                     case "gpuTiming":
                         var gpuTimingEnabled = root.TryGetProperty("enabled", out var gpuTimingProperty) == true
                             && gpuTimingProperty.ValueKind == JsonValueKind.True;
@@ -12506,9 +12584,115 @@ namespace LibFopSLop.Avalonia.Services
                             RequireViewport().SetCurrentValue(WorldViewport.LiteModeProperty, ReadFlag(root, "renderPath"));
                         }
 
+                        if (root.TryGetProperty("ultra", out _))
+                        {
+                            _viewModel.WorldUltraLite = ReadFlag(root, "ultra");
+                        }
+
+                        if (root.TryGetProperty("worldLayer", out _))
+                        {
+                            RequireViewport().WorldLayerEnabled = ReadFlag(root, "worldLayer");
+                        }
+
+                        if (root.TryGetProperty("farSleep", out _))
+                        {
+                            _viewModel.LiteFarObjectSleep = ReadFlag(root, "farSleep");
+                        }
+
+                        if (TryReadNumber(root, "skyline", out var skyline))
+                        {
+                            RequireViewport().SkylineDistance = (float)skyline;
+                        }
+
+                        if (TryReadNumber(root, "restingFps", out var restingFps))
+                        {
+                            RequireViewport().RestingFrameRate = (int)restingFps;
+                        }
+
+                        if (root.TryGetProperty("layerFrozen", out _))
+                        {
+                            RequireViewport().WorldLayerFrozen = ReadFlag(root, "layerFrozen");
+                        }
+
+                        if (root.TryGetProperty("between", out _))
+                        {
+                            RequireViewport().BetweenFramesEnabled = ReadFlag(root, "between");
+                        }
+
+                        if (root.TryGetProperty("nearSearch", out _))
+                        {
+                            RequireViewport().NearDepthSearch = ReadFlag(root, "nearSearch");
+                        }
+
+                        if (root.TryGetProperty("sharpWarp", out _))
+                        {
+                            RequireViewport().SharpWarp = ReadFlag(root, "sharpWarp");
+                        }
+
+                        if (root.TryGetProperty("alphaCutout", out _))
+                        {
+                            RequireViewport().CutsOutAlpha = ReadFlag(root, "alphaCutout");
+                        }
+
+                        if (root.TryGetProperty("betweenLayer", out _))
+                        {
+                            RequireViewport().BetweenFramesDrawLayer = ReadFlag(root, "betweenLayer");
+                        }
+
+                        if (root.TryGetProperty("betweenHeld", out _))
+                        {
+                            RequireViewport().BetweenFramesHeld = ReadFlag(root, "betweenHeld");
+                        }
+
+                        if (root.TryGetProperty("layerKeep", out _))
+                        {
+                            RequireViewport().WorldLayerKeep = ReadFlag(root, "layerKeep");
+                        }
+
+                        if (root.TryGetProperty("joined", out _))
+                        {
+                            RequireViewport().JoinedDrawsEnabled = ReadFlag(root, "joined");
+                        }
+
+                        if (TryReadNumber(root, "particles", out var ultraParticles))
+                        {
+                            RequireViewport().UltraLiteParticleLimit = Math.Clamp((int)ultraParticles, 0, 8192);
+                        }
+
+                        if (TryReadNumber(root, "layerSlices", out var layerSlices))
+                        {
+                            RequireViewport().WorldLayerSlices = (int)layerSlices;
+                        }
+
+                        if (TryReadNumber(root, "layerMargin", out var layerMargin))
+                        {
+                            RequireViewport().WorldLayerMargin = (float)layerMargin;
+                        }
+
+                        if (root.TryGetProperty("stillWorld", out _))
+                        {
+                            RequireViewport().StillWorldEnabled = ReadFlag(root, "stillWorld");
+                        }
+
+                        if (root.TryGetProperty("colors", out _))
+                        {
+                            RequireViewport().TextureColorsEnabled = ReadFlag(root, "colors");
+                            RequireViewport().RequestNextFrameRendering();
+                        }
+
                         if (root.TryGetProperty("visibleUploads", out _))
                         {
                             RequireViewport().LiteVisibleUploads = ReadFlag(root, "visibleUploads");
+                        }
+
+                        if (root.TryGetProperty("surfaceMaps", out _))
+                        {
+                            RequireViewport().LiteSurfaceMaps = ReadFlag(root, "surfaceMaps");
+                        }
+
+                        if (root.TryGetProperty("directTextures", out _))
+                        {
+                            RequireViewport().DirectTextureWrites = ReadFlag(root, "directTextures");
                         }
 
                         if (root.TryGetProperty("layerSeasoning", out var layerSeasoning) == true)
@@ -12832,6 +13016,8 @@ namespace LibFopSLop.Avalonia.Services
                         // `particleInterleave:false` draws particles after all world alpha;
                         // `glowSuppression:false` skips the glow attenuation by blended faces;
                         // `resortDistance` (m) / `resortAngle` (deg) set the face re-sort thresholds;
+                        // `layerMerge:false` gives every texture draws of its own; `tolerance` is the share of the distance
+                        // within which overlapping surfaces may swap (-1: lite mode's own, 0 elsewhere);
                         // `sceneGlowAfterWaterMask:false` makes water-mask frames use the separate glow pass again.
                         // Stats: meshBuilds.drawStats.transparentOrder.
                         RequireViewport().SetTransparentOrderOptions(
@@ -12842,7 +13028,9 @@ namespace LibFopSLop.Avalonia.Services
                             TryReadNumber(root, "resortAngle", out var resortAngle) ? (float)resortAngle : null,
                             ReadOptionalFlag(root, "glowScreenCull"),
                             ReadOptionalFlag(root, "sceneGlow"),
-                            ReadOptionalFlag(root, "sceneGlowAfterWaterMask"));
+                            ReadOptionalFlag(root, "sceneGlowAfterWaterMask"),
+                            ReadOptionalFlag(root, "layerMerge"),
+                            TryReadNumber(root, "tolerance", out var blendTolerance) ? (float)blendTolerance : null);
                         break;
                     case "textureStorage":
                         // Upload A/B: `enabled:false` uploads compressed textures level by level with
@@ -12936,6 +13124,20 @@ namespace LibFopSLop.Avalonia.Services
                     case "avatarParallel":
                         // A/B switch for the per-avatar parallel pose prepass; off keeps the worker's
                         // serial sampling/pose path for comparison.
+                        // `bakes` false decodes avatar skins in lite mode as large as otherwise.
+                        if (root.TryGetProperty("bakes", out _))
+                        {
+                            _viewModel.LiteBakes = ReadFlag(root, "bakes");
+                            break;
+                        }
+
+                        // `reuse` false groups the worn objects anew and copies every avatar's transforms on every tick, as before.
+                        if (root.TryGetProperty("reuse", out _))
+                        {
+                            _viewModel.ReuseAvatarForest = ReadFlag(root, "reuse");
+                            break;
+                        }
+
                         _viewModel.AvatarParallelPosingEnabled = ReadFlag(root, "enabled");
                         break;
                     case "constraintsEnabled":
@@ -13049,6 +13251,14 @@ namespace LibFopSLop.Avalonia.Services
                             focusedObjectId = stepViewport.SelectedObjectId,
                             selectedFaces = stepViewport.SelectedFaces,
                         };
+                        break;
+                    }
+                    case "overlayCache":
+                    {
+                        // The controls over the world keep a finished picture of themselves. `enabled`; reports how many do.
+                        var cacheOverlays = ReadFlag(root, "enabled");
+                        var cachedOverlays = await Dispatcher.UIThread.InvokeAsync(() => (GetUiTopLevel() as MainWindow)?.SetOverlayCache(cacheOverlays) ?? 0);
+                        DiagnosticsHub.Record("overlay-cache", "Controls over the world.", new { enabled = cacheOverlays, controls = cachedOverlays });
                         break;
                     }
                     case "uiControls":
@@ -13263,6 +13473,12 @@ namespace LibFopSLop.Avalonia.Services
                         break;
                     case "nameTags":
                         // AvatarNameTagMode: mode 0 Off, 1 On, 2 Show briefly (fade 10 s after coming into view).
+                        // `near` alone holds the passing over of far avatars on or off.
+                        if (root.TryGetProperty("near", out _))
+                        {
+                            RequireViewport().NameTagsNearOnly = ReadFlag(root, "near");
+                        }
+                        else
                         {
                             var mode = (int)ReadNumber(root, "mode");
                             _viewModel.WorldShowNameTags = mode != 0;

@@ -41,10 +41,14 @@ namespace LibFopSLop.Avalonia.Services
             bool marksScripted = false)
         {
             var images = waterHeights.Keys.ToDictionary(handle => handle, _ => new uint[Size * Size]);
+            // Only what a shown part can hang on: a region has many times more parts than roots
             var parents = new Dictionary<(ulong Region, uint LocalId), WorldObjectSnapshot>();
             foreach (var item in observed)
             {
-                parents[(item.RegionHandle, item.LocalId)] = item;
+                if (item.ParentLocalId == 0 && item.Pcode == Primitive && images.ContainsKey(item.RegionHandle))
+                {
+                    parents[(item.RegionHandle, item.LocalId)] = item;
+                }
             }
 
             // Yours after those of others and what is marked last, so that nothing covers them
@@ -134,9 +138,7 @@ namespace LibFopSLop.Avalonia.Services
                 return item.Position;
             }
 
-            if (parents.TryGetValue((item.RegionHandle, item.ParentLocalId), out var root) == false
-                || root.Pcode != Primitive
-                || root.ParentLocalId != 0)
+            if (parents.TryGetValue((item.RegionHandle, item.ParentLocalId), out var root) == false)
             {
                 return null;
             }

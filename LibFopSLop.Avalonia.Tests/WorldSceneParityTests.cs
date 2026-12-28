@@ -288,6 +288,25 @@ public sealed class WorldSceneParityTests
     }
 
     [Fact]
+    public void AMeshIsNeverShownCoarserThanItsDistanceAsksFor()
+    {
+        // From whatever level it had before; the band against flicker may only keep it finer.
+        var box = Prim(Guid.NewGuid(), 1, 0, Vector3.Zero) with { GeometryAssetId = Guid.NewGuid(), GeometryType = 5 };
+        for (var distance = 0.5f; distance < 80f; distance += 0.05f)
+        {
+            var position = new Vector3(distance, 0f, 0f);
+            var wanted = WorldMeshBuilder.SelectMeshLod(box with { GeometryAssetId = Guid.Empty }, Vector3.Zero, position, 1f);
+            for (var current = 0; current <= 3; current++)
+            {
+                var chosen = WorldMeshBuilder.SelectMeshLod(box with { GeometryLod = current }, Vector3.Zero, position, 1f);
+                Assert.InRange(chosen, wanted, Math.Max(wanted, current));
+                // And it settles: asked again at the level it chose, it stays there
+                Assert.Equal(chosen, WorldMeshBuilder.SelectMeshLod(box with { GeometryLod = chosen }, Vector3.Zero, position, 1f));
+            }
+        }
+    }
+
+    [Fact]
     public void DrawDistanceCullUsesTheBoundingSphere()
     {
         // Origin 110 m away with a 64 m wide object: its near half reaches 78 m, inside 100 m.

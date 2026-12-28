@@ -29,6 +29,84 @@ public sealed class RobustnessTests
         }
     }
 
+    /// <summary>
+    /// A file cut anywhere shows what its layers have brought so far. OpenJPEG drops the block a cut falls into, all
+    /// layers of it, so a longer file could be much worse than a shorter one.
+    /// </summary>
+    [Fact]
+    public void ALongerStartNeverLosesWhatAShorterOneHad()
+    {
+        var layered = 0;
+        var gained = 0;
+        foreach (var path in Directory.EnumerateFiles(DataDir, "*.j2k").Order())
+        {
+            var bytes = File.ReadAllBytes(path);
+            var style = bytes.AsSpan().IndexOf(new byte[] { 0xff, 0x52 });
+            // Layer by layer, with several of them
+            if (style < 0 || bytes[style + 5] != 0 || (bytes[style + 6] << 8 | bytes[style + 7]) < 3)
+            {
+                continue;
+            }
+
+            layered++;
+            int[][] full;
+            try
+            {
+                full = Jpeg2000Decoder.DecodeComponents(bytes, 0, 0, out _, out _, out _, out _);
+            }
+            catch (Jpeg2000Exception)
+            {
+                continue;
+            }
+
+            var best = double.MaxValue;
+            for (var step = 1; step <= 60; step++)
+            {
+                var start = bytes.AsSpan(0, (int)((long)bytes.Length * step / 60));
+                if (Error(start, full, dropCutBlocks: false) is not { } error)
+                {
+                    continue;
+                }
+
+                // One more layer of one block may be a little further off by itself
+                Assert.True(error <= (best * 1.25) + 1, $"{Path.GetFileName(path)}, {start.Length} of {bytes.Length} bytes: {error:F2} after {best:F2}");
+                best = Math.Min(best, error);
+                if (Error(start, full, dropCutBlocks: true) > error + 1)
+                {
+                    gained++;
+                }
+            }
+        }
+
+        Assert.True(layered > 0);
+        Assert.True(gained > 0);
+    }
+
+    private static double? Error(ReadOnlySpan<byte> codestream, int[][] full, bool dropCutBlocks)
+    {
+        try
+        {
+            var decoded = Jpeg2000Decoder.DecodeComponents(codestream, 0, 0, out _, out _, out _, out _, dropCutBlocks: dropCutBlocks);
+            double sum = 0;
+            long count = 0;
+            for (var component = 0; component < full.Length; component++)
+            {
+                for (var index = 0; index < full[component].Length; index++)
+                {
+                    sum += Math.Abs((double)full[component][index] - decoded[component][index]);
+                }
+
+                count += full[component].Length;
+            }
+
+            return sum / count;
+        }
+        catch (Jpeg2000Exception)
+        {
+            return null;
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Files))]
     public void SurvivesRandomCorruption(string file)

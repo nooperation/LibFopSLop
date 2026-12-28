@@ -170,6 +170,12 @@ namespace LibFopSLop.Avalonia.Services
             [nameof(ViewerSettings.WorldRenderAttachedLights)] = false,
         };
 
+        /// <summary>What ultra-lite sets on top of <see cref="LiteValues"/>.</summary>
+        public static IReadOnlyDictionary<string, object?> UltraLiteValues { get; } = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [nameof(ViewerSettings.WorldDrawDistance)] = 48,
+        };
+
         /// <summary>The current value of every covered setting, in the form a preset file stores.</summary>
         public static Dictionary<string, JsonElement> Capture(ViewerSettings settings)
         {

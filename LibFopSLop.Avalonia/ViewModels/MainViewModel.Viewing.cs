@@ -100,11 +100,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             _settings.Save();
         }
 
-        /// <summary>Bytes of downloads and of what was made from them. Lists every file: seconds with a full cache.</summary>
+        /// <summary>Bytes of downloads and of what was made from them.</summary>
         public Task<(long Downloads, long Decoded)> MeasureDiskCachesAsync() => Task.Run(() =>
             (DiskCacheFolder.Measure(DownloadDirectory, DownloadPattern), _worldTextureAssets.MeasureDiskCache() + _worldGeometryAssets.MeasureDiskCache()));
 
-        private const string DownloadPattern = "*.asset";
+        private const string DownloadPattern = "*";
 
         private static string DownloadDirectory => Path.Combine(SlSessionService.AssetCacheDirectory, "v1");
 

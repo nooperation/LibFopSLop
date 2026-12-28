@@ -23,6 +23,9 @@ namespace LibFopSLop.Avalonia.World
         public const int TextureCoordinate3ByteOffset = 32;
         public const int ColorByteOffset = 36;
 
+        /// <summary>Static cells: the vertex's <see cref="WorldMaterialTable.Code"/>, little-endian; zero in all other meshes.</summary>
+        public const int MaterialCodeByteOffset = 40;
+
         /// <summary>
         /// Writes all <see cref="Stride"/> bytes of one vertex, including the zero pad after the colour, so
         /// callers may pack into uninitialized buffers.
@@ -68,7 +71,7 @@ namespace LibFopSLop.Avalonia.World
             [FieldOffset(TextureCoordinate2ByteOffset)] public uint TextureCoordinate2;
             [FieldOffset(TextureCoordinate3ByteOffset)] public uint TextureCoordinate3;
             [FieldOffset(ColorByteOffset)] public uint Color;
-            [FieldOffset(ColorByteOffset + 4)] public uint Pad;
+            [FieldOffset(MaterialCodeByteOffset)] public uint Pad;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

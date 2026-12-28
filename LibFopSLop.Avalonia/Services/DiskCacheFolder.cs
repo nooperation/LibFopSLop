@@ -55,5 +55,33 @@ namespace LibFopSLop.Avalonia.Services
 
             return freed;
         }
+
+        /// <summary>
+        /// Deletes the temporary files of writes that never finished (the process was killed): <c>*.tmp</c> older than a
+        /// day, so a write in progress in another process is left alone. Returns the bytes freed.
+        /// </summary>
+        public static long DeleteAbandonedTemporaryFiles(string directory, DateTime utcNow)
+        {
+            long freed = 0;
+            foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.tmp", SearchOption.TopDirectoryOnly))
+            {
+                if (utcNow - file.LastWriteTimeUtc <= TimeSpan.FromDays(1))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var length = file.Length;
+                    file.Delete();
+                    freed += length;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            return freed;
+        }
     }
 }

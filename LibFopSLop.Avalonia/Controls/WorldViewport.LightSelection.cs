@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using LibFopSLop.Avalonia.World;
 
@@ -26,11 +27,47 @@ namespace LibFopSLop.Avalonia.Controls
         private int _framePointLightCandidates;
         private int _frameSpotLightCandidates;
 
+        // The lights of the static mesh, then those of the objects drawn apart
+        private readonly List<WorldPointLight> _pointLightCandidates = [];
+        private readonly List<WorldSpotLight> _spotLightCandidates = [];
+        private volatile WorldMesh? _lightCandidatesMesh;
+        private volatile IReadOnlySet<Guid>? _hiddenObjectsForLights;
+        private (long Revision, long TransformVersion) _lightCandidatesVersion;
+        private long _lightCandidatesTimestamp;
+        private const double ApartLightSeconds = 0.05;
+
+        private void GatherLightCandidates()
+        {
+            var scene = Scene;
+            var mesh = _activeMesh;
+            var captured = scene?.CaptureVersion() ?? default;
+            var version = (captured.Revision, captured.ObjectTransformVersion);
+            if (ReferenceEquals(mesh, _lightCandidatesMesh)
+                && (version == _lightCandidatesVersion || Stopwatch.GetElapsedTime(_lightCandidatesTimestamp).TotalSeconds < ApartLightSeconds))
+            {
+                return;
+            }
+
+            _lightCandidatesMesh = mesh;
+            _lightCandidatesVersion = version;
+            _lightCandidatesTimestamp = Stopwatch.GetTimestamp();
+            _pointLightCandidates.Clear();
+            _spotLightCandidates.Clear();
+            if (mesh is null)
+            {
+                return;
+            }
+
+            _pointLightCandidates.AddRange(mesh.Lights);
+            _spotLightCandidates.AddRange(mesh.SpotLights);
+            scene?.CaptureApartLights(_pointLightCandidates, _spotLightCandidates, _hiddenObjectsForLights);
+        }
+
         private void SelectFrameLights(Vector3 renderCameraPosition, WorldFrustum frustum, float drawDistance, float frameDeltaSeconds)
         {
-            var mesh = _activeMesh;
-            IReadOnlyList<WorldPointLight> points = mesh?.Lights ?? Array.Empty<WorldPointLight>();
-            IReadOnlyList<WorldSpotLight> spots = mesh?.SpotLights ?? Array.Empty<WorldSpotLight>();
+            GatherLightCandidates();
+            var points = _pointLightCandidates;
+            var spots = _spotLightCandidates;
             var instant = _timeFrozen;
 
             if (_pointLightKeys.Length < points.Count)
@@ -114,9 +151,9 @@ namespace LibFopSLop.Avalonia.Controls
         {
             return new
             {
-                pointCandidates = _activeMesh?.Lights.Count ?? 0,
+                pointCandidates = _pointLightCandidates.Count,
                 pointEligible = _framePointLightCandidates,
-                spotCandidates = _activeMesh?.SpotLights.Count ?? 0,
+                spotCandidates = _spotLightCandidates.Count,
                 spotEligible = _frameSpotLightCandidates,
                 points = Enumerable.Range(0, _pointLightSelector.Count).Select(index => new
                 {

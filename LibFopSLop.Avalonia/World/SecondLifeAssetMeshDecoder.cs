@@ -52,6 +52,53 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// A finer level than the one asked for, where that is small: creators' coarser levels of thin things, a railing or a lattice, are often
+        /// torn. Not official (ultra-lite). Not for the lowest level, which is for things a few pixels large, nor for worn mesh, whose
+        /// parts have to keep to one level.
+        /// </summary>
+        public static int FinerLodWhereSmall(SecondLifeMeshLayout layout, int requestedLod, int maximumBytes)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            if (maximumBytes <= 0 || requestedLod < 1 || layout.Blocks.ContainsKey("skin"))
+            {
+                return requestedLod;
+            }
+
+            var most = requestedLod == 1 ? maximumBytes / 4 : maximumBytes;
+            for (var finer = s_lodNames.Length - 1; finer > requestedLod; finer--)
+            {
+                if (layout.Blocks.TryGetValue(s_lodNames[finer], out var block) && block.Size <= most)
+                {
+                    return finer;
+                }
+            }
+
+            return requestedLod;
+        }
+
+        /// <summary>
+        /// The other levels that are answered with the same block as <paramref name="requestedLod"/>: the asset has no block of
+        /// their own, or <see cref="FinerLodWhereSmall"/> picks this one for them too.
+        /// </summary>
+        public static IEnumerable<int> LevelsWithSameBlock(SecondLifeMeshLayout layout, int requestedLod, int maximumBytes)
+        {
+            ArgumentNullException.ThrowIfNull(layout);
+            var served = ServedBlock(layout, requestedLod, maximumBytes);
+            for (var level = 0; level < s_lodNames.Length; level++)
+            {
+                if (served is not null && level != requestedLod && ServedBlock(layout, level, maximumBytes) == served)
+                {
+                    yield return level;
+                }
+            }
+        }
+
+        private static string? ServedBlock(SecondLifeMeshLayout layout, int requestedLod, int maximumBytes)
+        {
+            return GetLodBlockNames(FinerLodWhereSmall(layout, requestedLod, maximumBytes)).FirstOrDefault(layout.Blocks.ContainsKey);
+        }
+
+        /// <summary>
         /// Parses only the binary LLSD header (the first 4096 bytes are enough for SL mesh assets) and
         /// reports every block's payload offset and size, so a mesh can be fetched with HTTP Range.
         /// </summary>
@@ -112,8 +159,20 @@ namespace LibFopSLop.Avalonia.World
             SecondLifeMeshLayout layout,
             ReadOnlySpan<byte> headerBytes,
             IReadOnlyDictionary<string, byte[]> blocks,
-            int requestedLod)
+            int requestedLod) => DecodeMesh(layout, headerBytes, blocks, requestedLod, out _);
+
+        /// <summary>
+        /// As above; <paramref name="prepared"/> are the blocks used that are worth keeping in place of the asset's
+        /// (<see cref="PreparedMesh"/>), or null when they were all in that form already.
+        /// </summary>
+        internal static WorldObjectMesh DecodeMesh(
+            SecondLifeMeshLayout layout,
+            ReadOnlySpan<byte> headerBytes,
+            IReadOnlyDictionary<string, byte[]> blocks,
+            int requestedLod,
+            out Dictionary<string, byte[]>? prepared)
         {
+            prepared = null;
             ArgumentNullException.ThrowIfNull(layout);
             ArgumentNullException.ThrowIfNull(blocks);
             if (requestedLod < 0 || requestedLod >= s_lodNames.Length)
@@ -144,28 +203,38 @@ namespace LibFopSLop.Avalonia.World
                 throw new FormatException("MeshSkinMissing");
             }
 
-            // The blocks are decoded where they are. The version before laid them out in a zeroed copy of the
-            // asset up to the end of the block (the whole asset for the finest LOD, which is stored last) and
-            // decoded that: a quarter of the large-object allocation of a walk through a city.
-            var lodData = blocks[lodName];
-            if (lodData.Length < lodBlock.Size)
-            {
-                throw new FormatException("MeshBlockTruncated");
-            }
-
             WorldMeshSkin? skin = null;
             if (hasSkin == true)
             {
                 var skinData = blocks["skin"];
-                if (skinData.Length < skinBlock.Size)
+                if (PreparedMesh.IsPreparedSkin(skinData))
+                {
+                    skin = PreparedMesh.DecodeSkin(skinData);
+                }
+                else if (skinData.Length < skinBlock.Size)
+                {
+                    throw new FormatException("MeshBlockTruncated");
+                }
+                else if (skinBlock.Size > 0 && DecodeSkin(skinData.AsSpan(0, skinBlock.Size)) is { } decodedSkin)
+                {
+                    skin = decodedSkin;
+                    (prepared ??= new Dictionary<string, byte[]>(StringComparer.Ordinal))["skin"] = PreparedMesh.PrepareSkin(decodedSkin);
+                }
+            }
+
+            var lodData = blocks[lodName];
+            if (PreparedMesh.IsPreparedLod(lodData) == false)
+            {
+                if (lodData.Length < lodBlock.Size)
                 {
                     throw new FormatException("MeshBlockTruncated");
                 }
 
-                skin = skinBlock.Size > 0 ? DecodeSkin(skinData.AsSpan(0, skinBlock.Size)) : null;
+                lodData = PrepareLod(lodData.AsSpan(0, lodBlock.Size), optimizeVertexCache: true);
+                (prepared ??= new Dictionary<string, byte[]>(StringComparer.Ordinal))[lodName] = lodData;
             }
 
-            return DecodeMeshFaces(lodData.AsSpan(0, lodBlock.Size), skin);
+            return PreparedMesh.DecodeLod(lodData, skin, MaximumVertices);
         }
 
         public static WorldObjectMesh DecodeMesh(ReadOnlySpan<byte> asset)
@@ -183,176 +252,23 @@ namespace LibFopSLop.Avalonia.World
             var header = RequireMap(LlsdBinary.ReadPrefix(asset, out var headerSize));
             var payload = asset[headerSize..];
             var block = FindLodBlock(header, payload.Length, requestedLod);
-            return DecodeMeshFaces(payload.Slice(block.Offset, block.Size), ReadSkin(header, payload));
+            return PreparedMesh.DecodeLod(PrepareLod(payload.Slice(block.Offset, block.Size), optimizeVertexCache: true), ReadSkin(header, payload), MaximumVertices);
         }
 
-        /// <summary>Decodes one compressed LOD block (the face array) into a mesh carrying <paramref name="skin"/>.</summary>
-        /// <summary>
-        /// The lists one mesh decode fills before it copies out arrays of the exact size, kept for the next decode.
-        /// <para>
-        /// A decode used to start seven empty lists and let them grow by doubling, so every mesh allocated about
-        /// twice what it kept, and the grown-out arrays of a mesh of any size are large objects. Together with the
-        /// copy the LLSD reader made of every packed block, that was 30% of all large-object allocation while
-        /// moving through a part of a city not yet seen (460 MB in 21 s), and large-object allocation is what
-        /// starts every background collection there. <c>LIBFOPSLOP_MESH_DECODE_SCRATCH=0</c> restores it for a
-        /// comparison.
-        /// </para>
-        /// </summary>
-        internal sealed class FaceScratch
+        /// <summary>Unpacks a compressed LOD or physics block, an array of faces.</summary>
+        private static byte[] PrepareLod(ReadOnlySpan<byte> compressed, bool optimizeVertexCache)
         {
-            /// <summary>A list that grew past this many elements is let go after its decode.</summary>
-            internal const int MaximumRetainedElements = 1 << 17;
-
-            private static readonly Stack<FaceScratch> s_free = new();
-            private static readonly int s_maximumFree = Math.Clamp(Environment.ProcessorCount, 1, 4);
-            private static long s_rents;
-            private static long s_reuses;
-
-            public readonly List<Vector3> Positions = [];
-            public readonly List<Vector3> Normals = [];
-            public readonly List<Vector2> TextureCoordinates = [];
-            public readonly List<int> MaterialSlots = [];
-            public readonly List<uint> Indices = [];
-            public readonly List<byte> JointIndices = [];
-            public readonly List<Vector4> Weights = [];
-
-            public static bool Enabled { get; set; } =
-                Environment.GetEnvironmentVariable("LIBFOPSLOP_MESH_DECODE_SCRATCH") != "0";
-
-            /// <summary>Decodes that asked for scratch lists, and those that got a set used before.</summary>
-            public static (long Rents, long Reuses) Totals => (Interlocked.Read(ref s_rents), Interlocked.Read(ref s_reuses));
-
-            public static FaceScratch Rent()
-            {
-                Interlocked.Increment(ref s_rents);
-                if (Enabled == true)
-                {
-                    lock (s_free)
-                    {
-                        if (s_free.Count > 0)
-                        {
-                            Interlocked.Increment(ref s_reuses);
-                            return s_free.Pop();
-                        }
-                    }
-                }
-
-                return new FaceScratch();
-            }
-
-            public static void Return(FaceScratch scratch)
-            {
-                if (Enabled == false)
-                {
-                    return;
-                }
-
-                Reset(scratch.Positions, MaximumRetainedElements);
-                Reset(scratch.Normals, MaximumRetainedElements);
-                Reset(scratch.TextureCoordinates, MaximumRetainedElements);
-                Reset(scratch.MaterialSlots, MaximumRetainedElements);
-                // Three indices a triangle, four joints a vertex.
-                Reset(scratch.Indices, MaximumRetainedElements * 4);
-                Reset(scratch.JointIndices, MaximumRetainedElements * 4);
-                Reset(scratch.Weights, MaximumRetainedElements);
-                lock (s_free)
-                {
-                    if (s_free.Count < s_maximumFree)
-                    {
-                        s_free.Push(scratch);
-                    }
-                }
-            }
-
-            private static void Reset<T>(List<T> list, int maximumRetained)
-            {
-                list.Clear();
-                if (list.Capacity > maximumRetained)
-                {
-                    list.Capacity = 0;
-                }
-            }
-        }
-
-        private static WorldObjectMesh DecodeMeshFaces(ReadOnlySpan<byte> compressedLod, WorldMeshSkin? skin)
-        {
-            var decoded = DecompressPooled(compressedLod, out var decodedLength);
-            var scratch = FaceScratch.Rent();
+            var decoded = DecompressPooled(compressed, out var length);
             try
             {
-                // With the scratch on, the packed blocks are read in place from the rented buffer, which is held
-                // until the faces are decoded; off, the reader copies each one out as it always did.
-                var faces = RequireArray(FaceScratch.Enabled == true
-                    ? LlsdBinary.ReadShared(decoded.AsMemory(0, decodedLength))
-                    : LlsdBinary.Read(decoded.AsSpan(0, decodedLength)));
-                return DecodeMeshFaces(faces, skin, scratch);
+                // The faces' binaries are slices of the rented buffer
+                var faces = RequireArray(LlsdBinary.ReadShared(decoded.AsMemory(0, length)));
+                return PreparedMesh.PrepareLod(faces, optimizeVertexCache && WorldVertexCacheOptimizer.Enabled, MaximumVertices);
             }
             finally
             {
-                FaceScratch.Return(scratch);
                 ArrayPool<byte>.Shared.Return(decoded);
             }
-        }
-
-        private static WorldObjectMesh DecodeMeshFaces(LlsdXml.Array faces, WorldMeshSkin? skin, FaceScratch scratch)
-        {
-            var positions = scratch.Positions;
-            var normals = scratch.Normals;
-            var textureCoordinates = scratch.TextureCoordinates;
-            var materialSlots = scratch.MaterialSlots;
-            var indices = scratch.Indices;
-            var jointIndices = scratch.JointIndices;
-            var weights = scratch.Weights;
-            var hasWeights = false;
-            var materialSlot = 0;
-            foreach (var faceValue in faces.Items)
-            {
-                // Every face consumes its material slot, even one that is skipped below.
-                var currentMaterialSlot = materialSlot++;
-                if (faceValue is not LlsdXml.Map face || face.Entries.ContainsKey("NoGeometry") == true)
-                {
-                    continue;
-                }
-
-                var packedWeights = TryReadBinary(face, "Weights");
-                hasWeights |= packedWeights.Length > 0;
-                WorldWorkBudget.Checkpoint();
-                DecodeMeshFace(
-                    face,
-                    positions,
-                    normals,
-                    textureCoordinates,
-                    materialSlots,
-                    indices,
-                    jointIndices,
-                    weights,
-                    packedWeights,
-                    currentMaterialSlot,
-                    optimizeVertexCache: true);
-                if (positions.Count > MaximumVertices)
-                {
-                    throw new FormatException("MeshVertexLimitExceeded");
-                }
-            }
-
-            if (positions.Count == 0 || indices.Count < 3)
-            {
-                throw new FormatException("MeshContainsNoGeometry");
-            }
-
-            FillMissingNormals(positions, normals, indices);
-            return new WorldObjectMesh(
-                positions.ToArray(),
-                normals.ToArray(),
-                textureCoordinates.ToArray(),
-                indices.ToArray())
-            {
-                MaterialSlots = materialSlots.ToArray(),
-                Skin = skin,
-                SkinWeights = skin is not null && hasWeights == true && jointIndices.Count == positions.Count * 4
-                    ? new WorldMeshSkinWeights(jointIndices.ToArray(), weights.ToArray())
-                    : null,
-            };
         }
 
         /// <summary>
@@ -558,32 +474,16 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>The <c>physics_mesh</c> block: the same face format as a LOD block; only positions and triangles are kept.</summary>
         public static (Vector3[] Positions, uint[] Indices) DecodePhysicsMesh(byte[] compressedBlock)
         {
-            var faces = RequireArray(LlsdBinary.Read(Decompress(compressedBlock)));
-            var positions = new List<Vector3>();
-            var normals = new List<Vector3>();
-            var textureCoordinates = new List<Vector2>();
-            var materialSlots = new List<int>();
-            var indices = new List<uint>();
-            var jointIndices = new List<byte>();
-            var weights = new List<Vector4>();
-            var slot = 0;
-            foreach (var faceValue in faces.Items)
+            try
             {
-                var currentSlot = slot++;
-                if (faceValue is not LlsdXml.Map face || face.Entries.ContainsKey("NoGeometry"))
-                {
-                    continue;
-                }
-
-                WorldWorkBudget.Checkpoint();
-                DecodeMeshFace(face, positions, normals, textureCoordinates, materialSlots, indices, jointIndices, weights, default, currentSlot);
-                if (positions.Count > MaximumVertices)
-                {
-                    throw new FormatException("MeshVertexLimitExceeded");
-                }
+                // Never drawn, so the order of its triangles does not matter
+                var mesh = PreparedMesh.DecodeLod(PrepareLod(compressedBlock, optimizeVertexCache: false), skin: null, MaximumVertices);
+                return (mesh.Positions, mesh.Indices);
             }
-
-            return (positions.ToArray(), indices.ToArray());
+            catch (FormatException exception) when (exception.Message == "MeshContainsNoGeometry")
+            {
+                return ([], []);
+            }
         }
 
         private static Vector3 DequantizePoint(ReadOnlySpan<byte> bytes, int offset, Vector3 minimum, Vector3 range)
@@ -613,152 +513,6 @@ namespace LibFopSLop.Avalonia.World
             }
 
             throw new FormatException("MeshLodMissingOrInvalid");
-        }
-
-        /// <summary>
-        /// Appends one face, following <c>LLVolume::unpackVolumeFacesInternal</c>'s per-face tolerance:
-        /// an empty or malformed face is skipped (its material slot is still consumed), an incomplete
-        /// trailing triangle and any triangle with an out-of-range index are dropped, and only a face above
-        /// 65,535 vertices (the U16 index limit) rejects the whole mesh.
-        /// </summary>
-        private static void DecodeMeshFace(
-            LlsdXml.Map face,
-            List<Vector3> positions,
-            List<Vector3> normals,
-            List<Vector2> textureCoordinates,
-            List<int> materialSlots,
-            List<uint> indices,
-            List<byte> jointIndices,
-            List<Vector4> weights,
-            ReadOnlySpan<byte> packedWeights,
-            int materialSlot,
-            bool optimizeVertexCache = false)
-        {
-            var packedPositions = TryReadBinary(face, "Position");
-            var packedIndices = TryReadBinary(face, "TriangleList");
-            var indexCount = packedIndices.Length / 2;
-            indexCount -= indexCount % 3;
-            var vertexCount = packedPositions.Length / 6;
-            if (indexCount < 3 || vertexCount == 0)
-            {
-                // "Empty face present" / "Zero vertices": the face is skipped.
-                return;
-            }
-
-            if (vertexCount > 65535)
-            {
-                throw new FormatException("MeshFaceVertexLimitExceeded");
-            }
-
-            if (face.Entries.TryGetValue("PositionDomain", out var positionDomainValue) == false
-                || positionDomainValue is not LlsdXml.Map positionDomain
-                || TryReadVector3(positionDomain, "Min", out var positionMinimum) == false
-                || TryReadVector3(positionDomain, "Max", out var positionMaximum) == false)
-            {
-                return;
-            }
-
-            var textureMinimum = Vector2.Zero;
-            var textureMaximum = Vector2.One;
-            if (face.Entries.TryGetValue("TexCoord0Domain", out var textureDomainValue) == true
-                && textureDomainValue is LlsdXml.Map textureDomain
-                && TryReadVector2(textureDomain, "Min", out var parsedTextureMinimum) == true
-                && TryReadVector2(textureDomain, "Max", out var parsedTextureMaximum) == true)
-            {
-                textureMinimum = parsedTextureMinimum;
-                textureMaximum = parsedTextureMaximum;
-            }
-
-            var packedNormals = TryReadBinary(face, "Normal");
-            var packedTextureCoordinates = TryReadBinary(face, "TexCoord0");
-            var firstVertex = checked((uint)positions.Count);
-            var weightOffset = 0;
-            for (var index = 0; index < vertexCount; index++)
-            {
-                var positionOffset = index * 6;
-                materialSlots.Add(materialSlot);
-                DecodeVertexWeights(packedWeights, ref weightOffset, jointIndices, weights);
-                positions.Add(new Vector3(
-                    DecodeUnsigned(packedPositions, positionOffset, positionMinimum.X, positionMaximum.X),
-                    DecodeUnsigned(packedPositions, positionOffset + 2, positionMinimum.Y, positionMaximum.Y),
-                    DecodeUnsigned(packedPositions, positionOffset + 4, positionMinimum.Z, positionMaximum.Z)));
-                if (packedNormals.Length >= positionOffset + 6)
-                {
-                    normals.Add(new Vector3(
-                        DecodeUnsigned(packedNormals, positionOffset, -1, 1),
-                        DecodeUnsigned(packedNormals, positionOffset + 2, -1, 1),
-                        DecodeUnsigned(packedNormals, positionOffset + 4, -1, 1)));
-                }
-                else
-                {
-                    normals.Add(Vector3.Zero);
-                }
-
-                var textureOffset = index * 4;
-                textureCoordinates.Add(packedTextureCoordinates.Length >= textureOffset + 4
-                    ? new Vector2(
-                        DecodeUnsigned(packedTextureCoordinates, textureOffset, textureMinimum.X, textureMaximum.X),
-                        DecodeUnsigned(packedTextureCoordinates, textureOffset + 2, textureMinimum.Y, textureMaximum.Y))
-                    : Vector2.Zero);
-            }
-
-            var firstIndex = indices.Count;
-            for (var index = 0; index < indexCount; index += 3)
-            {
-                var a = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2, 2));
-                var b = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2 + 2, 2));
-                var c = BinaryPrimitives.ReadUInt16LittleEndian(packedIndices.Slice(index * 2 + 4, 2));
-                if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
-                {
-                    // A bad triangle is dropped; the rest of the face still draws.
-                    continue;
-                }
-
-                indices.Add(firstVertex + a);
-                indices.Add(firstVertex + b);
-                indices.Add(firstVertex + c);
-            }
-
-            if (optimizeVertexCache == true && WorldVertexCacheOptimizer.Enabled == true)
-            {
-                OptimizeFaceVertexCache(indices, firstIndex, firstVertex, vertexCount);
-            }
-        }
-
-        /// <summary>
-        /// Reorders the face's triangles for the GPU vertex cache, the <c>LLVolumeFace::cacheOptimize</c> step of
-        /// <c>LLVolume::unpackVolumeFacesInternal</c> (llvolume.cpp:2846). Render faces only: the physics mesh is
-        /// never drawn.
-        /// </summary>
-        private static void OptimizeFaceVertexCache(List<uint> indices, int firstIndex, uint firstVertex, int vertexCount)
-        {
-            var count = indices.Count - firstIndex;
-            if (count < 6)
-            {
-                return;
-            }
-
-            var face = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(indices).Slice(firstIndex, count);
-            var rented = System.Buffers.ArrayPool<int>.Shared.Rent(count * 2);
-            try
-            {
-                var local = rented.AsSpan(0, count);
-                var ordered = rented.AsSpan(count, count);
-                for (var index = 0; index < count; index++)
-                {
-                    local[index] = (int)(face[index] - firstVertex);
-                }
-
-                WorldVertexCacheOptimizer.Optimize(local, ordered, vertexCount);
-                for (var index = 0; index < count; index++)
-                {
-                    face[index] = firstVertex + (uint)ordered[index];
-                }
-            }
-            finally
-            {
-                System.Buffers.ArrayPool<int>.Shared.Return(rented);
-            }
         }
 
         /// <summary>
@@ -952,57 +706,6 @@ namespace LibFopSLop.Avalonia.World
             return true;
         }
 
-        private static void DecodeVertexWeights(
-            ReadOnlySpan<byte> packed,
-            ref int offset,
-            List<byte> jointIndices,
-            List<Vector4> weights)
-        {
-            if (packed.Length == 0)
-            {
-                jointIndices.Add(0);
-                jointIndices.Add(0);
-                jointIndices.Add(0);
-                jointIndices.Add(0);
-                weights.Add(Vector4.Zero);
-                return;
-            }
-
-            Span<byte> joints = stackalloc byte[4];
-            Span<float> values = stackalloc float[4];
-            joints.Clear();
-            values.Clear();
-            var count = 0;
-            var joint = offset < packed.Length ? packed[offset++] : (byte)0xFF;
-            while (joint != 0xFF && offset + 1 < packed.Length && count < 4)
-            {
-                var influence = (ushort)(packed[offset] | (packed[offset + 1] << 8));
-                offset += 2;
-                joints[count] = joint;
-                values[count] = Math.Clamp(influence / 65535f, 0.001f, 0.999f);
-                count++;
-                if (count >= 4)
-                {
-                    break;
-                }
-
-                joint = offset < packed.Length ? packed[offset++] : (byte)0xFF;
-            }
-
-            if (count == 0)
-            {
-                joints[0] = 0;
-                values[0] = 0.999f;
-            }
-
-            for (var index = 0; index < 4; index++)
-            {
-                jointIndices.Add(joints[index]);
-            }
-
-            weights.Add(new Vector4(values[0], values[1], values[2], values[3]));
-        }
-
         /// <summary>
         /// Inflates a block into an array rented from the shared pool (return it there); the first
         /// <paramref name="length"/> bytes are the data. A block of a detailed mesh inflates to several hundred
@@ -1103,11 +806,11 @@ namespace LibFopSLop.Avalonia.World
             return indices.ToArray();
         }
 
-        internal static void FillMissingNormals(IReadOnlyList<Vector3> positions, IList<Vector3> normals, IReadOnlyList<uint> indices)
+        internal static void FillMissingNormals(ReadOnlySpan<Vector3> positions, Span<Vector3> normals, ReadOnlySpan<uint> indices)
         {
             // Nearly every mesh carries all its normals: then nothing is generated, they are only normalized.
             var missing = false;
-            for (var index = 0; index < normals.Count; index++)
+            for (var index = 0; index < normals.Length; index++)
             {
                 if (normals[index].LengthSquared() < 0.000001f)
                 {
@@ -1122,10 +825,10 @@ namespace LibFopSLop.Avalonia.World
                 Span<Vector3> generated = default;
                 if (missing == true)
                 {
-                    rented = ArrayPool<Vector3>.Shared.Rent(Math.Max(1, positions.Count));
-                    generated = rented.AsSpan(0, positions.Count);
+                    rented = ArrayPool<Vector3>.Shared.Rent(Math.Max(1, positions.Length));
+                    generated = rented.AsSpan(0, positions.Length);
                     generated.Clear();
-                    for (var index = 0; index + 2 < indices.Count; index += 3)
+                    for (var index = 0; index + 2 < indices.Length; index += 3)
                     {
                         var a = indices[index];
                         var b = indices[index + 1];
@@ -1137,7 +840,7 @@ namespace LibFopSLop.Avalonia.World
                     }
                 }
 
-                for (var index = 0; index < normals.Count; index++)
+                for (var index = 0; index < normals.Length; index++)
                 {
                     var normal = normals[index].LengthSquared() >= 0.000001f ? normals[index] : generated[index];
                     normals[index] = normal.LengthSquared() >= 0.000001f ? Vector3.Normalize(normal) : Vector3.UnitZ;
@@ -1157,12 +860,6 @@ namespace LibFopSLop.Avalonia.World
             return (int)((long)index * sourceCount / (count - 1));
         }
 
-        private static float DecodeUnsigned(ReadOnlySpan<byte> bytes, int offset, float minimum, float maximum)
-        {
-            var encoded = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, 2));
-            return minimum + encoded / 65535f * (maximum - minimum);
-        }
-
         private static int ReadInteger(LlsdXml.Map map, string name)
         {
             return map.Entries.TryGetValue(name, out var value) == true && value is LlsdXml.Scalar<int> integer
@@ -1170,7 +867,7 @@ namespace LibFopSLop.Avalonia.World
                 : throw new FormatException("MeshIntegerMissing");
         }
 
-        private static ReadOnlySpan<byte> TryReadBinary(LlsdXml.Map map, string name)
+        internal static ReadOnlySpan<byte> TryReadBinary(LlsdXml.Map map, string name)
         {
             return map.Entries.TryGetValue(name, out var value) == true
                 && value is LlsdXml.Scalar<ReadOnlyMemory<byte>> binary
@@ -1178,7 +875,7 @@ namespace LibFopSLop.Avalonia.World
                 : ReadOnlySpan<byte>.Empty;
         }
 
-        private static bool TryReadVector3(LlsdXml.Map map, string name, out Vector3 vector)
+        internal static bool TryReadVector3(LlsdXml.Map map, string name, out Vector3 vector)
         {
             vector = default;
             try
@@ -1192,7 +889,7 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private static bool TryReadVector2(LlsdXml.Map map, string name, out Vector2 vector)
+        internal static bool TryReadVector2(LlsdXml.Map map, string name, out Vector2 vector)
         {
             vector = default;
             try

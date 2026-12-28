@@ -365,6 +365,25 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
+    public void APrimSentAgainUnchangedKeepsItsFacesAndIsNoChange()
+    {
+        var scene = new WorldScene();
+        var prim = new WorldSceneObject(
+            Guid.NewGuid(), 1, 0, Vector3.Zero, Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Box, Vector4.One)
+        {
+            FaceMaterials = new[] { new WorldSurfaceMaterial { Color = Vector4.One } },
+        };
+        scene.AddOrUpdate(prim);
+        var before = scene.Capture();
+
+        scene.AddOrUpdate(prim with { FaceMaterials = new[] { new WorldSurfaceMaterial { Color = Vector4.One } } });
+
+        var after = scene.Capture();
+        Assert.Equal(before.Revision, after.Revision);
+        Assert.Same(prim.FaceMaterials, Assert.Single(after.Objects).FaceMaterials);
+    }
+
+    [Fact]
     public void RetaggingLodKeepsThePreviousGeometryUntilTheNewGeometryArrives()
     {
         var objectId = Guid.NewGuid();
@@ -389,15 +408,20 @@ public sealed class WorldAssetMeshDecoderTests
 
         // The view model retags the requested LOD but keeps the loaded mesh visible while the
         // replacement downloads; clearing it made worn clothing vanish during every transition.
+        var before = scene.Capture().StaticCellSerials.ToArray();
         scene.AddOrUpdate(scene.Capture().Objects.Single() with { GeometryLod = 2 });
 
         var duringDownload = scene.Capture().Objects.Single();
         Assert.Equal(2, duringDownload.GeometryLod);
         Assert.Same(previous, duringDownload.Geometry);
+        // The shape on screen is the same: no cell is built for the request, nor for an answer with the same mesh.
+        Assert.False(scene.ApplyGeometry(objectId, assetId, previous, 2));
+        Assert.Equal(before, scene.Capture().StaticCellSerials);
 
         var replacement = new WorldObjectMesh([], [], [], []);
         Assert.True(scene.ApplyGeometry(objectId, assetId, replacement, 2));
         Assert.Same(replacement, scene.Capture().Objects.Single().Geometry);
+        Assert.NotEqual(before, scene.Capture().StaticCellSerials);
     }
 
     [Fact]
@@ -636,51 +660,16 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
-    public void AMeshDecodesTheSameWithAndWithoutTheKeptScratchLists()
-    {
-        var asset = CreateMeshAsset(includeSkin: true);
-        var saved = SecondLifeAssetMeshDecoder.FaceScratch.Enabled;
-        try
-        {
-            SecondLifeAssetMeshDecoder.FaceScratch.Enabled = false;
-            var plain = SecondLifeAssetMeshDecoder.DecodeMesh(asset, 3);
-            SecondLifeAssetMeshDecoder.FaceScratch.Enabled = true;
-            var first = SecondLifeAssetMeshDecoder.DecodeMesh(asset, 3);
-            var reusesBefore = SecondLifeAssetMeshDecoder.FaceScratch.Totals.Reuses;
-            // The second decode fills the lists the first one left behind; nothing of the first may show in it.
-            var second = SecondLifeAssetMeshDecoder.DecodeMesh(asset, 3);
-
-            Assert.True(SecondLifeAssetMeshDecoder.FaceScratch.Totals.Reuses > reusesBefore);
-            foreach (var mesh in new[] { first, second })
-            {
-                Assert.Equal(plain.Positions, mesh.Positions);
-                Assert.Equal(plain.Normals, mesh.Normals);
-                Assert.Equal(plain.TextureCoordinates, mesh.TextureCoordinates);
-                Assert.Equal(plain.Indices, mesh.Indices);
-                Assert.Equal(plain.MaterialSlots, mesh.MaterialSlots);
-                Assert.Equal(plain.SkinWeights?.JointIndices, mesh.SkinWeights?.JointIndices);
-                Assert.Equal(plain.SkinWeights?.Weights, mesh.SkinWeights?.Weights);
-            }
-
-            Assert.NotSame(first.Positions, second.Positions);
-        }
-        finally
-        {
-            SecondLifeAssetMeshDecoder.FaceScratch.Enabled = saved;
-        }
-    }
-
-    [Fact]
     public void MissingNormalsAreGeneratedAndPresentOnesOnlyNormalized()
     {
         Vector3[] positions = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)];
         uint[] indices = [0, 1, 2];
 
-        var present = new List<Vector3> { new(0, 0, 2), new(0, 3, 0), new(4, 0, 0) };
+        Vector3[] present = [new(0, 0, 2), new(0, 3, 0), new(4, 0, 0)];
         SecondLifeAssetMeshDecoder.FillMissingNormals(positions, present, indices);
         Assert.Equal([Vector3.UnitZ, Vector3.UnitY, Vector3.UnitX], present);
 
-        var missing = new List<Vector3> { Vector3.Zero, new(0, 3, 0), Vector3.Zero };
+        Vector3[] missing = [Vector3.Zero, new(0, 3, 0), Vector3.Zero];
         SecondLifeAssetMeshDecoder.FillMissingNormals(positions, missing, indices);
         // The triangle's own normal for the two that had none.
         Assert.Equal([Vector3.UnitZ, Vector3.UnitY, Vector3.UnitZ], missing);
@@ -731,7 +720,7 @@ public sealed class WorldAssetMeshDecoderTests
     }
 
     [Fact]
-    public async Task ABlockCacheReadForOneLodLeavesTheOtherLodBlocksOnDisk()
+    public void ABlockCacheReadForOneLodLeavesTheOtherLodBlocksOnDisk()
     {
         var asset = CreateMeshAsset(includeSkin: true);
         Assert.True(SecondLifeAssetMeshDecoder.TryReadLayout(asset, out var layout));
@@ -748,11 +737,11 @@ public sealed class WorldAssetMeshDecoderTests
         var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new Services.MeshBlockDiskCache(directory);
+            using var cache = new Services.MeshBlockDiskCache(directory);
             var assetId = Guid.NewGuid();
-            await cache.WriteAsync(assetId, new SecondLifeMeshBlockSet(header, blocks), CancellationToken.None);
+            cache.Write(assetId, new SecondLifeMeshBlockSet(header, blocks));
 
-            var high = await cache.TryReadAsync(assetId, 3, CancellationToken.None);
+            var high = cache.TryRead(assetId, 3);
             Assert.NotNull(high);
             Assert.Equal(["high_lod", "skin"], high.Blocks.Keys.Order());
             var mesh = SecondLifeAssetMeshDecoder.DecodeMesh(layout, high.Header, high.Blocks, 3);
@@ -760,15 +749,19 @@ public sealed class WorldAssetMeshDecoderTests
             Assert.Equal(new[] { "mPelvis", "mTorso" }, Assert.IsType<WorldMeshSkin>(mesh.Skin).JointNames);
 
             // The lowest LOD has no block of its own here: the read takes the block the decoder falls back to.
-            var lowest = await cache.TryReadAsync(assetId, 0, CancellationToken.None);
+            var lowest = cache.TryRead(assetId, 0);
             Assert.NotNull(lowest);
             Assert.Equal(2, lowest.Blocks.Count);
             Assert.Equal(
                 SecondLifeAssetMeshDecoder.DecodeMesh(asset, 0).Positions,
                 SecondLifeAssetMeshDecoder.DecodeMesh(layout, lowest.Header, lowest.Blocks, 0).Positions);
 
+            // The level can wait for the header, and then only that level's block is read.
+            var chosen = cache.TryRead(assetId, found => found.Blocks.ContainsKey("high_lod") ? 3 : 2);
+            Assert.Equal(["high_lod", "skin"], chosen!.Blocks.Keys.Order());
+
             // A read without a LOD (the one that precedes a write of the set) still returns everything.
-            Assert.Equal(3, (await cache.TryReadAsync(assetId, CancellationToken.None))!.Blocks.Count);
+            Assert.Equal(3, cache.TryRead(assetId)!.Blocks.Count);
         }
         finally
         {

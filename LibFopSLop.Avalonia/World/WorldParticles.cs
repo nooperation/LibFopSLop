@@ -302,6 +302,22 @@ namespace LibFopSLop.Avalonia.World
         private float _burstRate = 1f;
         private long _updateFrame;
 
+        // Below the 87.5% at which the distance throttle tightens
+        private const float FairShareFill = 0.8f;
+        private readonly List<float> _fairShareScratch = [];
+        private float _fairShare = float.PositiveInfinity;
+        private int _fairShareEmitters = -1;
+        private float _fairShareCorrection = 1f;
+
+        /// <summary>
+        /// How a low limit is met. The official rule leaves out the same part of every source, and an effect of five particles
+        /// is gone before a cloud of five hundred is thin. With this every source may keep the same number instead.
+        /// </summary>
+        public bool SharesFairly { get; set; }
+
+        /// <summary>With <see cref="SharesFairly"/>, the most particles one source may keep; infinite when all fit.</summary>
+        public float FairShare => SharesFairly ? _fairShare : float.PositiveInfinity;
+
         /// <summary>LLViewerPartSim::sParticleBurstRate: the share of each burst that is emitted.</summary>
         public float BurstRate => _burstRate;
 
@@ -338,6 +354,11 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>Hard cap on particle draws: past it particles join their key's latest run (bucket behaviour).</summary>
         private const int MaximumParticleRuns = 64;
+
+        private const float FirstRunOverlapTolerance = 0.125f;
+
+        /// <summary>Particles the last capture left out because they were outside the view.</summary>
+        public int LastOutsideView { get; private set; }
 
         /// <summary>The overlap slab (m) the last capture needed to fit its runs in the draw budget.</summary>
         public float LastRunOverlapTolerance { get; private set; }
@@ -580,6 +601,7 @@ namespace LibFopSLop.Avalonia.World
             }
 
             var delta = MathF.Min(deltaSeconds, 0.25f);
+            UpdateFairShare();
             foreach (var state in _emitters.Values)
             {
                 state.Elapsed += delta;
@@ -692,11 +714,13 @@ namespace LibFopSLop.Avalonia.World
         /// and the caller usually derives this from the camera pose. Zero falls back to world up so
         /// offline callers and tests still get finite geometry.
         /// </param>
+        /// <param name="visible">The view the runs are drawn in; particles wholly outside it are left out. Null keeps them.</param>
         public IReadOnlyList<WorldParticleBatch> CaptureBatches(
             Vector3 cameraPositionRender,
             float maximumDistance,
             Vector3? viewNormal = null,
-            bool instancedBillboards = false)
+            bool instancedBillboards = false,
+            WorldFrustum? visible = null)
         {
             var vertexNormal = viewNormal is { } provided && provided.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(provided)
@@ -718,6 +742,7 @@ namespace LibFopSLop.Avalonia.World
             var hasLastKey = false;
             var lastKey = default(ParticleBatchKey);
             List<ParticleDraw>? lastGroup = null;
+            var outside = 0;
             foreach (var particle in _particles)
             {
                 var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
@@ -734,6 +759,15 @@ namespace LibFopSLop.Avalonia.World
                 if (distanceSquared > NearParticleDistanceSquared
                     && particle.Scale.X * particle.Scale.Y < MinimumParticleArea * distanceSquared)
                 {
+                    continue;
+                }
+
+                // A ribbon reaches to its neighbour, which may be in view when it is not
+                if (visible is not null
+                    && (particle.Flags & RibbonFlag) == 0
+                    && visible.IntersectsSphere(position, 0.5f * particle.Scale.Length()) == false)
+                {
+                    outside++;
                     continue;
                 }
 
@@ -807,6 +841,7 @@ namespace LibFopSLop.Avalonia.World
                     parentGlow));
             }
 
+            LastOutsideView = outside;
             _orderedGroups.Clear();
             var total = 0;
             foreach (var pair in _batchGroups)
@@ -883,8 +918,9 @@ namespace LibFopSLop.Avalonia.World
             // particle (one draw per change, as in the official face list) the slab within which
             // their relative order is ignored widens until the runs fit the draw budget. Degrading
             // evenly over depth keeps the nearest particles as correct as the farthest ones.
+            // The search starts below what the last capture needed, so it also finds its way back.
             var runs = _runBuilder;
-            var tolerance = 0f;
+            var tolerance = LastRunOverlapTolerance > FirstRunOverlapTolerance ? LastRunOverlapTolerance * 0.5f : 0f;
             while (true)
             {
                 runs.Reset();
@@ -908,7 +944,7 @@ namespace LibFopSLop.Avalonia.World
                     break;
                 }
 
-                tolerance = tolerance == 0f ? 0.125f : tolerance * 2f;
+                tolerance = tolerance == 0f ? FirstRunOverlapTolerance : tolerance * 2f;
             }
 
             LastRunOverlapTolerance = tolerance;
@@ -1222,6 +1258,103 @@ namespace LibFopSLop.Avalonia.World
             vertices[5] = new WorldParticleVertex(topLeft, normal, new Vector2(0, 1), color);
         }
 
+        /// <summary>
+        /// Source-side throttles (llviewerpartsource.cpp:243-300): false when nothing of the source could be seen from here,
+        /// otherwise the share of its particles to leave out. Without a viewer pose (offline callers and tests) nothing is throttled.
+        /// </summary>
+        private bool TryGetDistanceLimit(EmitterState state, out float limitedRate)
+        {
+            limitedRate = 0f;
+            if (_pixelMeterRatio <= 0f)
+            {
+                return true;
+            }
+
+            var particleData = state.System.Particle;
+            var start = particleData.StartScale;
+            var end = particleData.EndScale;
+            var maximumShortSide = MathF.Max(
+                MathF.Max(MathF.Min(start.X, start.Y), MathF.Min(end.X, end.Y)),
+                MathF.Min((start.X + end.X) / 2f, (start.Y + end.Y) / 2f));
+            // The distance at which a particle's short side still covers a pixel; under a
+            // quarter metre the source is useless (sub-pixel even up close) and emits nothing.
+            var maximumDistance = maximumShortSide * _pixelMeterRatio;
+            if (maximumDistance < 0.25f)
+            {
+                return false;
+            }
+
+            var distance = Vector3.Distance(SecondLifeCoordinates.ToRenderPosition(state.Position), _viewerPositionRender);
+            if (distance - maximumDistance <= 0f)
+            {
+                return true;
+            }
+
+            var referenceRate = MathF.Min(_adaptiveRate, 1f);
+            if ((distance - maximumDistance) * referenceRate > particleData.MaxAge - 0.2f)
+            {
+                return false;
+            }
+
+            limitedRate = (distance - maximumDistance) * referenceRate / MathF.Max(particleData.MaxAge, 0.0001f);
+            return true;
+        }
+
+        /// <summary>How many particles of a source would be alive at a time, with the distance throttle and no other.</summary>
+        private static float ExpectedParticles(WorldParticleSystem system, float limitedRate)
+        {
+            var burstsAlive = 1f + (MathF.Max(0f, system.Particle.MaxAge) / MathF.Max(0.01f, system.BurstRate));
+            return MathF.Max(1f, burstsAlive * system.BurstPartCount * (1f - Math.Clamp(limitedRate, 0f, 1f)));
+        }
+
+        /// <summary>
+        /// Finds how many particles each source may keep for all to fit the limit: sources with fewer keep all of theirs, and
+        /// what they leave goes to the larger ones.
+        /// </summary>
+        private void UpdateFairShare()
+        {
+            if (SharesFairly == false || ((_updateFrame & 0xf) != 0 && _fairShareEmitters == _emitters.Count))
+            {
+                return;
+            }
+
+            // The expectation is on the high side (sources pause, bursts are lost to slow frames): go by what is really alive
+            if ((_updateFrame & 0xf) == 0 && float.IsFinite(_fairShare))
+            {
+                var reached = _limit * FairShareFill / MathF.Max(1f, _particles.Count);
+                _fairShareCorrection = Math.Clamp(_fairShareCorrection * Math.Clamp(reached, 0.95f, 1.05f), 1f, 2.5f);
+            }
+
+            _fairShareEmitters = _emitters.Count;
+            _fairShareScratch.Clear();
+            foreach (var state in _emitters.Values)
+            {
+                if (TryGetDistanceLimit(state, out var limitedRate))
+                {
+                    _fairShareScratch.Add(ExpectedParticles(state.System, limitedRate));
+                }
+            }
+
+            _fairShare = FindFairShare(_fairShareScratch, _limit * FairShareFill * _fairShareCorrection);
+        }
+
+        internal static float FindFairShare(List<float> wanted, float available)
+        {
+            wanted.Sort();
+            for (var index = 0; index < wanted.Count; index++)
+            {
+                var share = available / (wanted.Count - index);
+                if (wanted[index] > share)
+                {
+                    return share;
+                }
+
+                available -= wanted[index];
+            }
+
+            return float.PositiveInfinity;
+        }
+
         private void EmitParticles(EmitterState state, float delta)
         {
             var system = state.System;
@@ -1252,41 +1385,17 @@ namespace LibFopSLop.Avalonia.World
             // LLViewerPartSourceScript copies mPartAccel unconditionally (llviewerpartsource.cpp:349);
             // LL_PART_SRC_OBJ_REL_MASK is declared but never applied to the acceleration.
             var acceleration = system.Acceleration;
-            // Source-side throttles (llviewerpartsource.cpp:243-300). Without a viewer pose (offline
-            // callers and tests) nothing is throttled.
-            var limitedRate = 0f;
-            if (_pixelMeterRatio > 0f)
+            if (TryGetDistanceLimit(state, out var limitedRate) == false)
             {
-                var start = particleData.StartScale;
-                var end = particleData.EndScale;
-                var maximumShortSide = MathF.Max(
-                    MathF.Max(MathF.Min(start.X, start.Y), MathF.Min(end.X, end.Y)),
-                    MathF.Min((start.X + end.X) / 2f, (start.Y + end.Y) / 2f));
-                // The distance at which a particle's short side still covers a pixel; under a
-                // quarter metre the source is useless (sub-pixel even up close) and emits nothing.
-                var maximumDistance = maximumShortSide * _pixelMeterRatio;
-                if (maximumDistance < 0.25f)
-                {
-                    return;
-                }
-
-                var distance = Vector3.Distance(SecondLifeCoordinates.ToRenderPosition(state.Position), _viewerPositionRender);
-                if (distance - maximumDistance > 0f)
-                {
-                    var referenceRate = MathF.Min(_adaptiveRate, 1f);
-                    if ((distance - maximumDistance) * referenceRate > particleData.MaxAge - 0.2f)
-                    {
-                        return;
-                    }
-
-                    limitedRate = (distance - maximumDistance) * referenceRate / MathF.Max(particleData.MaxAge, 0.0001f);
-                }
+                return;
             }
 
             // Each particle of a burst is skipped when rand < max(1 - burstRate, limitedRate); only
             // draw a random number when that threshold can skip, so unthrottled sources stay
             // deterministic for recorded tests.
-            var skipThreshold = MathF.Max(1f - _burstRate, limitedRate);
+            var skipThreshold = SharesFairly
+                ? 1f - ((1f - limitedRate) * MathF.Min(1f, _fairShare / ExpectedParticles(system, limitedRate)))
+                : MathF.Max(1f - _burstRate, limitedRate);
             for (var burst = 0; burst < bursts; burst++)
             {
                 for (var index = 0; index < system.BurstPartCount; index++)

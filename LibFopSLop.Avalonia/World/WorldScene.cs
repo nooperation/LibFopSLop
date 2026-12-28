@@ -291,6 +291,16 @@ namespace LibFopSLop.Avalonia.World
 
         /// <summary>The scene revision at which the prim became dynamic; the static mesh drops it from this revision on.</summary>
         public long MovingSinceRevision { get; init; }
+
+        /// <summary>
+        /// Set by the scene on an object in the world whose script keeps changing how it looks (a sign that blinks, a lamp
+        /// that flickers). It leaves the static mesh like a moving prim, <see cref="MovingSinceRevision"/> says since when,
+        /// but stays where it is and says nothing about its children. Sticky until the object is removed.
+        /// </summary>
+        public bool IsRestyled { get; init; }
+
+        /// <summary>Drawn from the dynamic mesh and not from the static cells.</summary>
+        public bool IsApart => IsMoving || IsRestyled;
     }
 
     public sealed record WorldTerrainPatch(int PatchX, int PatchY, int Size, float[] Heights)
@@ -557,6 +567,10 @@ namespace LibFopSLop.Avalonia.World
         // Ids of the objects stored with IsMoving set. The per-frame motion step walks these instead of every object
         // in the scene (62,000 objects at draw distance 256 cost ~3 ms a frame for a handful of movers).
         private readonly HashSet<Guid> _movingObjectIds = [];
+        // The same for IsRestyled, with the changes of look that each object not yet marked has had lately
+        private readonly HashSet<Guid> _restyledObjectIds = [];
+        private readonly Dictionary<Guid, (long WindowStart, int Count)> _restyleBursts = [];
+        private long _apartUpdates;
         private readonly Dictionary<(int X, int Y), WorldTerrainPatch> _terrain = [];
         private readonly List<WorldWaterBody> _waterBodies = [];
         private readonly Dictionary<ulong, WorldTerrainMaterial> _terrainMaterialsByRegion = [];
@@ -566,8 +580,8 @@ namespace LibFopSLop.Avalonia.World
         private readonly Dictionary<Guid, LinkedListNode<Guid>> _textureLruNodes = [];
         private IReadOnlySet<Guid>? _activeTextureIds;
         private readonly Dictionary<Guid, WorldAvatarGeometry> _avatarGeometry = [];
-        private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
-        private readonly Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
+        private Dictionary<Guid, Matrix4x4> _avatarAttachmentTransforms = [];
+        private Dictionary<Guid, Matrix4x4> _avatarAttachmentLocalTransforms = [];
         private readonly Dictionary<Guid, Matrix4x4[]> _avatarAttachmentSkins = [];
         private long _avatarGeometryVersion;
         // Why the avatar geometry version moved. The global version triggers a remote-overlay merge even
@@ -992,6 +1006,18 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// Set by the renderer while its shading reads no normal, specular, roughness or occlusion map (lite shading): then those
+        /// are neither loaded nor counted as in use. One that is a surface's picture as well is loaded as that.
+        /// </summary>
+        public bool AreSurfaceMapsUnread
+        {
+            get => _areSurfaceMapsUnread;
+            set => _areSurfaceMapsUnread = value;
+        }
+
+        private volatile bool _areSurfaceMapsUnread;
+
+        /// <summary>
         /// Lite mode (not official behaviour): holds a texture's first load back until the renderer's active set
         /// lists it, that is until a mesh that uses it has been built and uploaded. Every object update used to
         /// queue all six texture slots of every face at once, drawn or not: in a lite session (draw distance 64 m)
@@ -1339,6 +1365,64 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>True while any prim moves or keeps changing its look, and so renders from the dynamic mesh.</summary>
+        public bool HasObjectsApart
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _movingObjectIds.Count > 0 || _restyledObjectIds.Count > 0;
+                }
+            }
+        }
+
+        /// <summary>Diagnostics: objects a script keeps changing the look of, and updates of objects apart that spared a static build.</summary>
+        public (int Restyled, long Updates) ApartObjects
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return (_restyledObjectIds.Count, _apartUpdates);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The lights of the objects drawn apart as they are now. The static build leaves them out: it would keep a lamp's
+        /// light where the lamp was, and a script that makes one flicker does not cause a build.
+        /// </summary>
+        public void CaptureApartLights(List<WorldPointLight> points, List<WorldSpotLight> spots, IReadOnlySet<Guid>? hiddenObjects)
+        {
+            lock (_gate)
+            {
+                foreach (var id in _movingObjectIds)
+                {
+                    Add(id);
+                }
+
+                foreach (var id in _restyledObjectIds)
+                {
+                    if (_movingObjectIds.Contains(id) == false)
+                    {
+                        Add(id);
+                    }
+                }
+            }
+
+            void Add(Guid id)
+            {
+                if (_objects.TryGetValue(id, out var worldObject)
+                    && worldObject.Light is not null
+                    && hiddenObjects?.Contains(id) != true
+                    && TryResolveWorldTransformLocked(worldObject, null, out var transform))
+                {
+                    WorldMeshBuilder.AddLight(worldObject, Matrix4x4.CreateScale(worldObject.Scale) * transform, points, spots);
+                }
+            }
+        }
+
         /// <summary>True while any prim has received a transform-only update and renders from the dynamic mesh.</summary>
         public bool HasMovingObjects
         {
@@ -1380,11 +1464,11 @@ namespace LibFopSLop.Avalonia.World
         /// One-lock snapshot of the dynamic-scene flags the renderer reads several times per frame;
         /// taking them separately contends on the scene gate inside measured render stages.
         /// </summary>
-        public (bool HasMovingObjects, bool HasFlexibleObjects, bool HasAnimatedWornObjects) CaptureDynamicFlags()
+        public (bool HasMovingObjects, bool HasObjectsApart, bool HasFlexibleObjects, bool HasAnimatedWornObjects) CaptureDynamicFlags()
         {
             lock (_gate)
             {
-                return (_movingObjectIds.Count > 0, _flexibleObjectCount > 0, _animatedWornObjectCount > 0);
+                return (_movingObjectIds.Count > 0, _movingObjectIds.Count > 0 || _restyledObjectIds.Count > 0, _flexibleObjectCount > 0, _animatedWornObjectCount > 0);
             }
         }
 
@@ -1996,11 +2080,25 @@ namespace LibFopSLop.Avalonia.World
                     };
                 }
 
+                if (existing is not null
+                    && ReferenceEquals(existing.FaceMaterials, worldObject.FaceMaterials) == false
+                    && existing.FaceMaterials.SequenceEqual(worldObject.FaceMaterials))
+                {
+                    // Decoded again with the same result. The stored list stays: with another instance an unchanged object
+                    // counts as changed below, and its cell's next build tessellates it again.
+                    worldObject = worldObject with { FaceMaterials = existing.FaceMaterials };
+                }
+
                 worldObject = ApplyAccumulatedSpinLocked(existing, worldObject);
                 if (existing is { VolatileAttachment: true } && worldObject.VolatileAttachment == false)
                 {
                     // Object updates are built from the wire without scene state; keep the prim on the dynamic mesh.
                     worldObject = worldObject with { VolatileAttachment = true };
+                }
+
+                if (existing is { IsRestyled: true } && worldObject.IsRestyled == false)
+                {
+                    worldObject = worldObject with { IsRestyled = true, MovingSinceRevision = existing.MovingSinceRevision };
                 }
 
                 if (existing == worldObject)
@@ -2054,11 +2152,12 @@ namespace LibFopSLop.Avalonia.World
                     worldObject = worldObject with
                     {
                         IsMoving = true,
-                        MovingSinceRevision = _revision + 1,
+                        // One whose look keeps changing left the static mesh long ago.
+                        MovingSinceRevision = existing.IsRestyled ? existing.MovingSinceRevision : _revision + 1,
                         MotionTimestamp = Stopwatch.GetTimestamp(),
                     };
                     becameMoving = true;
-                    MarkDescendantsMovingLocked(worldObject, worldObject.MovingSinceRevision);
+                    MarkDescendantsMovingLocked(worldObject, _revision + 1);
                 }
 
                 // Worn attachments and avatars are rebuilt into the avatar overlay, not the static
@@ -2067,8 +2166,30 @@ namespace LibFopSLop.Avalonia.World
                 // Motion alone does not rebuild the overlay either: the renderer places avatars and
                 // their attachments from the per-tick skin frame and the per-frame presented roots.
                 var avatarOnlyUpdate = existing is not null && IsAvatarOverlayUpdate(existing, worldObject);
+                if (existing is not null && avatarOnlyUpdate == false && movingOnlyUpdate == false)
+                {
+                    TryMarkRestyledLocked(existing, ref worldObject);
+                }
+
+                if (worldObject.IsRestyled)
+                {
+                    _restyledObjectIds.Add(worldObject.Id);
+                }
+
                 UpdateFlexibleObjectCountLocked(existing, worldObject);
                 UpdateAvatarCountLocked(existing, worldObject);
+                // Set down elsewhere along with some other change; a change of place alone has made it a moving prim above
+                var placedElsewhere = existing is not null
+                    && worldObject.IsMoving != true
+                    && (existing.Position != worldObject.Position
+                        || existing.Rotation != worldObject.Rotation
+                        || existing.Scale != worldObject.Scale);
+                if (placedElsewhere && avatarOnlyUpdate == false)
+                {
+                    // The cells its children stand in now, which nobody can tell once the object has been replaced
+                    MarkChildStaticCellsLocked(existing!.LocalId, resolveCurrent: true, markFallback: false);
+                }
+
                 TrackParentLocked(existing, worldObject);
                 _objects[worldObject.Id] = worldObject;
                 // Every way of arriving moving (latched from the existing object, rezzed under a moving linkset,
@@ -2149,6 +2270,19 @@ namespace LibFopSLop.Avalonia.World
                     _objectTransformVersion++;
                 }
                 else if (existing is not null
+                    && IsOutsideStaticMesh(existing, worldObject)
+                    && IsLookOnlyChange(existing, worldObject, ignorePlacement: existing.IsMoving && worldObject.IsMoving))
+                {
+                    // The light of those drawn apart is read as it is (CaptureApartLights).
+                    _apartUpdates++;
+                    _revision++;
+                    _revisionFromObjects++;
+                    if (existing.Position != worldObject.Position || existing.Rotation != worldObject.Rotation || existing.Scale != worldObject.Scale)
+                    {
+                        _objectTransformVersion++;
+                    }
+                }
+                else if (existing is not null
                     && IsAvatarOrAttachmentLocked(worldObject) == false
                     && StaticGeometryUnchanged(existing, worldObject) == true)
                 {
@@ -2193,33 +2327,21 @@ namespace LibFopSLop.Avalonia.World
 
                     if (IsAvatarOrAttachmentLocked(worldObject) == false)
                     {
-                        var parentTransformChanged = existing is not null
-                            && worldObject.IsMoving != true
-                            && (existing.Position != worldObject.Position
-                                || existing.Rotation != worldObject.Rotation
-                                || existing.Scale != worldObject.Scale);
-                        if (parentTransformChanged == true)
+                        MarkObjectStaticCellsLocked(
+                            existing?.Position,
+                            worldObject,
+                            parentChanged: existing is not null && existing.ParentLocalId != worldObject.ParentLocalId);
+                        if (existing is null
+                            || placedElsewhere
+                            || existing.LocalId != worldObject.LocalId)
                         {
-                            // A non-motion update that also moved the root could swing its children
-                            // into cells this snapshot does not know; keep the conservative clear.
-                            MarkAllStaticCellsLocked();
-                        }
-                        else
-                        {
-                            MarkObjectStaticCellsLocked(
-                                existing?.Position,
-                                worldObject,
-                                parentChanged: existing is not null && existing.ParentLocalId != worldObject.ParentLocalId);
-                            if (existing is null
-                                || existing.LocalId != worldObject.LocalId)
-                            {
-                                // Children can stream before their parent; they were hidden as
-                                // orphans, and their now-resolved cells need a rebuild (findOrphans).
-                                MarkChildStaticCellsLocked(
-                                    worldObject.LocalId,
-                                    resolveCurrent: true,
-                                    markFallback: false);
-                            }
+                            // Children can stream before their parent; they were hidden as
+                            // orphans, and their now-resolved cells need a rebuild (findOrphans).
+                            // With a parent set down elsewhere they come along: these are the cells they are in now.
+                            MarkChildStaticCellsLocked(
+                                worldObject.LocalId,
+                                resolveCurrent: true,
+                                markFallback: false);
                         }
                     }
                 }
@@ -2395,6 +2517,11 @@ namespace LibFopSLop.Avalonia.World
                     return false;
                 }
 
+                if (existing.IsRestyled)
+                {
+                    updated = updated with { IsRestyled = true, MovingSinceRevision = existing.MovingSinceRevision };
+                }
+
                 if (existing.IsMoving == true)
                 {
                     // Updates from the simulator do not carry the scene's dynamic-path bookkeeping.
@@ -2430,7 +2557,8 @@ namespace LibFopSLop.Avalonia.World
                 || existing.GeometryAssetId != updated.GeometryAssetId
                 || existing.GeometryType != updated.GeometryType
                 || existing.SculptType != updated.SculptType
-                || existing.GeometryLod != updated.GeometryLod
+                // Not GeometryLod: asking for another level keeps the shape on screen until the new one arrives, and only
+                // the arrival changes the mesh. Counting the request too built the cell twice for every step.
                 || ReferenceEquals(existing.Geometry, updated.Geometry) == false
                 || existing.Parameters != updated.Parameters
                 || existing.Particles != updated.Particles
@@ -2442,7 +2570,8 @@ namespace LibFopSLop.Avalonia.World
                 || existing.AvatarGeometry != updated.AvatarGeometry
                 || existing.OwnerId != updated.OwnerId
                 || existing.RegionHandle != updated.RegionHandle
-                || existing.IsMoving != updated.IsMoving)
+                || existing.IsMoving != updated.IsMoving
+                || existing.IsRestyled != updated.IsRestyled)
             {
                 return false;
             }
@@ -2454,6 +2583,90 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Whether two states of an object differ at most in what a script changes to make it blink, flicker or pulse:
+        /// colours and textures, its light, its size and the parameters of its shape.
+        /// </summary>
+        private static bool IsLookOnlyChange(WorldSceneObject existing, WorldSceneObject updated, bool ignorePlacement)
+        {
+            return (ignorePlacement || (existing.Position == updated.Position && existing.Rotation == updated.Rotation))
+                && existing.Shape == updated.Shape
+                && existing.Variant == updated.Variant
+                && existing.LocalId == updated.LocalId
+                && existing.ParentLocalId == updated.ParentLocalId
+                && existing.AttachmentPoint == updated.AttachmentPoint
+                && existing.GeometryAssetId == updated.GeometryAssetId
+                && existing.GeometryType == updated.GeometryType
+                && existing.SculptType == updated.SculptType
+                && ReferenceEquals(existing.Geometry, updated.Geometry)
+                && existing.Particles == updated.Particles
+                && existing.ReflectionProbe == updated.ReflectionProbe
+                && existing.Flexible == updated.Flexible
+                && existing.OwnerId == updated.OwnerId
+                && existing.RegionHandle == updated.RegionHandle
+                && existing.IsMoving == updated.IsMoving
+                && existing.IsRestyled == updated.IsRestyled;
+        }
+
+        /// <summary>Whether the static mesh had nothing of the object before a change and has nothing of it after.</summary>
+        private static bool IsOutsideStaticMesh(WorldSceneObject existing, WorldSceneObject updated)
+        {
+            return (existing.IsApart && updated.IsApart)
+                // A flexible prim is not in it either, but its light is.
+                || (WorldVolumeMeshBuilder.IsFlexible(existing)
+                    && WorldVolumeMeshBuilder.IsFlexible(updated)
+                    && existing.Light == updated.Light
+                    && existing.LightImage == updated.LightImage);
+        }
+
+        // A mesh finer than this is dear to build again with each change of the dynamic mesh.
+        private const int MaximumRestyledVertices = 5_000;
+
+        // Long enough for the signs that change every ten seconds: a few of them together keep the static build as busy as one that blinks.
+        private static readonly long RestyleWindowTicks = Stopwatch.Frequency * 45;
+
+        /// <summary>
+        /// Counts a change of look and, at the fourth within 45 s, marks the object <see cref="WorldSceneObject.IsRestyled"/>.
+        /// In London City some ten signs and lamps had the static mesh of the whole surroundings built again every two seconds.
+        /// Worn prims have a rule like it (<see cref="TryMarkVolatileAttachmentLocked"/>).
+        /// </summary>
+        private void TryMarkRestyledLocked(WorldSceneObject existing, ref WorldSceneObject worldObject)
+        {
+            if (existing.IsApart
+                || worldObject.IsApart
+                || worldObject.Shape is WorldPrimitiveShape.Avatar or WorldPrimitiveShape.Tree or WorldPrimitiveShape.Grass
+                || WorldVolumeMeshBuilder.IsFlexible(worldObject)
+                || worldObject.Geometry is { GltfAnimation: not null } or { Skin: not null }
+                || worldObject.Geometry?.Positions.Length > MaximumRestyledVertices
+                || IsLookOnlyChange(existing, worldObject, ignorePlacement: false) == false
+                || StaticGeometryUnchanged(existing, worldObject)
+                || IsAvatarOrAttachmentLocked(worldObject))
+            {
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            if (_restyleBursts.Count >= MaximumWornUpdateBursts)
+            {
+                _restyleBursts.Clear();
+            }
+
+            ref var burst = ref CollectionsMarshal.GetValueRefOrAddDefault(_restyleBursts, worldObject.Id, out var exists);
+            if (exists == false || now - burst.WindowStart > RestyleWindowTicks)
+            {
+                burst = (now, 1);
+                return;
+            }
+
+            if (++burst.Count < VolatileAttachmentUpdates)
+            {
+                return;
+            }
+
+            _restyleBursts.Remove(worldObject.Id);
+            worldObject = worldObject with { IsRestyled = true, MovingSinceRevision = _revision + 1 };
         }
 
         /// <summary>
@@ -2857,21 +3070,28 @@ namespace LibFopSLop.Avalonia.World
             Vector3? localPositionOverride,
             out Vector3 worldPosition)
         {
+            var resolved = TryResolveWorldTransformLocked(worldObject, localPositionOverride, out var transform);
+            worldPosition = transform.Translation;
+            return resolved;
+        }
+
+        /// <summary>The same with the rotation, without the object's own scale; the default when it cannot be told.</summary>
+        private bool TryResolveWorldTransformLocked(WorldSceneObject worldObject, Vector3? localPositionOverride, out Matrix4x4 transform)
+        {
             var current = worldObject;
-            var transform = Matrix4x4.CreateFromQuaternion(current.Rotation)
+            transform = Matrix4x4.CreateFromQuaternion(current.Rotation)
                 * Matrix4x4.CreateTranslation(localPositionOverride ?? current.Position);
             for (var depth = 0; depth < 64; depth++)
             {
                 if (current.ParentLocalId == 0)
                 {
-                    worldPosition = transform.Translation;
                     return true;
                 }
 
                 if (_objectIdsByLocalId.TryGetValue(current.ParentLocalId, out var parentId) == false
                     || _objects.TryGetValue(parentId, out var parent) == false)
                 {
-                    worldPosition = default;
+                    transform = default;
                     return false;
                 }
 
@@ -2880,8 +3100,21 @@ namespace LibFopSLop.Avalonia.World
                 current = parent;
             }
 
-            worldPosition = default;
+            transform = default;
             return false;
+        }
+
+        /// <summary>An object's mesh or materials arrived or changed. Caller holds the lock and has advanced the revision.</summary>
+        private void NoteObjectBuiltDifferentlyLocked(WorldSceneObject current)
+        {
+            if (current.IsApart)
+            {
+                _apartUpdates++;
+                return;
+            }
+
+            _staticRevision++;
+            MarkObjectStaticCellsLocked(current.Position, current);
         }
 
         /// <summary>
@@ -3176,6 +3409,8 @@ namespace LibFopSLop.Avalonia.World
                     _avatarIds.Remove(id);
                 }
                 _movingObjectIds.Remove(id);
+                _restyledObjectIds.Remove(id);
+                _restyleBursts.Remove(id);
 
                 if (IsAvatarOrAttachmentLocked(removed) == false)
                 {
@@ -3552,67 +3787,66 @@ namespace LibFopSLop.Avalonia.World
             ArgumentNullException.ThrowIfNull(transforms);
             lock (_gate)
             {
-                // Explicit loops: LINQ Any with capturing lambdas allocated delegates/iterators on
-                // every 30 Hz animation tick, and both dictionaries usually change on the first entry.
-                var changed = _avatarAttachmentTransforms.Count != transforms.Count;
-                if (changed == false)
+                var changed = HasSameTransforms(_avatarAttachmentTransforms, transforms) == false;
+                var localChanged = localTransforms is not null && HasSameTransforms(_avatarAttachmentLocalTransforms, localTransforms) == false;
+                if (changed)
                 {
-                    foreach (var pair in transforms)
-                    {
-                        if (_avatarAttachmentTransforms.TryGetValue(pair.Key, out var current) == false
-                            || current != pair.Value)
-                        {
-                            changed = true;
-                            break;
-                        }
-                    }
+                    _avatarAttachmentTransforms = new Dictionary<Guid, Matrix4x4>(transforms);
                 }
 
-                var localChanged = false;
-                if (localTransforms is not null)
+                if (localChanged)
                 {
-                    localChanged = _avatarAttachmentLocalTransforms.Count != localTransforms.Count;
-                    if (localChanged == false)
-                    {
-                        foreach (var pair in localTransforms)
-                        {
-                            if (_avatarAttachmentLocalTransforms.TryGetValue(pair.Key, out var current) == false
-                                || current != pair.Value)
-                            {
-                                localChanged = true;
-                                break;
-                            }
-                        }
-                    }
+                    _avatarAttachmentLocalTransforms = new Dictionary<Guid, Matrix4x4>(localTransforms!);
                 }
 
-                if (changed == false && localChanged == false)
+                if (changed || localChanged)
                 {
-                    return;
+                    // World transforms change with every step and local transforms with every animation tick; the renderer
+                    // reads both from the skin frame, so neither needs a new overlay.
+                    _attachmentStateVersion++;
                 }
-
-                if (changed == true)
-                {
-                    _avatarAttachmentTransforms.Clear();
-                    foreach (var pair in transforms)
-                    {
-                        _avatarAttachmentTransforms[pair.Key] = pair.Value;
-                    }
-                }
-
-                if (localChanged == true)
-                {
-                    _avatarAttachmentLocalTransforms.Clear();
-                    foreach (var pair in localTransforms!)
-                    {
-                        _avatarAttachmentLocalTransforms[pair.Key] = pair.Value;
-                    }
-                }
-
-                // World transforms change with every step and local transforms with every animation tick; the renderer
-                // reads both from the skin frame, so neither needs a new overlay.
-                _attachmentStateVersion++;
             }
+        }
+
+        /// <summary>
+        /// The same without a copy: the scene keeps the dictionaries themselves until the next call, and lets go of those it had.
+        /// The caller must not write to them meanwhile; the scene may take removed objects out of <paramref name="transforms"/>.
+        /// </summary>
+        public void PublishAvatarAttachmentTransforms(
+            Dictionary<Guid, Matrix4x4> transforms,
+            Dictionary<Guid, Matrix4x4> localTransforms,
+            bool changed)
+        {
+            ArgumentNullException.ThrowIfNull(transforms);
+            ArgumentNullException.ThrowIfNull(localTransforms);
+            lock (_gate)
+            {
+                changed |= _avatarAttachmentTransforms.Count != transforms.Count || _avatarAttachmentLocalTransforms.Count != localTransforms.Count;
+                _avatarAttachmentTransforms = transforms;
+                _avatarAttachmentLocalTransforms = localTransforms;
+                if (changed)
+                {
+                    _attachmentStateVersion++;
+                }
+            }
+        }
+
+        private static bool HasSameTransforms(Dictionary<Guid, Matrix4x4> held, IReadOnlyDictionary<Guid, Matrix4x4> given)
+        {
+            if (held.Count != given.Count)
+            {
+                return false;
+            }
+
+            foreach (var pair in given)
+            {
+                if (held.TryGetValue(pair.Key, out var current) == false || current != pair.Value)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public IReadOnlyDictionary<Guid, Matrix4x4> CaptureAvatarAttachmentTransforms()
@@ -3746,8 +3980,7 @@ namespace LibFopSLop.Avalonia.World
                 }
                 else
                 {
-                    _staticRevision++;
-                    MarkObjectStaticCellsLocked(current.Position, current);
+                    NoteObjectBuiltDifferentlyLocked(current);
                 }
 
                 return true;
@@ -4073,6 +4306,27 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>The agent's region's ground, without a snapshot of the whole scene.</summary>
+        public WorldTerrainMaterial TerrainMaterial
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _terrainMaterial;
+                }
+            }
+        }
+
+        /// <summary>True while the decoded texture is held.</summary>
+        public bool ContainsTexture(Guid textureId)
+        {
+            lock (_gate)
+            {
+                return _textures.ContainsKey(textureId);
+            }
+        }
+
         public void SetTerrainMaterial(WorldTerrainMaterial material)
         {
             ArgumentNullException.ThrowIfNull(material);
@@ -4392,13 +4646,37 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Fills <paramref name="missing"/> with the textures the last main pass drew something with that the scene does not hold.</summary>
+        public void CollectMissingActiveTextures(HashSet<Guid> missing)
+        {
+            ArgumentNullException.ThrowIfNull(missing);
+            missing.Clear();
+            lock (_gate)
+            {
+                if (_activeTextureIds is null)
+                {
+                    return;
+                }
+
+                foreach (var textureId in _activeTextureIds)
+                {
+                    if (textureId != Guid.Empty && _textures.ContainsKey(textureId) == false)
+                    {
+                        missing.Add(textureId);
+                    }
+                }
+            }
+        }
+
         private bool ApplyTextureCore(long? generation, WorldTextureAsset texture)
         {
             ArgumentNullException.ThrowIfNull(texture);
 
             // Settle the 1-bit alpha verdict outside the lock (a no-op when the decode worker already
             // read it); the release below drops the RGBA it is computed from.
-            var isAlphaMask = texture.IsAlphaMask;
+            _ = texture.IsAlphaMask;
+            _ = texture.IsNearlyAlphaMask;
+            var isAlphaMask = WorldAlphaCutout.DrawsAsMask(texture);
             // Same for the pick mask kept after the RGBA release (cached on the asset, usually built already
             // by the decode worker).
             var builtPickAlphaMask = texture.Compressed is not null && texture.Rgba.Length > 0
@@ -4451,8 +4729,12 @@ namespace LibFopSLop.Avalonia.World
                         texture = texture with { Retain = true };
                     }
                     previousHadAlpha = previous.HasAlpha;
-                    previousWasAlphaMask = previous.IsAlphaMask;
+                    previousWasAlphaMask = WorldAlphaCutout.DrawsAsMask(previous);
                     _textureBytes -= previous.RetainedByteCount;
+                    if (ReferenceEquals(previous.Compressed, texture.Compressed) == false)
+                    {
+                        NoteOrphanedChainLocked(texture.Id, previous.Compressed);
+                    }
                 }
 
                 // A mask verdict change moves faces between the blend and alpha-tested passes, so it
@@ -4535,6 +4817,7 @@ namespace LibFopSLop.Avalonia.World
                     if (_textures.Remove(candidate, out var removed) == true)
                     {
                         _textureBytes -= removed.RetainedByteCount;
+                        NoteOrphanedChainLocked(candidate, removed.Compressed);
                         if (removed.HasAlpha == true)
                         {
                             _textureAlphaRevision++;
@@ -4622,6 +4905,7 @@ namespace LibFopSLop.Avalonia.World
                         _textures.Remove(textureId);
                         _textureInactiveSince.Remove(textureId);
                         NoteInactiveEvictionLocked(textureId);
+                        NoteOrphanedChainLocked(textureId, resident.Compressed);
                         _textureBytes -= resident.RetainedByteCount;
                         released += resident.RetainedByteCount;
                         evicted++;
@@ -4730,6 +5014,20 @@ namespace LibFopSLop.Avalonia.World
         /// Lock-free read of the counter that advances only when a texture's alpha state changes (an arrival
         /// with alpha, or a mask verdict change); most arrivals are opaque and leave it alone.
         /// </summary>
+        /// <summary>Textures are told apart into masks and blends by another rule now: every material is resolved again.</summary>
+        public void NoteAlphaRuleChanged()
+        {
+            lock (_gate)
+            {
+                _textureRevision++;
+                _textureAlphaRevision++;
+                _textureRevisionChanges++;
+                InvalidateTextureArrivalCursorsLocked();
+            }
+
+            InvalidateAllStaticCells();
+        }
+
         public long CurrentTextureAlphaRevision => Volatile.Read(ref _textureAlphaRevision);
 
         /// <summary>The live <see cref="WorldSceneSnapshot.FrameOrigin"/>: the sum of every TranslateAll offset.</summary>
@@ -4886,6 +5184,7 @@ namespace LibFopSLop.Avalonia.World
             lock (_gate)
             {
                 result = EvictIdleInactiveTexturesLocked(timestamp, idleSeconds, ref chainsReleased);
+                ReleaseOrphanedChainsLocked(ref chainsReleased);
             }
 
             if (chainsReleased is not null)
@@ -4898,6 +5197,68 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return result;
+        }
+
+        // Compressed chains whose record left the scene (memory trim, store limit) or was replaced by another version. A
+        // built mesh still holds them through its snapshot's texture map. Weak: a chain nobody else holds just goes.
+        private readonly List<(Guid Id, WeakReference<WorldCompressedTexture> Chain)> _orphanedChains = [];
+        private long _orphanedChainsReleased;
+        private long _orphanedChainBytesReleased;
+
+        /// <summary>Chains of dropped or replaced records released in place, and their bytes.</summary>
+        public (long Count, long Bytes) OrphanedChainsReleased =>
+            (Interlocked.Read(ref _orphanedChainsReleased), Interlocked.Read(ref _orphanedChainBytesReleased));
+
+        /// <summary>
+        /// Remembers a chain to release. The memory trim runs on a timer thread, where an upload could be reading it, so the
+        /// render thread does it (<see cref="EvictIdleInactiveTextures"/>). Caller holds <see cref="_gate"/>.
+        /// </summary>
+        private void NoteOrphanedChainLocked(Guid textureId, WorldCompressedTexture? chain)
+        {
+            if (ReleaseEvictedTextureChains == false
+                || chain is null or { IsReleased: true }
+                || _reloadableTextureIds.Contains(textureId) == false)
+            {
+                return;
+            }
+
+            _orphanedChains.Add((textureId, new WeakReference<WorldCompressedTexture>(chain)));
+        }
+
+        /// <summary>
+        /// Releases the noted chains. One that is in the scene again is dropped from the list; one whose texture is drawn
+        /// without a scene record waits, because the renderer uploads it from the mesh's map.
+        /// </summary>
+        private void ReleaseOrphanedChainsLocked(ref List<Guid>? chainsReleased)
+        {
+            var kept = 0;
+            for (var index = 0; index < _orphanedChains.Count; index++)
+            {
+                var entry = _orphanedChains[index];
+                if (entry.Chain.TryGetTarget(out var chain) == false || chain.IsReleased == true)
+                {
+                    continue;
+                }
+
+                var held = _textures.TryGetValue(entry.Id, out var current);
+                if (held == true && ReferenceEquals(current!.Compressed, chain) == true)
+                {
+                    continue;
+                }
+
+                if (IsTerrainPbrTextureLocked(entry.Id) == true
+                    || (held == false && _activeTextureIds?.Contains(entry.Id) == true))
+                {
+                    _orphanedChains[kept++] = entry;
+                    continue;
+                }
+
+                _orphanedChainBytesReleased += chain.ReleaseLevels();
+                _orphanedChainsReleased++;
+                (chainsReleased ??= []).Add(entry.Id);
+            }
+
+            _orphanedChains.RemoveRange(kept, _orphanedChains.Count - kept);
         }
 
         private long _idleInactiveChainsReleased;
@@ -5119,9 +5480,8 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     _revision++;
-                    _staticRevision++;
                     _revisionFromFaceMaterials++;
-                    MarkObjectStaticCellsLocked(current.Position, current);
+                    NoteObjectBuiltDifferentlyLocked(current);
                 }
                 return true;
             }
@@ -5161,9 +5521,8 @@ namespace LibFopSLop.Avalonia.World
                 else
                 {
                     _revision++;
-                    _staticRevision++;
                     _revisionFromFaceMaterials++;
-                    MarkObjectStaticCellsLocked(current.Position, current);
+                    NoteObjectBuiltDifferentlyLocked(current);
                 }
                 return true;
             }
@@ -5184,13 +5543,15 @@ namespace LibFopSLop.Avalonia.World
                 _avatarCount = 0;
                 _avatarIds.Clear();
                 _movingObjectIds.Clear();
+                _restyledObjectIds.Clear();
+                _restyleBursts.Clear();
                 foreach (var worldObject in objects)
                 {
                     // MovingSinceRevision is expressed in the source scene's revision timeline. Objects replaced from
                     // a captured scene (the offline fixture) can carry a revision this scene has never reached, which
                     // would keep them out of the dynamic build forever. Replacing a scene makes every moving object
                     // "moving since before" any revision this scene will publish.
-                    var stored = worldObject.IsMoving == true
+                    var stored = worldObject.IsApart
                         ? worldObject with { MovingSinceRevision = 0 }
                         : worldObject;
                     _objects[stored.Id] = stored;
@@ -5209,6 +5570,10 @@ namespace LibFopSLop.Avalonia.World
                     if (stored.IsMoving == true)
                     {
                         _movingObjectIds.Add(stored.Id);
+                    }
+                    if (stored.IsRestyled)
+                    {
+                        _restyledObjectIds.Add(stored.Id);
                     }
                 }
 
@@ -5299,6 +5664,8 @@ namespace LibFopSLop.Avalonia.World
                 _avatarCount = 0;
                 _avatarIds.Clear();
                 _movingObjectIds.Clear();
+                _restyledObjectIds.Clear();
+                _restyleBursts.Clear();
                 _terrain.Clear();
                 _waterBodies.Clear();
                 _terrainMaterialsByRegion.Clear();
@@ -5306,8 +5673,9 @@ namespace LibFopSLop.Avalonia.World
                 _textureLru.Clear();
                 _textureLruNodes.Clear();
                 _avatarGeometry.Clear();
-                _avatarAttachmentTransforms.Clear();
-                _avatarAttachmentLocalTransforms.Clear();
+                // New ones: the renderer may be reading those that were published
+                _avatarAttachmentTransforms = [];
+                _avatarAttachmentLocalTransforms = [];
                 _avatarAttachmentSkins.Clear();
                 Volatile.Write(ref _avatarSkinFrame, WorldAvatarSkinFrame.Empty);
                 BumpAllAvatarGeometryLocked(AvatarGeometryBumpCause.Bulk);
@@ -5449,6 +5817,10 @@ namespace LibFopSLop.Avalonia.World
                         if (preserved.IsMoving == true)
                         {
                             _movingObjectIds.Add(preserved.Id);
+                        }
+                        if (preserved.IsRestyled)
+                        {
+                            _restyledObjectIds.Add(preserved.Id);
                         }
                     }
 
@@ -6236,12 +6608,22 @@ namespace LibFopSLop.Avalonia.World
         /// parent index avoids copying every region object at 30 Hz in crowded regions. The destination and the
         /// scratch set/stack are reused by the caller.
         /// </summary>
-        public long CaptureAvatarForest(List<WorldSceneObject> destination)
+        /// <param name="avatarIndices">Where in the destination the avatars are.</param>
+        public long CaptureAvatarForest(List<WorldSceneObject> destination, List<int>? avatarIndices = null) =>
+            CaptureAvatarForest(destination, avatarIndices, out _);
+
+        /// <summary>
+        /// As above; <paramref name="changed"/> is false when <paramref name="destination"/> already held the same list, in which at
+        /// most the avatars themselves are other records (they moved).
+        /// </summary>
+        public long CaptureAvatarForest(List<WorldSceneObject> destination, List<int>? avatarIndices, out bool changed)
         {
             ArgumentNullException.ThrowIfNull(destination);
             lock (_gate)
             {
-                destination.Clear();
+                var count = 0;
+                var isSame = true;
+                avatarIndices?.Clear();
                 _avatarForestVisited.Clear();
                 _avatarForestStack.Clear();
                 foreach (var avatarId in _avatarIds)
@@ -6252,7 +6634,8 @@ namespace LibFopSLop.Avalonia.World
                         continue;
                     }
 
-                    destination.Add(worldObject);
+                    avatarIndices?.Add(count);
+                    Put(worldObject, isAvatar: true);
                     _avatarForestStack.Push(worldObject.LocalId);
                     while (_avatarForestStack.Count > 0)
                     {
@@ -6270,13 +6653,67 @@ namespace LibFopSLop.Avalonia.World
                                 continue;
                             }
 
-                            destination.Add(child);
+                            Put(child, isAvatar: false);
                             _avatarForestStack.Push(child.LocalId);
                         }
                     }
                 }
 
+                changed = isSame == false || count != destination.Count;
+                if (count < destination.Count)
+                {
+                    destination.RemoveRange(count, destination.Count - count);
+                }
+
                 return _generation;
+
+                void Put(WorldSceneObject item, bool isAvatar)
+                {
+                    if (count == destination.Count)
+                    {
+                        destination.Add(item);
+                        isSame = false;
+                    }
+                    else if (ReferenceEquals(destination[count], item) == false)
+                    {
+                        isSame &= isAvatar && destination[count].Id == item.Id && destination[count].LocalId == item.LocalId;
+                        destination[count] = item;
+                    }
+
+                    count++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Brings the avatars themselves up to date in a list from <see cref="CaptureAvatarForest"/> and leaves what they wear as it
+        /// was then. False when the list is of another <paramref name="generation"/> or somebody came or left: capture it again.
+        /// </summary>
+        public bool TryRefreshForestAvatars(List<WorldSceneObject> forest, List<int> avatarIndices, long generation)
+        {
+            ArgumentNullException.ThrowIfNull(forest);
+            ArgumentNullException.ThrowIfNull(avatarIndices);
+            lock (_gate)
+            {
+                if (_generation != generation || avatarIndices.Count != _avatarIds.Count)
+                {
+                    return false;
+                }
+
+                foreach (var index in avatarIndices)
+                {
+                    var known = forest[index];
+                    if (_avatarIds.Contains(known.Id) == false
+                        || _objects.TryGetValue(known.Id, out var current) == false
+                        || current.LocalId != known.LocalId)
+                    {
+                        return false;
+                    }
+
+                    forest[index] = current;
+                }
+
+                return true;
             }
         }
 

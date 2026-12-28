@@ -98,6 +98,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private bool _liteModeApplied;
 
+        /// <summary>The same for <see cref="WorldUltraLite"/>.</summary>
+        private bool _ultraLiteApplied;
+
         public bool WorldLiteMode
         {
             get => _settings.WorldLiteMode;
@@ -128,6 +131,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _liteModeApplied = value;
                 if (value == false)
                 {
+                    _settings.WorldUltraLite = false;
+                    _ultraLiteApplied = false;
                     // Texture loads that lite mode held back until a mesh referenced them.
                     RenderScene.ReleaseDeferredTextures();
                     ReleaseLiteDeferredGeometry();
@@ -137,10 +142,42 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ApplyPreferences();
                 _settings.Save();
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(WorldUltraLite));
                 Login.RefreshWorld();
                 OnPropertyChanged(nameof(WorldDrawDistanceIndex));
                 OnPropertyChanged(nameof(WorldMaximumFrameRateIndex));
                 DiagnosticsHub.Record("world-renderer", value ? "Lite mode on." : "Lite mode off.", new { liteMode = value, values.Count });
+            }
+        }
+
+        /// <summary>
+        /// Ultra-lite (<see cref="ViewerSettings.WorldUltraLite"/>). It includes lite mode: turning it on turns that on,
+        /// turning it off goes back to lite mode, and turning lite mode off ends both.
+        /// </summary>
+        public bool WorldUltraLite
+        {
+            get => _settings.WorldUltraLite && _settings.WorldLiteMode;
+            set
+            {
+                if (WorldUltraLite == value)
+                {
+                    return;
+                }
+
+                if (value)
+                {
+                    WorldLiteMode = true;
+                }
+
+                _settings.WorldUltraLite = value;
+                _ultraLiteApplied = value;
+                ApplyGraphicsValues(value ? GraphicsPresetStore.UltraLiteValues : GraphicsPresetStore.LiteValues);
+                ApplyPreferences();
+                _settings.Save();
+                OnPropertyChanged();
+                Login.RefreshWorld();
+                OnPropertyChanged(nameof(WorldDrawDistanceIndex));
+                DiagnosticsHub.Record("world-renderer", value ? "Ultra-lite on." : "Ultra-lite off.", new { ultraLite = value });
             }
         }
 
@@ -166,6 +203,20 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     _settings.WorldLiteMode = _liteModeApplied;
                     WorldLiteMode = wanted;
+                }
+
+                return;
+            }
+
+            if (settingName == nameof(ViewerSettings.WorldUltraLite))
+            {
+                // As above. Without lite mode the switch counts as off whatever is stored, so a stored value that
+                // is not the one last applied would stay behind.
+                var wanted = _settings.WorldUltraLite;
+                if (wanted != _ultraLiteApplied)
+                {
+                    _settings.WorldUltraLite = _ultraLiteApplied;
+                    WorldUltraLite = wanted;
                 }
 
                 return;

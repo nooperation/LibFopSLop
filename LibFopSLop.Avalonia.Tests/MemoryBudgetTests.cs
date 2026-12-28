@@ -203,6 +203,43 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void AnElevatedTrimThatFindsNothingBacksOffUntilTheProcessGrows()
+    {
+        var status = new FixedStatus { Status = Process(900) };
+        var time = new ManualTime();
+        var calls = new List<string>();
+        var collections = 0;
+        using var budget = new MemoryBudget(
+            new MemoryBudgetOptions { OverrideBytes = 1000, QuietDelay = TimeSpan.Zero },
+            status,
+            time,
+            () => { },
+            () => collections++);
+        var cache = new RecordingCache("cache", 0, 1, calls);
+        budget.Register(cache);
+
+        void TickAt(int seconds, int expected)
+        {
+            time.Now = TimeSpan.FromSeconds(seconds);
+            budget.Tick();
+            Assert.Equal(expected, calls.Count);
+        }
+
+        TickAt(0, 1);
+        TickAt(12, 1);
+        TickAt(20, 2);
+        TickAt(50, 2);
+        TickAt(60, 3);
+
+        // 30 more of 1000: worth a look before the 80 s are over
+        status.Status = Process(930);
+        TickAt(72, 4);
+        TickAt(84, 4);
+        Assert.Equal(4, collections);
+        GC.KeepAlive(cache);
+    }
+
+    [Fact]
     public void CompactionIsRateLimitedAndBacksOffWhenItRecoversLittle()
     {
         var status = new FixedStatus { Status = Process(1100) };
@@ -795,6 +832,63 @@ public sealed class MemoryBudgetTests
         Assert.Equal(release ? [offscreen] : [], notified);
         Assert.Equal(release ? (1, 40) : (0, 0), scene.IdleInactiveChainsReleased);
         Assert.False(keptChain.IsReleased);
+    }
+
+    [Fact]
+    public void AMemoryTrimReleasesTheChainAMeshStillHoldsOnTheRenderThread()
+    {
+        var scene = new WorldScene();
+        var gone = Guid.NewGuid();
+        var back = Guid.NewGuid();
+        var drawnLater = Guid.NewGuid();
+        var chains = new Dictionary<Guid, WorldCompressedTexture>();
+        foreach (var id in new[] { gone, back, drawnLater })
+        {
+            chains[id] = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+            scene.ApplyTexture(new WorldTextureAsset(id, 8, 8, [], false) { Compressed = chains[id] });
+            scene.MarkTextureReloadable(id);
+        }
+
+        var heldByAMesh = scene.Capture().Textures;
+        var notified = new List<Guid>();
+        scene.TexturePayloadReleased += notified.Add;
+        scene.SetActiveTextureIds(new HashSet<Guid>());
+        Assert.Equal(120, scene.TrimInactiveTextures(0));
+
+        // The trim is on another thread than the uploads: it leaves the chains alone.
+        Assert.All(chains.Values, static chain => Assert.False(chain.IsReleased));
+        scene.ApplyTexture(heldByAMesh[back]);
+        scene.SetActiveTextureIds(new HashSet<Guid> { drawnLater });
+
+        scene.EvictIdleInactiveTextures(0, 20);
+        Assert.True(chains[gone].IsReleased);
+        Assert.False(chains[back].IsReleased);
+        Assert.False(chains[drawnLater].IsReleased);
+        Assert.Equal([gone], notified);
+        Assert.Equal((1, 40), scene.OrphanedChainsReleased);
+
+        // No longer drawn: now it goes too.
+        scene.SetActiveTextureIds(new HashSet<Guid>());
+        scene.EvictIdleInactiveTextures(1, 20);
+        Assert.True(chains[drawnLater].IsReleased);
+        Assert.False(chains[back].IsReleased);
+    }
+
+    [Fact]
+    public void AReplacedVersionsChainIsReleased()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var small = new WorldCompressedTexture(WorldTextureCompression.Bc1, 4, 4, [new byte[8]]);
+        var large = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, [new byte[32], new byte[8]]);
+        scene.ApplyTexture(new WorldTextureAsset(id, 4, 4, [], false) { Compressed = small });
+        scene.MarkTextureReloadable(id);
+        scene.ApplyTexture(new WorldTextureAsset(id, 8, 8, [], false) { Compressed = large });
+
+        scene.EvictIdleInactiveTextures(0, 20);
+
+        Assert.True(small.IsReleased);
+        Assert.False(large.IsReleased);
     }
 
     [Fact]

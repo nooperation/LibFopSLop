@@ -5,6 +5,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Services/RetainedSwapChain.cs implements the framework's window surface contracts, which are public but may change
+         with any version: check that file when the Avalonia version changes. AVA3001 is the warning that says so. -->
+    <AvaloniaAccessUnstablePrivateApis>true</AvaloniaAccessUnstablePrivateApis>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);AVA3001</MSBuildWarningsAsMessages>
     <!-- The Debug settings editor (DS1) shows each ViewerSettings property's <summary> as its comment, read from this
          file. Only that use matters, so missing or imperfect doc comments elsewhere are not warnings. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

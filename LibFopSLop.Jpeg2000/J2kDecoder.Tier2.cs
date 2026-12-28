@@ -775,8 +775,7 @@ internal sealed unsafe partial class J2kDecoder
                 }
                 if (partialBuffer || cblk.Corrupted)
                 {
-                    cblk.NumChunks = 0;
-                    cblk.Corrupted = true;
+                    StopBlock(cblk);
                     continue;
                 }
 
@@ -803,8 +802,7 @@ internal sealed unsafe partial class J2kDecoder
                     {
                         // Non-strict mode: skip this code-block (and the rest of the packet).
                         partialBuffer = true;
-                        cblk.Corrupted = true;
-                        cblk.NumChunks = 0;
+                        StopBlock(cblk);
                         break;
                     }
                     if (cblk.NumChunks == cblk.Chunks.Length)
@@ -832,6 +830,16 @@ internal sealed unsafe partial class J2kDecoder
         }
 
         return partialBuffer ? maxLength : (uint)(currentData - srcData);
+    }
+
+    /// <summary>No more data for this code-block; see <see cref="DropsCutBlocks"/> for what it already has.</summary>
+    private void StopBlock(CodeBlock cblk)
+    {
+        cblk.Corrupted = true;
+        if (DropsCutBlocks)
+        {
+            cblk.NumChunks = 0;
+        }
     }
 
     /// <summary>opj_t2_skip_packet_data.</summary>

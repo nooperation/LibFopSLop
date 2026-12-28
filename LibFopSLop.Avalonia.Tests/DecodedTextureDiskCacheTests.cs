@@ -7,26 +7,58 @@ namespace LibFopSLop.Avalonia.Tests;
 public sealed class DecodedTextureDiskCacheTests
 {
     [Theory]
-    [InlineData("0123456789abcdef0123456789abcdef-1024.rgba", true)]
-    [InlineData("0123456789abcdef0123456789abcdef-256-preview.rgba", true)]
-    [InlineData("0123456789abcdef0123456789abcdef-512-bake.rgba", false)]
-    [InlineData("0123456789abcdef0123456789abcdef-1024.rgba.0f.tmp", false)]
-    [InlineData("not-a-texture.rgba", false)]
-    public void IndexNamesAreWorldEntries(string fileName, bool indexed)
+    [InlineData("0123456789abcdef0123456789abcdef-1024.rgba", "1024")]
+    [InlineData("0123456789abcdef0123456789abcdef-256-start.rgba", "256 start")]
+    [InlineData("0123456789abcdef0123456789abcdef-512-bake.rgba", "512 bake")]
+    public async Task AFileOfTheOldLayoutMovesIntoTheStoreWhenItIsRead(string fileName, string entry)
     {
-        Assert.Equal(indexed, DecodedTextureDiskCache.TryParseIndexName(fileName, out var assetId));
-        Assert.Equal(indexed ? Guid.Parse("0123456789abcdef0123456789abcdef") : Guid.Empty, assetId);
+        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        var id = Guid.Parse("0123456789abcdef0123456789abcdef");
+        try
+        {
+            var rgba = Enumerable.Range(0, 8 * 8 * 4).Select(index => (byte)index).ToArray();
+            var directory = Path.Combine(root, "decoded-textures-v1");
+            Directory.CreateDirectory(directory);
+            // Magic, width, height, alpha, pixel bytes, no mips, not compressed, no levels
+            int[] numbers = [8, 8, 0, rgba.Length, 0, 0, 0];
+            var path = Path.Combine(directory, fileName);
+            await File.WriteAllBytesAsync(path, [.. "LFTEX004"u8, .. numbers.SelectMany(BitConverter.GetBytes), .. rgba]);
+            var (size, bake, preview) = (int.Parse(entry.Split(' ')[0]), entry.EndsWith("bake"), entry.EndsWith("start"));
+            for (var start = 0; start < 2; start++)
+            {
+                using var cache = new DecodedTextureDiskCache(root);
+                Assert.Equal([entry], cache.ListEntries(id));
+                Assert.Null(cache.TryRead(id, size * 2, bake, preview));
+                Assert.Equal(rgba, cache.TryRead(id, size, bake, preview)!.Rgba);
+                Assert.False(File.Exists(path));
+                await WaitUntilReadyAsync(cache, id, bake == false);
+                Assert.Equal(1, cache.IndexedAssets);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
-    [Fact]
-    public void IndexBitsSeparateDimensionsAndPreviews()
+    [Theory]
+    [InlineData("0123456789abcdef0123456789abcdef-1024.rgba.0f.tmp")]
+    [InlineData("0123456789abcdef0123456789abcdef-1024-other.rgba")]
+    [InlineData("not-a-texture.rgba")]
+    [InlineData("texture.rgba")]
+    public void OtherFilesAreLeftAlone(string fileName)
     {
-        Assert.True(DecodedTextureDiskCache.TryParseIndexName("0123456789abcdef0123456789abcdef-256-preview.rgba", out _, out var bit));
-        Assert.Equal(DecodedTextureDiskCache.IndexBit(256, preview: true), bit);
-        Assert.NotEqual(DecodedTextureDiskCache.IndexBit(256, preview: false), bit);
-        Assert.Equal(1, DecodedTextureDiskCache.IndexBit(128, preview: false));
-        Assert.Equal(1 << 11, DecodedTextureDiskCache.IndexBit(4096, preview: true));
-        Assert.Equal(0, DecodedTextureDiskCache.IndexBit(384, preview: false));
+        Assert.False(DecodedTextureDiskCache.TryParseOldName(fileName, out _));
+    }
+
+    private static async Task WaitUntilReadyAsync(DecodedTextureDiskCache cache, Guid assetId, bool expected)
+    {
+        for (var wait = 0; wait < 200 && (cache.IndexedAssets == 0 || cache.MayContain(assetId) != expected); wait++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(expected, cache.MayContain(assetId));
     }
 
     [Fact]
@@ -35,64 +67,22 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var (id, other) = (Guid.NewGuid(), Guid.NewGuid());
-            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256, CancellationToken.None);
-            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 512, CancellationToken.None);
-            await cache.WriteAsync(new WorldTextureAsset(other, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256, CancellationToken.None);
+            cache.Write(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256);
+            cache.Write(new WorldTextureAsset(id, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 512);
+            cache.Write(new WorldTextureAsset(other, 8, 8, new byte[8 * 8 * 4], HasAlpha: false), 256);
 
             cache.Remove(id);
 
             Assert.False(cache.MayContain(id));
             Assert.Empty(cache.ListEntries(id));
-            Assert.Null(await cache.TryReadAsync(id, 256, CancellationToken.None));
-            Assert.NotNull(await cache.TryReadAsync(other, 256, CancellationToken.None));
+            Assert.Null(cache.TryRead(id, 256));
+            Assert.NotNull(cache.TryRead(other, 256));
         }
         finally
         {
             Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task TheIndexSkipsReadsOfDimensionsThatWereNeverWritten()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var writer = new DecodedTextureDiskCache(root);
-            var id = Guid.NewGuid();
-            var rgba = Enumerable.Range(0, 8 * 8 * 4).Select(index => (byte)index).ToArray();
-            await writer.WriteAsync(new WorldTextureAsset(id, 8, 8, rgba, HasAlpha: false), 256, CancellationToken.None);
-
-            // A new instance indexes the directory; its 256 entry reads, other dimensions are known absent.
-            var cache = new DecodedTextureDiskCache(root);
-            for (var wait = 0; wait < 200 && cache.MightHave(Guid.NewGuid(), 256, preview: false); wait++)
-            {
-                await Task.Delay(10);
-            }
-
-            Assert.True(cache.MayContain(id));
-            Assert.True(cache.MightHave(id, 256, preview: false));
-            Assert.False(cache.MightHave(id, 512, preview: false));
-            Assert.False(cache.MightHave(id, 256, preview: true));
-            Assert.NotNull(await cache.TryReadAsync(id, 256, CancellationToken.None));
-            Assert.Null(await cache.TryReadAsync(id, 512, CancellationToken.None));
-
-            // Its own writes update the index.
-            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, rgba, HasAlpha: false), 512, CancellationToken.None);
-            Assert.True(cache.MightHave(id, 512, preview: false));
-            Assert.NotNull(await cache.TryReadAsync(id, 512, CancellationToken.None));
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
         }
     }
 
@@ -102,7 +92,7 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var id = Guid.NewGuid();
             var rgba = new byte[4 * 4 * 4];
             for (var index = 0; index < rgba.Length; index++)
@@ -111,9 +101,9 @@ public sealed class DecodedTextureDiskCacheTests
             }
 
             var source = new WorldTextureAsset(id, 4, 4, rgba, HasAlpha: true);
-            await cache.WriteAsync(source, 1024, CancellationToken.None);
+            cache.Write(source, 1024);
 
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
+            var restored = cache.TryRead(id, 1024);
 
             Assert.NotNull(restored);
             Assert.Equal(id, restored.Id);
@@ -123,7 +113,7 @@ public sealed class DecodedTextureDiskCacheTests
             Assert.Equal(rgba, restored.Rgba);
 
             // Low-quality tiers store their smaller copies under a separate key.
-            Assert.Null(await cache.TryReadAsync(id, 512, CancellationToken.None));
+            Assert.Null(cache.TryRead(id, 512));
         }
         finally
         {
@@ -141,49 +131,160 @@ public sealed class DecodedTextureDiskCacheTests
     }
 
     [Fact]
-    public async Task WritesLeaveNoTemporaryFilesAndCorruptOrLockedEntriesAreHandled()
+    public async Task PreviewsOfTheOldDecoderAreDeleted()
     {
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(root, "decoded-textures-v1");
+        Directory.CreateDirectory(directory);
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
-            var id = Guid.NewGuid();
-            var rgba = Enumerable.Range(0, 8 * 8 * 4).Select(index => (byte)index).ToArray();
-            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, rgba, HasAlpha: false), 1024, CancellationToken.None);
-
-            // No temporary files are left behind, and the entry reads back.
-            var file = Assert.Single(Directory.GetFiles(root, "*", SearchOption.AllDirectories));
-            Assert.NotNull(await cache.TryReadAsync(id, 1024, CancellationToken.None));
-
-            // An entry with a damaged header reads as a miss.
-            var bytes = await File.ReadAllBytesAsync(file);
-            Array.Clear(bytes, 0, 8);
-            await File.WriteAllBytesAsync(file, bytes);
-            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None));
-
-            // While another handle locks the entry, a write is skipped (its temporary file removed), not failed.
-            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            var spoiled = Path.Combine(directory, $"{Guid.NewGuid():N}-128-preview.rgba");
+            var good = Path.Combine(directory, $"{Guid.NewGuid():N}-128.rgba");
+            await File.WriteAllBytesAsync(spoiled, [1]);
+            await File.WriteAllBytesAsync(good, [1]);
+            using var cache = new DecodedTextureDiskCache(root);
+            for (var wait = 0; wait < 200 && cache.IndexedAssets == 0; wait++)
             {
-                await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, rgba, HasAlpha: false), 1024, CancellationToken.None);
+                await Task.Delay(20);
             }
 
-            Assert.Single(Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+            Assert.Equal(1, cache.IndexedAssets);
+            for (var wait = 0; wait < 200 && File.Exists(spoiled); wait++)
+            {
+                await Task.Delay(20);
+            }
 
-            // Rewriting replaces the damaged entry.
-            await cache.WriteAsync(new WorldTextureAsset(id, 8, 8, rgba, HasAlpha: false), 1024, CancellationToken.None);
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
-            Assert.NotNull(restored);
-            Assert.Equal(rgba, restored.Rgba);
+            Assert.False(File.Exists(spoiled));
+            Assert.True(File.Exists(good));
         }
         finally
         {
-            try
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASmallerSizeComesFromALargerEntry(bool bake)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        var previous = WorldTextureCompressionSupport.BcAvailable;
+        WorldTextureCompressionSupport.BcAvailable = true;
+        try
+        {
+            using var cache = new DecodedTextureDiskCache(root);
+            const int width = 512;
+            const int height = 256;
+            var rgba = new byte[width * height * 4];
+            for (var texel = 0; texel < width * height; texel++)
             {
-                Directory.Delete(root, recursive: true);
+                rgba[texel * 4] = (byte)(texel % width / 2);
+                // The left half is solid, the right half is not there
+                rgba[(texel * 4) + 3] = (byte)(texel % width < width / 2 ? 255 : 0);
             }
-            catch (IOException)
+
+            var id = Guid.NewGuid();
+            var asset = new WorldTextureAsset(id, width, height, rgba, HasAlpha: true)
             {
+                Compressed = WorldTextureAssetService.CompressWithMipChain(width, height, rgba, WorldTextureCompression.Bc3),
+            };
+            cache.Write(asset, 512, bake, keepPixels: false);
+            Assert.Null(cache.TryReadLarger(id, 512, bake));
+            Assert.Null(cache.TryReadLarger(Guid.NewGuid(), 128, bake));
+
+            var small = cache.TryReadLarger(id, 128, bake);
+            Assert.NotNull(small);
+            Assert.Equal((128, 64), (small.Width, small.Height));
+            Assert.Equal((128, 64), (small.Compressed!.Width, small.Compressed.Height));
+            Assert.Equal(asset.Compressed.Levels.Skip(2), small.Compressed.Levels);
+            Assert.True(small.HasAlpha);
+            Assert.Equal(asset.IsAlphaMask, small.IsAlphaMask);
+            var pixels = new byte[128 * 64 * 4];
+            for (var texel = 0; texel < 128 * 64; texel++)
+            {
+                pixels[(texel * 4) + 3] = (byte)(texel % 128 < 64 ? 255 : 0);
             }
+
+            Assert.Equal(WorldTextureAsset.BuildPickAlphaMask(128, 64, pixels), small.PickAlphaMask);
+
+            // The next visit finds it at its own size, and the larger one is still there
+            var own = cache.TryRead(id, 128, bake, pixelsRequired: false);
+            Assert.NotNull(own);
+            Assert.Equal((128, 64, small.IsAlphaMask), (own.Width, own.Height, own.IsAlphaMask));
+            Assert.Equal(small.Compressed.Levels, own.Compressed!.Levels);
+            Assert.Equal(small.PickAlphaMask, own.PickAlphaMask);
+            Assert.Equal(512, cache.TryRead(id, 512, bake, pixelsRequired: false)!.Width);
+        }
+        finally
+        {
+            WorldTextureCompressionSupport.BcAvailable = previous;
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OnlyACompressedChainWithThatLevelCanBeReduced()
+    {
+        var chain = new WorldCompressedTexture(WorldTextureCompression.Bc1, 256, 256, [new byte[32768]]);
+        var single = new WorldTextureAsset(Guid.NewGuid(), 256, 256, [], HasAlpha: false) { Compressed = chain };
+        Assert.Null(single.WithoutFinestLevels(128));
+        Assert.Same(single, single.WithoutFinestLevels(256));
+        Assert.Null(new WorldTextureAsset(Guid.NewGuid(), 256, 256, new byte[256 * 256 * 4], HasAlpha: false).WithoutFinestLevels(256));
+
+        // One that still has its pixels keeps them, as large as the chain
+        var rgba = Enumerable.Repeat((byte)200, 256 * 128 * 4).ToArray();
+        var both = new WorldTextureAsset(Guid.NewGuid(), 256, 128, rgba, HasAlpha: false)
+        {
+            Compressed = WorldTextureAssetService.CompressWithMipChain(256, 128, rgba, WorldTextureCompression.Bc1),
+        };
+        var small = both.WithoutFinestLevels(64)!;
+        Assert.Equal((64, 32, 64 * 32 * 4), (small.Width, small.Height, small.Rgba.Length));
+        Assert.All(small.Rgba, static value => Assert.Equal(200, value));
+        Assert.Equal(both.Compressed.Levels.Skip(2), small.Compressed!.Levels);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEntryWhosePixelsNobodyAskedForLosesThem(bool hasAlpha)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
+        var previous = WorldTextureCompressionSupport.BcAvailable;
+        WorldTextureCompressionSupport.BcAvailable = true;
+        try
+        {
+            using var cache = new DecodedTextureDiskCache(root);
+            const int size = 64;
+            var rgba = new byte[size * size * 4];
+            for (var texel = 0; texel < size * size; texel++)
+            {
+                rgba[(texel * 4) + 1] = (byte)texel;
+                rgba[(texel * 4) + 3] = (byte)(hasAlpha && texel % 5 == 0 ? 0 : 255);
+            }
+
+            var asset = new WorldTextureAsset(Guid.NewGuid(), size, size, rgba, hasAlpha)
+            {
+                Compressed = WorldTextureCompressor.Compress(size, size, rgba, hasAlpha, mipLevels: null),
+            };
+            cache.Write(asset, 512);
+            // Read for its pixels it stays as it is
+            Assert.Equal(rgba, cache.TryRead(asset.Id, 512)!.Rgba);
+            Assert.Equal(rgba, cache.TryRead(asset.Id, 512)!.Rgba);
+
+            var first = cache.TryRead(asset.Id, 512, pixelsRequired: false)!;
+            var written = cache.Measure();
+            Assert.Null(cache.TryRead(asset.Id, 512));
+            var second = cache.TryRead(asset.Id, 512, pixelsRequired: false)!;
+            Assert.Equal(written, cache.Measure());
+            Assert.Equal((first.Width, first.HasAlpha, first.IsAlphaMask), (second.Width, second.HasAlpha, second.IsAlphaMask));
+            Assert.Equal(first.PickAlphaMask, second.PickAlphaMask);
+            Assert.Equal(asset.Compressed!.Levels, second.Compressed!.Levels);
+        }
+        finally
+        {
+            WorldTextureCompressionSupport.BcAvailable = previous;
+            Directory.Delete(root, recursive: true);
         }
     }
 
@@ -195,7 +296,7 @@ public sealed class DecodedTextureDiskCacheTests
         WorldTextureCompressionSupport.BcAvailable = true;
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             const int size = 64;
             var rgba = new byte[size * size * 4];
             for (var texel = 0; texel < size * size; texel++)
@@ -211,10 +312,10 @@ public sealed class DecodedTextureDiskCacheTests
             {
                 Compressed = WorldTextureCompressor.Compress(size, size, rgba, hasAlpha: true, mipLevels: null),
             };
-            await cache.WriteAsync(asset, 1024, CancellationToken.None, keepPixels: false);
-            var slimBytes = new FileInfo(Assert.Single(Directory.GetFiles(root, "*", SearchOption.AllDirectories))).Length;
+            cache.Write(asset, 1024, keepPixels: false);
+            var slimBytes = cache.Measure();
 
-            var uploadOnly = await cache.TryReadAsync(id, 1024, CancellationToken.None, pixelsRequired: false);
+            var uploadOnly = cache.TryRead(id, 1024, pixelsRequired: false);
             Assert.NotNull(uploadOnly);
             Assert.Empty(uploadOnly.Rgba);
             Assert.True(uploadOnly.HasAlpha);
@@ -224,18 +325,18 @@ public sealed class DecodedTextureDiskCacheTests
 
             // Pixel readers, and hosts whose context reported no S3TC, decode the asset instead. Before a context has
             // reported (login, World view not open yet) or after it is lost, a BC host still reads the slim entry.
-            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None));
+            Assert.Null(cache.TryRead(id, 1024));
             WorldTextureCompressionSupport.ContextLost();
-            Assert.NotNull(await cache.TryReadAsync(id, 1024, CancellationToken.None, pixelsRequired: false));
+            Assert.NotNull(cache.TryRead(id, 1024, pixelsRequired: false));
             WorldTextureCompressionSupport.Configure(new WorldTextureCompressionCapabilities(false, false, false, false));
-            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None, pixelsRequired: false));
+            Assert.Null(cache.TryRead(id, 1024, pixelsRequired: false));
             WorldTextureCompressionSupport.Configure(new WorldTextureCompressionCapabilities(true, false, false, false));
 
-            // The full entry a pixel reader writes replaces it and is several times larger.
-            await cache.WriteAsync(asset, 1024, CancellationToken.None);
-            var fullBytes = new FileInfo(Assert.Single(Directory.GetFiles(root, "*", SearchOption.AllDirectories))).Length;
+            // The full entry a pixel reader writes takes its place and is several times larger.
+            cache.Write(asset, 1024);
+            var fullBytes = cache.Measure() - slimBytes;
             Assert.True(fullBytes > slimBytes * 3, $"{fullBytes} vs {slimBytes}");
-            Assert.Equal(rgba, (await cache.TryReadAsync(id, 1024, CancellationToken.None))!.Rgba);
+            Assert.Equal(rgba, cache.TryRead(id, 1024)!.Rgba);
         }
         finally
         {
@@ -258,7 +359,7 @@ public sealed class DecodedTextureDiskCacheTests
         WorldTextureCompressionSupport.BcAvailable = true;
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             const int size = 8;
             var rgba = new byte[size * size * 4];
             for (var texel = 0; texel < size * size; texel++)
@@ -274,10 +375,11 @@ public sealed class DecodedTextureDiskCacheTests
             {
                 Compressed = WorldTextureCompressor.Compress(size, size, rgba, hasAlpha: true, mipLevels: null),
             };
-            await cache.WriteAsync(alpha, 1024, CancellationToken.None);
+            cache.Write(alpha, 1024);
 
-            var uploadOnly = await cache.TryReadAsync(alphaId, 1024, CancellationToken.None, pixelsRequired: false);
-            var full = await cache.TryReadAsync(alphaId, 1024, CancellationToken.None);
+            // In this order: a read that does not want the pixels drops them from the entry
+            var full = cache.TryRead(alphaId, 1024);
+            var uploadOnly = cache.TryRead(alphaId, 1024, pixelsRequired: false);
 
             Assert.NotNull(uploadOnly);
             Assert.NotNull(full);
@@ -296,14 +398,13 @@ public sealed class DecodedTextureDiskCacheTests
                 opaquePixels[texel * 4 + 3] = 255;
             }
 
-            await cache.WriteAsync(
+            cache.Write(
                 new WorldTextureAsset(opaqueId, size, size, opaquePixels, HasAlpha: false)
                 {
                     Compressed = WorldTextureCompressor.Compress(size, size, opaquePixels, hasAlpha: false, mipLevels: null),
                 },
-                1024,
-                CancellationToken.None);
-            var opaque = await cache.TryReadAsync(opaqueId, 1024, CancellationToken.None, pixelsRequired: false);
+                1024);
+            var opaque = cache.TryRead(opaqueId, 1024, pixelsRequired: false);
             Assert.NotNull(opaque);
             Assert.Empty(opaque.Rgba);
             Assert.False(opaque.IsAlphaMask);
@@ -311,8 +412,9 @@ public sealed class DecodedTextureDiskCacheTests
             Assert.NotNull(opaque.Compressed);
 
             // A host that cannot upload the chain still gets the pixels.
+            cache.Write(alpha, 1024);
             WorldTextureCompressionSupport.BcAvailable = false;
-            var noBc = await cache.TryReadAsync(alphaId, 1024, CancellationToken.None, pixelsRequired: false);
+            var noBc = cache.TryRead(alphaId, 1024, pixelsRequired: false);
             Assert.NotNull(noBc);
             Assert.Equal(rgba, noBc.Rgba);
         }
@@ -338,7 +440,7 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var id = Guid.NewGuid();
             var rgba = new byte[8 * 8 * 4];
             for (var index = 0; index < rgba.Length; index++)
@@ -354,15 +456,12 @@ public sealed class DecodedTextureDiskCacheTests
                 MipLevels = [mip],
                 Compressed = new WorldCompressedTexture(WorldTextureCompression.Bc1, 8, 8, compressedLevels),
             };
-            await cache.WriteAsync(source, 1024, CancellationToken.None);
+            cache.Write(source, 1024);
 
-            var path = Path.Combine(root, "decoded-textures-v1", $"{id:N}-1024.rgba");
-            var bytes = await File.ReadAllBytesAsync(path);
-            Assert.Equal("LFTEX004"u8.ToArray(), bytes[..8]);
-            // Header (36) + RGBA (256) + two length-prefixed compressed levels; no RGBA mip block.
-            Assert.Equal(36 + rgba.Length + 2 * (4 + 8), bytes.Length);
+            // Header (36) + RGBA (256) + two length-prefixed compressed levels; no RGBA mip block. And the store's 16 + 40.
+            Assert.Equal(36 + rgba.Length + (2 * (4 + 8)) + 56, cache.Measure());
 
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
+            var restored = cache.TryRead(id, 1024);
 
             Assert.NotNull(restored);
             Assert.Equal(rgba, restored.Rgba);
@@ -396,7 +495,7 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var id = Guid.NewGuid();
             var rgba = new byte[12 * 4 * 4];
             rgba[3] = 128;
@@ -406,9 +505,9 @@ public sealed class DecodedTextureDiskCacheTests
             {
                 Compressed = new WorldCompressedTexture(WorldTextureCompression.Bc3, 12, 4, [level]),
             };
-            await cache.WriteAsync(source, 1024, CancellationToken.None);
+            cache.Write(source, 1024);
 
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
+            var restored = cache.TryRead(id, 1024);
 
             Assert.NotNull(restored);
             Assert.True(restored.HasAlpha);
@@ -439,7 +538,7 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var id = Guid.NewGuid();
             var rgba = new byte[4 * 4 * 4];
             for (var index = 0; index < rgba.Length; index++)
@@ -455,9 +554,9 @@ public sealed class DecodedTextureDiskCacheTests
             {
                 MipLevels = [mip1, mip2],
             };
-            await cache.WriteAsync(source, 1024, CancellationToken.None);
+            cache.Write(source, 1024);
 
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
+            var restored = cache.TryRead(id, 1024);
 
             Assert.NotNull(restored);
             Assert.Equal(rgba, restored.Rgba);
@@ -483,139 +582,12 @@ public sealed class DecodedTextureDiskCacheTests
     }
 
     [Fact]
-    public async Task ReadsVersionThreeEntriesAndRewritesThemWithoutRgbaMips()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var cache = new DecodedTextureDiskCache(root);
-            var id = Guid.NewGuid();
-            var directory = Path.Combine(root, "decoded-textures-v1");
-            Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, $"{id:N}-1024.rgba");
-            var rgba = new byte[2 * 2 * 4];
-            for (var index = 0; index < rgba.Length; index++)
-            {
-                rgba[index] = (byte)(index + 1);
-            }
-
-            var mip = new byte[] { 7, 7, 7, 7 };
-            byte[] level0 = [1, 2, 3, 4, 5, 6, 7, 8];
-            byte[] level1 = [9, 10, 11, 12, 13, 14, 15, 16];
-            var header = new byte[32];
-            "LFTEX003"u8.CopyTo(header);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), 2);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), 2);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), 0);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(20), rgba.Length);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(24), 1);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(28), (int)WorldTextureCompression.Bc1);
-            await File.WriteAllBytesAsync(path, [.. header, .. rgba, .. Block(mip), .. Block(level0), .. Block(level1)]);
-
-            // Entries placed behind the cache's back are found by a cache opened afterwards (its index lists them).
-            cache = new DecodedTextureDiskCache(root);
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
-
-            // The legacy read returns exactly what version 3 stored.
-            Assert.NotNull(restored);
-            Assert.Equal(rgba, restored.Rgba);
-            Assert.NotNull(restored.MipLevels);
-            Assert.Equal(mip, Assert.Single(restored.MipLevels));
-            Assert.NotNull(restored.Compressed);
-            Assert.Equal(2, restored.Compressed.Levels.Count);
-
-            // ...and migrates the entry to version 4 without the RGBA mip block.
-            var rewritten = await File.ReadAllBytesAsync(path);
-            Assert.Equal("LFTEX004"u8.ToArray(), rewritten[..8]);
-            Assert.Equal(36 + rgba.Length + 2 * (4 + 8), rewritten.Length);
-
-            var reread = await cache.TryReadAsync(id, 1024, CancellationToken.None);
-            Assert.NotNull(reread);
-            Assert.Equal(rgba, reread.Rgba);
-            Assert.Null(reread.MipLevels);
-            Assert.NotNull(reread.Compressed);
-            Assert.Equal(level0, reread.Compressed.Levels[0]);
-            Assert.Equal(level1, reread.Compressed.Levels[1]);
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(root))
-                {
-                    Directory.Delete(root, recursive: true);
-                }
-            }
-            catch (IOException)
-            {
-            }
-        }
-
-        static byte[] Block(byte[] payload)
-        {
-            var block = new byte[4 + payload.Length];
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(block, payload.Length);
-            payload.CopyTo(block, 4);
-            return block;
-        }
-    }
-
-    [Fact]
-    public async Task ReadsVersionOneRgbaEntries()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var cache = new DecodedTextureDiskCache(root);
-            var id = Guid.NewGuid();
-            var directory = Path.Combine(root, "decoded-textures-v1");
-            Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, $"{id:N}-1024.rgba");
-            var rgba = new byte[4 * 4 * 4];
-            for (var index = 0; index < rgba.Length; index++)
-            {
-                rgba[index] = (byte)(index + 1);
-            }
-
-            var header = new byte[24];
-            "LFTEX001"u8.CopyTo(header);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(8), 4);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12), 4);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16), 0);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(20), rgba.Length);
-            await File.WriteAllBytesAsync(path, [.. header, .. rgba]);
-
-            // Entries placed behind the cache's back are found by a cache opened afterwards (its index lists them).
-            cache = new DecodedTextureDiskCache(root);
-            var restored = await cache.TryReadAsync(id, 1024, CancellationToken.None);
-
-            Assert.NotNull(restored);
-            Assert.Equal(rgba, restored.Rgba);
-            Assert.Null(restored.MipLevels);
-            Assert.Null(restored.Compressed);
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(root))
-                {
-                    Directory.Delete(root, recursive: true);
-                }
-            }
-            catch (IOException)
-            {
-            }
-        }
-    }
-
-    [Fact]
     public async Task RejectsVersionTwoEntriesWrittenByTheBrokenConversion()
     {
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
             var id = Guid.NewGuid();
             var directory = Path.Combine(root, "decoded-textures-v1");
             Directory.CreateDirectory(directory);
@@ -633,7 +605,7 @@ public sealed class DecodedTextureDiskCacheTests
 
             // Version 2 wrote all-zero RGBA after the InstallPixels regression; those entries must never
             // reach the renderer again, so an unknown magic is a miss and the texture is decoded fresh.
-            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None));
+            Assert.Null(cache.TryRead(id, 1024));
         }
         finally
         {
@@ -656,9 +628,9 @@ public sealed class DecodedTextureDiskCacheTests
         var root = Path.Combine(Path.GetTempPath(), "fopslop-decoded-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var cache = new DecodedTextureDiskCache(root);
+            using var cache = new DecodedTextureDiskCache(root);
 
-            Assert.Null(await cache.TryReadAsync(Guid.NewGuid(), 1024, CancellationToken.None));
+            Assert.Null(cache.TryRead(Guid.NewGuid(), 1024));
 
             var directory = Path.Combine(root, "decoded-textures-v1");
             Directory.CreateDirectory(directory);
@@ -666,7 +638,7 @@ public sealed class DecodedTextureDiskCacheTests
             var path = Path.Combine(directory, $"{id:N}-1024.rgba");
             await File.WriteAllBytesAsync(path, "not a texture"u8.ToArray());
 
-            Assert.Null(await cache.TryReadAsync(id, 1024, CancellationToken.None));
+            Assert.Null(cache.TryRead(id, 1024));
         }
         finally
         {

@@ -15,7 +15,7 @@ namespace LibFopSLop.Tests
             {
                 var handle = 0x000003E80000012CUL;
                 var snapshot = CreateSnapshot(handle);
-                var path = Path.Combine(root, $"{handle:X16}.objects.gz");
+                var path = Path.Combine(root, $"{handle:X16}.objects");
                 using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
                 cache.Store(handle, snapshot.LocalId, crc: 4242, snapshot);
                 cache.Flush();
@@ -141,7 +141,7 @@ namespace LibFopSLop.Tests
             try
             {
                 var handle = 0x000003E80000012DUL;
-                var path = Path.Combine(root, $"{handle:X16}.objects.gz");
+                var path = Path.Combine(root, $"{handle:X16}.objects");
                 Directory.CreateDirectory(root);
                 File.WriteAllBytes(path, "not an object cache"u8.ToArray());
 
@@ -341,7 +341,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static ObjectDiskCache.CacheRowFile Row(uint localId, int seen, uint parent = 0, Guid id = default, Guid item = default, ObjectFlags flags = 0)
+        private static ObjectCacheFile.Row Row(uint localId, int seen, uint parent = 0, Guid id = default, Guid item = default, ObjectFlags flags = 0)
         {
             var snapshot = CreateSnapshot(1) with
             {
@@ -351,10 +351,10 @@ namespace LibFopSLop.Tests
                 AttachmentItemId = item,
                 Flags = flags,
             };
-            return new ObjectDiskCache.CacheRowFile { LocalId = localId, Crc = 1, Seen = seen, Snapshot = snapshot };
+            return new ObjectCacheFile.Row { LocalId = localId, Crc = 1, Seen = seen, Snapshot = snapshot };
         }
 
-        private static uint[] Usable(params ObjectDiskCache.CacheRowFile[] rows)
+        private static uint[] Usable(params ObjectCacheFile.Row[] rows)
         {
             return [.. ObjectDiskCache.SelectUsable(rows, 1000, static _ => false).Select(static row => row.LocalId).Order()];
         }
@@ -449,7 +449,7 @@ namespace LibFopSLop.Tests
                 Directory.CreateDirectory(root);
                 var handle = 0x000003E800000136UL;
                 var abandoned = Path.Combine(root, "0000000000000001.objects.gz.aa.tmp");
-                var current = Path.Combine(root, "0000000000000001.objects.gz.bb.tmp");
+                var current = Path.Combine(root, "0000000000000001.objects.bb.tmp");
                 File.WriteAllText(abandoned, "x");
                 File.WriteAllText(current, "x");
                 File.SetLastWriteTimeUtc(abandoned, DateTime.UtcNow.AddHours(-2));

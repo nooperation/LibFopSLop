@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Avalonia.OpenGL;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -462,7 +463,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _currentFieldOfView,
                 aspect,
                 0.1f,
-                _lastDrawDistance + 64f);
+                WorldSkyline.FarPlane(_lastDrawDistance));
             Matrix4x4.Invert(projection, out var inverseProjection);
 
             // The camera focus point (alt-zoom target / avatar focus) is the subject distance. Smooth

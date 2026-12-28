@@ -30,7 +30,11 @@
   Sets LIBFOPSLOP_WORLD_FIXTURE_MOVING=1.
 
 .PARAMETER Edit
-  Sets LIBFOPSLOP_WORLD_FIXTURE_EDIT=1.
+  Sets LIBFOPSLOP_WORLD_FIXTURE_EDIT=1: every 5 s one static box changes, which builds the static mesh anew.
+
+.PARAMETER Blink
+  Sets LIBFOPSLOP_WORLD_FIXTURE_EDIT=blink: every 2 s one box changes its size and tint in place. After four
+  times it leaves the static mesh (/status renderer.meshBuilds.restyledObjects) and causes no more static builds.
 
 .PARAMETER Foliage
   Sets LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE=1: one species-textured grass object is planted behind the
@@ -52,6 +56,7 @@ param(
     [int]$Alpha = 0,
     [switch]$Moving,
     [switch]$Edit,
+    [switch]$Blink,
     [switch]$Foliage,
     [switch]$Grab,
     [ValidateSet('Debug', 'Release')]
@@ -76,6 +81,7 @@ if ($Particles -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_PARTICLES = [string]$Parti
 if ($Alpha -gt 0) { $env:LIBFOPSLOP_WORLD_FIXTURE_ALPHA = [string]$Alpha }
 if ($Moving) { $env:LIBFOPSLOP_WORLD_FIXTURE_MOVING = '1' }
 if ($Edit) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = '1' }
+if ($Blink) { $env:LIBFOPSLOP_WORLD_FIXTURE_EDIT = 'blink' }
 if ($Foliage) { $env:LIBFOPSLOP_WORLD_FIXTURE_FOLIAGE = '1' }
 if ($Grab) { $env:LIBFOPSLOP_WORLD_FIXTURE_GRAB = '1' }
 

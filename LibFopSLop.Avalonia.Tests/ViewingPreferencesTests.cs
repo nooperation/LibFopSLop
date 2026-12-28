@@ -126,7 +126,7 @@ public sealed class ViewingPreferencesTests
             File.WriteAllBytes(old, new byte[6000]);
             File.WriteAllBytes(recent, new byte[6000]);
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-3));
-            var cache = new DecodedTextureDiskCache(root.FullName);
+            using var cache = new DecodedTextureDiskCache(root.FullName);
 
             cache.SetLimit(10_000);
             for (var wait = 0; wait < 100 && File.Exists(old); wait++)

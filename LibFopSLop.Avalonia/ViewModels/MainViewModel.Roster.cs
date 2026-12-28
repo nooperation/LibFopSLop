@@ -3380,8 +3380,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
-            var parent = client.Objects.GetObserved().FirstOrDefault(
-                candidate => candidate.LocalId == snapshot.ParentLocalId && candidate.RegionHandle == snapshot.RegionHandle);
+            client.Objects.TryGetObservedByLocalId(snapshot.RegionHandle, snapshot.ParentLocalId, out var parent);
             // The own avatar can be missing from the observed set just after a region change.
             return parent is null ? snapshot.AttachmentItemId != Guid.Empty : parent.Pcode == 47;
         }

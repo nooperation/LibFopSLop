@@ -173,6 +173,23 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (_framesRest)
+            {
+                // The rate is held down on purpose. It says nothing about the frames to come when the camera moves
+                _slowRestingFrames = CountSlowRestingFrames(_slowRestingFrames, frameDelta, _restingFrameRate);
+                _restEndedAt = double.NaN;
+            }
+            else
+            {
+                _slowRestingFrames = 0;
+                if (_levelsBeforeRest is not null && double.IsNaN(_restEndedAt))
+                {
+                    _restEndedAt = frameTimestamp / (double)Stopwatch.Frequency;
+                }
+            }
+
+            var recovers = _framesRest && _slowRestingFrames < SlowRestingFramesJudged;
+
             var topLevel = global::Avalonia.Controls.TopLevel.GetTopLevel(this);
             if (topLevel is global::Avalonia.Controls.Window window && window.IsActive == false)
             {
@@ -198,6 +215,18 @@ namespace LibFopSLop.Avalonia.Controls
             var gpuAvailable = _dynamicResolutionForceCpu == false
                 && (string.Equals(_dynamicGpuSource, "frame-queries", StringComparison.Ordinal) == true
                     || string.Equals(_dynamicGpuSource, "stage-queries", StringComparison.Ordinal) == true);
+            var controller = isActive ? _dynamicResolution : _fixedResolution;
+            if (recovers)
+            {
+                var isReduced = controller.Scale < controller.MaximumScale || _liteDetailController.Detail < 1.0;
+                if (MayRecoverAtRest(gpuAvailable, _dynamicGpuFrameSample, _dynamicLastRenderMilliseconds, targetMilliseconds, isReduced) == false)
+                {
+                    return;
+                }
+
+                _levelsBeforeRest ??= (controller.Scale, _liteDetailController.Detail);
+            }
+
             var sample = new DynamicResolutionSample(
                 frameTimestamp / (double)Stopwatch.Frequency,
                 targetMilliseconds,
@@ -205,10 +234,25 @@ namespace LibFopSLop.Avalonia.Controls
                 _dynamicGpuFrameSample,
                 _dynamicLastRenderMilliseconds,
                 stageMilliseconds,
-                frameDelta * 1000.0);
-            var controller = isActive ? _dynamicResolution : _fixedResolution;
+                recovers ? targetMilliseconds : frameDelta * 1000.0);
+            var scaleBefore = controller.Scale;
+            var detailBefore = _liteDetailController.Detail;
             var changed = controller.Update(sample);
             AdaptLiteDetail(controller, sample.TimeSeconds, targetMilliseconds);
+            if (_framesRest == false && _levelsBeforeRest is { } levels)
+            {
+                if (sample.TimeSeconds - _restEndedAt > ReturnToLevelsSeconds)
+                {
+                    _levelsBeforeRest = null;
+                }
+                else if (controller.Scale < scaleBefore || _liteDetailController.Detail < detailBefore)
+                {
+                    controller.DropTo(sample.TimeSeconds, levels.Scale);
+                    _liteDetailController.DropTo(sample.TimeSeconds, levels.Detail);
+                    _levelsBeforeRest = null;
+                }
+            }
+
             if (isActive == false)
             {
                 return;

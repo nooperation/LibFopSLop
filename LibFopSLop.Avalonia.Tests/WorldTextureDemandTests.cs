@@ -4,6 +4,30 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class WorldTextureDemandTests
 {
+    [Theory]
+    [InlineData(128, 512, true, 256)]
+    [InlineData(256, 512, true, 256)]
+    [InlineData(512, 512, true, 512)]
+    [InlineData(1024, 512, true, 512)]
+    [InlineData(128, 128, true, 128)]
+    [InlineData(128, 1024, false, 1024)]
+    public void LiteModeLooksUpWhatItUploads(int wanted, int largest, bool fitting, int expected)
+    {
+        Assert.Equal(expected, WorldTextureAssetService.SelectWarmDimension(wanted, largest, fitting));
+    }
+
+    [Theory]
+    [InlineData(0f, 5000, 5000, 1.0, true)]
+    [InlineData(0f, 5000, 5000, 3.0, false)]
+    [InlineData(0.5f, 5000, 5000, 1.0, false)]
+    [InlineData(0f, 5100, 5000, 1.0, true)]
+    [InlineData(0f, 5200, 5000, 1.0, false)]
+    [InlineData(0f, 40, 0, 1.0, false)]
+    public void TheDetailScanWaitsOnlyForAStandingCameraInASettledScene(float moved, int objects, int objectsThen, double seconds, bool waits)
+    {
+        Assert.Equal(waits, LibFopSLop.Avalonia.ViewModels.MainViewModel.CanDelayLodScan(moved, objects, objectsThen, seconds));
+    }
+
     [Fact]
     public void PriorityFollowsProjectedCoverageAndViewCone()
     {
@@ -13,6 +37,22 @@ public sealed class WorldTextureDemandTests
         Assert.Equal(3, WorldTextureAssetService.DemandPriority(0.01f, offScreen: false));
         Assert.Equal(4, WorldTextureAssetService.DemandPriority(0.30f, offScreen: true));
     }
+
+    [Theory]
+    [InlineData(true, false, false, 1024)]
+    [InlineData(false, true, false, 1024)]
+    [InlineData(false, false, false, 512)]
+    [InlineData(true, false, true, 512)]
+    [InlineData(false, true, true, 512)]
+    [InlineData(false, false, true, 256)]
+    public void SkinsAreHalfAsLargeInLiteMode(bool isSelf, bool isNear, bool lite, int expected) =>
+        Assert.Equal(expected, WorldTextureAssetService.SelectBakeDimension(isSelf, isNear, lite));
+
+    [Theory]
+    [InlineData(256, 64 * 1024)]
+    [InlineData(512, 256 * 1024)]
+    public void TheStartOfASkinGrowsWithItsPixels(int dimension, int expected) =>
+        Assert.Equal(expected, WorldTextureAssetService.SelectBakeStart(dimension));
 
     [Fact]
     public void BakesRedecodeOnlyWhenTheWantedSizeAddsOrDropsTexels()

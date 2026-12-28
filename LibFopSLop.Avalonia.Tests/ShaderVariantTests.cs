@@ -141,6 +141,52 @@ public sealed class ShaderVariantTests
         Assert.Equal(DebugZero | Lite, GlProgramVariantGroup.ApplyLiteShading(DebugZero, 2, 1));
     }
 
+    [Fact]
+    public void TheStandInHoldsLiteShadingAloneAndEveryUniformHasALocation()
+    {
+        var (_, vertex, fragment) = WorldShaderSources(global::Avalonia.OpenGL.GlProfileType.OpenGLES)[0];
+
+        // The stand-in finds these by their text
+        Assert.Contains(GlProgramVariantGroup.LiteShadingTest, fragment, StringComparison.Ordinal);
+        var standIn = GlProgramVariantGroup.CreateStandInFragment(fragment);
+        Assert.StartsWith("#version", standIn, StringComparison.Ordinal);
+        Assert.DoesNotContain(GlProgramVariantGroup.LiteShadingTest, standIn, StringComparison.Ordinal);
+        Assert.Contains("const int uLiteShading = 1;", standIn, StringComparison.Ordinal);
+        Assert.Contains("const float uLegacyBump = 0.0;", standIn, StringComparison.Ordinal);
+        Assert.Contains("const int uDebugView = 0;", standIn, StringComparison.Ordinal);
+
+        var locations = GlProgramVariantGroup.AssignLocations(vertex, fragment);
+        Assert.Equal(Enumerable.Range(0, locations.Length), locations.Select(static entry => entry.Location));
+        Assert.Equal(locations.Length, locations.Select(static entry => entry.Name).Distinct().Count());
+        // An array or a block would need more than one location, or none
+        var declared = (vertex + "\n" + fragment).Split('\n').Where(static line => line.TrimStart().StartsWith("uniform ", StringComparison.Ordinal));
+        Assert.All(declared, line => Assert.Contains(locations, entry => line.Contains($" {entry.Name};", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void TheVariantThatEndsTheStandInForMostDrawsIsCompiledFirst()
+    {
+        const int Whole = -1;
+        // The second serves the first and the third as well
+        Assert.Equal(1, GlProgramVariantGroup.SelectNext([(Mode0 | LightsZero, 50, 50), (Mode0, 10, 10), (Mode0 | SkinZero, 40, 40), (Whole, 0, 0)]));
+        Assert.Equal(0, GlProgramVariantGroup.SelectNext([(Mode1, 200, 200), (Mode0, 10, 10), (Mode0 | SkinZero, 40, 40), (Whole, 0, 0)]));
+        // None is missing any more: the most used
+        Assert.Equal(2, GlProgramVariantGroup.SelectNext([(Whole, 0, 0), (Mode0 | LightsZero, 0, 5), (Mode0 | SkinZero, 0, 9)]));
+        Assert.Equal(1, GlProgramVariantGroup.SelectNext([(Whole, 0, 0), (Mode0, 0, 0)]));
+    }
+
+    [Theory]
+    [InlineData(1, null, 1)]
+    [InlineData(2, null, 1)]
+    [InlineData(4, null, 2)]
+    [InlineData(16, null, 4)]
+    [InlineData(2, "3", 3)]
+    [InlineData(2, "0", 1)]
+    public void FewProcessorsCompileOneProgramAtATime(int processors, string? chosen, int expected)
+    {
+        Assert.Equal(expected, GlProgramVariantGroup.SelectMostCompiles(processors, chosen));
+    }
+
     private static IReadOnlyList<(string Name, string VertexShader, string FragmentShader)> WorldShaderSources(global::Avalonia.OpenGL.GlProfileType profile)
     {
         var method = typeof(WorldViewport).GetMethod("GetShaderSources", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
@@ -181,7 +227,10 @@ public sealed class ShaderVariantTests
         Assert.Contains("uniform float uSkinEnabled;", vertex, StringComparison.Ordinal);
 
         // Array page, other coordinate sets possibly in use, skinned: the shader as written.
-        Assert.Equal(vertex, GlProgramVariantGroup.SpecializeVertex(vertex, Mode0 | BaseArray));
+        // But for the material table, which has a program of its own.
+        Assert.Equal(
+            vertex.Replace(GlProgramVariantGroup.MaterialTableTest, "if (false)", StringComparison.Ordinal),
+            GlProgramVariantGroup.SpecializeVertex(vertex, Mode0 | BaseArray));
 
         var plain = GlProgramVariantGroup.SpecializeVertex(vertex, Mode0 | BaseArray | PlainCoordinates | SkinZero);
         Assert.DoesNotContain(GlProgramVariantGroup.ExtraCoordinate1Assignment, plain, StringComparison.Ordinal);

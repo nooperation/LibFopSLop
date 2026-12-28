@@ -1,164 +1,131 @@
+using System.Text;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Tests;
 
-public sealed class MeshBlockDiskCacheTests
+public sealed class MeshBlockDiskCacheTests : IDisposable
 {
-    [Fact]
-    public async Task RoundTripsHeaderAndFetchedBlocks()
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
-        try
+        if (Directory.Exists(_directory))
         {
-            var cache = new MeshBlockDiskCache(directory);
-            var assetId = Guid.NewGuid();
-            var header = new byte[] { 1, 2, 3, 4 };
-            var blocks = new Dictionary<string, byte[]>(StringComparer.Ordinal)
-            {
-                ["high_lod"] = [10, 20, 30],
-                ["skin"] = [40, 50],
-            };
-
-            await cache.WriteAsync(assetId, new SecondLifeMeshBlockSet(header, blocks), CancellationToken.None);
-            var read = await cache.TryReadAsync(assetId, CancellationToken.None);
-
-            Assert.NotNull(read);
-            Assert.Equal(header, read.Header);
-            Assert.Equal(blocks["high_lod"], read.Blocks["high_lod"]);
-            Assert.Equal(blocks["skin"], read.Blocks["skin"]);
-            Assert.Null(await cache.TryReadAsync(Guid.NewGuid(), CancellationToken.None));
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
+            Directory.Delete(_directory, recursive: true);
         }
     }
 
     [Fact]
-    public async Task AReadOpensOnlyIndexedFilesAndRefreshesOnlyAStaleTime()
+    public void RoundTripsHeaderAndFetchedBlocks()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
-        try
+        var assetId = Guid.NewGuid();
+        var header = new byte[] { 1, 2, 3, 4 };
+        using (var cache = new MeshBlockDiskCache(_directory))
         {
-            var written = Guid.NewGuid();
-            var blockSet = new SecondLifeMeshBlockSet([1, 2, 3, 4], new Dictionary<string, byte[]> { ["high_lod"] = [5, 6] });
-            await new MeshBlockDiskCache(directory).WriteAsync(written, blockSet, CancellationToken.None);
-            var path = Path.Combine(directory, written.ToString("N") + ".meshblocks");
-
-            // A second cache finds the file through its directory listing.
-            var cache = new MeshBlockDiskCache(directory);
-            var recent = DateTime.UtcNow - TimeSpan.FromHours(1);
-            File.SetLastWriteTimeUtc(path, recent);
-            Assert.NotNull(await cache.TryReadAsync(written, CancellationToken.None));
-            Assert.True((File.GetLastWriteTimeUtc(path) - recent).Duration() < TimeSpan.FromSeconds(5));
-
-            var stale = DateTime.UtcNow - MeshBlockDiskCache.TouchInterval - TimeSpan.FromHours(1);
-            File.SetLastWriteTimeUtc(path, stale);
-            Assert.NotNull(await cache.TryReadAsync(written, CancellationToken.None));
-            Assert.True(DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(5));
-
-            // A file that disappears is a miss, and stays one without another open.
-            File.Delete(path);
-            Assert.Null(await cache.TryReadAsync(written, CancellationToken.None));
-            Assert.Null(await cache.TryReadAsync(written, CancellationToken.None));
-
-            // What this cache writes is readable at once.
-            var later = Guid.NewGuid();
-            await cache.WriteAsync(later, blockSet, CancellationToken.None);
-            Assert.NotNull(await cache.TryReadAsync(later, CancellationToken.None));
+            cache.Write(assetId, new SecondLifeMeshBlockSet(header, new Dictionary<string, byte[]> { ["high_lod"] = [10, 20, 30], ["skin"] = [40, 50] }));
+            // A block that comes later joins the others
+            cache.Write(assetId, new SecondLifeMeshBlockSet(header, new Dictionary<string, byte[]> { ["low_lod"] = [60], ["unknown"] = [70] }));
         }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
+
+        using var again = new MeshBlockDiskCache(_directory);
+        var read = again.TryRead(assetId);
+        Assert.NotNull(read);
+        Assert.Equal(header, read.Header);
+        Assert.Equal(["high_lod", "low_lod", "skin"], read.Blocks.Keys.Order());
+        Assert.Equal([10, 20, 30], read.Blocks["high_lod"]);
+        Assert.Equal([60], read.Blocks["low_lod"]);
+        Assert.Equal([40, 50], read.Blocks["skin"]);
+        Assert.Equal(header, again.TryReadHeader(assetId));
+        Assert.Null(again.TryRead(Guid.NewGuid()));
+        Assert.Equal(again.Measure(), again.Clear());
+        Assert.Null(again.TryRead(assetId));
     }
 
     [Fact]
-    public async Task RejectsEmptyHeaderAndForeignFiles()
+    public void WithoutAHeaderNothingIsKept()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var cache = new MeshBlockDiskCache(directory);
-            var assetId = Guid.NewGuid();
-            await cache.WriteAsync(
-                assetId,
-                new SecondLifeMeshBlockSet([], new Dictionary<string, byte[]>()),
-                CancellationToken.None);
-            Assert.Null(await cache.TryReadAsync(assetId, CancellationToken.None));
-
-            Directory.CreateDirectory(directory);
-            await File.WriteAllBytesAsync(Path.Combine(directory, assetId.ToString("N") + ".meshblocks"), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-            Assert.Null(await cache.TryReadAsync(assetId, CancellationToken.None));
-            // A cache that lists the directory afterwards finds the file and rejects its content.
-            Assert.Null(await new MeshBlockDiskCache(directory).TryReadAsync(assetId, CancellationToken.None));
-        }
-        finally
-        {
-            if (Directory.Exists(directory))
-            {
-                Directory.Delete(directory, recursive: true);
-            }
-        }
+        using var cache = new MeshBlockDiskCache(_directory);
+        var assetId = Guid.NewGuid();
+        cache.Write(assetId, new SecondLifeMeshBlockSet([], new Dictionary<string, byte[]> { ["skin"] = [1] }));
+        Assert.Null(cache.TryRead(assetId));
+        Assert.False(Directory.Exists(_directory));
     }
 
     [Fact]
     public async Task ConcurrentLevelsOfDetailOfOneMeshAreAllKept()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
-        try
+        using var cache = new MeshBlockDiskCache(_directory);
+        string[] names = ["lowest_lod", "low_lod", "medium_lod", "high_lod"];
+        for (var round = 0; round < 20; round++)
         {
-            var cache = new MeshBlockDiskCache(directory);
-            string[] names = ["lowest_lod", "low_lod", "medium_lod", "high_lod"];
-            for (var round = 0; round < 20; round++)
-            {
-                var assetId = Guid.NewGuid();
-                await Task.WhenAll(names.Select((name, index) => Task.Run(() => cache.WriteAsync(
-                    assetId,
-                    new SecondLifeMeshBlockSet([1, 2, 3], new Dictionary<string, byte[]> { [name] = [(byte)index] }),
-                    CancellationToken.None))));
+            var assetId = Guid.NewGuid();
+            await Task.WhenAll(names.Select((name, index) => Task.Run(() => cache.Write(
+                assetId,
+                new SecondLifeMeshBlockSet([1, 2, 3], new Dictionary<string, byte[]> { [name] = [(byte)index] })))));
 
-                var read = await cache.TryReadAsync(assetId, CancellationToken.None);
-                Assert.NotNull(read);
-                Assert.Equal(names.Order(), read.Blocks.Keys.Order());
-            }
-
-            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
+            var read = cache.TryRead(assetId);
+            Assert.NotNull(read);
+            Assert.Equal(names.Order(), read.Blocks.Keys.Order());
         }
     }
 
     [Fact]
-    public async Task ADamagedEntryIsAMissAndIsDeleted()
+    public async Task AFileOfTheOldLayoutMovesIntoTheStoreWhenItIsRead()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "fopslop-mesh-blocks-" + Guid.NewGuid().ToString("N"));
-        try
+        var used = WriteOldFile([1, 2, 3, 4], ("high_lod", [5, 6]), ("skin", [7]));
+        var unused = WriteOldFile([1, 2], ("low_lod", [8]));
+        var damaged = WriteOldFile([1, 2], ("low_lod", [8]));
+        File.WriteAllBytes(OldPath(damaged), [.. File.ReadAllBytes(OldPath(damaged))[..18], 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        using (var cache = new MeshBlockDiskCache(_directory))
         {
-            var assetId = Guid.NewGuid();
-            var blockSet = new SecondLifeMeshBlockSet([1, 2, 3, 4], new Dictionary<string, byte[]> { ["high_lod"] = [5, 6] });
-            await new MeshBlockDiskCache(directory).WriteAsync(assetId, blockSet, CancellationToken.None);
-            var path = Path.Combine(directory, assetId.ToString("N") + ".meshblocks");
-            var bytes = await File.ReadAllBytesAsync(path);
-            // The name's length prefix follows the magic, the header and the count: an endless 7-bit number.
-            bytes.AsSpan(8 + 4 + 4 + 4, 6).Fill(0xFF);
-            await File.WriteAllBytesAsync(path, bytes);
+            var reads = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => cache.TryRead(used))));
+            Assert.All(reads, read => Assert.Equal([5, 6], read!.Blocks["high_lod"]));
+            Assert.Null(cache.TryRead(damaged));
+            Assert.False(File.Exists(OldPath(used)));
+            Assert.False(File.Exists(OldPath(damaged)));
+            Assert.True(File.Exists(OldPath(unused)));
+        }
 
-            Assert.Null(await new MeshBlockDiskCache(directory).TryReadAsync(assetId, CancellationToken.None));
-            Assert.False(File.Exists(path));
-        }
-        finally
+        using var again = new MeshBlockDiskCache(_directory);
+        Assert.Equal([7], again.TryRead(used)!.Blocks["skin"]);
+        // One that is written to keeps what its file had
+        again.Write(unused, new SecondLifeMeshBlockSet([1, 2], new Dictionary<string, byte[]> { ["high_lod"] = [9] }));
+        Assert.Equal(["high_lod", "low_lod"], again.TryRead(unused)!.Blocks.Keys.Order());
+        Assert.Empty(Directory.GetFiles(_directory, "*.meshblocks"));
+    }
+
+    [Fact]
+    public void TheOldestFilesOfTheOldLayoutGoWhenTheyDoNotFit()
+    {
+        var older = WriteOldFile([1], ("low_lod", new byte[3000]));
+        var newer = WriteOldFile([1], ("low_lod", new byte[3000]));
+        File.SetLastWriteTimeUtc(OldPath(older), DateTime.UtcNow - TimeSpan.FromDays(3));
+        using var cache = new MeshBlockDiskCache(_directory, maximumBytes: 5000);
+        cache.Write(Guid.NewGuid(), new SecondLifeMeshBlockSet([1], new Dictionary<string, byte[]> { ["low_lod"] = [1] }));
+        Assert.False(File.Exists(OldPath(older)));
+        Assert.Null(cache.TryRead(older));
+        Assert.NotNull(cache.TryRead(newer));
+    }
+
+    private string OldPath(Guid assetId) => Path.Combine(_directory, assetId.ToString("N") + ".meshblocks");
+
+    private Guid WriteOldFile(byte[] header, params (string Name, byte[] Data)[] blocks)
+    {
+        var assetId = Guid.NewGuid();
+        Directory.CreateDirectory(_directory);
+        using var writer = new BinaryWriter(File.Create(OldPath(assetId)), Encoding.UTF8);
+        writer.Write("LFMB1\0\0\0"u8);
+        writer.Write(header.Length);
+        writer.Write(header);
+        writer.Write(blocks.Length);
+        foreach (var (name, data) in blocks)
         {
-            Directory.Delete(directory, recursive: true);
+            writer.Write(name);
+            writer.Write(data.Length);
+            writer.Write(data);
         }
+
+        return assetId;
     }
 }

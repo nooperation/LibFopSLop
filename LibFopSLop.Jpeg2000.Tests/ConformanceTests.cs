@@ -41,7 +41,7 @@ public sealed class ConformanceTests
             return;
         }
 
-        var comps = Jpeg2000Decoder.DecodeComponents(bytes, reduce, layers, out var w, out var h, out var prec, out var signed);
+        var comps = Jpeg2000Decoder.DecodeComponents(bytes, reduce, layers, out var w, out var h, out var prec, out var signed, dropCutBlocks: true);
         Assert.Equal(expected, Convert.ToHexStringLower(SHA256.HashData(ToOpjRaw(comps, w, h, prec, signed))));
     }
 
@@ -59,7 +59,7 @@ public sealed class ConformanceTests
             Assert.Throws<Jpeg2000Exception>(() => Jpeg2000Decoder.DecodeComponents(bytes, reduce, layers, out _, out _, out _, out _, maxThreads: 4));
             return;
         }
-        var comps = Jpeg2000Decoder.DecodeComponents(bytes, reduce, layers, out var w, out var h, out var prec, out var signed, maxThreads: 4);
+        var comps = Jpeg2000Decoder.DecodeComponents(bytes, reduce, layers, out var w, out var h, out var prec, out var signed, maxThreads: 4, dropCutBlocks: true);
         Assert.Equal(expected, Convert.ToHexStringLower(SHA256.HashData(ToOpjRaw(comps, w, h, prec, signed))));
     }
 

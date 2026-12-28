@@ -443,7 +443,7 @@ namespace LibFopSLop.Avalonia.World
 
                             var pickObject = candidate.Object;
                             var start = Math.Max(0, pickObject.IndexStart);
-                            var end = Math.Min(pickTable.Indices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                            var end = Math.Min(pickTable.IndexCount, pickObject.IndexStart + pickObject.IndexCount);
                             for (var index = start; index + 2 < end; index += 3)
                             {
                                 ConsiderCellTriangle(pickTable.Indices, cell, index);
@@ -461,7 +461,7 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var start = Math.Max(0, batch.StartIndex);
-                        var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
+                        var end = Math.Min(cell.IndexCount, batch.StartIndex + batch.IndexCount);
                         for (var index = start; index + 2 < end; index += 3)
                         {
                             ConsiderCellTriangle(cell.LocalIndices, cell, index);
@@ -728,7 +728,7 @@ namespace LibFopSLop.Avalonia.World
 
                             var pickObject = candidate.Object;
                             var start = Math.Max(0, pickObject.IndexStart);
-                            var end = Math.Min(pickTable.Indices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                            var end = Math.Min(pickTable.IndexCount, pickObject.IndexStart + pickObject.IndexCount);
                             trianglesTested += Math.Max(0, end - start) / 3;
                             for (var index = start; index + 2 < end; index += 3)
                             {
@@ -754,7 +754,7 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var start = Math.Max(0, batch.StartIndex);
-                        var end = Math.Min(cell.LocalIndices.Length, batch.StartIndex + batch.IndexCount);
+                        var end = Math.Min(cell.IndexCount, batch.StartIndex + batch.IndexCount);
                         trianglesTested += Math.Max(0, end - start) / 3;
                         for (var index = start; index + 2 < end; index += 3)
                         {

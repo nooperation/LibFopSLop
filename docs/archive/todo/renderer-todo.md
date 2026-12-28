@@ -7606,3 +7606,672 @@ sizes of the allocations showed every arena buffer twice (104, 46, 34 and 17 MB)
 LM7 said that a worn prim with a fading face rebuilds its avatar's whole fragment. The material refresh of AR9 took care of
 it: in Ahern such an item caused 48 refreshes in 100 s, no rebuild and no upload; each takes ~4 ms on a worker and allocates
 ~0.6 MB. What still rebuilds everything is a changing body: AR16.
+
+## Ultra-lite: the still world, the world layer, the mode (UL1-UL3, 2026-12-27)
+
+London City, lite, 930 x 853 window, 60 FPS, `perf-ab.ps1` with 3 interleaved rounds; how it works is in `viewer.md`.
+
+| what | GPU busy | render CPU | process CPU | draws |
+|---|---|---|---|---|
+| UL1, still camera, off -> on | 6.32 -> 4.16 ms (-34%) | 6.01 -> 4.12 ms (-33%) | 85 -> 53% (-35%) | 865 -> 154 |
+| UL2, camera turning 15 degrees/s and moving 1 m/s, 4 slices | 7.15 -> 5.50 ms (-23%) | 6.70 -> 5.63 ms (-12%) | noise | 612 -> 211 |
+| the same, 8 slices | 7.43 -> 4.85 ms (-35%) | 7.15 -> 5.12 ms (-27%) | 109 -> 77% (-27%) | 748 -> 222 |
+| UL3, the whole mode against lite, same camera | 7.29 -> 5.35 ms (-26%) | 6.92 -> 4.93 ms (-27%) | 112 -> 85% (-24%) | 734 -> 170 |
+
+- Bound beforehand by skipping the static list (`opaqueStaticExperiment mode=3`): GPU -31%, render CPU -27%.
+- Still picture against the real one: mean difference 0.20 against 0.18 between two real ones; the same share of pixels changed.
+- 4 slices, not 8: at 30 FPS or less a picture of 8 slices would be up to half a second old. Warp checked with a frozen picture
+  (`layerFrozen`) up to 0.4 m and 5 degrees away, and in a sweep of 45 degrees/s: no holes, soft texture at most.
+- With tone mapping off lite draws straight into the window; both need the scene target, so they ask for it.
+- The offline render regression passes. Water, a render scale of 0.9 (`gpuStress`) and the switch were tried; not tried: a region
+  crossing, and a real old computer.
+
+## Ultra-lite: the processor, standing camera (UC1 in part, UL6 in part, 2026-12-27)
+
+London City, ultra-lite, sampled stacks over 20 s (`dotnet-trace`, `ui-thread-profile.py`), then `perf-ab.ps1` with 3 rounds.
+
+| what | before -> after |
+|---|---|
+| layer seasoning off: render CPU a frame, GPU busy | 3.79 -> 2.11 ms (-44%), 4.18 -> 3.73 ms (-11%) |
+| 30 frames a second at rest: process CPU | 54 -> 27% of a processor; GPU 3.6 ms x 60 -> 3.9 ms x 30 |
+| detail scan / attachment capture on the UI thread, per 20 s | 413 -> 95 ms / 358 -> 176 ms |
+| UI thread in all, per 20 s | 7.0 -> 2.5 s |
+
+- Seasoning (writing array layers ahead of use, on in lite until now) had taken 21.3 s of UI-thread time for 2,069 layers, most of them in some 45
+  shapes with one or two textures each; 41 uploads had used one. Earlier measurements already showed no change in hitches.
+- Going from 30 back to 60 frames: 58 in the first half second of a camera movement.
+- Tried, no use: hiding the controls that lie over the 3D view (the composition thread stays within its noise of 0.4-1.1 s in 8 s).
+
+## Ultra-lite: loading on two processors, sculpt maps, the animation tick (UC1, UC2 in part, UL6, 2026-12-27)
+
+London City from a warm disk cache, ultra-lite, `DOTNET_PROCESSOR_COUNT=2` and an affinity of two, first 90 s: 29 FPS (the cap at rest),
+45-54 s of processor time: UI thread 15-16 s, JIT 6.7-7.9 s, window composition 5.6-6.2 s, thread pool 7-13 s, avatar animation 3.7-4.5 s.
+
+- The profiler's samples count time, not work: a thread that lowers its priority is made to wait at once, so `set_Priority` had 1,922
+  samples on the way down and 7 on the way up. `WaitForFrameWindow` waits on purpose. What is left of the static cell builds is
+  spread over dozens of methods, none above 5%.
+- Sculpt maps are kept finished on disk (`SculptMapDiskCache`, 16 kB for 64 x 64, 128 MB at most). 474 of them from this machine's cache:
+  1.1 s of processor time to decode in a process just started, 0.45 s once compiled, 0.02-0.03 s to read finished. In a whole sign-in
+  that is below the noise (thread pool 7.3 and 11.1 s with, 7.4 s without; a fourth run was throttled and does not count).
+- Animation tick, 53 avatars with 1,134 worn parts, about 2 of them posed a tick (`agent-temp` script, 4 interleaved rounds):
+
+| what | lite | ultra-lite |
+|---|---|---|
+| worn objects grouped anew every tick -> only after a new capture (`avatarParallel reuse=`) | 1.58 -> 1.06 ms | 1.66 -> 1.16 ms |
+
+  Without a switch, so not compared alone: avatars listed once instead of six passes over all worn objects, the placement dictionary
+  handed to the scene instead of copied, bone offsets of a shape kept with its pose buffer (`SecondLifeSkeletonShape`), helper threads
+  from 4 avatars on instead of 2. The "Avatar animation" thread in a resting scene: 0.5 -> 0.2 s in 10 s; the process 27 -> 22-24%.
+- UL6 asked for a lower rate for far avatars: they have had one all along (every 2nd, 4th and 8th tick from 8, 24 and 48 m).
+
+## Ultra-lite: a moving camera (UC1, UL7 in part, 2026-12-27)
+
+London City, 1062 x 973, `cameraSweep turn=15 speed=1 period=8`, 60 FPS.
+
+- Window composition modes, GPU 3D use (viewer + desktop compositor): `lowlatency` 28-29 + 0.5%, `dcomp` 27-28 + 8%, `winui` 27-29 + 7%.
+  `lowlatency` stays. The framework draws into a layer of its own and copies that, because the swap chain does not promise to keep the last
+  frame (`ServerCompositionTarget.Render`, `needLayer`); no option changes that.
+- Depth pre-passes tried again in ultra-lite: without the masked one +6% GPU, without both +8.9%. They stay.
+- UI thread, profiler samples in 25 s (one run each, 6.7 s before and 6.0 s after in all):
+
+| what | before | after |
+|---|---|---|
+| Nearby map: names shaped once (`MapTileView.ShapeText`) instead of twice in each of 10 drawings a second | 644 ms | 108-129 ms |
+| detail scan: far objects sleep (`WorldFarObjectSleep`) | 604 ms | 308-355 ms |
+
+- Detail scan, three interleaved rounds, one pass a second over some 15,000 objects of which 12,500 sleep: 9.8 -> 4.9 ms for positions and
+  mesh detail, 4.0 -> 1.9 ms for texture demand.
+- The search for drawn textures that are gone took its full 4 ms every second. It now asks the scene for them first and walks the objects only
+  for one the detail scan does not know: 0-0.3 ms.
+
+## Blended static faces of several textures in one draw (UC1 in part, 2026-12-27)
+
+In an ultra-lite frame of London City 140 of 210 draws were blended static faces, 5,000 triangles in all: sorted runs split at every texture.
+
+- Faces whose materials differ only in the base texture now share a run when their textures lie in one array page (`WorldBlendLayerKeys`). The
+  slot by which a vertex finds its layer comes from the texture's id (runs mix cells) and sits in the three free bits of the byte the opaque
+  merge groups use: 7 slots. A clash gives the texture a second key. It is written for opaque faces too; written only for blended ones, a
+  texture that turned out to have alpha changed the vertices of its cell, which then had to be uploaded again.
+- Lite mode also leaves the order open between surfaces whose distance differs by less than a tenth of it.
+- Static blend draws, moving camera, three interleaved rounds (ultra-lite): 123 one texture each, 98 with pages, 48 with the open order, 41 with
+  a fifth instead of a tenth. Scene draw time 0.95 -> 0.52 ms. Counted for 14 views beforehand: pages alone 79% of the draws, all blended
+  textures in one page of one size 33% (with 1 m of open order); not built, it needs copies of the textures.
+- `perf-ab`, pages and open order, four rounds, before the slots went from 32 to 7: lite render CPU 4.38 -> 3.98 ms (-10.7%, resolved);
+  ultra-lite 2.51 -> 2.31 ms (-8.6%, one round of four without a gain).
+- Pictures of standing views: pages alone are identical where nothing moves, the open order changes 0.03% of the values by more than 8 there.
+
+## Meshes kept unpacked and sorted (UC2 in part, 2026-12-27)
+
+Decoding the finest cached level of 1,201 meshes (1.06 M vertices, 1.64 M triangles) took 711 ms on one thread: 107 ms inflating, 530 ms
+`WorldVertexCacheOptimizer`, whose result was the same at every visit and thrown away.
+
+- `PreparedMesh`: the unpacked 16-bit numbers, bad triangles dropped, the rest sorted, faces behind one another with a fixed header. It replaces
+  the asset's block in the `.meshblocks` file under the same name and is told from zlib by its first bytes, so old files stay valid and are
+  rewritten one at a time as they are used. Skins likewise (names and matrices instead of LLSD). Every decode goes through it. Unpacking uses
+  `Vector128` (SSE2, NEON; scalar otherwise) with the scalar formula's operations.
+- Checked with SHA-256 over all arrays of 4,804 decoded levels of real meshes, before against after: all equal.
+- Reading and decoding 166 finest levels (615,000 vertices): 407-483 ms -> 111-128 ms warm, 600 -> 180 ms for the first pass of a new process,
+  allocation 125 -> 102 MB. Files 36.4 -> 49.9 MB for 1,500 meshes (+37%); the folder's limit went from 512 to 768 MB.
+- The sorting loop without bounds checks (indices are verified once before): 530 -> 310 ms for the same meshes, same order. For first visits.
+- Live, London City in lite, processor time 100 s after start: 67-78 s in four runs with prepared files, 74-112 s in five with files not yet
+  prepared. Those were fresh copies (all but the first two), whose first opening costs too, so the gain of the format alone is not settled by it. Lite loads
+  mostly the lowest levels: only 12 MB of the folder had been prepared after two visits.
+
+## Avatar animation worker and avatar skins (UC3 in part, 2026-12-27)
+
+London City with about 60 avatars: 2-3 of them get a new pose in a tick, yet every tick copied the transforms of all 3,700 worn things into two
+dictionaries, compared one with the scene's, copied the other there, and grouped and signed the worn objects again whenever an avatar moved.
+
+- `AvatarAttachmentFrame` has a version, `AvatarTransformTable` takes over only frames whose version changed and is filled anew when an object has
+  to leave it (other avatars, other things worn, something the scene removed). The scene takes both tables by reference; two take turns.
+- `CaptureAvatarForest` says whether anything but the avatars' own records changed; only then are worn objects grouped and the joint
+  override signatures taken again. The animated-linkset test looks the parent up instead of searching all worn objects.
+- Milliseconds per tick, old and new interleaved in one session, four rounds of 10 s each (`avatarParallel reuse=`): lite 1.63 -> 0.87, full
+  mode 2.02 -> 1.44, every round resolved. The old side already has the scene's side of the change, so against the code before it the gain is
+  larger (2.65 in an earlier session, not comparable one to one). Avatars copied per tick 57 -> 5. The same 3,711 worn things in the table either way, no
+  further apart than two readings of the new way are from each other (people move).
+- JPEG 2000 at sign-in was 15-18 skins of avatars, 1024 and 2048 px sources up to 2.4 MB, 200-500 ms each at 512 px. Lite mode now asks for 256 px,
+  512 for one's own avatar and the three within 8 m.
+- A texture or skin wanted smaller than it is stored comes from the smaller levels of the stored chain (`TryReadLargerAsync`) instead of a download
+  and a decode: 426-486 textures per sign-in there. Entries written before the context reported its formats still have pixels, which
+  are scaled along (without that 76 skins were decoded on the first visit, with it 21).
+- Decode time in the first 70 s of a sign-in: 1.8-7.3 s in three runs before (other people each time); after, 4.0 s with no 256 px skin stored
+  and 0.8 s on the visit after one. One run each, so an indication, not a measurement.
+
+## JPEG 2000: files that break off, and only the start of a skin (2026-12-27)
+
+- **Wrong pictures from partial files.** At a cut inside a packet OpenJPEG's non-strict mode drops every code-block whose newest data is missing, with
+  all that earlier layers brought (`opj_t2_read_packet_data`: `numchunks = 0`). The files of Second Life begin a layer near 8, 32 and 128 KB, so a
+  start of exactly 8 or 32 KB, which is what distant textures fetch, lost the blocks of the coarsest level. The port did the same. Now the block stops
+  where it is (`DropsCutBlocks` false; the conformance tests ask for OpenJPEG's way). 225 real files at 128 px from 8 KB, mean error against the
+  whole file (of 255): median 7.7 -> 1.3, worst tenth 57.7 -> 4.0, and longer starts are never worse than shorter ones any more.
+- Previews stored until then (`*-preview.rgba`) are deleted at start-up; new ones are called `-start`.
+- The fifth component of a skin (relief) is no longer decoded: nobody read it.
+- Skins in lite mode read the first 64 KB for 256 px and 256 KB for 512 px instead of the whole file (0.7 MB on average, up to 2.5). Decoding at
+  256 px: 14.7 ms whole, 9.3 ms from 64 KB, error median 0.2, worst tenth 0.9. The appearance service honours the range: of 79 skins 60 came in part, the other
+  19 are smaller than that.
+- Not the cause of slow decodes at sign-in: the JIT. The first 60 decodes of a new process take 1.18 s, 1.06 s with loops compiled fully at once.
+- The first visit as a whole is not shown to be faster: how many textures are decoded after 60 s varied between 150 and 2,100 before as after, because
+  writing the mesh cache holds everything up (UC4).
+
+## UC4: pack files instead of a file per mesh, texture and asset (2026-12-27)
+
+- Found on a first visit to London City with two processors: `MeshBlockDiskCache.WriteAsync` took 13.9 of 56 s of thread time in 25 s (`MoveFileEx` 6.0,
+  opening 3.3, `CreateDirectory` 2.4). The download cache wrote every asset under one lock, SHA-256 included.
+- `PackStore` (`LibFopSLop.Client`): files of up to 64 MB that are only appended to, an index in memory, a list at the end of a full file, a walk through the
+  records where there is none (after a crash or a kill). Every record has a CRC-32C (`BitOperations.Crc32C`: the processor's instruction or a table). At the limit the
+  oldest file goes as a whole; what is read from the oldest quarter of a store three quarters full is appended again first. Two processes write to
+  files of their own.
+- Used by all four caches: mesh blocks (a record per block, so nothing is read and merged to add one), decoded textures, downloads, sculpt maps.
+- 3,000 real meshes (80 MB), two processors, three rounds: write 7.2-8.7 s -> 0.13-0.15 s (processor time 3.9-4.2 -> 0.14-0.20), read 0.19-0.32 -> 0.07-0.21 s.
+- First visit, two processors, empty caches: 2,156 and 2,230 textures decoded after 45 s with none waiting (two runs); earlier the same day
+  150-2,100 after 60 s. No build of the old and new code was run alternately, and the grid differs from run to run. File work is gone from the samples; JPEG 2000 leads.
+- Files of the old layout (`OldCacheFiles`) move into the store when they are read and go first at the limit. The first sign-in after the change opened
+  7,287 of them (1.2 s), the second 123.
+- Limits are not applied when a store is opened but with the first write or `SetLimit`: the limit from the settings comes later than the opening.
+
+## UC5: textures come coarse first (2026-12-27)
+
+- The slowness was the order. London City on two processors, downloads and meshes stored, no decoded textures: of 3,200 textures 246 at 512 px took
+  13.6 s of decoding and the skins 3-4 s, on the one background slot and first in line; 2,500 at 128 px, 7 s together, stood behind them.
+- Lite mode (`WorldTextureAssetService.CoarseFirst`): while a region is entered, or 32 loads wait, a texture wanted at 512 px or more comes at 128 px
+  from its first 8 KB. The demand scan sharpens those it knows; the others (terrain, worn things) follow on their own (`CoarseUse`). A skin likewise, from
+  the start of the file already in memory. Everything that sharpens has low priority, so nothing without a picture waits for it.
+- Run alternately, coarse / off / coarse: 23-24 s after the start 551-664 textures against 150, half of them at 38.3 / 47.7 / 29.6 s, 95% at
+  42.4 / 53.9 / 33.7 s, everything sharp at about 60 / 55 / 52 s. The laptop's speed drifts between runs; the order of the two ways never changed in ten
+  runs. Pictures taken at the same moment: nearly every surface has its texture, against half of them grey.
+- 256 px too was worse: 5 ms coarse and 21 ms for the whole file later, against 9 ms from the start of the file, and sharp only at 66 s.
+- Rejected: no pauses for frames and a second slot while the cover hides the world. Both processors were full, yet half the textures were there at 33.6 and
+  34.5 s against 35.7 and 34.2 s without, and the last came later.
+
+## UL4: average colours instead of grey (2026-12-27)
+
+- The item asked for far buildings without textures. Looked at first (London City, ultra-lite, 2,688 textures, 140 MB on the GPU): 936 belong to surfaces of
+  at most some 30 pixels, and those are 128 px already; opaque walls share their draws. Leaving such textures out would save an estimated 2 s of decoding on a
+  first visit and 15 MB, and nothing per frame. Not built.
+- What the average colour is good for is the time before the texture: `TextureColors` (id and colour, 20 bytes, 100,000 at most, kept on disk),
+  `TextureColorPalette` (2,016 fixed colours, 252 where an array has only 256 layers, one pixel each in one texture array). A surface whose texture is missing draws with
+  the layer of the nearest colour (`WorldViewport.TryGetBaseTexture`): no upload, no bookkeeping, and all of them share an array page.
+- The colour comes from a 16 px decode of the first 1 KB as soon as the file is there. 874 real files, one thread, warm: 128 px from 8 KB 1.08 ms, 64 px 0.54,
+  32 px from 2 KB 0.19, 16 px from 1 KB 0.11. For a texture out of the decoded cache it is read from the smallest mip level.
+- Fetches no longer wait for decodes in lite mode (4,096 files or 32 MB may wait, before 48 files), and what waits is decoded in the order of its
+  importance at that moment (`PriorityLine`), so that a turn of the camera counts.
+- London City, two processors, downloads stored, run alternately with everything of UC5 and UL4 off: 95% of the textures at 39.3 -> 33.6 s and
+  56.6 -> 42.5 s; 95% of the colours at 21-24 s. On the next visit all colours are known from the start.
+- Not tried on a graphics chip whose arrays have only 256 layers.
+
+## UL5: world meshes simplified by distance: measured, not built (2026-12-27)
+
+- London City, ultra-lite, standing: 968 static batches within 64 m hold 402,316 triangles. Reducing every batch to at most 0.05 triangles per pixel it can cover
+  would take off 27,417 (7%), to 0.1 16,692 (4%). A rough estimate from the bounding spheres (`agent-temp/feather/dens.py`), which overstate the pixels, so the true
+  share is higher, but most of the triangles are large simple surfaces or already the creator's lower levels.
+- What fewer triangles bring: `WorldVolumeLodBias` 1 against 0.5, lite, camera moving, `perf-ab -Ballast 6`, 3 rounds: static triangles in all 418 > 394
+  thousand, GPU busy 14.8 > 14.4 ms (-2%), draws and render time within the noise of the moving view. In ultra-lite nothing (the world layer hides most of it).
+- So up to a few percent for a clusterer pass over every mesh, a second cache and visible changes. Worn meshes were another matter (100 triangles per pixel).
+
+## UC6: memory on a computer with 4 GB (2026-12-27)
+
+- Ultra-lite in London City held 2.6 GB on the development machine: 547 MB of live objects in 1,266 MB of collector heap, 440-485 MB native heap (traced in D6),
+  some 600 MB of graphics memory. The budget of a 4 GB computer is 2 GB (`LIBFOPSLOP_MEMORY_BUDGET_MB=2048`): there the level stays Elevated.
+- Every 10 s that meant a round through all caches (53 MB released in 22 rounds) and a full background collection, 2% of the processor time used. Now the
+  interval doubles when a round finds nothing: 10 rounds instead of 22 in 280 s, and further apart the longer it lasts.
+- The largest single owner of live memory was the sounds: 69 decoded clips, 67 MB, 62 of them held by no source; the cache was not known to the budget. Now 19-26 MB with
+  the small budget and 34-36 MB with the ordinary one (still under the 64 MB cap, where it used to end up). They come back from the disk cache: 405 sounds triggered, none failed.
+- The heap after the first compaction: 605 > 456 MB, but the first figure is lite and the second ultra-lite, so not all of it is due to this.
+- Not tried: a real computer with 4 GB, where the rest of the system competes for the memory.
+
+## UL8: the skyline (2026-12-27)
+
+- Ultra-lite ends the world at 48 m: a street in London City ended in bare sky, a view from a roof showed one house in the void. The objects beyond are known
+  anyway (the simulator and the object cache give them): around the middle of the region some 1,700 with a radius over 5 m between 48 and 256 m, of 15,000.
+- Not a renderer of its own but a longer distance for large opaque objects in the tests that exist (`WorldSkyline`): cell build, batch cull, geometry load of lite mode,
+  far plane. The haze of the region's sky is independent of the draw distance, so nothing had to change there. The pictures look much like 192 m.
+- Cost, London City, ultra-lite, camera moving, `-Ballast 6`, 3 rounds: at street level GPU busy +0.3 ms, processor within the noise; from 60 m up, where
+  it fills the picture, render callback 1.65 > 2.20 ms, GPU busy 12.3 > 12.7 ms. Static triangles 425 > 509 thousand, graphics memory of the textures 112 > 135 MB.
+- Trap: a texture without an entry in the demand list loads at full size. Leaving the skyline out of the list doubled the decodes at 512 px
+  (247 > 512, 8.6 > 16.5 s). They now stand at the end of the list (`OffScreenPriority`): 240 against 277-285. Loading on two processors stays within the noise between runs
+  (95% of the textures, of which there are 600-1,000 more, at 27-38 s without and 32-43 s with it).
+- Under GPU pressure it goes first: below detail 0.8 the picture of the world layer took 128 draws instead of 881 in the view from above.
+- A draw distance of 32 m with the skyline against 48 m: no difference that stood out from the noise, so 48 m stays.
+- Aurora keeps one small mesh per region seen before (`far_objects.rs`); that would add regions beyond the neighbours.
+
+## UL9: fewer draws for the skyline, rejected (2026-12-27)
+
+- The merge census from 60 m up: 881 draws, 478 merge groups, 60 without an array layer. Gaps that break a run: 67 another texture shape, 38 another page. Letting a gap
+  bridge over members of the skyline changed nothing (881). If everything of one cell and page that differs only in texture and tint were one draw, 701 would be left.
+- The slices of the world layer take 14% of the UI thread with a moving camera, so half the draws would be some 3% of the program. Not worth larger cells for the skyline.
+
+## The detail level sank while the camera stood (2026-12-27)
+
+- Found with the census above: in ultra-lite the level went from 1 to 0 within 30 s after arriving with a standing camera, and stayed there until the camera moved.
+  Frames at the resting rate were left out of the judgement, slow ones were not, so only the hitches of a loading region were ever judged and nothing let it recover.
+  Draws of the world layer 866 > 17: most of the city was gone.
+- Now ten slow frames in a row are needed. The same start holds 1.0, also with two processors; `gpuStress ballast=120` still takes it to 0 while standing,
+  and it is back at 1 when the camera moves.
+- The skyline has a hysteresis now (goes below 0.7, returns at 0.95): it came and went with each step around 0.8.
+
+## The controls over the world keep a picture (2026-12-27)
+
+- The compositor draws everything over the world again with each frame of it: five boxes, a button and the status line, with outlines, arrows and text. A quarter of
+  its thread's time (`RenderDataStream.Visit` 720 of 3,107 ms, `DrawPath` 379).
+- `BitmapCache` on each small one. `overlayCache` off against on, ultra-lite, London City, camera moving, 60 FPS, 6 rounds of 14 s: compositor thread 2.7 > 1.5 ms a frame, the
+  whole process 9.7 > 8.3 ms of processor time a frame. Better in 5 of 6 rounds; two runs with nothing changed can differ by as much, so do not judge from one pair.
+- Same picture at 150% display scale (`PrintWindow` of the viewer's window; `RenderTargetBitmap` does not use the cache), and a box whose value changes is redrawn.
+- The detail scan was looked at too: 11,700 of 15,000 objects sleep, about 12 ms once a second are left. The contended lock in `Dispatcher.Signaled` is Avalonia's own post after each frame.
+
+## World layer pictures that last (UL10, 2026-12-27)
+
+A moving camera started a new picture of the static world every 4 frames, however slowly it moved, though each picture has a 7% margin and is
+warped to the camera anyway. Now it lasts until the camera is 6 cm or 0.04 radians from the picture's own, and is drawn over 4 to 12 frames by speed.
+
+- London City, ultra-lite, 60 FPS, `cameraSweep`, three interleaved rounds each (`liteMode layerKeep=`), scene time per frame on the UI thread:
+
+| camera | before | after | pictures a second |
+|---|---|---|---|
+| turn 8 degrees/s | 1.25 ms | 0.65 ms | 15 > 3.4 |
+| turn 20 degrees/s | 1.31 ms | 1.06 ms | 15 > 8 |
+| 1 m/s, turn 5 degrees/s | 1.70 ms | 1.48 ms | 15 > 10 |
+| 3.2 m/s, turn 10 degrees/s | 1.63 ms | 1.65 ms | 15 > 15 |
+| 2 m/s, turn 60 degrees/s (with a limit of 10 cm) | 1.29 ms | 1.17 ms | 15 > 13 |
+
+- Processor time of the whole program was too noisy (3 to 11 ms a frame in both states) to show it. GPU time was not measured.
+- Picture at the limit against a fresh one, street level: a turn of 0.04 radians differs only in thin fences. A step of 10 cm broke a near fence and
+  the edge of a half-hidden sign, so the limit is 6 cm. Walking gains nothing: it crosses 6 cm in about a frame.
+
+## One uniform for the material values, rejected (UC1, 2026-12-27)
+
+Texture transform, colour, flags, rotation, alpha cutoff and glow packed in one `mat4` instead of up to six uniforms.
+
+- Uniform calls per frame 820 > 592 (350 draws, ultra-lite, moving camera). Fixture pictures passed.
+- Time per draw that changes only uniforms (`perfTune profiling=true`, `autoTune.drawUniformWrites`, some 470,000 draws a run, old and new build
+  alternating): 1.97 and 1.79 us before, 1.83 and 1.79 us after. Draws with a texture change 4.04 and 3.87 against 4.03 and 3.88 us.
+  A larger uniform costs about what the smaller ones it replaces did. Taken out again.
+- Runs of the two builds in full lite and at medium quality say nothing: the program was still loading (17 to 130 ms a thread and frame).
+
+## Name tags in one draw, not built (UL7, 2026-12-27)
+
+Measured by switching (`nameTags mode=`, `hoverText enabled=`, three rounds, ultra-lite, London City): one name tag 0.015 ms a frame, all floating
+text 0.11 ms, the rest of the HUD stage 0.12 ms, of some 2.3 ms for all stages. What a profile showed under `DrawNameTags` is mostly floating text, and there
+mostly the search for the visible ones. Not measured with many tags in view.
+
+## Floating text too far away to show (UL7 in part, 2026-12-27)
+
+Every frame worked out the place of every floating text of the region. One out of range is now passed over until the camera has come half the missing way,
+for half a second at most (`HoverTextRest`, all modes; `hoverText rest=false` for a comparison; `/status` `hoverTextsKnown`, `hoverTextsResting`).
+
+- London City, 145 texts of which 142-145 rest, camera moving, four interleaved rounds: HUD stage 0.232, 0.255, 0.454, 0.446 ms without and 0.172, 0.378, 0.383,
+  0.378 ms with it. The laptop slowed down after the first round; three of four rounds gain 0.06-0.07 ms, one lost.
+- The three labels in range at one place were the same in both states, with 130 of 137 at rest.
+
+## Texture reads that fit (UC2, 2026-12-27)
+
+A repeat visit to London City in ultra-lite read 550-600 MB from the decoded cache for some 3,000 textures in the first 30 s, of which the card got about 160 MB.
+On this SSD that is 0.5-1.1 s of thread time in all; a hard disk would need several seconds for the bytes alone (not tried).
+
+| step | MB per visit |
+|---|---|
+| before | 557-599 |
+| entries with uncompressed pixels (400, some 1 MB each) lose them when read only for uploads; a size cut out of a larger entry gets its own | 338-368 |
+| the same for those read during sign-in, before the graphics card has said what it takes (skins): remembered, done afterwards | 277-311 |
+| lite modes read a texture at the size they upload, not at 512 px (`FittingReads`) | 186-193 |
+
+- `FittingReads` alone, off / on / off / on after the entries had been written: 298, 292 against 186, 193 MB. Near and large surfaces at 512 px: 109, 107 off and 115, 128 on;
+  graphics memory 165 against 163 MB. Same picture at street level.
+- The first visit after the change writes the smaller entries (some 1,400 in all here). The old records stay in their pack file until the limit drops it.
+- A reader that needs pixels (3 per visit) finds an entry without them and decodes the file again.
+- An entry without a compressed chain is now written back with one. Coded for the leftovers, which turned out to have another cause; no such entry was seen.
+
+## Name tags and particles nobody sees (UC1 in part, 2026-12-27)
+
+All modes; the picture stays the same.
+
+- **Tags**: every frame looked for the head of every avatar of the region through all their worn objects (6,500 for 53 avatars), with no tag in range. Now only for avatars
+  within 40 m of the camera, the own one, and all when chat bubbles, "Show briefly" or a voice dot need it; the head attachments are listed once per refresh of the worn objects.
+  London City, five interleaved pairs each: HUD stage 0.160 > 0.122 ms on the street, 0.309 > 0.250 ms beside a group; every pair gained. Tags drawn in quick alternation: 12.6 on average
+  against 12.4, going both ways as people walked. (`nameTags near=false`.)
+- **Particles outside the view** were collected, sorted, grouped and drawn like the others. Beside a crowd, camera turning, five pairs: particle stage 0.93-1.34 > 0.57-1.07 ms (typically 0.93 > 0.63),
+  batches 32-39 > 2-22. Ribbons are kept, as one reaches to its neighbour. Only the main view draws particles, so reflections lose nothing. (`particleView enabled=false`.)
+- The search for how far draw groups may ignore their order began at zero each frame, up to eight passes. It begins at half of what the last frame needed.
+
+## Fewer particles in ultra-lite (2026-12-27)
+
+- 1,024 instead of 4,096 (the official viewer: none on Low, 2,048 on Medium Low). Beside a crowd, four pairs: 3,040-3,390 against 760-850 alive, particle stage 0.57 > 0.21 ms, moving them 0.21 > 0.10 ms.
+- With the official throttle a limit this low wiped out small effects: 20 particles became 1, 5 became 0 or 1, and a pair of glowing wings was gone from the picture, while the cloud of 572 kept 146.
+  Hence the fair share: the largest number that lets all sources together fit 80% of the limit, some 35 here. The wings stay.
+- What a source would have alive is computed (bursts, part count, life, distance throttle) and came out 30% high; a correction from the number really alive takes that up.
+
+## Joined draws (UC1, 2026-12-27)
+
+Lite and ultra-lite; the picture stays the same (viewer.md, "Joined draws").
+
+- Why: a world layer picture of London City was 1,020-1,380 batches in 810-1,160 draws, but only 22-27 pairs of texture page and culling. 700-840 of the batches were
+  kept apart by nothing but the placement of their texture. Now some 80 draws for 1,000-1,250 batches, and 50-80 by themselves (24-78 have no array page).
+- Colour part of a picture on the UI thread, camera turning, six interleaved pairs from two views: 2.6-3.4 > 1.8-2.1 ms, every pair gained.
+- Processor time (`ab-cycles.py`, ms a second, B - A with standard error). Ultra-lite, 90 pairs: process -31 +- 8, UI thread -14 +- 1.5, driver threads -26 +- 0.6, compositor +2.3 +- 0.5.
+  The cleaned-up build again, 40 pairs: -33 +- 16, -16 +- 2, -27 +- 1, +4 +- 1. Lite, 40 pairs: -41 +- 13, -10 +- 3, -34 +- 3, +1.8 +- 0.8. GPU 27.7 against 27.5% (+- 0.4).
+- Windows of 12-15 s with `thread-cpu.ps1` had first shown three of three pairs worse (6.9 > 8.7 s) and then no difference in 16: the laptop's clock. Hence `tools/ab-cycles.py`.
+- Pictures without avatars, five views in each mode, off/off against off/on: the same share of changed pixels; the one view without movement differs by 1 of 255 at most.
+- A material keeps its number when a cell is assembled again; otherwise one new material would renumber the vertices of the whole cell and upload them.
+- No difference: a ring of 8 index buffers, `glBufferData` in place of `glBufferSubData`, dynamic usage. Leaving out the drawing altogether saves only 5 more on the UI thread and 3.5 in the driver.
+- Taken out again for want of a gain: not binding the normal, gloss and occlusion maps that lite shading does not read (lite: UI thread -4.7 +- 3.0), and sorting by page alone.
+- Not tried: another graphics chip or driver, a phone, arrays of 256 layers (more pages, so more draws).
+
+## Joined see-through draws: rejected (UC1, 2026-12-27)
+
+The material table for blended static faces as well, neighbours in the depth order sharing a draw by page and way of shading instead of by material.
+
+- London City, camera turning, ultra-lite: 73-83 > 55 draws for some 210 faces. The depth order breaks the rest apart.
+- `ab-cycles.py`, 110 pairs: UI thread -2.4 +- 1.2 ms a second, driver threads -2.6 +- 0.5, compositor +0.9 +- 0.5, process +5.3 +- 8.2 of 556. Lite, 90 pairs: -1.8 +- 2.2,
+  -2.3 +- 0.8, -0.6 +- 0.6, process -4.1 +- 9.7. Under 1%, not worth a second way through the sorted list.
+- The picture was right: with 25 snapshots in the order off, off, on, on no byte followed the switch. (Snapshots spaced unevenly in time had shown a false difference.)
+- Kept: the table is looked through for changed rows only when something was written (`WorldMaterialTable.IsDirty`).
+
+## Object cache files in binary (LM18 in part, 2026-12-27, every mode)
+
+The rows of a region were gzipped JSON, written whole each time the region had been quiet for 5 s. Now a binary file in which each distinct shape, texture
+entry, owner and set of extra parameters occurs once (`ObjectCacheFile`); objects read from it share them in memory. Not compressed, with a CRC.
+
+| largest files here (Release build, best of 7) | gzipped JSON | binary |
+|---|---|---|
+| London City, 25,341 objects: size | 5.49 MB (36 MB of text) | 4.23 MB |
+| read | 203 ms, 42 MB allocated | 10.5 ms, 13.5 MB |
+| write | 142 ms | 12 ms |
+| live in memory after reading | 18.7 MB | 13.1 MB |
+| 19,891 objects: read / write | 160 / 116 ms | 5 / 8 ms |
+
+- 25,000 objects have 448 shapes, 9,204 texture entries and 6,006 sets of extra parameters.
+- All 310,968 rows of 41 files compared by field after a round trip: equal. 62.2 > 48.7 MB for all of them.
+- Live: London City read the old file (18,376 hits, 64 misses), wrote the new one and deleted the old; the next start had 18,362 hits and 19 misses from it.
+- With writes this cheap an append-only file is not worth its upkeep. A whole load on two processors was not timed again.
+
+## First start without compiled shaders (LM18 in part, 2026-12-27, every mode)
+
+The first start after an installation, a driver update or a changed shader waited for the whole world shader (131 KB of source), and then compiled some 35-60 variants
+at 4-8 s of processor time each. "At most four at once" was four new ones per frame. Now a stand-in with lite shading alone, a limit on running compiles, the most wanted first
+(`docs/viewer.md`, "First start"). London City, `LIBFOPSLOP_SHADER_CACHE=0`, warm asset caches, laptop.
+
+| | before | after |
+|---|---|---|
+| world program at start, 8 processors | 14.8 s, window blocked | 0.43-0.48 s |
+| full quality, 2 processors: longest frame | 15.1 s (also 12.6 and 6.5) | 0.26-1.5 s in three runs |
+| full quality, 2 processors: variants compiling at once | 16 driver threads, 94 of 140 s of processor time | 1 |
+| ultra-lite, 2 processors, 60 s | not measured | 29.0 FPS (cap 30), 49% of one processor, longest frame 200 ms; 13 variants ready after 11 s |
+
+- The "before" of full quality had 20 of its variants still to compile, the "after" all of them. After: 20-29 FPS in the first 60-90 s, 49-71 s of frames over 33 ms: not smooth, but no freeze.
+- Order: with the most wanted first, draws by the stand-in fell from 118,000 in 5 s to none after 59 s (14 of 37 variants ready). In order of arrival 473,548 stand-in draws in 90 s, and 17 of 60 ready.
+- Fixture from no shader cache: the six regression views equal the baselines once nothing is pending (62 variants). `render-regression.ps1` now waits for that.
+- Reflection probes are captured once and would have kept the stand-in's shading; found by the regression views.
+- The first frame drew probes before lite shading was set and so compiled two full variants (1.2 s each) that lite mode never used.
+- Not tested: a graphics driver without `GL_CHROMIUM_bind_uniform_location` (the old way is unchanged but for being called from `CreateWorldProgram`), another graphics chip, a phone.
+- A trap: `WorldUltraLite` in a settings file counts only together with `WorldLiteMode`. A start with the first alone is a full-quality one.
+  Even both together leave out what the switch in the menu also sets (quality level, render scale 0.75, shadows, FXAA and bloom off), so the two-processor row above is heavier than what users get.
+
+## The world picture without copies on its way to the window (UL7, 2026-12-27, every mode)
+
+Per frame the framework (Avalonia 12.2.1) copied the finished picture into a new texture (`GlSkiaImportedImage.CopyToNewTexture`), drew that into a layer as large as the
+window, and copied the layer to the window's buffer. Now the window's thread draws from our own texture (`LentPictures`), and in the low-latency mode straight into a
+swap chain whose buffers keep their pictures (`RetainedSwapChain`). See `docs/viewer.md`, "The picture's way to the window".
+
+London City, ultra-lite, moving camera, 60 FPS, `tools/ab-cycles.py` way of measuring (random switching, thread cycles; ms of processor time a second):
+
+| old to new | whole process | compositor thread | driver | GPU |
+|---|---|---|---|---|
+| same setting twice | +24 +- 26 | -1.5 +- 1.3 | 0.0 +- 1.1 | |
+| low latency: lent picture alone | 557 to 501 (-56 +- 12) | 133 to 91 | 103 to 93 | 24.2 to 21.8% |
+| low latency: both | 561 to 495 (-65 +- 10) | 144 to 104 | 101 to 92 | 26.1 to 22.0% |
+| low latency: both, two processors | 532 to 481 (-51 +- 16) | 130 to 93 | 99 to 92 | |
+| framework's default mode: lent picture | 653 to 556 (-97 +- 13) | not told apart | 114 to 99 | 25.5 to 21.8% |
+
+- GPU as the limit (`gpuStress ballast` 12 / 24): default mode 47.5 to 50.6 and 25.4 to 26.5 FPS; low latency 58.4 to 58.8 (within the error) and 29.0 to 29.9.
+- The swap chain alone, without the lent picture, only took GPU time off (-2.8 points) and cost the compositor 5 ms/s.
+- Checked live: 60 resizes in 2 s, maximised, minimised for 5 s, tab changes, 20 switches of both ways, a pretended graphics loss of the view and of the window, a second window;
+  a pretended failure went over to copies.
+- Not tested: another graphics chip, 100% and 200% scale (this one is at 150%), two screens, a real device removal, systems other than Windows (they take the copies).
+- `RetainedSwapChain` needs the framework's internal window surface factory, by reflection. When that is gone it reports so in `framePriority`'s `windowPresent.state` and the framework's own surface is used.
+
+## Frames in between (2026-12-27, ultra-lite only, not official behaviour)
+
+While the camera moves every second frame is made from the one before by its depth, with one full-screen pass (`docs/viewer.md`, "Ultra-lite mode"). London City, moving
+camera (`cameraSweep`), random switching, +- one standard error:
+
+| off to on | whole process, ms/s | UI thread | driver | compositor | GPU |
+|---|---|---|---|---|---|
+| 60 FPS, eight processors | 508 to 448 (-60 +- 14) | 210 to 165 | 93 to 73 | 93 to 98 | 23.2 to 16.4% |
+| 60 FPS, two processors | 455 to 411 (-44 +- 17) | 204 to 168 | 85 to 67 | 85 to 89 (+4.6 +- 6.6) | |
+
+GPU as the limit (`gpuStress ballast`; the ballast is drawn in whole frames only, as it stands for the cost of drawing the world, so these are an upper bound: a slow card also pays more for the
+between pass than this one does):
+
+| ballast | eight processors, FPS | two processors, FPS |
+|---|---|---|
+| 0 | 59.9 to 60.2 | 58.5 to 58.7 |
+| 16 | 58.0 to 59.8 | |
+| 30 | 29.2 to 51.5 | 31.2 to 55.4 |
+| 60 | 11.6 to 21.8 | |
+
+- Intervals: at 60 FPS the spread went from 0.6 to 1.4 ms; at ballast 30 from 14.2 to 7.7 ms; at ballast 60 whole and between frames alternate at about 49 and 16 ms (UL8).
+- Pictures compared: a turn of 2.5 degrees with 0.22 m of movement (more than a usual step) against the real frame, walking with one frame of age, and walking into bushes on a picture several frames old.
+- Not tested: a film of the motion judged by eye, turning the avatar while walking, flying, a vehicle (whole frames by rule, not watched), another graphics chip, a phone.
+- A trap: a processor affinity set on a viewer that was started for eight processors is not a two-processor test. Its frame threads keep their high priority and busy-wait for each other
+  (25-34 FPS, 1,170-1,430 ms/s, with this feature on or off). Start with `DOTNET_PROCESSOR_COUNT=2`, then set the affinity to 5 (two cores; 3 is one core with two threads).
+
+## The world layer's slices in the frames in between (UL8, UC1, 2026-12-27, ultra-lite)
+
+Whole frames carried the live scene and a slice of the layer, frames in between almost nothing. Now the slices, with the scan that begins each picture, are drawn in the frames in between
+(`liteMode betweenLayer=false` for the old way). London City, moving camera, 60 FPS, eight processors:
+
+| graphics time of a frame, ms | p10 | median | p90 | p97 | mean |
+|---|---|---|---|---|---|
+| slices in whole frames | 0.38 | 0.45 | 3.01 | 3.56 | 1.51 |
+| slices in frames in between | 1.28 | 1.56 | 1.93 | 2.18 | 1.60 |
+
+- Totals did not change: whole process +1 +- 14 ms/s, driver +2.4 +- 0.8, compositor +2.2 +- 1.1, GPU 17.7% both. Render callback p95 3.81 to 3.18 ms, but p99 4.97 to 5.59 and another sample had p95 3.82 to 4.05:
+  no clear gain on the processor.
+- `gpuStress ballast` shows no difference (40: 33.0 and 32.1 FPS), as its load is in whole frames only. The unevenness it shows (49 and 16 ms at 60) is of its own making for that reason;
+  holding frames in between back to even it out would leave the graphics card idle meanwhile, and was not tried.
+- Same picture: a layer drawn in either kind of frame, shown from a camera at rest, against the real thing: mean difference 5.1 (between) and 5.9 (whole); two real ones 0.15.
+- **UC1 closed**: the start of a layer picture (scan and depth) fell from 440 to 154 ms in 20 s, as there are half as many pictures; the UI thread from 4.2 to 3.5 s. Under 1% of a processor is left to win.
+- **Looked at and left alone: pausing sound outputs that play silence.** The sampling profiler showed 440 ms in 20 s for the two WASAPI threads; thread cycle counters show 5.7 ms/s, 1.3% of the process.
+  Bluetooth and HDMI outputs may sleep without a stream and swallow the start of the next sound. Trust cycle counters, not `dotnet-sampled-thread-time`, for threads that wake often and briefly.
+- The avatar animation and flexible builds keep their own clocks (about 30 Hz), so frames in between waste nothing there.
+- Where the time goes now, ms/s of 456: UI thread 169, compositor 107, driver 81, thread pool 47, avatar animation 19, static cells 10, background GC 8, sound 6, JIT 4.
+
+## Cut-out textures (2026-12-27, ultra-lite only, not official behaviour)
+
+See-through drawing was the largest part of the graphics time in ultra-lite (about half of the scene's), and it is drawn anew in every whole frame. Many of those faces have a texture that is
+nearly all solid or clear, but not enough for the official 1-bit rule. They are alpha-tested now (`docs/viewer.md`, "Ultra-lite mode").
+
+| London City, blended static faces / draws in view | before | after |
+|---|---|---|
+| four directions | 216 / 63, 230 / 83, 110 / 37, 502 / 135 | 175 / 48, 121 / 37, 45 / 18, 300 / 80 |
+
+| moving camera, 60 FPS, 8 pairs | street | trees |
+|---|---|---|
+| graphics time of the scene, ms a frame | 1.279 to 1.027 (-0.252 +- 0.003) | 1.587 to 1.550 (-0.036 +- 0.007) |
+| of which see-through | 0.446 to 0.175 | 0.321 to 0.276 |
+| whole process, ms/s | 461 to 454 (-7 +- 15) | 432 to 440 (+8 +- 13) |
+| driver threads, ms/s | -5.0 +- 1.1 | -1.2 +- 1.0 |
+
+- Trees of Second Life's own kind were alpha-tested before, so a wood gains little. Pictures before and after are hard to tell apart; window frames are a little crisper.
+- Not tested: places with much lace or hair-like mesh, avatars' unrigged attachments up close (the rule holds for them too), ETC2 on a real phone (only the block arithmetic, by a test).
+- **Texture uploads looked at, nothing changed.** 358 ms in 20 s of UI-thread time, a minute after arrival: textures kept back until a drawn face asks for them. Each is uploaded once, nothing
+  is evicted. 0.85 ms for a chain of some 50 KB, in ANGLE's path for compressed layers, which makes a staging texture for each level; the known way round it, seasoning, cost more than it saved (above).
+
+## Skewed and flickering things in ultra-lite (2026-12-27)
+
+Reported: trees flicker, fences, lamps and letter boxes lean with the camera or lose parts, a column trails. Four causes:
+
+- *The search began at the horizon only.* Two or three steps from there miss a thin thing close by. Now also from the nearest depth around, and from between.
+- *Every second frame was softer.* It is resampled twice, a whole frame once. Seen only with `frameBurst`, as a screenshot is always of a whole frame.
+- *Quality stayed at the minimum at rest*, as the controllers were not fed there.
+- *A torn fence is the creator's medium model*, in the exact drawing too (UL11).
+
+| camera 2 m/s and 20 degrees/s, patches clearly unlike the exact picture | before | after | exact twice |
+|---|---|---|---|
+| street, 12 FPS / 25 FPS | 21.2% / 9.1% | 3.0% / 3.8% | 0.0% / 0.0% |
+| trees, 12 FPS / 25 FPS | 37.6% / 24.7% | 18.6% / 9.5% | 3.9% / 0.0% |
+
+| flicker of crispness (second difference over frames, patches of 16 pixels), 60 FPS | exact | before | after |
+|---|---|---|---|
+| trees, walking / and turning | 1.72 / 2.50 | 3.92 / 4.87 | 2.46 / 2.81 |
+
+Cost, graphics time a frame: street 1.55 to 2.12 ms, trees 1.86 to 2.23, column 1.37 to 2.13, of which the filter 0.12-0.22. (Taken before frames in between searched the middle distances too beyond 5 cm,
+which at 60 FPS and a walk they do not reach.)
+
+- The map in one large reduction (729 reads a pixel) cost 0.4 ms more than in two small ones and a spread.
+- Rejected: a fixed limit of 12 cm on one picture (3.3 ms a frame); 0.6 and 0.35 times the measured limit (no better until nearly every frame is whole); accepting only places within 1 pixel (thin bars dotted);
+  filling holes in steps (repeats the lamp once a step). Leaf thinning and cut-out textures were not the cause.
+- Traps: `gpuStress` drives quality to the minimum, which looks bad by itself; warm up before the exact burst, or it shows another detail level; switching `nearSearch` for a measurement shows the old faults.
+- The window's own share of the graphics time (about 1.35 ms a frame at 17% load) was looked at: without the world picture and the present 0.45 ms less, the rest mostly a clocked-down chip's fixed cost. Nothing
+  worth changing; not measured at full load.
+- Not tested: judged by eye in motion, another graphics chip, a phone, a real slow computer (low frame rates were simulated).
+
+## A cheaper map of near depths, whole railings, the detail scan's repeats (2026-12-27, ultra-lite)
+
+- **UL10, the map.** A tile of 16 by 16 pixels reads 16 of them, one in each row and column, instead of all in two passes: the map from 0.24 to 0.10 ms a frame (all stages, street 2.11 to 1.97 ms, trees 2.27 to 2.06).
+  The picture is as good: patches unlike the exact picture, old and new, mean of 4 bursts: column 12 / 25 FPS 4.0 / 5.1% and 4.1 / 4.8%, trees 21.4 / 11.0% and 22.7 / 10.0%, street 11.0 / 6.2% and 10.7 / 5.2%.
+  Single bursts differ by up to 2 points: take several.
+- **UL11, railings.** A finer mesh level of up to 8 KB replaces the coarser one the official rule picks. London City: 473 of 4,681 loads, about 370 KB more to fetch once, 497,000 to 600,000 triangles in the scene (avatars
+  differ by a few thousand); graphics time of the scene in a street +0.1 ms a frame, trees and column no difference beyond that between sessions. With the whole world drawn in every frame (two sessions each):
+  street 2.84 to 2.80 ms, trees 4.38 to 4.60, column 2.66 to 2.86. 4 KB left the railing in question torn.
+- **UC4, closed without a change.** `meshLodDrops` counts what far, undressed avatars wear, once a scan; `DeferAssetsForFarAvatar` turns each away. 0.4 ms in 15 s standing, 2.0 ms walking.
+
+## Cell arrays that fit, and copies nobody needed (2026-12-27, LM19)
+
+Two processors, ultra-lite, London City, camera at 8 m/s (`agent-temp/feather/trav.py`, `pab.py`).
+
+- **Cell arrays.** `StaticCellBufferPool` gave out only arrays of exactly the length asked for: 123 of 1,016 MB retired were used again. The vertex and index counts now stand beside the arrays (`VertexCount`,
+  `IndexCount` of `WorldStaticCellGeometry`, `WorldStaticCellLayout`, `WorldPickTable`), new large arrays are rounded up by an eighth at most, and a rent takes the shortest that has room, up to half as long again:
+  1,743 of 2,346 MB. **Never take a count from the length of such an array**: what lies behind the count is another cell's. After 10 s without a rebuild the pool lets everything go (it can hold 128 MB, and 256 MB pending).
+- **Sorted blend faces** point into the cell's own indices instead of a copy (`StaticBlendFaceTable.Indices`).
+- **Whole lists for one question:** each material message made a list of every object on the interface thread to find one (32 MB in 26 s); terrain checks took a snapshot of the scene; `HashSet.UnionWith` on an emptied set
+  takes over the other's small tables, so the active texture set grew anew each time; the Nearby map indexed every part instead of the roots.
+- **Mesh levels:** with the finer level where small (UL11) a mesh was read at two levels; the level is chosen from the header now (`MeshBlockDiskCache.TryRead` with `chooseLod`).
+- **LLSD:** one strict UTF-8 decoder instead of one a string, and repeated map keys come from a table of 256.
+
+| first visit, 11 s each, new session, mean of two | reuse off: allocated / collection stops | on |
+|---|---|---|
+| north | 2,208 MB / 512 ms | 2,108 MB / 573 ms |
+| west | 1,025 MB / 246 ms | 780 MB / 187 ms |
+| east | 1,118 MB / 256 ms | 748 MB / 163 ms |
+
+Traced over ground seen before (two traverses, 26 s): 2,741 to 1,211 MB, of which large objects 1,224 to 597 MB (one trace each, the amount of work differs between them).
+
+- **Not shown: smoother movement.** Hitch time off 3.5 / 2.9 s and on 2.1 / 5.3 s (north), the last at 37 FPS with the laptop slowed down. A first pair of single runs looked like 3.0 to 0.8 s and was chance.
+- The graphics card's copy of 232 cells (57 MB) equals the arrays (`verifyStaticArena`); no array was given out while in use (`lifetimeViolations` 0).
+- `WorldMeshClusterSimplifier` shows 118 MB in a first-visit trace: its pools filling for the first time, not waste.
+
+## Textures past ANGLE, maps nobody reads, and meshes stuck at their lowest level (2026-12-27, LM19)
+
+Ultra-lite, two processors, London City, new session with three first-visit traverses (`agent-temp/feather/dtab.py`).
+
+- **Textures past ANGLE** (`DirectTextureWriter`). `textureWriteBench`, 256 px BC1 chain: through ANGLE 0.55 ms the first time and 2.3-2.7 the second; directly 0.12 and 0.013-0.025. 1024 px: 0.9-1.3 / 3.8 to 0.25 / 0.05-0.08.
+  Finding a page's texture costs 0.2-0.28 ms once. The active texture unit must be set for it: from the cached one a third of the pages were not found in some sessions.
+- **Maps nobody reads.** Lite's shading has no normal, specular, roughness or occlusion maps, but they were loaded: 1,271 to 88 data textures, graphics memory 531 to 476 MB, disk reads 625 to 560 MB.
+- **Both together, three pairs of sessions:** upload time 7,070 / 7,349 / 8,400 to 787 / 2,969 / 802 ms (the second had a page that was not found, since fixed). Hitch time north 2.3 / 3.5 / 2.3 to 1.6 / 2.0 / 2.2 s, west 0.7 / 1.1 / 1.4 to
+  0.7 / 1.2 / 0.6, east 0.9 / 1.0 / 0.9 to 0.5 / 0.7 / 0.9: a tendency, no more; later sessions with it had 2.6, 0.8 and 1.8. Stutter on two processors is mostly collections (LM19, (5)).
+- **Meshes stuck at their lowest level**, an old fault in every mode, seen as a fence without its lattice, a parasol of sticks and one quad. The band against flicker between levels (10%) held a rising mesh at the level it *had*:
+  one at level 0 that came near in one step and landed in the band under level 3 (tangent 0.25-0.26) stayed at 0. A mesh rises at the official boundary now, and the band is on the way down only.
+  Tree trunks missing at 30-35 m are how those meshes were made: the level the official rule picks there has none.
+- **Cells with something high in the sky** kept the detail they were built with: the distance was taken to the cell's centre, 623 m up for one with an object at 1,200 m. Measured at the cameras' own heights now (`IsCameraCloseEnough`).
+  Found by reading; the pictures did not show it.
+- Traps: `/objects?near=` compares positions inside their region, so it lists the neighbours' objects too (113 "missing" shapes were 140 m and more away); `/pick` takes window units, a screenshot has 1.5 times as many pixels here;
+  `/cells?stale=1` answers whether built cells are up to date.
+
+## What a detail step costs, and shapes kept finer on the move (2026-12-28, LM19 (6))
+
+Ultra-lite, two processors, London City, three traverses of 11 s and the same three again (`agent-temp/feather/repab.sh`). The network was poor (sign-ins failed for minutes), so there are few pairs.
+
+- **A level asked for is not a change.** The request alone (`GeometryLod`) marked the cell and was part of the object's key, so a step built the cell and the object twice, the first time with the shape it had. Only the mesh counts now
+  (`StaticGeometryUnchanged`, `StaticObjectCacheKey.GeometryIndices`).
+- **Levels made of the same block share their mesh** (`LevelsWithSameBlock`, `ShareWithOtherLevels`): where lite takes the finer level, or a mesh lacks one, the step to it read and decoded the same bytes again.
+  Both together, first pass: geometry loads 4,987 / 6,196 to 2,768 / 4,764 / 3,838 / 3,459, objects tessellated 20,800 / 21,300 to 17,900-19,400. Second pass: no difference (about 3,000 loads, 19,000-20,000 objects).
+- **Textures asked for twice.** The repair scan runs right after the reload queue is emptied and found those textures missing still; it also started the ones held back until the detail scan had sized them, at a guessed size.
+  Repairs per reload 1,573 of 1,671 to 346 of 7,754. What it saves in decodes was not measured (the session to compare with lost its region).
+- **A prim sent again unchanged** came with an equal face list in another instance and counted as changed. The stored list stays now (`AddOrUpdate`). Hardly any tessellation came from it (1-7 of 17,000).
+- **Why objects are tessellated** (`staticTessellationReasons`), per pass: mesh of another level 6,000, prim at another detail 6,500, came into range 6,500, everything else under 100.
+- **Tried and removed: shapes kept finer while the camera moves**, put right after two seconds at rest (meshes in the detail scan, prims and sculpts in the cell build). Second pass: tessellated 20,000 to 10,800, mesh loads 2,800 to 440.
+  But the static mesh held 1.43-1.64 million triangles in place of 0.59, and the first pass allocated more. Only shapes up to 128 triangles: 13,000-14,000 tessellated, triangles +0-29%.
+  And the time said it is not worth having: **19,000 tessellations are 0.7 s of the 16-18 s of processor time** of a pass, cells put together 1.1 s; with it 0.65 / 0.90 s and 1.1 / 1.0 s. For the same reason a store of
+  tessellated objects that left the range was not built. Count milliseconds (`staticObjectMsTotal`, `staticAssemblyMsTotal`), not objects.
+- Where it stands: a pass runs 55-60 FPS at about 40% of one processor, with 0.1-0.7 s of hitches in 11 s. No single method stands out in the sampled time; the static build as a whole is about a tenth.
+- Trap: a script that searches the status for a name finds the first of that name (`detail`, `materials` exist elsewhere), which sent this round after the wrong cause for an hour.
+
+## Ultra-lite on one core (2026-12-28)
+
+London City, camera moving 8 m/s, runtime started for two processors, affinity changed while running (`agent-temp/feather/thr.py`).
+
+- Two cores 48.7 FPS (first flight after the sign-in), one core with its two hardware threads 55.1, one hardware thread 48.7. Standing 28-31, which is the rest rate. Ten seconds of flight take 8.4-12.3 s of processor time: interface thread
+  3.4-4.4, compositor 1.0-2.3, graphics driver 1.3-2.0, pool 1.3-2.7. An older dual-core has room for it.
+- On one hardware thread the interface thread is runnable without a processor 42% of the time, mostly behind the driver's threads (normal priority) and the compositor (its own).
+- `DOTNET_PROCESSOR_COUNT=1` is no test of a slow machine: the runtime then takes the workstation collector, 468 young collections in place of about 65, 3 GB of working set and 8-10 FPS with the interface thread idle in the gaps.
+  No machine that matters has one processor. Limit the affinity and leave the count at 2.
+
+## Smaller texture pages in the lite modes (2026-12-28, LM8)
+
+- Texture array pages double up to 64 MB, so the last page of each shape is half empty on average, and a new one must fit the texture budget (512 MB in lite) as a whole. The lite modes stop
+  at 16 MB (`WorldTextureArrayAllocator.LitePageBytes`, `PageByteLimit`); the other modes keep 64 MB.
+- London City, ultra-lite, two processors, told it has 4 GB (`DOTNET_GCTotalPhysicalMemory=0x100000000 LIBFOPSLOP_MEMORY_BUDGET_MB=2048`), six flights of 11 s a session, four sessions each, order 64 16 16 64 16 64 64 16.
+  After the second round: unused page memory 165-273 MB with 64 MB pages, 58-80 MB with 16 MB; textures evicted 3,656-4,442 against 11-57; pages 74-88 against 97-99.
+- The working set does not show it: 2.2-2.5 GB either way, and it swings by 0.7 GB with the last collection. The gain is that the budget holds the textures of the way back.
+- Speed: hitches 0.48-0.73 s a flight with 64 MB, 0.67-0.87 s with 16 MB and one session of 2.05 s; submission 0.34-0.39 against 0.36-0.42 ms a frame. The slow session lost its time in `sceneOther` (one
+  stall of 1.15 s), not in uploads or submission, and the two later sessions did not repeat it; its cause was not found. A small cost of the smaller pages is not ruled out.
+- Rejected: a texture budget of 256 MB. One session: 21,947 textures decoded against about 8,100, the reduction counter at 2-3 steps, 6,459 evictions. No picture was taken of it.
+- The driver's shader cache on the development machine had grown to 133 MB again and stood for some 320 MB of native heap (586 > 184-262 MB after moving it away; see D6). Look at its size before measuring memory.
+- Checked along the way: the measuring flights sink with the view direction and pass under the street near their end. It does not matter: level 57.6 FPS and 0.54 s of hitches, tilted 57.1 and 0.64 s (nine flights each, one session).
+- Trap: `bash` started from Python on Windows is the one of the Linux subsystem; it failed and wrote its error over the head of the log. Name Git's `bash.exe` in full.
+
+## Texture data that evictions did not free, and smaller pick masks (2026-12-28, LM8)
+
+- `tools/heapwalk` in ultra-lite (London City, told it has 4 GB, after six flights): 756 MB live. Compressed texture chains 62-86 MB, of which the scene counted 14-16 MB: the rest was reachable only through the texture
+  map of the snapshot a built mesh came from. The idle eviction already released such chains in place; the memory trim (the one that runs on a computer with little memory), the store limit and the replacement by another
+  version did not, so the budget believed it had freed them.
+- Now they are noted (weakly) and released on the render thread with the next idle scan, since the trim runs on a timer thread where an upload could be reading the chain. One that is back in the scene is left alone; one
+  drawn without a scene record waits. `/memory` `scene.orphanedChainsReleased`, `orphanedChainBytesReleased`. Compare with `LIBFOPSLOP_EVICTED_TEXTURE_CHAINS=keep` (turns the idle release off as well).
+- Chains alive at the end: 15.7, 18.3 and 16.0 MB against 58.9 MB with `keep` (and 61.9 and 86.0 before the change); 134 MB released over a session. Reloads of released textures 2,966 against 3,233, so nothing is loaded more often.
+- Pick masks have a bit for every second texel of every second row, the texels the official viewer samples (llimagegl.cpp:2512). Older cache entries are halved when read. Arrays held directly by texture records
+  22.6 > 10.4 MB; what remains was not taken apart (masks and the pixels of uncompressed textures).
+- The process's working set does not show either: 2.6-3.0 GB at the end, it swings with the last collection.
+- Left in the heap, largest first: sculpt maps 22-24 MB (450-506), static cell layouts 20-25 MB, overlay build scratch ~40 MB, font tables 15-33 MB (Avalonia's), `WorldSurfaceMaterial` 45 MB (110,000), `WorldObjectSnapshot` 40 MB (113,000),
+  `WorldSceneObject` 22 MB (60,000), simplify cache 22 MB.
+
+## The memory trim that made garbage (2026-12-28, LM8)
+
+- A computer with 4 GB stays at the Critical level, where every cache is trimmed every 4 s. The static cells' object caches (some 40 MB) were emptied each time, cells in use included, and the next build tessellated
+  everything in reach anew: 135,576 of 193,464 tessellations in a session had the reason `newCell` (`/status` `meshBuilds.staticTessellationReasons`).
+- Now a trim, Elevated or Critical, leaves the 64 MB used last (`WorldStaticCellCache.ObjectCacheBytesUnderPressure`; Elevated left 48 MB before), and the pooled assembly arrays go only when they hold more than that.
+- London City, ultra-lite, two processors, told it has 4 GB, six flights a session, three sessions each, order old new new old old new (Critical at 64 MB): tessellations 216,000 177,000 177,000 > 93,000 96,000 95,000; time
+  in them 6.4 5.7 9.8 > 3.4 3.8 5.4 s; allocated 10.2 9.7 9.0 > 8.8 9.3 9.2 GB; hitches a flight 1.55 1.65 2.47 > 1.35 0.98 2.27 s (better in each neighbouring pair). With 48 MB (one session): 104,000, `newCell` 14,700
+  instead of some 4,800.
+- Memory is the same: 2.5-3.1 GB at rest either way. The heap is 0.75 GB of live objects in 1.4-1.9 GB committed.
+- Large objects made in 45 s of flight (`tracewalk alloc`): 1.7-2.2 GB, of which `AssembleStaticCell` 0.9-1.0 GB (packed vertices, pick tags, indices); next the snapshot's object array and dictionary 0.1 GB, mesh decoding 0.1-0.2 GB. The array pool of the
+  cells serves 0.4-1.2 GB a session. What is left to do is the number of cells put together from nothing: some 4,500-5,000 in 98 builds, 230-500 patched.
+- `staticAssembly.pooledBytes` is what the pool holds now, not what it served; that is `rentedBytes`.
+
+## One object built the whole world again (2026-12-28, LM8)
+
+- `WorldScene.AddOrUpdate` marked every static cell as changed (`MarkAllStaticCellsLocked`) whenever an update moved, turned or scaled an object and changed something else about it as well (one that only
+  moves joins the moving prims and never did this). In London City most builds started from
+  nothing that way: 15,500-24,000 cells without an entry in some 85 builds, empty ones included. Now only the cells that the object and its children leave and enter are marked: those of the children before the object is
+  replaced (afterwards nobody can tell) and again after it. Relinking still marks all.
+- The skyline's far edge moved with each step of the camera, and there was always some large object crossing it whose cell was put together again. It is measured from the middle of the camera's 48 m cube now
+  (`WorldSkyline.BuildCentre`).
+- London City, ultra-lite, two processors, told it has 4 GB, six flights a session. Cells assembled from nothing: before 5,240 4,990 5,400 5,350 5,220; first change alone 4,800 4,890; both 4,210 (one session).
+  Time putting cells together 4.8-5.0 > 3.9 s. **Frame rate and hitches: no difference that stood out** (55.8 against 55.0 FPS, 0.90 against 1.06 s, three sessions each).
+- Tried and left out: objects just beyond the ring stay in their cell for another 24 m while nothing else changes it. 2% fewer cells with the second change in place (4,117, one session of its own kind 4,498 without it).
+- What is left, by what differs from the cell's last assembly: meshes that arrived 1,400-1,700 cells and 1.3-1.5 GB (nearly half), objects that came into range 900-1,300 and 0.7-0.8 GB, objects that left 800-1,300 and
+  0.4-0.5 GB, prim detail 350-750 and 0.1-0.2 GB. The assembling itself is 2% of the processor time in flight, so more of this is not worth much.
+- Standing still there: 24-63 builds a minute for two or three changed cells each, 65 ms and 12 MB a build, 1.75 of 13 s of processor time a minute. Half of a build is the walk over all 56,000 objects.
+
+## Signs that blink left the static mesh (2026-12-28, LM8)
+
+- Standing still in London City, some ten objects whose scripts change a colour, a texture or a light caused nearly all static builds. An object whose look changes four times within 45 s is now marked
+  (`WorldSceneObject.IsRestyled`) and drawn from the dynamic mesh for the rest of its life, like a moving prim; its children stay where they are. Not worn ones, trees, flexible or animated ones, nor meshes over 5,000 vertices.
+- What changes only the look of such an object, of a moving prim or of a flexible prim no longer counts as a static change (`IsLookOnlyChange`). Particles, links and placement still do.
+- The static build leaves out the lights of objects drawn apart; `WorldScene.CaptureApartLights` reads them as they are, at most 20 times a second. A moving lamp's light used to stay where the last static build saw it.
+  Covered by unit tests, not looked at on the grid.
+- London City, ultra-lite, two processors, 90 s standing still, two sessions each, order old new new old. (128,128): static builds 36 37 > 16 11, time in them 815 845 > 332 194 ms. (60,200): 35 36 > 26 30, 2,256 2,281 > 1,486 1,408 ms.
+  Allocated 997 872 > 887 630 MB and 1,350 1,602 > 1,246 1,455 MB. **Processor time as a whole did not fall:** 14.0 14.7 > 15.0 15.9 s and 24.9 24.2 > 26.2 23.6 s; what is saved is less than the sessions differ by.
+- A window of 10 s, and leaving out large objects, was not enough (35 and 41 builds): one large lamp changed once a second, and several signs every five to ten seconds.
+- Tried and left out: passing over changes beyond the reach of the static build. 0 or 1 of some 40 builds; what changes is near.
+- Fixture: `-Blink` shows it (one box changes size and tint every 2 s, no static build after the fourth); `-Edit` moves its box a little as well now, so that it still forces static builds.

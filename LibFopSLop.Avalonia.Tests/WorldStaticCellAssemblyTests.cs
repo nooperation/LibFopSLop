@@ -10,6 +10,48 @@ namespace LibFopSLop.Avalonia.Tests;
 /// </summary>
 public sealed class WorldStaticCellAssemblyTests
 {
+    [Fact]
+    public void AMemoryTrimKeepsTheCellsUsedLast()
+    {
+        // A computer with little memory is trimmed every few seconds: emptying the cache had every cell built anew each time.
+        var cache = new WorldStaticCellCache();
+        cache.BeginBuild(0, 0);
+        const long Megabyte = 1024 * 1024;
+        var geometry = new StaticObjectGeometry
+        {
+            Key = default,
+            PackedVertices = [],
+            FaceSlots = [],
+            RawIndices = [],
+            Runs = [],
+            Materials = [],
+            MaterialHashes = [],
+            MaterialBlendHashes = [],
+            MaterialMaskHashes = [],
+        };
+        for (var cell = 0; cell < 8; cell++)
+        {
+            cache.StoreObjectCache(cell, new Dictionary<Guid, StaticObjectGeometry> { [Guid.NewGuid()] = geometry }, 10 * Megabyte);
+        }
+
+        // Cell 0 is in use again
+        Assert.NotNull(cache.GetObjectCache(0));
+        ((LibFopSLop.Avalonia.Services.ITrimmableCache)cache).Trim(LibFopSLop.Avalonia.Services.MemoryPressure.Critical);
+        Assert.Equal(80 * Megabyte, cache.ObjectCacheBytes);
+        cache.BeginBuild(1, 0);
+
+        Assert.True(cache.ObjectCacheBytes <= WorldStaticCellCache.ObjectCacheBytesUnderPressure);
+        Assert.Equal(60 * Megabyte, cache.ObjectCacheBytes);
+        Assert.NotNull(cache.GetObjectCache(0));
+        Assert.Null(cache.GetObjectCache(1));
+        Assert.NotNull(cache.GetObjectCache(7));
+
+        // Nothing over it: a second round leaves them alone.
+        ((LibFopSLop.Avalonia.Services.ITrimmableCache)cache).Trim(LibFopSLop.Avalonia.Services.MemoryPressure.Critical);
+        cache.BeginBuild(2, 0);
+        Assert.Equal(60 * Megabyte, cache.ObjectCacheBytes);
+    }
+
     private const int GridWidth = 20;
     private const int GridHeight = 10;
 
@@ -22,7 +64,8 @@ public sealed class WorldStaticCellAssemblyTests
         var coldCell = Assert.Single(cold.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
         Assert.Equal(1, cache.AssembledFullCells);
         Assert.Equal(0, cache.AssembledPatchedCells);
-        var coldPackedCopy = coldCell.PackedVertices!.ToArray();
+        // Only the counted part of an array is the cell's: what lies behind it is unwritten or an earlier cell's.
+        var coldPackedCopy = coldCell.PackedVertices.AsSpan(0, coldCell.VertexCount * WorldVertexPacker.Stride).ToArray();
         var coldTagsCopy = coldCell.PickTags!.ToArray();
         var coldIndicesCopy = coldCell.LocalIndices.ToArray();
 
@@ -39,7 +82,7 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.NotSame(coldCell.LocalIndices, patchedCell.LocalIndices);
 
         // The previous (still live) arrays were only read.
-        Assert.Equal(coldPackedCopy, coldCell.PackedVertices);
+        Assert.Equal(coldPackedCopy, coldCell.PackedVertices.AsSpan(0, coldPackedCopy.Length).ToArray());
         Assert.Equal(coldTagsCopy, coldCell.PickTags);
         Assert.Equal(coldIndicesCopy, coldCell.LocalIndices);
 
@@ -48,7 +91,7 @@ public sealed class WorldStaticCellAssemblyTests
         AssertCellsIdentical(freshCell, patchedCell);
         // Static cells bake the RGB tint into vertex colours (BakeStaticTint), so the change shows up there.
         Assert.NotNull(patchedCell.PackedVertices);
-        Assert.False(coldPackedCopy.AsSpan().SequenceEqual(patchedCell.PackedVertices));
+        Assert.False(coldPackedCopy.AsSpan().SequenceEqual(patchedCell.PackedVertices.AsSpan(0, coldPackedCopy.Length)));
 
         // The patched cell names the cold content as its base, and writing only its dirty ranges over the cold
         // bytes reproduces it exactly (the renderer's in-place arena patch).
@@ -163,7 +206,49 @@ public sealed class WorldStaticCellAssemblyTests
     }
 
     [Fact]
-    public void PoolHandsOutOnlyReleasedExactLengthLargeArrays()
+    public void AShrunkCellTakesALongerReleasedArrayAndCountsOnlyItsOwnPart()
+    {
+        var (scene, objects) = CreateDenseCellScene();
+        var cache = new WorldStaticCellCache { RetireAssemblyBuffers = true };
+        var cellIndex = StaticCellTestHelper.RegionCell(0);
+        var first = Assert.Single(Build(scene.Capture(), cache, reuse: true).StaticCells, layout => layout.CellIndex == cellIndex);
+        scene.AddOrUpdate(objects[10] with { Color = new Vector4(1, 0, 0, 1) });
+        Build(scene.Capture(), cache, reuse: true);
+        cache.ReleaseRetiredAssemblyBuffers(cache.BuildSequence);
+        Array.Fill(first.PackedVertices!, (byte)0xEE);
+        Array.Fill(first.PickTags!, uint.MaxValue);
+        Array.Fill(first.LocalIndices, uint.MaxValue);
+        Array.Fill(first.PickTable!.Indices, uint.MaxValue);
+
+        for (var index = 0; index < 30; index++)
+        {
+            Assert.True(scene.Remove(objects[index].Id));
+        }
+
+        var snapshot = scene.Capture();
+        var smallerMesh = Build(snapshot, cache, reuse: true);
+        var smaller = Assert.Single(smallerMesh.StaticCells, layout => layout.CellIndex == cellIndex);
+        Assert.Same(first.PackedVertices, smaller.PackedVertices);
+        Assert.True(smaller.VertexCount * WorldVertexPacker.Stride < smaller.PackedVertices!.Length);
+        Assert.Equal(smaller.IndexCount, smaller.LocalBatches.Sum(batch => batch.IndexCount));
+        Assert.Equal(smallerMesh.EffectiveIndexCount, smallerMesh.StaticCells.Sum(cell => cell.IndexCount));
+        Assert.False(smaller.TryReadPickVertex((uint)smaller.VertexCount, out _, out _, out _, out _, out _, out _));
+
+        var freshMesh = Build(snapshot, new WorldStaticCellCache(), reuse: false);
+        AssertCellsIdentical(Assert.Single(freshMesh.StaticCells, layout => layout.CellIndex == cellIndex), smaller);
+
+        // The same cell from the cache keeps its counts, and so does one that only changed a colour.
+        AssertCellsIdentical(smaller, Assert.Single(Build(snapshot, cache, reuse: true).StaticCells, layout => layout.CellIndex == cellIndex));
+        scene.AddOrUpdate(objects[100] with { Color = new Vector4(0, 1, 0, 1) });
+        snapshot = scene.Capture();
+        var patchedCells = cache.AssembledPatchedCells;
+        var patched = Assert.Single(Build(snapshot, cache, reuse: true).StaticCells, layout => layout.CellIndex == cellIndex);
+        Assert.Equal(patchedCells + 1, cache.AssembledPatchedCells);
+        AssertCellsIdentical(Assert.Single(Build(snapshot, new WorldStaticCellCache(), reuse: false).StaticCells, layout => layout.CellIndex == cellIndex), patched);
+    }
+
+    [Fact]
+    public void PoolHandsOutOnlyReleasedLargeArraysWithRoom()
     {
         var pool = new StaticCellBufferPool();
         var large = new byte[StaticCellBufferPool.MinimumPooledBytes + 44];
@@ -178,7 +263,7 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.Null(pool.RentBytes(large.Length));
 
         pool.Release(5);
-        Assert.Null(pool.RentBytes(large.Length - 1));
+        Assert.Null(pool.RentBytes(large.Length + 1));
         Assert.Null(pool.RentUInts(indices.Length));
         Assert.Same(large, pool.RentBytes(large.Length));
         Assert.Null(pool.RentBytes(large.Length));
@@ -193,6 +278,66 @@ public sealed class WorldStaticCellAssemblyTests
         pool.Release(7 + StaticCellBufferPool.MaximumIdleSequences + 1);
         Assert.False(pool.Contains(large));
         Assert.Null(pool.RentBytes(large.Length));
+    }
+
+    [Fact]
+    public void PoolPicksTheShortestArrayWithRoomAndRefusesMuchLongerOnes()
+    {
+        var pool = new StaticCellBufferPool();
+        var longer = new byte[160_000];
+        var shorter = new byte[130_000];
+        var tooShort = new byte[100_000];
+        pool.Retire(1, longer);
+        pool.Retire(1, shorter);
+        pool.Retire(1, tooShort);
+        pool.Release(1);
+
+        Assert.Same(shorter, pool.RentBytes(120_000));
+        Assert.Same(longer, pool.RentBytes(120_000));
+        Assert.Null(pool.RentBytes(120_000));
+
+        // Half as long again is the limit, so a small cell does not hold on to a large one's array.
+        pool.Retire(2, longer);
+        pool.Release(2);
+        Assert.Null(pool.RentBytes(106_000));
+        Assert.Same(longer, pool.RentBytes(107_000));
+        Assert.Equal(100_000, pool.PooledBytes);
+    }
+
+    [Fact]
+    public void PoolLetsEverythingGoOnceTheSceneHasSettled()
+    {
+        var pool = new StaticCellBufferPool();
+        Assert.False(pool.DropAfterRest(long.MaxValue));
+        var free = new byte[100_000];
+        var pending = new uint[100_000];
+        pool.Retire(1, free);
+        pool.Release(1);
+        pool.Retire(2, pending);
+        var now = Environment.TickCount64;
+
+        Assert.False(pool.DropAfterRest(now));
+        Assert.True(pool.Contains(free));
+        Assert.True(pool.DropAfterRest(now + StaticCellBufferPool.RestMilliseconds + 1));
+        Assert.False(pool.Contains(free));
+        Assert.False(pool.Contains(pending));
+        Assert.Equal(0, pool.PooledBytes);
+        Assert.Equal(0, pool.PendingBytes);
+        Assert.Null(pool.RentBytes(100_000));
+        Assert.Equal(500_000, pool.DroppedBytes);
+    }
+
+    [Theory]
+    [InlineData(84_999, 1, 84_999)]
+    [InlineData(1_000, 4, 1_000)]
+    [InlineData(131_072, 1, 131_072)]
+    [InlineData(131_073, 1, 147_456)]
+    [InlineData(262_143, 1, 262_144)]
+    [InlineData(32_769, 4, 36_864)]
+    [InlineData(536_000_000, 4, 536_000_000)]
+    public void NewLargeArraysAreRoundedUpByAnEighthAtMost(int length, int elementSize, int expected)
+    {
+        Assert.Equal(expected, StaticCellBufferPool.RoundUp(length, elementSize));
     }
 
     private static (WorldScene Scene, WorldSceneObject[] Objects) CreateDenseCellScene()
@@ -234,9 +379,14 @@ public sealed class WorldStaticCellAssemblyTests
 
     private static void AssertCellsIdentical(WorldStaticCellLayout expected, WorldStaticCellLayout actual)
     {
-        Assert.Equal(expected.PackedVertices, actual.PackedVertices);
-        Assert.Equal(expected.PickTags, actual.PickTags);
-        Assert.Equal(expected.LocalIndices, actual.LocalIndices);
+        Assert.Equal(expected.VertexCount, actual.VertexCount);
+        Assert.Equal(expected.IndexCount, actual.IndexCount);
+        var packedLength = expected.VertexCount * WorldVertexPacker.Stride;
+        Assert.Equal(
+            StaticCellTestHelper.WithoutTableCodes(expected.PackedVertices!.AsSpan(0, packedLength).ToArray()),
+            StaticCellTestHelper.WithoutTableCodes(actual.PackedVertices!.AsSpan(0, packedLength).ToArray()));
+        Assert.Equal(expected.PickTags.AsSpan(0, expected.VertexCount).ToArray(), actual.PickTags.AsSpan(0, expected.VertexCount).ToArray());
+        Assert.Equal(expected.LocalIndices.AsSpan(0, expected.IndexCount).ToArray(), actual.LocalIndices.AsSpan(0, expected.IndexCount).ToArray());
         Assert.Equal(expected.Materials, actual.Materials);
         Assert.Equal(expected.PickVertexObjects, actual.PickVertexObjects);
         Assert.Equal(expected.Center, actual.Center);
@@ -244,7 +394,8 @@ public sealed class WorldStaticCellAssemblyTests
         Assert.Equal(expected.PickTable is null, actual.PickTable is null);
         if (expected.PickTable is { } expectedPick)
         {
-            Assert.Equal(expectedPick.Indices, actual.PickTable!.Indices);
+            Assert.Equal(expectedPick.IndexCount, actual.PickTable!.IndexCount);
+            Assert.Equal(expectedPick.Indices.AsSpan(0, expectedPick.IndexCount).ToArray(), actual.PickTable.Indices.AsSpan(0, expectedPick.IndexCount).ToArray());
             Assert.Equal(expectedPick.Objects, actual.PickTable.Objects);
             Assert.Equal(expectedPick.HasUntrackedTriangles, actual.PickTable.HasUntrackedTriangles);
         }

@@ -37,7 +37,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             CancelCommand = new RelayCommand(() => CancelRequested?.Invoke(), () => IsBusy);
         }
 
-        public IReadOnlyList<string> WorldOptions { get; } = ["Everything", "Lite: less detail, for weak computers", "Chat only: no 3D world, just your worn HUDs"];
+        public IReadOnlyList<string> WorldOptions { get; } = ["Everything", "Lite: less detail, for weak computers", "Ultra-lite: as fast as possible, for old computers", "Chat only: no 3D world, just your worn HUDs"];
 
         /// <summary>
         /// How much of the 3D world is loaded, as an index of <see cref="WorldOptions"/>. Asked for here because after the
@@ -45,32 +45,41 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public int WorldIndex
         {
-            get => _settings.WorldHudOnly ? 2 : _settings.WorldLiteMode ? 1 : 0;
+            get => _settings.WorldHudOnly ? 3 : _settings.WorldLiteMode == false ? 0 : _settings.WorldUltraLite ? 2 : 1;
             set
             {
-                if (value is < 0 or > 2 || value == WorldIndex)
+                if (value is < 0 or > 3 || value == WorldIndex)
                 {
                     return;
                 }
 
-                WorldChosen?.Invoke(value == 2, value == 2 ? _settings.WorldLiteMode : value == 1);
+                if (value == 3)
+                {
+                    WorldChosen?.Invoke(true, _settings.WorldLiteMode, _settings.WorldLiteMode && _settings.WorldUltraLite);
+                }
+                else
+                {
+                    WorldChosen?.Invoke(false, value > 0, value == 2);
+                }
+
                 RefreshWorld();
             }
         }
 
         public string WorldHelp => WorldIndex switch
         {
-            2 => "Less than half the memory in a busy region. To change it later: View > HUD-only world view.",
+            3 => "Less than half the memory in a busy region. To change it later: View > HUD-only world view.",
+            2 => "Like lite, and the world is drawn in turns: things at the edge may arrive a moment late. To change it later: View > Ultra-lite mode.",
             1 => "Shorter draw distance, simpler avatars. To change it later: View > Lite mode.",
             _ => string.Empty,
         };
 
         public bool HasWorldHelp => WorldHelp.Length > 0;
 
-        /// <summary>Applies "HUDs only" and "lite".</summary>
-        internal Action<bool, bool>? WorldChosen { get; init; }
+        /// <summary>Applies "HUDs only", "lite" and "ultra-lite".</summary>
+        internal Action<bool, bool, bool>? WorldChosen { get; init; }
 
-        /// <summary>After either was changed in the menu or the settings.</summary>
+        /// <summary>After one of them was changed in the menu or the settings.</summary>
         internal void RefreshWorld()
         {
             OnPropertyChanged(nameof(WorldIndex));

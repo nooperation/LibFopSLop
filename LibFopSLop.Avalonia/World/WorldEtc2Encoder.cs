@@ -133,6 +133,17 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// The eight alphas an EAC block can use, by index.
+        /// </summary>
+        internal static void ReadEacAlphas(int baseValue, int multiplier, int table, Span<int> alphas)
+        {
+            for (var index = 0; index < 8; index++)
+            {
+                alphas[index] = Math.Clamp(baseValue + (AlphaModifiers[table, index] * multiplier), 0, 255);
+            }
+        }
+
+        /// <summary>
         /// Encodes the alpha of one 4×4 block (64 bytes, row-major RGBA) into an 8-byte EAC block. For each of
         /// the 16 tables, the multipliers around the one that spans the block's alpha range are tried with the
         /// base that centres the table on it; uniform blocks are exact.

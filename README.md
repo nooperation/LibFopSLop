@@ -345,7 +345,7 @@ asset is not in the agent's inventory and the region does not grant ViewerAsset.
 
 ### Persistent asset cache
 
-Asset downloads use a shared disk cache by default, including the desktop frontend. On Windows it lives in `%LOCALAPPDATA%\LibFopSLop\assets\v1`. The default budget is 2 GiB; least-recently-used entries are evicted as new assets arrive. The cache stores original compressed bytes, not decoded images, and covers UUID-based ViewerAsset reads (textures, meshes, GLTF, materials, animations, sounds and other asset types), texture/sound/animation CDN fallbacks, and server-baked avatar textures. Owned-inventory fallback downloads also populate it. Inventory listings, capability responses, map tiles and other mutable URL-based resources are not cached here.
+Asset downloads use a shared disk cache by default, including the desktop frontend. On Windows it lives in `%LOCALAPPDATA%\LibFopSLop\assets\v1`. The default budget is 2 GiB; the oldest entries not used lately are evicted as new assets arrive. The cache stores original compressed bytes, not decoded images, and covers UUID-based ViewerAsset reads (textures, meshes, GLTF, materials, animations, sounds and other asset types), texture/sound/animation CDN fallbacks, and server-baked avatar textures. Owned-inventory fallback downloads also populate it. Inventory listings, capability responses, map tiles and other mutable URL-based resources are not cached here.
 
 ```csharp
 await using var client = new SecondLifeClient(
@@ -359,7 +359,7 @@ await using var client = new SecondLifeClient(
 await client.ClearAssetCacheAsync(token);
 ```
 
-Set `DirectoryPath` to relocate the cache, or `Enabled = false` to disable it. `client.AssetCache` reports the effective configuration. Entries are keyed by asset type and UUID, integrity-checked on read, and atomically replaced on write. Empty or failed downloads are never cached; downloads larger than `MaximumAssetBytes` (64 MiB by default) bypass storage. A corrupt entry is removed and fetched again. Disk failures publish `AssetCacheDiagnosticEvent` and leave network downloads available. Clearing removes disk entries only; in-flight downloads can repopulate them and the frontend's decoded in-memory caches remain intact. Cached content is local plaintext asset data shared by accounts using the same directory; no credentials or capability URLs are stored.
+Set `DirectoryPath` to relocate the cache, or `Enabled = false` to disable it. `client.AssetCache` reports the effective configuration. Entries are keyed by asset type and UUID and appended to a few large files (`PackStore`) with a checksum that every read verifies. Empty or failed downloads are never cached; downloads larger than `MaximumAssetBytes` (64 MiB by default) bypass storage. A corrupt entry is removed and fetched again. Disk failures publish `AssetCacheDiagnosticEvent` and leave network downloads available. Clearing removes disk entries only; in-flight downloads can repopulate them and the frontend's decoded in-memory caches remain intact. Cached content is local plaintext asset data shared by accounts using the same directory; no credentials or capability URLs are stored.
 
 ## Objects
 

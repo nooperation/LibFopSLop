@@ -9,6 +9,23 @@ Live numbers on the development laptop swing 3–4x with package throttling (che
 `% Processor Performance`); compare builds back to back or on the offline fixture
 (`tools/start-world-fixture.ps1`, `tools/render-regression.ps1`).
 
+## Ultra-lite and other ways to draw less (2026-12-27, user request; work on these first)
+
+The user wants a mode beyond lite for older (not ancient) computers and newer phones that may leave Second Life's way of
+drawing behind, plus processor work (vector instructions that .NET picks by itself: `Vector128/256`, `Vector<T>`, never one
+instruction set alone) and better cache formats. One item at a time; measure with `perf-ab.ps1`; finished ones go to the archive.
+Lossless ones belong in lite, visible ones in ultra-lite only. Done: UL1 the still world, UL2 the world layer, UL3 the mode (archive, "Ultra-lite").
+
+- [ ] **UL8. Frames in between: other avatars** (the rest is done: archive, "Frames in between"). They change at half the rate while the camera moves; they could be moved
+  by their own movement as the own one is, for the nearest few.
+- [ ] **UL9. What see-through things are left** (nearly-solid textures are cut out: archive, "Cut-out textures"): panes and faces with an alpha of their own, 0.18 ms of 1.03 ms of scene
+  time a frame in a London City street, and particles about half of that. A picture of the far ones in the world layer would be warped by the depth behind them and swim.
+- [ ] **UL10. The warps' search costs 0.3-0.5 ms a frame** (archive, "Skewed and flickering things"): the map of near depths 0.1, the search 0.26, the filter 0.16 in woods. The 20% of
+  patches unlike the exact picture in woods at 12 FPS are leaves a pixel off; side by side the two cannot be told apart.
+- [ ] **UC3. Sign-in, what leads now** (London City, lite, first 40 s, 62 s of thread time sampled, 2026-12-27): the avatar animation worker
+  and avatar skins are done (archive). Taken again: 36 s of processor time in 40 s: UI thread 12.1, JIT 5.2 (a precompiled build did not help),
+  compositor 5.2, pool 5.2, driver 3.5. Sound clips and name tags no longer stand out. Settled: 44% of one processor, of which UI 16, compositor 12, driver 7.
+
 ## Lite mode (2026-12-22; deliberately not official, see `viewer.md` "Lite mode is not the official viewer")
 
 Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode"). Open:
@@ -51,8 +68,6 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
     the UI and composition threads handing the context to each other while both run below normal;
   - `RefreshMissingTextures` (0.9 s summed over one trace's stalls although each call has a 4 ms budget:
     either the trace's own distortion or single slow `QueueRenderTexture` calls; check untraced first);
-  - `ObjectDiskCache.WriteFile` re-serialises and compresses a whole region each time it has been quiet for 5 s
-    (about 3 s of worker CPU in one traced load); an append-only or per-chunk format would stop that;
   - the Intel driver's two threads, 7-8 s at normal priority (shader compiles and command translation; the
     program binary cache is already on).
 - **LM19. A busy city on two processors: moving into ground that is not loaded.** London City (128, 128,
@@ -66,7 +81,9 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
   (archive: it used to charge the frame after the slow one, as "outsideRender") a first-visit traverse's 9.4 s
   are render callback 4.3 s, other UI-thread work 2.7 s, UI thread idle 1.8 s, the toolkit 0.6 s, with 1.0 s
   of garbage-collection pauses inside. By size:
-  - *Texture layer writes: 8-12 s of UI-thread time over four traverses, 46-76 single calls of 45-70 ms.*
+  - *Texture layer writes: done on Windows* (archive, "Textures past ANGLE"): 7-8 s of a three-traverse session to 0.8 s.
+    Left: plain 2D textures (full mode's data maps, about 1 ms each) go through ANGLE still: write them directly or give
+    them arrays; static cell buffer uploads (0.33 ms each, 3,900 a session). What follows is for systems without it:
     The upload stage is the array layer writes, and a write's cost is the layer's age under ANGLE (fourteenth
     round, archive): first 1.4-1.6 ms, second 5-6.8 ms, fourth and later 0.3-0.6 ms. Lite takes seasoned
     layers first, seasons free and in-use layers in idle frames and ends array mip chains at 8 px; that takes
@@ -88,12 +105,8 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
     the background budget no longer falls behind (lite loads geometry only in range), cache reads and sound
     decodes run below the frame's threads, and a first-visit traverse is 45-55 FPS with 2-5 s of hitches; a
     four-traverse session has 8-12 s. What a first-visit traverse still shows (20 s, `tracewalk`):
-    (1) *static cell arrays are 40% of the large-object allocation* (313 of 772 MB):
-    `StaticCellBufferPool` rents only arrays of exactly the wanted length, and the geometry types take
-    their vertex and index counts from the array lengths, so 62% of retired bytes are dropped unused
-    (689 MB of 1,117 MB in a session). Carrying the counts beside the arrays (`WorldStaticCellGeometry`,
-    `WorldStaticCellCache`, the arena upload, selection geometry; 37 uses of `PackedVertices` alone) lets a
-    rent take any array that is long enough;
+    (1) *static cell arrays*: done (archive, "Cell arrays that fit"): three quarters of the retired bytes are used
+    again. What is left of them is growth: a cell that is still loading needs a longer array every time;
     (2) *face materials*: half of the texture entry decodes are now answered by equal bytes seen before
     (archive); the other 36,000 a session still decode 45 faces each on the interface thread for objects
     that are mostly never drawn. Decode on first use for objects out of lite's geometry range;
@@ -102,26 +115,23 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
     `MapObjectSceneLocalId`, and 0.4 s with no viewer frame on the stack (the toolkit's own lock). Apply
     finished geometry and textures in batches from the frame instead of one lock entry per asset on pool
     threads;
-    (4) `WorldScene.CaptureAvatarForest` from the animation tick is 0.4 s of interface-thread time in 20 s,
-    and `RefreshTerrainTextures` takes a full scene snapshot (40,000 objects copied under the lock) for a
-    terrain check;
+    (4) `WorldScene.CaptureAvatarForest` from the animation tick is 0.4 s of interface-thread time in 20 s;
     (5) collections (fifteenth round, archive: what was measured and the four things tried and removed):
     10-31 stops and 0.2-0.8 s stopped per traverse, not proportional to promoted bytes, and every
     background gen2 collection is started by large-object allocation (6-8 per traverse, 1.6 GB of large
-    objects in 21 s). Largest sources left: static cell assembly arrays 438 MB (item 1, the same fix),
-    mesh decode finals 125 MB and decoded texture blocks 136 MB (kept data: only smaller content helps),
-    `MeshBlockDiskCache.ReadFile` and `AssetDiskCache.ReadFile` whole-file arrays 105 MB (read into rented
-    buffers), scene snapshot reference arrays about 65 MB (`WorldScene.SnapshotObjectsLocked`,
+    objects in 21 s). Largest sources left (first visit, 15 s, 962 MB of large
+    objects): static cell arrays 136 MB (growth), mesh decode finals about 100 MB and decoded texture blocks
+    69 MB (kept data: only smaller content helps), `MeshBlockDiskCache.TryRead` 59 MB (decode straight from
+    `PackStore.TryRent`), scene snapshot reference arrays about 65 MB (`WorldScene.SnapshotObjectsLocked`,
     `BuildFullSnapshotLocked`, `WorldSnapshotIndex.ObjectsById`: reuse or stop taking full snapshots for
     partial questions, with item 4), shader source strings 14-41 MB (`GlProgramVariantGroup.
     SpecializeFragment` builds each variant's source again). The slow presents of a traverse (11-17 over
     12 ms, 0.4-0.7 s) follow no upload, cell replacement or collection in the frame before; whether the
     interface thread is waiting behind the background-collection thread (normal priority, above it) is
     not measured yet (`tools/thread-states.ps1` during a traverse would show it);
-    (6) mesh LOD steps are over half of a traverse's geometry loads (fifteenth round, archive: 979-6,724
-    loads and 5,400 mesh block file reads for 716-4,813 objects coming into range): a world object is
-    loaded at the LOD of the range edge and read, inflated, decoded and its cell rebuilt again at each step
-    on approach. Candidates: choose the LOD for the nearest distance the camera's motion will bring the
+    (6) mesh LOD steps: the request no longer builds anything and levels of the same block share a mesh (archive,
+    "What a detail step costs"). Tessellating is 0.7 s and putting cells together 1.1 s of a pass's 16-18 s of
+    processor time, so only the loads (3,000 a pass) are worth more work. Candidates: choose the LOD for the nearest distance the camera's motion will bring the
     object to in the next seconds (one load instead of two or three); a coarser ladder in lite (no LOD 3
     beyond a few metres); the texture side reads 5,100 cache entries for 650-1,100 uploads (a lower-size
     stand-in, then the real size: read the stand-in only when the real entry is not in the cache);
@@ -178,7 +188,12 @@ Done parts and measurements are in `archive/todo/renderer-todo.md` ("Lite mode")
 - **LM8. Memory in lite.** (*2026-12-26:* a viewer left alone tidies its heap now, archive round 112; old scenes are let go of, archive "Long run and what kept old scenes alive". The
   pooled build scratch is trimmed and unused committed memory given back at a quiet moment, archive "Avatar build scratch and unused committed memory"; the own clothing's
   textures and the decoder's buffers go when unused, archive "Clothing textures and the chat-only mode";
-  the geometry arenas are held once and in their size, archive "Geometry arenas held twice".) Working set 2.7 GB, GC heap 0.85 GB live (1.2-1.4 GB before a gen2), in a lite session
+  the geometry arenas are held once and in their size, archive "Geometry arenas held twice";
+  *2026-12-28:* texture pages stop at 16 MB in lite, archive "Smaller texture pages in the lite modes"; evicted
+  texture chains and pick masks, archive "Texture data that evictions did not free", with the list of what is left;
+  the trim of the static cells, archive "The memory trim that made garbage". cells marked as changed for nothing, archive "One object built the whole world again"; blinking signs and lamps, archive "Signs that blink left the static mesh".
+  Open: a static build walks all 56,000 objects for two or three changed cells; at rest the dynamic mesh (1.7-3.9 s in 90 s) and the other
+  avatars' build (up to 3.7 s) now cost more than the static one.) Working set 2.7 GB, GC heap 0.85 GB live (1.2-1.4 GB before a gen2), in a lite session
   at 64 m. `tools/heapwalk` owners: pooled overlay build scratch 165 MB (6 `OverlayBuild` of ~330k vertices,
   sized by the attachments before clustering; `UnitScratchTrimVertices` 262,144), compressed texture payloads
   kept beside the GPU copy 70 MB, mesh assets on scene objects 50 MB, `WorldMeshSimplifyCache` 45 MB, array
@@ -400,7 +415,7 @@ looks large on a dev machine, delete the viewer's file in `%USERPROFILE%\AppData
 
 ### E. UI-thread and render-thread CPU
 
-Rendering runs on the Avalonia UI thread (`OpenGlControlBase`), so everything below competes with the frame.
+Rendering runs on the Avalonia UI thread (`GlSurfaceControl`), so everything below competes with the frame.
 
 - [ ] **E3. Shadow passes.** Impact **low–medium** (re-measured 2026-12-17: London City, Release, CPU 1.2 ms
   directional, 0.7 ms spot/point and 1.1 ms probe capture per frame; earlier CPU 5.1 ms directional + 2.8 ms
@@ -565,7 +580,7 @@ compactions of 1.1–1.6 s.
   (1) normal (174 binds) and specular (183) maps (low value, see above). They are all BC and mostly 256/512/1024 squares, so they fit
   the existing pages (a page is a plain GL texture any unit can bind). The constraint is samplers: the world
   uber program already declares 15 fragment samplers and D3D11 allows 16 per stage, and variants link in the
-  background while the uber serves their draws, so it must sample arrayed maps too. Options: arrays for normal
+  background while it or its stand-in serves their draws, so both must sample arrayed maps too. Options: arrays for normal
   maps only (uses the last slot); one shared "data array" sampler used only when a material's normal and
   specular maps sit in the same page (otherwise both stay 2D); or free slots (the two spot projector samplers
   and the spot shadow map are rarely live).

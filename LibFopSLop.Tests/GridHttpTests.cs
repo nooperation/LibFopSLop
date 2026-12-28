@@ -89,6 +89,32 @@ namespace LibFopSLop.Tests
             Assert.Contains("image/x-j2c", accept);
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task TheStartOfAnAbsoluteAssetIsAskedForByRange(bool serverKnowsRanges)
+        {
+            string? range = null;
+            using var grid = new GridHttp(new StubHttpHandler((request, _) =>
+            {
+                range = request.Headers.Range?.ToString();
+                var content = new ByteArrayContent(new byte[serverKnowsRanges ? 100 : 700]);
+                if (serverKnowsRanges)
+                {
+                    content.Headers.TryAddWithoutValidation("Content-Range", "bytes 0-99/700");
+                }
+
+                return Task.FromResult(new HttpResponseMessage(serverKnowsRanges ? HttpStatusCode.PartialContent : HttpStatusCode.OK) { Content = content });
+            }));
+
+            var result = await grid.GetAbsoluteAssetStartAsync(new Uri("https://appearance.example/texture/a/head/b"), 100, TestContext.Current.CancellationToken);
+
+            Assert.Equal("bytes=0-99", range);
+            Assert.Equal(serverKnowsRanges, result.Partial);
+            Assert.Equal(serverKnowsRanges == false, result.Complete);
+            Assert.Equal(serverKnowsRanges ? 100 : 700, result.Bytes.Length);
+        }
+
         [Fact]
         public async Task LoginReadsAccountBenefitsFromAStructReply()
         {

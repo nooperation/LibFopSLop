@@ -352,6 +352,13 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public bool WorldLiteMode { get; set; }
 
+        /// <summary>
+        /// Ultra-lite, on top of <see cref="WorldLiteMode"/> and only with it: the world drawn a slice per frame into a
+        /// picture that follows the camera, smaller avatar budgets and <see cref="GraphicsPresetStore.UltraLiteValues"/>.
+        /// See docs/viewer.md, "Ultra-lite mode".
+        /// </summary>
+        public bool WorldUltraLite { get; set; }
+
         /// <summary>The graphics settings lite mode replaced, put back when it is turned off.</summary>
         public Dictionary<string, System.Text.Json.JsonElement>? WorldLiteRestore { get; set; }
 

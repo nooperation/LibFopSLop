@@ -102,6 +102,17 @@ class Program
             return builder;
         }
 
+        if (value == "lowlatency")
+        {
+            builder = builder.AfterPlatformServicesSetup(static _ =>
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    Services.RetainedSwapChain.Install();
+                }
+            });
+        }
+
         return builder.With(options);
     }
 }

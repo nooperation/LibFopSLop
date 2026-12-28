@@ -464,9 +464,30 @@ namespace LibFopSLop.Avalonia.Character
         }
     }
 
+    /// <summary>
+    /// Bone offsets worked out from an appearance: some 700 parameters and their drivers, the same for every pose of an avatar
+    /// until it changes its shape. The worn weights are replaced as a whole when they change, so the reference tells them apart.
+    /// </summary>
+    internal sealed class SecondLifeSkeletonShape(
+        byte[] visualParameters,
+        IReadOnlyDictionary<int, float>? wornWeights,
+        Vector3[] positionOffsets,
+        Vector3[] scaleOffsets)
+    {
+        public Vector3[] PositionOffsets { get; } = positionOffsets;
+
+        public Vector3[] ScaleOffsets { get; } = scaleOffsets;
+
+        public bool IsOf(ReadOnlySpan<byte> parameters, IReadOnlyDictionary<int, float>? weights) =>
+            ReferenceEquals(wornWeights, weights) && parameters.SequenceEqual(visualParameters);
+    }
+
     /// <summary>World-space transforms for one distorted skeleton.</summary>
     public sealed class SecondLifeSkeletonPose
     {
+        /// <summary>What an avatar's shape does to the bones, from the last time this buffer was posed.</summary>
+        internal SecondLifeSkeletonShape? Shape { get; set; }
+
         internal SecondLifeSkeletonPose(int boneCount)
         {
             LocalPositions = new Vector3[boneCount];

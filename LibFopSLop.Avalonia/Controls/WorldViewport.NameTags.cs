@@ -71,6 +71,11 @@ namespace LibFopSLop.Avalonia.Controls
         private float[] _nameTagVertexData = [];
         private readonly Dictionary<Guid, NameTagTexture> _nameTagTextures = [];
         private readonly List<WorldSceneObject> _nameTagAvatars = [];
+
+        // Those of them near enough for a tag, the own one and all with a voice dot. The others are not measured
+        private readonly List<WorldSceneObject> _nameTagNear = [];
+        private readonly HashSet<Guid> _nameTagNearIds = [];
+        private readonly List<(Guid AvatarId, int Slot)> _nameTagHeadSlots = [];
         // Avatars plus their worn linksets, used only to find head attachments. Walking every worn prim under
         // the scene lock each frame cost about 1.4 ms (Debug) with 17 avatars, so the forest is re-captured
         // at most every NameTagForestRefreshSeconds or when the skin layout changes; head heights are
@@ -296,6 +301,43 @@ namespace LibFopSLop.Avalonia.Controls
         /// The fixed 1.95 m full-geometry guess sat about a metre above a typical head, and the self avatar is never in
         /// the remote palette the rigid head measurement reads, so its tag always used that guess.
         /// </summary>
+        /// <summary>Whether avatars too far away for a tag are passed over; off for a comparison (<c>nameTags near=false</c>).</summary>
+        internal bool NameTagsNearOnly { get; set; } = true;
+
+        /// <summary>
+        /// Picks the avatars whose tag may show. With a chat bubble the distance does not decide (it is held at the edge of the
+        /// view), the timers of "Show briefly" run at any distance, and one that sits has a position relative to its seat.
+        /// </summary>
+        private void SelectNearNameTags(List<WorldSceneObject> avatars, Vector3 eye, Guid selfId, bool voiceDotsLive)
+        {
+            _nameTagNear.Clear();
+            _nameTagNearIds.Clear();
+            if (voiceDotsLive && VoiceIndicators is { } indicators)
+            {
+                indicators.CopyTo(_voiceDotFrame);
+            }
+            else
+            {
+                _voiceDotFrame.Clear();
+            }
+
+            var takesAll = NameTagsNearOnly == false || BriefNameTags || (ShowChatBubbles && ChatBubbleDirectory is { Count: > 0 });
+            foreach (var avatar in avatars)
+            {
+                if (takesAll == false
+                    && avatar.ParentLocalId == 0
+                    && avatar.Id != selfId
+                    && Vector3.DistanceSquared(avatar.Position, eye) > WorldAvatarNameTagLayout.ReachMeters * WorldAvatarNameTagLayout.ReachMeters
+                    && _voiceDotFrame.ContainsKey(avatar.Id) == false)
+                {
+                    continue;
+                }
+
+                _nameTagNear.Add(avatar);
+                _nameTagNearIds.Add(avatar.Id);
+            }
+        }
+
         private void ResolveNameTagJointAnchors(WorldScene scene, List<WorldSceneObject> avatars)
         {
             _nameTagJointAnchors.Clear();
@@ -427,6 +469,9 @@ namespace LibFopSLop.Avalonia.Controls
         // Hover text: the wearing avatar of each scanned object (Guid.Empty when not worn), parallel
         // to _hoverTextObjectIds, and the local-id index the scan builds to find it.
         private readonly List<Guid> _hoverTextWearerIds = [];
+
+        // Texts too far away to show, by the same index: not looked at again until the camera could have come near
+        private readonly List<HoverTextRest> _hoverTextRests = [];
         // Own HUD attachments with hover text and their HUD attachment point (LLHUDText::renderAllHUD).
         private readonly List<(Guid ObjectId, byte Point)> _hoverTextHudIds = [];
         private readonly Dictionary<uint, WorldSceneObject> _hoverTextObjectsByLocalId = [];
@@ -585,11 +630,13 @@ namespace LibFopSLop.Avalonia.Controls
             // is refreshed on a short cadence or when the skin layout changes.
             var avatars = _nameTagAvatars;
             scene.CaptureAvatarRoots(avatars);
+            SelectNearNameTags(avatars, cameraPose.Eye, selfId, voiceDotsLive);
             var forestNow = Stopwatch.GetTimestamp();
             var layoutChanged = ReferenceEquals(_remoteSkin.State.Layout, _nameTagRigidSlotLayout) == false;
-            if (layoutChanged
+            var forestDue = layoutChanged
                 || _nameTagForestCapturedAt == 0
-                || Stopwatch.GetElapsedTime(_nameTagForestCapturedAt, forestNow).TotalSeconds >= NameTagForestRefreshSeconds)
+                || Stopwatch.GetElapsedTime(_nameTagForestCapturedAt, forestNow).TotalSeconds >= NameTagForestRefreshSeconds;
+            if (forestDue)
             {
                 scene.CaptureAvatarForest(_nameTagForest);
                 _nameTagForestCapturedAt = forestNow;
@@ -609,12 +656,14 @@ namespace LibFopSLop.Avalonia.Controls
                 _nameTagRigidSlotLayout = _remoteSkin.State.Layout;
             }
 
-            WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(
-                _nameTagForest,
-                _remoteSkin.State,
-                _nameTagRigidSlots,
-                _nameTagHeadHeights);
-            ResolveNameTagJointAnchors(scene, avatars);
+            if (forestDue)
+            {
+                WorldAvatarNameTagAnchorResolver.BuildHeadSlots(_nameTagForest, _nameTagRigidSlots, _nameTagHeadSlots);
+                _nameTagForest.Clear();
+            }
+
+            WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(_nameTagHeadSlots, _remoteSkin.State, _nameTagNearIds, _nameTagHeadHeights);
+            ResolveNameTagJointAnchors(scene, _nameTagNear);
             var pixelScale = Bounds.Width > 0.5 ? pixelWidth / (float)Bounds.Width : 1f;
             var now = Stopwatch.GetTimestamp();
             if (now < _nameTagRasterRetryAfter)
@@ -639,7 +688,7 @@ namespace LibFopSLop.Avalonia.Controls
                 var showDistance = ShowNameTagDistance;
                 if (permit is not null || showDistance)
                 {
-                    foreach (var candidate in avatars)
+                    foreach (var candidate in _nameTagNear)
                     {
                         if (candidate.Id == selfId)
                         {
@@ -649,7 +698,7 @@ namespace LibFopSLop.Avalonia.Controls
                     }
                 }
 
-                foreach (var avatar in avatars)
+                foreach (var avatar in _nameTagNear)
                 {
                     if (avatar.Shape != WorldPrimitiveShape.Avatar
                         // The official viewer draws your own tag in third person and hides it with the
@@ -1264,8 +1313,15 @@ namespace LibFopSLop.Avalonia.Controls
             var hoverTextFilter = HoverTextFilter;
             var textDistance = (float)FloatingTextDistance;
             var worldTextCount = textDistance > 0 ? _hoverTextObjectIds.Count : 0;
+            var resting = 0;
             for (var index = 0; index < worldTextCount; index++)
             {
+                if (HoverTextRestEnabled && _hoverTextRests[index].Holds(cameraRender, textDistance, now))
+                {
+                    resting++;
+                    continue;
+                }
+
                 var objectId = _hoverTextObjectIds[index];
                 var wearerId = _hoverTextWearerIds[index];
                 if (scene.TryGetObject(objectId, out var worldObject) == false || worldObject is null)
@@ -1314,6 +1370,14 @@ namespace LibFopSLop.Avalonia.Controls
                     renderPosition + new Vector3(0, 0, worldObject.Scale.Z * 0.6f));
                 // The drawable radius is half the bounding box diagonal.
                 var radius = worldObject.Scale.Length() * 0.5f;
+                // The text is pushed towards the camera by the radius; seen from as near as twice that, up to the camera
+                var beyond = Vector3.Distance(anchor, cameraRender) - (2f * radius) - textDistance - FloatingTextFadeRange;
+                if (beyond > 0f)
+                {
+                    _hoverTextRests[index] = new HoverTextRest(cameraRender, textDistance, beyond, now);
+                    continue;
+                }
+
                 if (WorldAvatarNameTagLayout.TryPushTowardCamera(anchor, cameraRender, viewProjection, radius, out var textPosition) == false)
                 {
                     continue;
@@ -1366,11 +1430,20 @@ namespace LibFopSLop.Avalonia.Controls
                     true));
             }
 
+            HoverTextsResting = resting;
             if (_hoverTextHudIds.Count > 0 && HudVisible)
             {
                 AddHudHoverTextItems(api, scene, pixelWidth, pixelHeight, pixelScale, now, items);
             }
         }
+
+        /// <summary>Diagnostics: floating texts known in the world, and those passed over in the last frame as too far away.</summary>
+        internal int HoverTextsKnown => _hoverTextObjectIds.Count;
+
+        internal int HoverTextsResting { get; private set; }
+
+        /// <summary>Whether texts too far away are passed over; off for a comparison.</summary>
+        internal bool HoverTextRestEnabled { get; set; } = true;
 
         /// <summary>
         /// Rescans which objects carry hover text (at most once a second, or on a new scene generation), split
@@ -1391,6 +1464,7 @@ namespace LibFopSLop.Avalonia.Controls
                 _hoverTextScanTimestamp = now;
                 _hoverTextObjectIds.Clear();
                 _hoverTextWearerIds.Clear();
+                _hoverTextRests.Clear();
                 _hoverTextHudIds.Clear();
                 // Only hover-text objects and their parent chains: a full scene snapshot here cost ~11 ms a
                 // second in a 15k-object region.
@@ -1412,6 +1486,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                     _hoverTextObjectIds.Add(worldObject.Id);
                     _hoverTextWearerIds.Add(FindWearer(worldObject, byLocalId));
+                    _hoverTextRests.Add(default);
                 }
 
                 withText.Clear();
@@ -1769,11 +1844,15 @@ namespace LibFopSLop.Avalonia.Controls
             _nameTagForestCapturedAt = 0;
             _nameTagDrawItems.Clear();
             _nameTagRigidSlots.Clear();
+            _nameTagHeadSlots.Clear();
+            _nameTagNear.Clear();
+            _nameTagNearIds.Clear();
             _nameTagHeadHeights.Clear();
             _nameTagRigidSlotLayout = null;
             _hoverTextTextures.Clear();
             _hoverTextObjectIds.Clear();
             _hoverTextWearerIds.Clear();
+            _hoverTextRests.Clear();
             _hoverTextObjectsByLocalId.Clear();
             _nameTagLayouts.Clear();
             _nameTagOffsets.Clear();

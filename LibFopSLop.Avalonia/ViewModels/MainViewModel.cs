@@ -122,8 +122,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             _chatLinkNames = new ChatLinkNameSource(this);
             WatchTrash();
             _liteModeApplied = settings.WorldLiteMode;
+            _ultraLiteApplied = settings.WorldLiteMode && settings.WorldUltraLite;
             _lipSyncEnabled = settings.LipSyncEnabled;
             WorldMeshBuilder.RenderVolumeLodFactor = (float)settings.WorldVolumeLodBias;
+            _worldGeometryAssets.FinerMeshBytes = () => WorldUltraLite ? s_ultraLiteFinerMeshBytes : 0;
             RenderCamera.Preset = (WorldCameraPreset)Math.Clamp(settings.CameraPreset, 0, 2);
             ApplySavedCameraView();
             ApplyViewingPreferences();
@@ -135,10 +137,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ForgetAccountRequested = ForgetAccount,
                 ConnectRequested = HandleConnectAsync,
                 CancelRequested = CancelConnect,
-                WorldChosen = (hudOnly, lite) =>
+                WorldChosen = (hudOnly, lite, ultraLite) =>
                 {
                     WorldHudOnly = hudOnly;
                     WorldLiteMode = lite;
+                    WorldUltraLite = ultraLite;
                 },
             };
 
@@ -398,6 +401,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             },
             animationPosedAvatars = Interlocked.Read(ref _animationPosedAvatarsTotal),
             animationAttachmentChildRefreshes = Interlocked.Read(ref _attachmentFrameChildRefreshes),
+            animationAttachmentFramesCopied = Interlocked.Read(ref _attachmentFramesCopied),
+            animationWornListChanges = Interlocked.Read(ref _avatarForestCapture),
             animationPrepAllocatedBytes = Interlocked.Read(ref _animationPrepAllocatedBytes),
             animationAvatarAllocatedBytes = Interlocked.Read(ref _animationAvatarAllocatedBytes),
             animationPublishAllocatedBytes = Interlocked.Read(ref _animationPublishAllocatedBytes),
@@ -793,6 +798,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // The settling cover hides the world while the region streams in; give the
                     // coalesced object flush a larger slice so login does not crawl at 8 ms / 40 ms.
                     _session.ObjectFlushBudgetMilliseconds = value ? 24 : 8;
+                    _worldTextureAssets.IsSettling = value;
                 }
             }
         }
@@ -1528,6 +1534,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _renderObjectLodScanScene = null;
             _renderObjectLodScanCursor = 0;
             _renderObjectLodScanObjects.Clear();
+            _farObjectSleep.Clear();
             _textureDemandPositions.Clear();
             _textureDemandPositionsGeneration = -1;
             _missingTextureScanCursor = 0;
@@ -2316,6 +2323,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             NoteSignedOut();
             _editorLink?.Stop();
             _worldTextureAssets.TextureUpgraded -= OnTextureUpgraded;
+            TextureColors.Shared.Flush();
             RenderScene.TexturePayloadReleased -= _worldTextureAssets.NotePayloadReleased;
             _fixtureEditTimer?.Stop();
             _worldTimer.Stop();

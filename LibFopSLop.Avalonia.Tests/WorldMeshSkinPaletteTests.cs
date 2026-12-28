@@ -98,6 +98,43 @@ public sealed class WorldMeshSkinPaletteTests
     }
 
     [Fact]
+    public void APoseBufferForgetsAShapeThatChanged()
+    {
+        var skeleton = SecondLifeAvatarGeometryBuilder.Skeleton;
+        var buffer = skeleton.CreatePoseBuffer();
+        var shape = Enumerable.Repeat((byte)40, 218).ToArray();
+        var worn = new Dictionary<int, float> { [33] = 1.5f };
+        var physics = new Dictionary<int, float> { [33] = -1f };
+
+        void Check(byte[] parameters, Dictionary<int, float>? weights, Dictionary<int, float>? driven)
+        {
+            var fresh = SecondLifeAvatarGeometryBuilder.BuildPoseDefault(parameters, null, driven, weights);
+            for (var pass = 0; pass < 2; pass++)
+            {
+                SecondLifeAvatarGeometryBuilder.BuildPoseDefaultInto(buffer, parameters, null, driven, weights);
+                Assert.Equal(fresh.WorldMatrices, buffer.WorldMatrices);
+                Assert.Equal(fresh.LocalScales, buffer.LocalScales);
+            }
+        }
+
+        Check(shape, null, null);
+        Check(shape, worn, null);
+        var plain = buffer.WorldMatrices.ToArray();
+        Check(shape, worn, physics);
+        Assert.NotEqual(plain, buffer.WorldMatrices);
+
+        // Written in place, as the physics of the body does
+        physics[33] = 2f;
+        Check(shape, worn, physics);
+
+        // The same array with another shape in it
+        shape[0] = 255;
+        shape[1] = 0;
+        Check(shape, worn, null);
+        Check([], null, null);
+    }
+
+    [Fact]
     public void BuildPoseDefaultIntoReusesThePoseArrays()
     {
         var scratch = SecondLifeAvatarGeometryBuilder.CreateDefaultPose();

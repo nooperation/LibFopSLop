@@ -74,19 +74,21 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Removes the persisted bytes of these assets, so that the next request for each downloads it again.</summary>
-        public async Task ForgetAssetsAsync(ViewerAssetType type, IEnumerable<Guid> assetIds, CancellationToken cancellationToken = default)
+        public Task ForgetAssetsAsync(ViewerAssetType type, IEnumerable<Guid> assetIds, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(assetIds);
             ThrowIfDisposed();
-            if (_services.AssetCache is not { } cache)
-            {
-                return;
-            }
-
-            foreach (var assetId in assetIds)
-            {
-                await cache.RemoveAsync(type, assetId, cancellationToken).ConfigureAwait(false);
-            }
+            return _services.AssetCache is not { } cache
+                ? Task.CompletedTask
+                : Task.Run(
+                    () =>
+                    {
+                        foreach (var assetId in assetIds)
+                        {
+                            cache.Remove(type, assetId);
+                        }
+                    },
+                    cancellationToken);
         }
 
         internal Task<byte[]> GetCachedAssetAsync(ViewerAssetType type, Guid assetId, Func<CancellationToken, Task<byte[]>> download, CancellationToken token)
@@ -512,6 +514,7 @@ namespace LibFopSLop.Client
             {
                 objectCache.Dispose();
             }
+            _services.AssetCache?.Dispose();
             _services.Hub?.Dispose();
             _events.TryComplete();
         }

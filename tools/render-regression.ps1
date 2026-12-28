@@ -392,8 +392,27 @@ function Capture-View([string]$view, [string]$path) {
 # different water-shading state than later passes (the first pass after start-up captures state A, later
 # passes state B — a still-open water determinism bug); running the warm-ups first makes every run's
 # measured captures come from the same state.
-foreach ($view in $Views) {
-    Capture-View $view (Join-Path $OutDirectory ($view + '-warmup.png'))
+# Shader variants the views need for the first time compile in the background, minutes in all, with a simpler
+# program drawing until then: warm up again until there is nothing left to compile.
+for ($attempt = 0; $attempt -lt 300; ) {
+    foreach ($view in $Views) {
+        Capture-View $view (Join-Path $OutDirectory ($view + '-warmup.png'))
+    }
+
+    $waited = $false
+    for (; $attempt -lt 300; $attempt++) {
+        $variants = (Invoke-RestMethod ($root + '/status') -TimeoutSec 10).renderer.frameLoop.shaderVariants.group
+        if ($null -eq $variants -or $variants.pending -eq 0) {
+            break
+        }
+
+        $waited = $true
+        Start-Sleep -Seconds 1
+    }
+
+    if (-not $waited) {
+        break
+    }
 }
 
 $results = @()

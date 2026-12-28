@@ -811,7 +811,7 @@ namespace LibFopSLop.Avalonia.World
                 return this;
             }
 
-            return allowAutoMask && CanAutoAlphaMask && texture.IsAlphaMask
+            return allowAutoMask && CanAutoAlphaMask && WorldAlphaCutout.DrawsAsMask(texture)
                 ? WithAutoAlphaMask()
                 : WithAutoAlphaBlend();
         }
@@ -921,14 +921,35 @@ namespace LibFopSLop.Avalonia.World
             init => _alphaMaskState = value ? 2 : 1;
         }
 
+        // 0 = not measured yet, 1 = measured, plus 2 when nearly a mask. Copies carry it like the verdict above
+        private int _nearMaskState;
+
+        /// <summary>
+        /// <see cref="WorldAlphaCutout"/>'s verdict: nearly all solid or clear. Has to be read once before the pixels or blocks are released.
+        /// </summary>
+        public bool IsNearlyAlphaMask
+        {
+            get
+            {
+                var state = Volatile.Read(ref _nearMaskState);
+                if (state == 0)
+                {
+                    state = WorldAlphaCutout.Measure(this) is { } shares && WorldAlphaCutout.IsNearlyMask(shares) ? 3 : 1;
+                    Volatile.Write(ref _nearMaskState, state);
+                }
+
+                return state == 3;
+            }
+        }
+
         public long ByteCount => Rgba.LongLength
             + (MipLevels?.Sum(level => (long)level.Length) ?? 0)
             + (PickAlphaMask?.LongLength ?? 0);
 
         /// <summary>
-        /// Packed 1-bit-per-texel mask (bit set = alpha &gt; 32, opaque to picking), built before the
-        /// decoded RGBA is released. The official pick mask reads texture alpha; keeping 1 bit per
-        /// texel preserves llDetectedTouch accuracy at 1/32 of the RGBA footprint.
+        /// Packed mask with one bit for every second texel of every second row (bit set = alpha &gt; 32, opaque to
+        /// picking), built before the decoded RGBA is released. The official viewer samples the same texels
+        /// (LLImageGL::updatePickMask, llimagegl.cpp:2512).
         /// </summary>
         public byte[]? PickAlphaMask { get; init; }
 
@@ -965,40 +986,135 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>True when the texel is opaque to picking; missing pixel data accepts.</summary>
         public bool IsPickAlphaVisible(int x, int y)
         {
-            var index = (y * Width) + x;
             if (PickAlphaMask is { } mask)
             {
-                return (mask[index >> 3] & (1 << (index & 7))) != 0;
+                var bit = ((y >> 1) * PickMaskSide(Width)) + (x >> 1);
+                return (mask[bit >> 3] & (1 << (bit & 7))) != 0;
             }
 
             if (Rgba.Length >= Width * Height * 4)
             {
-                return Rgba[(index * 4) + 3] > 32;
+                // The texel the mask samples, so the answer does not change when the pixels are released
+                return Rgba[((((y & ~1) * Width) + (x & ~1)) * 4) + 3] > 32;
             }
 
             return true;
         }
 
-        /// <summary>Builds the packed pick mask from decoded RGBA; null when the pixels are incomplete.</summary>
-        public static byte[]? BuildPickAlphaMask(int width, int height, byte[] rgba)
-        {
-            var texels = (long)width * height;
-            if (width <= 0 || height <= 0 || texels > int.MaxValue || rgba.LongLength < texels * 4)
-            {
-                return null;
-            }
+        private static int PickMaskSide(int texels) => (texels + 1) >> 1;
 
-            var count = (int)texels;
-            var mask = new byte[(count + 7) >> 3];
-            for (var texel = 0; texel < count; texel++)
+        /// <summary>Bytes of the pick mask of a texture of this size.</summary>
+        internal static int PickMaskByteCount(int width, int height) => ((PickMaskSide(width) * PickMaskSide(height)) + 7) >> 3;
+
+        /// <summary>The pick mask from one with a bit for every texel, as cache entries before 2026-12-28 hold it.</summary>
+        internal static byte[] HalvePickMask(ReadOnlySpan<byte> full, int width, int height)
+        {
+            var mask = new byte[PickMaskByteCount(width, height)];
+            var bit = 0;
+            for (var y = 0; y < height; y += 2)
             {
-                if (rgba[(texel * 4) + 3] > 32)
+                for (var x = 0; x < width; x += 2, bit++)
                 {
-                    mask[texel >> 3] |= (byte)(1 << (texel & 7));
+                    var source = (y * width) + x;
+                    if ((full[source >> 3] & (1 << (source & 7))) != 0)
+                    {
+                        mask[bit >> 3] |= (byte)(1 << (bit & 7));
+                    }
                 }
             }
 
             return mask;
+        }
+
+        /// <summary>Builds the packed pick mask from decoded RGBA; null when the pixels are incomplete.</summary>
+        public static byte[]? BuildPickAlphaMask(int width, int height, ReadOnlySpan<byte> rgba)
+        {
+            var texels = (long)width * height;
+            if (width <= 0 || height <= 0 || texels > int.MaxValue || rgba.Length < texels * 4)
+            {
+                return null;
+            }
+
+            var mask = new byte[PickMaskByteCount(width, height)];
+            var bit = 0;
+            for (var y = 0; y < height; y += 2)
+            {
+                var row = rgba.Slice(y * width * 4, width * 4);
+                for (var x = 0; x < width; x += 2, bit++)
+                {
+                    if (row[(x * 4) + 3] > 32)
+                    {
+                        mask[bit >> 3] |= (byte)(1 << (bit & 7));
+                    }
+                }
+            }
+
+            return mask;
+        }
+
+        /// <summary>
+        /// The same texture at no more than <paramref name="maximumDimension"/>, from the smaller levels of its compressed chain;
+        /// null for one without a level that small. Pixels, when it has them, are scaled down.
+        /// </summary>
+        internal WorldTextureAsset? WithoutFinestLevels(int maximumDimension)
+        {
+            if (Compressed is not { IsReleased: false } chain || maximumDimension <= 0)
+            {
+                return null;
+            }
+
+            var skip = 0;
+            while (Math.Max(Width, Height) >> skip > maximumDimension)
+            {
+                skip++;
+            }
+
+            if (skip == 0)
+            {
+                return this;
+            }
+
+            if (skip >= chain.Levels.Count)
+            {
+                return null;
+            }
+
+            var width = Math.Max(1, Width >> skip);
+            var height = Math.Max(1, Height >> skip);
+            var compressed = new WorldCompressedTexture(chain.Format, width, height, [.. chain.Levels.Skip(skip)]);
+            if (Rgba.Length != 0)
+            {
+                // Read before the graphics card said which formats it takes: the pixels are its way out
+                var pixels = Services.WorldTextureAssetService.Downsample(new Services.TextureImageService.DecodedTexture(Width, Height, Rgba, HasAlpha), maximumDimension);
+                return pixels.Width == width && pixels.Height == height
+                    ? new WorldTextureAsset(Id, width, height, pixels.Rgba, HasAlpha) { Compressed = compressed }
+                    : null;
+            }
+
+            byte[]? mask = null;
+            if (PickAlphaMask is { } full)
+            {
+                mask = new byte[PickMaskByteCount(width, height)];
+                var bit = 0;
+                for (var y = 0; y < height; y += 2)
+                {
+                    for (var x = 0; x < width; x += 2, bit++)
+                    {
+                        var source = ((y * Height / height >> 1) * PickMaskSide(Width)) + (x * Width / width >> 1);
+                        if ((full[source >> 3] & (1 << (source & 7))) != 0)
+                        {
+                            mask[bit >> 3] |= (byte)(1 << (bit & 7));
+                        }
+                    }
+                }
+            }
+
+            return new WorldTextureAsset(Id, width, height, [], HasAlpha)
+            {
+                IsAlphaMask = IsAlphaMask,
+                PickAlphaMask = mask,
+                Compressed = compressed,
+            };
         }
 
         /// <summary>
@@ -1150,6 +1266,15 @@ namespace LibFopSLop.Avalonia.World
         public int MergeGroup { get; init; }
 
         public int MergeSlot { get; init; }
+
+        /// <summary>
+        /// Static cells: the per-vertex slot of a blended batch, taken from its texture's id so that it is the same in
+        /// every cell (sorted blend runs mix cells); -1 when the vertices carry none.
+        /// </summary>
+        public int BlendSlot { get; init; } = -1;
+
+        /// <summary>Static cells: the <see cref="WorldMaterialTable.Code"/> in the batch's vertices, or none.</summary>
+        public uint TableCode { get; init; } = WorldMaterialTable.NoCode;
 
         /// <summary>The index offset to draw with: <see cref="GpuStartIndex"/> when set, else <see cref="StartIndex"/>.</summary>
         public int DrawStartIndex => GpuStartIndex >= 0 ? GpuStartIndex : StartIndex;

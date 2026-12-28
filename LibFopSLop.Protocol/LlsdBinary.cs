@@ -11,6 +11,15 @@ namespace LibFopSLop.Protocol
     public static partial class LlsdBinary
     {
         private const int MaxDepth = 32;
+        private const int LongestKnownKey = 32;
+
+        private static readonly UTF8Encoding s_strictUtf8 = new(false, true);
+
+        // The same few dozen names come with every mesh header, block and material. One slot per hash, so what a
+        // sender makes up can only push another name out; an entry never changes once it is there.
+        private static readonly KnownKey?[] s_knownKeys = new KnownKey?[256];
+
+        private sealed record KnownKey(byte[] Bytes, string Text);
 
         public sealed class ParseException : FormatException
         {
@@ -163,7 +172,7 @@ namespace LibFopSLop.Protocol
                     throw new ParseException("MissingMapKey");
                 }
 
-                var key = ReadString(payload, ref offset);
+                var key = ReadKey(payload, ref offset);
                 entries[key] = ReadValue(payload, ref offset, depth + 1, shared);
             }
 
@@ -201,7 +210,33 @@ namespace LibFopSLop.Protocol
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4));
             var bytes = Take(payload, ref offset, (int)length);
-            return new UTF8Encoding(false, true).GetString(bytes);
+            return s_strictUtf8.GetString(bytes);
+        }
+
+        private static string ReadKey(ReadOnlySpan<byte> payload, ref int offset)
+        {
+            var length = BinaryPrimitives.ReadUInt32BigEndian(Take(payload, ref offset, 4));
+            var bytes = Take(payload, ref offset, (int)length);
+            if (bytes.Length > LongestKnownKey)
+            {
+                return s_strictUtf8.GetString(bytes);
+            }
+
+            var hash = 2166136261u;
+            foreach (var value in bytes)
+            {
+                hash = (hash ^ value) * 16777619u;
+            }
+
+            ref var slot = ref s_knownKeys[(hash ^ (hash >> 16)) & 0xFF];
+            if (Volatile.Read(ref slot) is { } known && bytes.SequenceEqual(known.Bytes))
+            {
+                return known.Text;
+            }
+
+            var text = s_strictUtf8.GetString(bytes);
+            Volatile.Write(ref slot, new KnownKey(bytes.ToArray(), text));
+            return text;
         }
 
         private static ReadOnlySpan<byte> Take(ReadOnlySpan<byte> payload, ref int offset, int count)

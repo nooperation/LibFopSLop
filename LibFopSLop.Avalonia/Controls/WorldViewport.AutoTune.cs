@@ -781,7 +781,7 @@ namespace LibFopSLop.Avalonia.Controls
             _frameAvatarTotalMilliseconds = total;
             _frameAvatarMaxMilliseconds = max;
             _frameNearbyAvatars = nearby;
-            var maximumFrameRate = MaximumFrameRate;
+            var maximumFrameRate = EffectiveMaximumFrameRate;
             var displayRate = maximumFrameRate > 0 ? Math.Min(maximumFrameRate, 60) : 60;
             var wasEnabled = _tuner.Enabled;
             var changes = _tuner.Update(new WorldTunerFrame(

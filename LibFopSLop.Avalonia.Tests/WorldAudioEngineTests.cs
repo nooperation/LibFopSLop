@@ -187,6 +187,30 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void IdleLongSoundsAreLetGoOfAndPlayingOrShortOnesStay()
+        {
+            using var engine = new WorldAudioEngine(outputFactory: null);
+            var longSamples = (int)WorldAudioEngine.ShortClipBytes;
+            var playing = new AudioClip(Guid.NewGuid(), new short[longSamples], 1, 44100);
+            var idle = new AudioClip(Guid.NewGuid(), new short[longSamples], 1, 44100);
+            var step = new AudioClip(Guid.NewGuid(), new short[441], 1, 44100);
+            engine.CacheClipForTests(playing);
+            engine.CacheClipForTests(idle);
+            engine.CacheClipForTests(step);
+            var source = engine.AddSource(Guid.NewGuid(), playing.Id, Guid.Empty, 1f, AudioCategory.Sfx, Vector3.UnitX, loop: true, now: 0);
+            engine.DeliverClip(playing);
+
+            Assert.Equal(0, engine.ReleaseIdleClips(WorldAudioEngine.ClipIdleTime, WorldAudioEngine.ShortClipBytes));
+            Assert.Equal(idle.Bytes, engine.ReleaseIdleClips(TimeSpan.Zero, WorldAudioEngine.ShortClipBytes));
+            Assert.Equal((2, playing.Bytes + step.Bytes, 0), engine.ClipStats());
+            Assert.Equal(step.Bytes, engine.ReleaseIdleClips(TimeSpan.Zero, 0));
+            Assert.Same(playing, source!.Voice.Clip);
+
+            engine.CacheClipForTests(idle);
+            Assert.Equal(playing.Bytes + idle.Bytes, engine.ClipStats().Bytes);
+        }
+
+        [Fact]
         public void QueuedSoundStartsWhenTheCurrentOneEnds()
         {
             using var engine = new WorldAudioEngine(outputFactory: null);

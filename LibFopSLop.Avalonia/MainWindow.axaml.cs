@@ -127,6 +127,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         TakeWorldViewOutOfItsTab();
+        SetOverlayCache(true);
         PropertyChanged += OnWindowStateChanged;
         _parcelMusic.MusicTitleChanged += OnMusicTitleChanged;
         _parcelMusic.PlaybackStopped += OnMusicEnded;

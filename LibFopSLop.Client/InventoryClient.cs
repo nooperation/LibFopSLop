@@ -846,6 +846,18 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// The first <paramref name="maximumBytes"/> of a baked avatar texture: JPEG 2000 files begin with the coarse picture, so
+        /// this is enough for a small one. Fewer bytes when the texture has no more.
+        /// </summary>
+        public Task<byte[]> GetAvatarBakedTextureStartAsync(
+            Guid avatarId,
+            string textureName,
+            Guid textureId,
+            int maximumBytes,
+            CancellationToken cancellationToken = default) =>
+            GetConnectedSession().GetAvatarBakedTextureStartAsync(avatarId, textureName, textureId, maximumBytes, cancellationToken);
+
+        /// <summary>
         /// Reads an item's asset bytes, preferring ViewerAsset and falling back to the authorized
         /// transfer path for an owned personal item. Library items use ViewerAsset only.
         /// </summary>

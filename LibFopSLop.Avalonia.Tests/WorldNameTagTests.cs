@@ -243,8 +243,14 @@ public sealed class WorldNameTagTests
         WorldAvatarNameTagAnchorResolver.BuildRigidSlotIndex(layout, rigidSlots);
         Assert.Equal(2, rigidSlots.Count);
 
+        var headSlots = new List<(Guid AvatarId, int Slot)>();
+        WorldAvatarNameTagAnchorResolver.BuildHeadSlots(forest, rigidSlots, headSlots);
+        Assert.Equal([(avatarId, 0), (avatarId, 1)], headSlots);
+
         var heights = new Dictionary<Guid, float>();
-        WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(forest, state, rigidSlots, heights);
+        WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(headSlots, state, new HashSet<Guid> { Guid.NewGuid() }, heights);
+        Assert.Empty(heights);
+        WorldAvatarNameTagAnchorResolver.ResolveHeadHeights(headSlots, state, new HashSet<Guid> { avatarId }, heights);
 
         Assert.True(heights.TryGetValue(avatarId, out var height));
         Assert.Equal(0.73f, height, 3);

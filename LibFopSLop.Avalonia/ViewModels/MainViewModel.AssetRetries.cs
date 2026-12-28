@@ -33,7 +33,7 @@ public sealed partial class MainViewModel
             if (key.Kind == AssetRetryKind.TerrainMaterials)
             {
                 _assetRetries.Forget(key);
-                _ = LoadTerrainPbrMaterialsAsync(client, RenderScene.Capture().TerrainMaterial.LegacyTextureIds, _sessionLifetime.Token);
+                _ = LoadTerrainPbrMaterialsAsync(client, RenderScene.TerrainMaterial.LegacyTextureIds, _sessionLifetime.Token);
                 continue;
             }
 
@@ -83,7 +83,7 @@ public sealed partial class MainViewModel
         _worldTextureAssets.RetryFailuresSoon();
         _textureRetryTimestamps.Clear();
         // The ground is loaded once at arrival; its materials keep a failure for 30 s
-        if (RenderScene.Capture().TerrainMaterial.PbrMaterials.Any(static material => material is not null) == false)
+        if (RenderScene.TerrainMaterial.PbrMaterials.Any(static material => material is not null) == false)
         {
             _assetRetries.Schedule(new AssetRetryKey(AssetRetryKind.TerrainMaterials, Guid.Empty, Guid.Empty), TimeSpan.FromSeconds(35));
         }

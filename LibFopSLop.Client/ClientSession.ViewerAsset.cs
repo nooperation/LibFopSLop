@@ -55,15 +55,16 @@ namespace LibFopSLop.Client
         /// <summary>Reads the full-asset disk cache without a network request, for the Range fast path.</summary>
         public Task<byte[]?> TryGetCachedViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)
         {
-            var cache = _services.AssetCache;
-            return cache is null ? Task.FromResult<byte[]?>(null) : cache.TryReadAsync(type, assetId, token);
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(_services.AssetCache?.TryRead(type, assetId));
         }
 
         /// <summary>Stores a full asset fetched through the Range path when the server ignored Range.</summary>
         public Task StoreViewerAssetAsync(ViewerAssetType type, Guid assetId, byte[] bytes, CancellationToken token)
         {
-            var cache = _services.AssetCache;
-            return cache is null ? Task.CompletedTask : cache.StoreAsync(type, assetId, bytes, token);
+            token.ThrowIfCancellationRequested();
+            _services.AssetCache?.Store(type, assetId, bytes);
+            return Task.CompletedTask;
         }
 
         internal async Task<byte[]> DownloadViewerAssetAsync(ViewerAssetType type, Guid assetId, CancellationToken token)

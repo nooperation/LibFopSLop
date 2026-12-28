@@ -288,6 +288,8 @@ public sealed class WorldMeshClusterSimplifierTests
 
         Assert.Equal(0, settings.WorldQualityLevel);
         Assert.Equal(64, settings.WorldDrawDistance);
+        // Leaving ultra-lite goes back to these, so it may only set what they set
+        Assert.All(GraphicsPresetStore.UltraLiteValues.Keys, name => Assert.Contains(name, GraphicsPresetStore.LiteValues.Keys));
         Assert.False(GraphicsPresetStore.Matches(GraphicsPresetStore.Restore(captured), settings));
 
         // The record survives the settings file and puts every value back.

@@ -99,7 +99,46 @@ public sealed class StaticLayerMergeTests
             for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
             {
                 var vertex = (int)cell.LocalIndices[index];
-                Assert.Equal(batch.MergeSlot, packed[(vertex * WorldVertexPacker.Stride) + WorldVertexPacker.NormalByteOffset + 3]);
+                Assert.Equal(batch.MergeSlot, WorldMeshBuilder.UnpackLayerSlots(packed[(vertex * WorldVertexPacker.Stride) + WorldVertexPacker.NormalByteOffset + 3]).MergeSlot);
+            }
+        }
+    }
+
+    [Fact]
+    public void BlendedFacesCarryTheSlotOfTheirTextureInEveryCell()
+    {
+        var scene = new WorldScene();
+        var texture = Guid.Parse("c2b91cd2-3328-424c-6f18-65afed30ae0d");
+        var glass = new WorldSurfaceMaterial { TextureId = texture, AutoDetectAlpha = false, AlphaMode = WorldAlphaMode.Blend };
+        // Far enough apart for two cells
+        foreach (var (localId, x) in new[] { (10u, 4f), (11u, 100f) })
+        {
+            scene.AddOrUpdate(new WorldSceneObject(
+                Guid.NewGuid(), localId, 0, new Vector3(x, 4, 0), Quaternion.Identity, Vector3.One, WorldPrimitiveShape.Box, Vector4.One) with
+            {
+                FaceMaterials = [glass],
+            });
+        }
+
+        var mesh = WorldMeshBuilder.Build(
+            scene.Capture(),
+            Vector3.Zero,
+            200,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: new WorldStaticCellCache(),
+            reuseStaticCells: true);
+        var cells = mesh.StaticCells.Where(layout => layout.LocalBatches.Any(batch => batch.Material.TextureId == texture)).ToArray();
+        Assert.Equal(2, cells.Length);
+        foreach (var cell in cells)
+        {
+            var batch = Assert.Single(cell.LocalBatches, batch => batch.Material.TextureId == texture);
+            Assert.Equal(0, batch.MergeGroup);
+            Assert.Equal(0x0d % WorldMeshBuilder.BlendLayerSlots, batch.BlendSlot);
+            for (var index = batch.StartIndex; index < batch.StartIndex + batch.IndexCount; index++)
+            {
+                var vertex = (int)cell.LocalIndices[index];
+                Assert.Equal((0, batch.BlendSlot), WorldMeshBuilder.UnpackLayerSlots(cell.PackedVertices![(vertex * WorldVertexPacker.Stride) + WorldVertexPacker.NormalByteOffset + 3]));
             }
         }
     }

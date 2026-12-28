@@ -310,6 +310,9 @@
             <CheckBox Content="Lite mode (weak computers)"
                       IsChecked="{Binding LiteMode}"
                       AutomationProperties.HelpText="Trades detail for frame rate: low graphics at reduced resolution, a 64 metre draw distance, and only the most visible avatars drawn in full while the others become flat cards. Turning it off restores your previous graphics settings. Also in the View menu." />
+            <CheckBox Content="Ultra-lite mode (old computers)"
+                      IsChecked="{Binding UltraLite}"
+                      AutomationProperties.HelpText="Lite mode and more: the world is drawn in turns, a part in each frame, and the picture follows the camera in between, so looking around stays smooth on an old computer. Things at the edge of the view may arrive a moment late. A 48 metre draw distance and fewer avatars in full detail. Turning it off goes back to lite mode. Also in the View menu." />
             <CheckBox Content="Choose 3D quality automatically from the graphics card"
                       IsChecked="{Binding QualityAuto}"
                       AutomationProperties.Name="Automatic 3D quality"

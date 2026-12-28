@@ -64,7 +64,7 @@ namespace LibFopSLop.Avalonia.Controls
         private uint BaseArrayPageKey(Guid textureId)
         {
             return textureId != Guid.Empty
-                && _gpuTextures.TryGetValue(textureId, out var texture) == true
+                && TryGetBaseTexture(textureId, out var texture)
                 && texture.ArrayPage is { } page
                 ? page.Handle
                 : 0;
@@ -247,6 +247,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _gpuTextureBytes += found.Bytes;
+                ResolveDirectTexture(found);
                 _textureArrayPageCreateTicks += System.Diagnostics.Stopwatch.GetTimestamp() - createStarted;
             }
             else
@@ -261,29 +262,18 @@ namespace LibFopSLop.Avalonia.Controls
             long firstLevelTicks = 0;
             long slowestCallTicks = 0;
             var slowestCallIsFirst = false;
+            var writesDirectly = DirectTextureWrites && _textureWriter is not null && found.DirectTexture != IntPtr.Zero;
             for (var level = firstLevel; level < firstLevel + shape.Levels; level++)
             {
                 var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 var data = compressed.Levels[level];
-                var pixels = GCHandle.Alloc(data, GCHandleType.Pinned);
-                try
+                if (writesDirectly && OperatingSystem.IsWindows())
                 {
-                    api.CompressedTexSubImage3D!(
-                        OpenGlApi.Texture2DArray,
-                        level - firstLevel,
-                        0,
-                        0,
-                        layer,
-                        Math.Max(1, compressed.Width >> level),
-                        Math.Max(1, compressed.Height >> level),
-                        1,
-                        shape.InternalFormat,
-                        data.Length,
-                        pixels.AddrOfPinnedObject());
+                    _textureWriter!.Write(found.DirectTexture, shape, layer, level - firstLevel, data);
                 }
-                finally
+                else
                 {
-                    pixels.Free();
+                    WriteCompressedLayerLevel(api, compressed, level, level - firstLevel, layer, shape.InternalFormat);
                 }
 
                 var callTicks = System.Diagnostics.Stopwatch.GetTimestamp() - callStarted;
@@ -303,6 +293,7 @@ namespace LibFopSLop.Avalonia.Controls
             var writeTicks = System.Diagnostics.Stopwatch.GetTimestamp() - writeStarted;
             _textureArrayLayerWriteTicks += writeTicks;
             _textureArrayUploads++;
+            _textureArrayDirectWrites += writesDirectly ? 1 : 0;
             _textureArrayLongestWriteTicks = Math.Max(_textureArrayLongestWriteTicks, writeTicks);
             _textureArrayWritesByAge[earlierWrites]++;
             _textureArrayWriteTicksByAge[earlierWrites] += writeTicks;
@@ -341,6 +332,75 @@ namespace LibFopSLop.Avalonia.Controls
             return true;
         }
 
+        private static void WriteCompressedLayerLevel(OpenGlApi api, WorldCompressedTexture compressed, int level, int pageLevel, int layer, int internalFormat)
+        {
+            var data = compressed.Levels[level];
+            var pixels = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                api.CompressedTexSubImage3D!(
+                    OpenGlApi.Texture2DArray,
+                    pageLevel,
+                    0,
+                    0,
+                    layer,
+                    Math.Max(1, compressed.Width >> level),
+                    Math.Max(1, compressed.Height >> level),
+                    1,
+                    internalFormat,
+                    data.Length,
+                    pixels.AddrOfPinnedObject());
+            }
+            finally
+            {
+                pixels.Free();
+            }
+        }
+
+        // ---- Writing past ANGLE (DirectTextureWriter) ----
+        private DirectTextureWriter? _textureWriter;
+        private long _textureArrayDirectWrites;
+
+        /// <summary>
+        /// Layers are written through Direct3D itself where that works. <c>LIBFOPSLOP_DIRECT_TEXTURES=0</c> or the
+        /// <c>liteMode directTextures=false</c> action takes OpenGL's way; can be switched at any time.
+        /// </summary>
+        public bool DirectTextureWrites { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_DIRECT_TEXTURES") != "0";
+
+        private void CreateTextureWriter(OpenGlApi api)
+        {
+            _textureWriter = _angleDirect3D11 && OperatingSystem.IsWindows() && SurfaceContext is { } context && s_textureArrays
+                ? DirectTextureWriter.TryCreate(api, context, (vertex, fragment) => CreateLinkedProgram(api, vertex, fragment), BaseArrayTextureUnit)
+                : null;
+        }
+
+        /// <summary>For a page just made and still bound: finds the Direct3D texture to write.</summary>
+        private void ResolveDirectTexture(WorldTextureArrayPage page)
+        {
+            if (_textureWriter is { } writer && OperatingSystem.IsWindows())
+            {
+                page.DirectTexture = writer.Resolve(page.Handle, page.Shape, page.Capacity);
+            }
+        }
+
+        private void ForgetDirectTexture(WorldTextureArrayPage page)
+        {
+            if (_textureWriter is { } writer && OperatingSystem.IsWindows())
+            {
+                writer.Forget(ref page.DirectTexture);
+            }
+        }
+
+        private void DeleteTextureWriter(OpenGlApi api)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                _textureWriter?.Delete(api);
+            }
+
+            _textureWriter = null;
+        }
+
         // ---- Layer seasoning ----
         //
         // On ANGLE's Direct3D 11 back end the cost of writing a mip chain into an array layer depends on how often
@@ -353,14 +413,16 @@ namespace LibFopSLop.Avalonia.Controls
         // 16 ms or more). What counts as a write is any sub-image of the level, however small (a write of no area
         // does not count: ANGLE returns from it at once).
         //
-        // So free layers are seasoned ahead of use: while no texture waits to be uploaded and frames are on time,
+        // So free layers can be seasoned ahead of use (off by default, see LayerSeasoning): while no texture waits to be uploaded and frames are on time,
         // a few one-block writes per frame take free layers through their slow writes, and the allocator hands
         // seasoned layers out first. The price is memory: the staging copies of a seasoned layer stay in system
         // memory for as long as its page lives, so seasoning stops at LayerSeasoningByteLimit.
 
         /// <summary>
-        /// Null: season layers in lite mode only. <c>LIBFOPSLOP_LAYER_SEASONING</c> 0 / 1 or the
-        /// <c>liteMode layerSeasoning=</c> action forces it off or on in every mode.
+        /// Null: off. <c>LIBFOPSLOP_LAYER_SEASONING</c> 0 / 1 or the
+        /// <c>liteMode layerSeasoning=</c> action forces it off or on in every mode. It was on in lite mode until
+        /// 2026-12-27: it kept the UI thread busy for 1.6 ms a frame for minutes after every arrival (21 s for 2,069
+        /// layers, of which 41 were used), more than the later uploads got cheaper, and hitches did not change.
         /// </summary>
         public bool? LayerSeasoning { get; set; } = Environment.GetEnvironmentVariable("LIBFOPSLOP_LAYER_SEASONING") switch
         {
@@ -446,7 +508,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         internal const long LayerSeasoningMaximumLayerBytes = 200 * 1024;
 
-        private bool LayerSeasoningActive => (LayerSeasoning ?? _liteMode) == true && _angleDirect3D11 == true;
+        private bool LayerSeasoningActive => LayerSeasoning == true && _angleDirect3D11 == true && _textureWriter is null;
 
         /// <summary>Layers of a shape to keep seasoned and free for the uploads it has had so far.</summary>
         internal static int SelectSeasoningReadyTarget(int shapeUploads)
@@ -721,7 +783,7 @@ namespace LibFopSLop.Avalonia.Controls
         private object DescribeLayerSeasoning() => new
         {
             active = LayerSeasoningActive,
-            setting = LayerSeasoning?.ToString() ?? "lite",
+            setting = LayerSeasoning?.ToString() ?? "off",
             angleDirect3D11 = _angleDirect3D11,
             byteLimit = LayerSeasoningByteLimit,
             frames = _seasoningFrames,
@@ -886,6 +948,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         private void DeleteTextureArrayPage(OpenGlApi api, WorldTextureArrayPage page)
         {
+            ForgetDirectTexture(page);
             var handle = page.Handle;
             if (handle != 0)
             {
@@ -1136,6 +1199,15 @@ namespace LibFopSLop.Avalonia.Controls
             // The same per page shape ("first/second/third/seasoned"), with the seasoned reserve the shape is due.
             shapeWrites = DescribeShapeWritesByAge(),
             liteMipTailSide = LiteMipTailSide,
+            // Layers written past ANGLE, and the pages whose Direct3D texture is known.
+            direct = new
+            {
+                state = OperatingSystem.IsWindows() ? DirectTextureWriter.State : "not used: not Windows",
+                on = DirectTextureWrites,
+                writes = _textureArrayDirectWrites,
+                pages = _textureArrays.Pages().Count(static page => page.DirectTexture != IntPtr.Zero),
+                lastFailure = OperatingSystem.IsWindows() ? DirectTextureWriter.LastFailure : null,
+            },
             seasoning = DescribeLayerSeasoning(),
             demotions = _textureArrayDemotions,
             demotedIds = _demotedArrayTextureIds.Count,
@@ -1252,6 +1324,42 @@ namespace LibFopSLop.Avalonia.Controls
                     api.BindTexture(OpenGlApi.Texture2DArray, 0);
                     api.DeleteTextures(1, ref page);
 
+                    // The same past ANGLE: finding the texture, then eight layers seven times.
+                    double directResolve = 0;
+                    var directWrites = new double[7];
+                    var directFinishes = new double[7];
+                    if (_textureWriter is { } writer && OperatingSystem.IsWindows())
+                    {
+                        var shape = new WorldTextureArrayClass(Format, size, size, levels);
+                        api.GenTextures(1, out var directPage);
+                        BindBaseArrayForUpload(api, directPage);
+                        api.TexParameteri(OpenGlApi.Texture2DArray, OpenGlApi.TextureMinFilter, OpenGlApi.LinearMipmapLinear);
+                        api.TexParameteri(OpenGlApi.Texture2DArray, OpenGlApi.TextureMaxLevel, levels - 1);
+                        api.TexStorage3D(OpenGlApi.Texture2DArray, levels, Format, size, size, Layers);
+                        var directStarted = Stopwatch.GetTimestamp();
+                        var direct = writer.Resolve(directPage, shape, Layers);
+                        directResolve = Stopwatch.GetElapsedTime(directStarted).TotalMilliseconds;
+                        api.Finish();
+                        for (var pass = 0; direct != IntPtr.Zero && pass < directWrites.Length; pass++)
+                        {
+                            directStarted = Stopwatch.GetTimestamp();
+                            for (var layer = 0; layer < Layers; layer++)
+                            {
+                                for (var level = 0; level < levels; level++)
+                                {
+                                    writer.Write(direct, shape, layer, level, data[level]);
+                                }
+                            }
+
+                            directWrites[pass] = Math.Round(Stopwatch.GetElapsedTime(directStarted).TotalMilliseconds / Layers, 3);
+                            directFinishes[pass] = Math.Round(FinishMs(), 3);
+                        }
+
+                        writer.Forget(ref direct);
+                        api.BindTexture(OpenGlApi.Texture2DArray, 0);
+                        api.DeleteTextures(1, ref directPage);
+                    }
+
                     // Seasoning with next to no data: a second page gets one real write per layer, then two passes of
                     // one-block sub-image calls per level, then a real write again. If the small calls count as writes
                     // for the driver layer, that last write is as cheap as a "later rewrite" above. (Calls of no area
@@ -1334,6 +1442,9 @@ namespace LibFopSLop.Avalonia.Controls
                         size,
                         levels,
                         chainBytes,
+                        directResolveMs = Math.Round(directResolve, 3),
+                        directWritesMs = directWrites,
+                        directFinishesMs = directFinishes,
                         arrayFirstMs = Math.Round(arrayFirst, 3),
                         arrayFirstFinishMs = Math.Round(arrayFirstFinish, 3),
                         arrayRewriteMs = Math.Round(arrayRewrite, 3),

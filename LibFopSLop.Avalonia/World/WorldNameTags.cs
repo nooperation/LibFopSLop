@@ -412,6 +412,12 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
+        /// From here on no tag can show without a chat bubble, whatever the size of the avatar and however far its drawn body
+        /// is ahead of its last known position.
+        /// </summary>
+        public const float ReachMeters = FadeDistanceMeters + FadeRangeMeters + 15f;
+
+        /// <summary>
         /// LLHUDText's fade alpha: full until the fade distance (20 m, or 40 m while chat is shown),
         /// then linearly to zero over the 5 m range (llhudtext.cpp:124-135).
         /// </summary>
@@ -677,60 +683,88 @@ namespace LibFopSLop.Avalonia.World
         }
 
         /// <summary>
-        /// One pass over the avatar forest, recording the highest head attachment point above each
-        /// avatar's presented root in Second Life metres. The forest is ordered avatar-first with its
-        /// worn linksets following, and the palette holds the posed, dead-reckoned placement.
+        /// Lists the palette slots of rigid head attachments with the avatar that wears them, one avatar after the other. The
+        /// forest is ordered avatar-first with its worn linksets following. Rebuild with the forest or the slot index.
         /// </summary>
-        public static void ResolveHeadHeights(
+        public static void BuildHeadSlots(
             IReadOnlyList<WorldSceneObject> forest,
-            WorldSkinPaletteState paletteState,
             IReadOnlyDictionary<Guid, int> rigidSlotByObject,
-            Dictionary<Guid, float> destination)
+            List<(Guid AvatarId, int Slot)> destination)
         {
             ArgumentNullException.ThrowIfNull(forest);
-            ArgumentNullException.ThrowIfNull(paletteState);
             ArgumentNullException.ThrowIfNull(rigidSlotByObject);
             ArgumentNullException.ThrowIfNull(destination);
             destination.Clear();
-            if (paletteState.Layout is not { } layout || rigidSlotByObject.Count == 0)
+            if (rigidSlotByObject.Count == 0)
+            {
+                return;
+            }
+
+            var avatarId = Guid.Empty;
+            var avatarLocalId = 0u;
+            for (var index = 0; index < forest.Count; index++)
+            {
+                var worldObject = forest[index];
+                if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                {
+                    avatarId = worldObject.Id;
+                    avatarLocalId = worldObject.LocalId;
+                }
+                else if (avatarId != Guid.Empty
+                    && worldObject.ParentLocalId == avatarLocalId
+                    && IsHeadAttachmentPoint(worldObject.AttachmentPoint)
+                    && rigidSlotByObject.TryGetValue(worldObject.Id, out var slot))
+                {
+                    destination.Add((avatarId, slot));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Records the highest head attachment above the presented root of each of the <paramref name="wanted"/> avatars, in
+        /// Second Life metres. The palette holds the posed, dead-reckoned placement.
+        /// </summary>
+        public static void ResolveHeadHeights(
+            IReadOnlyList<(Guid AvatarId, int Slot)> headSlots,
+            WorldSkinPaletteState paletteState,
+            IReadOnlySet<Guid> wanted,
+            Dictionary<Guid, float> destination)
+        {
+            ArgumentNullException.ThrowIfNull(headSlots);
+            ArgumentNullException.ThrowIfNull(paletteState);
+            ArgumentNullException.ThrowIfNull(wanted);
+            ArgumentNullException.ThrowIfNull(destination);
+            destination.Clear();
+            if (paletteState.Layout is not { } layout || headSlots.Count == 0)
             {
                 return;
             }
 
             var palette = paletteState.Data;
             var currentAvatar = Guid.Empty;
-            var currentLocalId = 0u;
             var currentRoot = Matrix4x4.Identity;
             var hasRoot = false;
             var currentHeight = float.NegativeInfinity;
-            for (var index = 0; index < forest.Count; index++)
+            for (var index = 0; index < headSlots.Count; index++)
             {
-                var worldObject = forest[index];
-                if (worldObject.Shape == WorldPrimitiveShape.Avatar)
+                var (avatarId, slot) = headSlots[index];
+                if (avatarId != currentAvatar)
                 {
                     FlushHeadHeight(destination, currentAvatar, hasRoot, currentHeight);
-                    currentAvatar = worldObject.Id;
-                    currentLocalId = worldObject.LocalId;
-                    hasRoot = paletteState.TryGetRootMatrix(worldObject.Id, out currentRoot);
+                    currentAvatar = avatarId;
+                    currentRoot = Matrix4x4.Identity;
+                    hasRoot = wanted.Contains(avatarId) && paletteState.TryGetRootMatrix(avatarId, out currentRoot);
                     currentHeight = float.NegativeInfinity;
-                    continue;
                 }
 
-                if (currentAvatar == Guid.Empty
-                    || worldObject.ParentLocalId != currentLocalId
-                    || IsHeadAttachmentPoint(worldObject.AttachmentPoint) == false
-                    || rigidSlotByObject.TryGetValue(worldObject.Id, out var slot) == false)
+                if (hasRoot == false)
                 {
                     continue;
                 }
 
                 var matrix = WorldSkinPalette.Read(palette, layout.FirstSlot + slot);
                 var world = Vector3.Transform(matrix.Translation, currentRoot);
-                var height = world.Z - currentRoot.Translation.Z;
-                if (height > currentHeight)
-                {
-                    currentHeight = height;
-                }
+                currentHeight = MathF.Max(currentHeight, world.Z - currentRoot.Translation.Z);
             }
 
             FlushHeadHeight(destination, currentAvatar, hasRoot, currentHeight);

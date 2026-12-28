@@ -160,7 +160,7 @@ Keep these unless the user changes them.
   throughput of `frame`); `renderer.workBudget.pacing` reports `mode`, `active`, `framePeriodMs`, `windows`,
   `windowMsAverage`, `rests`, `restedMs` and `timeouts`. `renderer.workBudget.origins` lists the budget's
   requests by the code line that made them (`origin` as file:line, `waiting`, `granted`, `canceled`,
-  `waitMsAverage`, `waitMsLongest`): it says what a backlog consists of without a profiler. Work a load does
+  `waitMsAverage`, `waitMsLongest`, `heldMs`: how long its jobs had a slot): it says what a backlog consists of without a profiler. Work a load does
   before it queues for the budget runs at that background priority too, unpaced
   (`WorldWorkBudget.EnterBackground(paced: false)` around the synchronous start of a texture or geometry load,
   which for a cached asset is every file open and read, and around sound decodes): pool threads at normal
@@ -179,6 +179,58 @@ Keep these unless the user changes them.
   Bonifacio 83-88%), while the swap chain lets frames queue (97% and 42.8-58.8 FPS; live 96%). `dcomp` measures
   like the default, `redirection` like the swap chain but with worse pacing. `LIBFOPSLOP_COMPOSITION=default`
   opts out; `framePriority` reports the requested mode as `composition`.
+- **The picture's way to the window** (every mode, Windows): the framework copied the finished world picture twice, into a new texture each frame and
+  through a layer as large as the window. `WorldViewport` now derives from our own `Controls/GlSurfaceControl.cs`, which follows the life cycle of the framework's
+  `OpenGlControlBase`, and `Controls/LentPictures.cs` lets the window's thread draw from our shared texture itself; a texture goes back when a newer picture
+  has come, the Direct3D keyed mutex (always key 0) guards each use. In the low-latency composition mode `Services/RetainedSwapChain.cs`
+  gives the window a swap chain whose buffers keep their pictures, so that only what changed is drawn, straight into them. Either falls back to the framework's own way when it
+  fails or on other systems (`CopiedPictures`). Both build on framework contracts that may change with any version (`AvaloniaAccessUnstablePrivateApis`): check these
+  files when the Avalonia version changes. `LIBFOPSLOP_PRESENT=copy` starts with the framework's way; the `windowPresent` action switches while running.
+- **Joined draws** (lite and ultra-lite; `WorldViewport.MaterialTable.cs`, `World/WorldMaterialTable.cs`): the opaque static surfaces that share a texture
+  array page and a way of shading go out in one draw, whatever object they are from. Every vertex of a static cell carries its cell and the number of its
+  material (`WorldVertexPacker.MaterialCodeByteOffset`); the vertex stage reads texture layer, placement and tint from a table texture on the skin palettes' unit
+  (`uMergeLayerMode` 3, a shader variant of its own: `GlProgramVariantGroup.MaterialTableMode`). The index list is gathered anew for each draw list from the cells'
+  own. Still by themselves: surfaces without an array page, with a texture animation, an emissive map or another coordinate set, cells left from before a region crossing, and all in the diagnostic views.
+  `liteMode joined=false` or `LIBFOPSLOP_JOINED_DRAWS=0` for a comparison; `renderer.meshBuilds.staticArena.joined`.
+- **Ultra-lite mode** (`ViewerSettings.WorldUltraLite`; View menu, Preferences > World, the sign-in form) is lite mode and more, for old
+  computers. Turning it on turns lite mode on; turning it off goes back to lite mode; turning lite mode off ends both. It adds:
+  - *The world layer* (`WorldViewport.WorldLayer.cs`, arithmetic in `World/WorldLayerMath.cs`) instead of the still world: the opaque static
+    world is drawn into a picture with depth, a quarter per frame, 7% larger than the window on each side, from where the camera is expected
+    to be when the picture is shown. Every frame warps the last finished picture to its own camera by the depth, so the camera moves at
+    the full frame rate. Avatars, moving and see-through things, sky and water are drawn live on top. A camera jump (3 m, or about 21 degrees)
+    draws the world whole at once. What an edge uncovers is filled with its neighbourhood until the next picture, a few frames later.
+    A slowly moving camera keeps a picture until it is 6 cm or 0.04 radians from the picture's own camera, and the next one is spread over
+    up to 12 frames (`WorldLayerMath.PlanPicture`); a camera that comes to rest gets a picture of its own (`liteMode layerKeep=false` for a comparison).
+  - *Frames in between* (`WorldViewport.BetweenFrames.cs`): while the camera moves only every second frame draws the world. The one between shows the last whole frame
+    as the camera sees it now, by its depth (the world layer's search); the own avatar moves by its own movement inside a cylinder around it, and what
+    a turn uncovers at an edge comes from the world layer. The world layer's slices are drawn in these frames, so that both kinds cost about the same
+    (`AdvanceWorldLayerBetween`; a whole frame draws one only after a camera cut or when the static cells changed). Name tags, the HUD and uploads go on in every frame; other avatars, particles, flexible objects and animations
+    change at half the rate. Whole frames only: at rest, more than 0.35 m or 0.06 rad from the last whole frame, seated on something that moves, with
+    anti-aliasing, HDR, depth of field, wireframe or RLV spheres, for snapshots, films and captures, and while the scene settles.
+  - *The search of both warps* (`WorldViewport.NearDepth.cs`): where in the picture is the surface seen here now. It starts from the horizon and from the nearest depth around
+    (a small map made of each picture), and from two distances between once the camera has gone 5 cm; of the places that fit, the nearest wins. A Catmull-Rom filter, and mostly the nearest
+    pixel at edges, keeps the detail: a plain mean made every second frame softer, which flickers in leaves. The map also tells how wide the gaps beside
+    close things get (`WorldLayerMath.MetresFor`): the camera goes 4 to 60 cm on one picture, and beyond that the world is drawn whole.
+  - *Finer mesh where it is small* (`SecondLifeAssetMeshDecoder.FinerLodWhereSmall`): where the official rule picks a mesh's medium or low level and a finer one is at most 8 KB (2 KB for the low level)
+    in the asset, that one is loaded. Creators' coarser levels of railings and lattices are often torn. Not for skinned mesh or the lowest level. `LIBFOPSLOP_FINER_MESH_BYTES` (0 off),
+    `loadTimeline.geometryFinerLoads`. The object's level stays the official one.
+  - At rest a view that is cheap to draw gets its resolution and detail back; the first lowering after a rest shorter than 5 s goes straight to the levels before it (`WorldViewport.RestingCamera.cs`).
+  - *Cut-out textures* (`World/WorldAlphaCutout.cs`): a texture that is nearly all solid or clear (at most 25% of the texels between 0.2 and 0.8, at least 15% above)
+    is alpha-tested where the official rule (`WorldPixelAlpha.IsAlphaMask`) blends it: leaves, fences, lettering, window frames. Such faces join the opaque world and so the world layer.
+    Panes, gradients and faces with an alpha of their own stay blended. Measured on the pixels, or on the alpha halves of BC3 and EAC blocks when the cache has no pixels.
+    `liteMode alphaCutout=true|false`, `LIBFOPSLOP_ALPHA_CUTOUT=0` at start, `renderer.liteMode.cutsOutAlpha`; `transparentOrder.staticKeys` rows have `nearlyMask`.
+  - Avatar budgets of 60,000 triangles and 60 draws, a clustering cell of 2.5 pixels, a small-object cull of 4 pixels, and a draw distance
+    of 48 m (`GraphicsPresetStore.UltraLiteValues`).
+  - *The skyline* (`World/WorldSkyline.cs`): opaque objects with a radius of 5 m or more are drawn up to 256 m, everything else ends at the draw
+    distance. They are in the ordinary static cells, in the detail their distance gives them; the far plane moves out with them. Their textures
+    come after all others and at 128 px. The build measures it from the middle of the camera's 48 m cube, so its far edge moves seldom. Goes when the detail level falls below 0.7 and returns at 0.95; not in reflections and probes. `liteMode skyline=<metres>` (0 = off),
+    `LIBFOPSLOP_SKYLINE=<metres>` at start, `renderer.liteMode.skylineDistance`; `/cells?far=1` counts the known objects by distance, kind and size.
+  - *Particles*: 1,024 at most (`UltraLiteParticleLimit`, `liteMode particles=`). The official throttle leaves out the same part of every source; here every
+    source may keep the same number (`WorldParticleSimulator.SharesFairly`, `renderer.frameLoop.particleShare`), so small effects stay whole.
+  - *The detail level while the camera stands*: a slow frame counts only as the tenth in a row (`SlowRestingFramesJudged`), a single one is a hitch.
+  - *Half the frames while the camera stands* (`WorldViewport.RestingCamera.cs`): 30 a second after a second without a camera movement
+    (`RestingFrameRate`), as avatars are posed 30 times a second anyway. A camera movement, a mouse button, the wheel or a key in
+    the view bring the full rate back with the next frame. Not while a film is recorded. The dynamic resolution does not judge resting frames.
 - **Lite mode is not the official viewer.** View > Lite mode, also in Preferences, World (`ViewerSettings.WorldLiteMode`, off by default) is a
   mode for weak computers and small screens that trades detail for frame rate with ordinary game techniques and
   does not follow the official renderer. Nothing below runs while it is off. Turning it on stores the current
@@ -187,6 +239,13 @@ Keep these unless the user changes them.
   off, impostors on, attachment lights off) and switches the viewport's lite path on (`WorldViewport.LiteMode`,
   `WorldViewport.LiteMode.cs`); turning it off puts the stored settings back, replacing any graphics change made
   while it was on. The lite path:
+  - *The still world* (`WorldViewport.StillWorld.cs`): while the camera stands, the opaque static world (colour and depth) is copied
+    once and put back in later frames; only what moves is drawn on top. The copy is renewed when the cells change, after 0.1 s for
+    lights and textures, 0.5 s for daylight, and every second. Pixel for pixel the same picture. `liteMode stillWorld=true|false`,
+    `renderer.liteMode.stillWorld`.
+  - *Slower background passes*: the pass over all objects for mesh detail and texture demand waits 3 s while the camera stands and the
+    number of objects hardly changes (`CanDelayLodScan`), and the animation tick looks for changed attachments every third time
+    (`WorldScene.TryRefreshForestAvatars`).
   - *Clustered attachments* (`WorldMeshClusterSimplifier`, called from `WorldAvatarOverlayBuilder.SimplifyAttachment`
     at fragment build): vertex clustering of each worn attachment to a cell of 1.5 rendered pixels at the avatar's
     distance, in tiers of 4 mm x 1.5^(tier-1) up to 12 cm (nearest tier, held within 0.2 tier so a standing avatar
@@ -259,6 +318,18 @@ Keep these unless the user changes them.
     after a city login). `LIBFOPSLOP_LITE_DEFER_GEOMETRY=0` or `liteMode deferGeometry=false` turns it off and
     queues what was held, as leaving lite does; `loadTimeline.geometryLiteDeferred`, `geometryLiteActivated`,
     `geometryLiteWaiting` and `geometryLiteScanSkips` report it.
+  - *Far objects sleep in the detail scan* (`WorldFarObjectSleep`): what the region placed out of that range is not looked
+    at again until the camera has travelled as far as the object is out of range, the object or its parent changed, or
+    16 to 31 passes went by; its textures ask for nothing meanwhile. `liteMode farSleep=false` turns it off,
+    `loadTimeline.geometryLiteSleeping` counts them.
+  - *Average colours* (`WorldViewport.TextureColors.cs`, `TextureColors`): a surface whose texture is on the way has the texture's average
+    colour, where the official viewer shows grey. The colour is learned from the first 1 KB of the file and kept on disk (`texture-colors` beside
+    the decoded textures). `liteMode colors=false` or `LIBFOPSLOP_TEXTURE_COLORS=0` shows grey; `renderer.liteMode.textureColors`. Code that needs a
+    surface's base texture or its array page asks `TryGetBaseTexture`, not `_gpuTextures`, or draws and sort keys disagree.
+  - *Coarse first* (`WorldTextureAssetService.CoarseFirst`): textures wanted at 512 px or more, and skins, come at 128 px first while a region is
+    entered or 32 loads wait. Fetched files wait for their decode in the order of their importance (`PriorityLine`).
+  - *See-through surfaces close behind each other may swap* (`LiteBlendTolerance`, a tenth of their distance), so that
+    more of them share a draw: half the draws of an ultra-lite frame were single see-through faces.
   - *A texture uploads at 256 px unless its surface is near* (`LiteDemandUploads`, `SelectLiteUploadCap`):
     the decoded-texture cache answers a load of any size with the tier-cap decode (512 px at Low) when it has
     one, so on a warm cache nearly every texture arrived and was uploaded at 512 px whatever its demand bucket
@@ -269,6 +340,8 @@ Keep these unless the user changes them.
     bucket and keeps its size). A resident texture is never shrunk for this (no rewrite when the camera turns
     away); one whose surface comes near is uploaded again from the cache within a second (the once-a-second
     refill sweep, `NeedsTextureUpload`). No decode is involved either way.
+    What is uploaded at 256 px is also read at that size (`WorldTextureAssetService.FittingReads`, `LIBFOPSLOP_FITTING_READS=0`): the decoded cache
+    keeps an entry of its own for a size it once cut out of a larger one, and an entry read only for uploads loses its uncompressed pixels.
     `LIBFOPSLOP_LITE_DEMAND_UPLOADS=0` or `liteMode demandUploads=false` turns it off;
     `renderer.liteMode.demandUploads` reports `reduced` (uploads held to 256 px) and `raised` (uploads that
     replaced a smaller resident copy). `/textures?limit=6000` (`gpuWidth` against `demandBucket`) shows what a
@@ -278,12 +351,23 @@ Keep these unless the user changes them.
     pass (next item) likewise; the levels under 8 px do not show at lite's draw distance. No drop in the
     write average was measured for it. `LIBFOPSLOP_LITE_MIP_TAIL=<px>` or `liteMode mipTail=<px>` (0: whole
     chains, for pages created afterwards); `textureCache.textureArrays.liteMipTailSide`.
-  - *Array layers are seasoned in idle frames* (`LayerSeasoning`, `SeasonTextureArrayLayers`; only on ANGLE
+  - *Textures are written past ANGLE* (`DirectTextureWriter`; every mode, Windows with ANGLE over Direct3D 11 only, other systems
+    keep OpenGL's way): ANGLE makes a staging texture for every mip level written; `UpdateSubresource` on the texture behind
+    an array page costs 0.03-0.1 ms instead of 1.2-2.4. Which texture that is, a one-pixel draw tells (it binds the page, and the
+    device context says what was bound). It leans on ANGLE's and Avalonia's insides, so it writes and reads back a test
+    picture at start and stays off if anything is not as expected; a page it cannot find is written the old way. Nothing is
+    seasoned while it works. `LIBFOPSLOP_DIRECT_TEXTURES=0` or `liteMode directTextures=false`;
+    `textureCache.textureArrays.direct` (`state`, `on`, `writes`, `pages`, `lastFailure`).
+  - *Maps that lite's shading does not read are not loaded* (`WorldScene.AreSurfaceMapsUnread`, `LiteSurfaceMaps`): normal,
+    specular, roughness and occlusion maps of the world; terrain, water and the HUD keep theirs. Turning lite off asks for them.
+    `LIBFOPSLOP_LITE_MAPS=1` or `liteMode surfaceMaps=true` keeps them.
+  - *Array layers can be seasoned in idle frames* (off since 2026-12-27: it cost more than it saved, archive "Ultra-lite: the
+    processor"; `LayerSeasoning`, `SeasonTextureArrayLayers`; only on ANGLE
     over Direct3D 11): ANGLE keeps the CPU-side copy of a layer's image only once it has had to fetch it back
     from the GPU twice, so the first write of a layer costs about 1.4 ms, the second and third 4-7 ms (each
     blocks until the GPU returns the level) and every later one 0.3-0.6 ms (`textureWriteBench`; a 4x4 block
     counts as a write, a zero-area one does not). Uploads therefore take layers in the order written three
-    times or more, never written, freed (`ChooseTextureArrayPage`), and while no upload waits a frame's slack
+    times or more, never written, freed (`ChooseTextureArrayPage`), and with it on, while no upload waits, a frame's slack
     (60% of what is left to 15 ms, at most 3 ms; none after a frame over 20 ms or while the world settles)
     goes to one-block writes: a block of zeros into every level of a free layer, then, when the free ones are
     done, each in-use layer's own first blocks (16 bytes a level kept at upload), which leaves the texture as
@@ -1323,7 +1407,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `card` is the avatar's impostor card window (`centerOffset`, `halfExtent`, `bodyOffset`, lite `depth` planes, `forced`, body-joint height range); `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
 | `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread, `largest` with the field that holds it, `staticArenaSettling`/`remoteArenaSettling`, and `textures`: textures and render targets by what they are for; null when no frame renders within 5 s: `selectWorld` first). `/nativememory?blocks=1&top=` instead lists the blocks of the largest Win32 heap by size with the start of one of each; it stops the program for a moment. |
-| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
+| `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead; `/cells?stale=1`: what built cells hold that the scene no longer has, `stale`, and still objects within the draw distance that no built cell holds, `missing`; flexible ones are drawn elsewhere); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/rlv` | RLV state: `enabled`, `preference`, `restrictions` (behaviour, sender, args), `allows` (what the restrictions leave open, `heldInSeat`), `shown` (region text, `nameTags` all shown, `nameTagsPerAvatar` when RLV filters tags one by one), the last 50 `commands`, the last 20 `replies` sent on script channels (`channel`, `text`: query answers and notifications) `renderResolutionDivisor` (`@setdebug_renderresolutiondivisor`) `camera` (RLV `limits`, `fieldOfView`, `avatarDistance`, `focusPoint`, `mouselook`), `hideSelf`/`hideSelfHead` (`@showself`, `@showselfhead`), `hideNearby`/`nearbyListed`/`localMapVisible` (`@shownearby`, `@showminimap`) and `hoverText` (the `@showhovertext*` filter, null when none). |
 | `/screenshot`, `/texture?id=`, `/sculptmap?localId=`, `/impostor?id=` | PNG framebuffer (physical pixels); decoded texture (loaded again through the texture service when the scene has released its pixels after the GPU upload); sculpt position map; one-avatar 256² impostor bake (`&card=1` returns the avatar's current card texture instead; a lite depth card's colour is premultiplied and its alpha is the transmittance). |
@@ -1470,7 +1554,8 @@ their value. Main groups:
   removes every clothing link in one rewrite; `take-off` events list the item ids and outfit version), `detachAll`
   (Avatar > Take off > Detach all), `doNotDisturb` (`enabled` sets Do Not Disturb, omitted toggles; `offer:true` raises a
   sample offer toast, held while it is on; `do-not-disturb` events carry `enabled`, the library state, `response`,
-  `heldToasts`, `openToasts` and `systemRows`), `uiControls` (`visible` true|false: Avatar > Hide all controls without
+  `heldToasts`, `openToasts` and `systemRows`), `overlayCache` (`enabled`: the small controls over the world keep a finished picture of themselves,
+  `MainWindow.OverlayCache.cs`, on in every mode; for comparisons), `uiControls` (`visible` true|false: Avatar > Hide all controls without
   the confirmation; `ui-controls` events carry `visible`, `tabStripFound` and `hiddenWindows`), `inventoryLink` (`items` [ids]; `folder` an ordinary folder id creates item links
   there, `cof` (default) adds the items to the Current Outfit Folder one link at a time, so worn objects are only
   re-linked: restores an outfit after a `detachAll` check; `inventory` events).
@@ -1524,7 +1609,7 @@ their value. Main groups:
   flag the call omits resets to false),
   `avatarBlendMerge` (`enabled`, default on, AR2: hidden rigged alpha sections order last and adjacent same-material
   rigged alpha groups draw as one batch; also `LIBFOPSLOP_AVATAR_BLEND_MERGE=0`),
-  `avatarAnimation`, `avatarParallel`, `constraintsEnabled`, `attachmentBones`, `physicsTest`, `lookAt`,
+  `avatarAnimation`, `avatarParallel` (`enabled=`; `reuse=false` groups worn objects and copies every avatar's transforms anew on every tick, `bakes=false` decodes skins in lite mode as large as otherwise), `constraintsEnabled`, `attachmentBones`, `physicsTest`, `lookAt`,
   `pointAt`, `resetSkeleton`, `reloadAvatar`, `dumpAvatarXml`, `remoteAvatarArena` (`enabled`, `repackFraction` default
   0.5, `gpuCopy`, `contentReuse` (AR9, default on: a rebuilt avatar whose packed bytes and batch triangles are
   unchanged keeps its resident ranges; `contentReusedSegments`, `contentComparedVertices`, `contentEqualVertices`); `/status` `renderer.meshBuilds.remoteAvatarArena` has `repackCauses` (noStorage, nothingReused,
@@ -1553,7 +1638,9 @@ their value. Main groups:
   `environmentPush`, `experiencePermission`, `transparentOrder` (`faceSort`, `particleInterleave`, `glowSuppression`,
   `glowScreenCull`, `sceneGlow`, `resortDistance`, `resortAngle`, `sceneGlowAfterWaterMask`: on water-mask frames
   run opaque glow after the mask copy instead of the separate glow mask pass; `sceneGlowWaterFrames`,
-  `sceneGlowWaterPreSuppressions`), `staticDrawSort`, `wind` (`x`, `y` m/s:
+  `sceneGlowWaterPreSuppressions`; `layerMerge` (true: blended static faces whose textures lie in one array page share
+  draws), `tolerance` (share of the distance within which overlapping blended faces may be drawn in either order; -1: 0.1
+  in lite mode, 0 otherwise)), `staticDrawSort`, `wind` (`x`, `y` m/s:
   uniform agent-region wind; a live simulator wind layer overwrites it), `shadowCadence` (`frames` 1–8: directional
   cascade capture cadence, default 3), `shadowNearFlexible` (`enabled`: near-tile refresh that follows loose
   flexible prims, G6), `shadowMultiDraw` (`enabled`: opaque static shadow casters as
@@ -1572,7 +1659,7 @@ their value. Main groups:
   copy; forces a GPU sync; `staticArena.verify` and the event log), `textureWriteBench` (next frame, times
   synthetic BC1 chains of 1024/256/64 a side: array first write, rewrite, level 0 alone, tail levels, plain 2D
   first write and rewrite, the fourth to seventh write of a layer (`arrayLaterRewritesMs`), passes of one-block
-  writes over every level (`blockWritePassesMs`, `blockWriteErrors`) and a whole write after them
+  writes over every level (`blockWritePassesMs`, `blockWriteErrors`), the same past ANGLE (`directResolveMs`, `directWritesMs`, `directFinishesMs`) and a whole write after them
   (`arrayWriteAfterBlockPassesMs`), glFinish after each; stalls the frame; `textureCache.textureArrays.writeBench`; the
   same object also carries `freshWrites`/`freshWriteMsAverage` and `reusedWrites`/`reusedWriteMsAverage` for real
   uploads into never-written versus freed layers, and `plainCensus`: resident textures outside the array pages by
@@ -1587,8 +1674,8 @@ their value. Main groups:
   `renderer.gpuSceneSplit`, see "Measuring performance"), `opaqueStaticExperiment` (`mode` 1 redraw, 2 depth-rejected redraw, 3 skip the static
   opaque list: overdraw bounds; 4-8 a depth-rejected colour-masked redraw of the opaque arena batches timed as the `StaticDepth` part, with the bound colour program (4), the depth-only program (5) or a vertex stage probe program (6-8), see "Measuring performance"), `shaderVariants` (`enabled`, `sticky`, `valueCompare`; the group snapshot counts `uniformSets`/`uniformSetsUnchanged`, `uniformCalls`/`uniformCallsSkipped`, `replayCalls`/`replaySkipped` and lists `uniformCallsByName`), `whiteMaps` (`enabled`; false binds
   opaque-white base/specular/emissive/occlusion maps like any texture instead of leaving them unbound), `textureStorage`, `shadowStaticCache`,
-  `uiThreadPriority` (`priority`: lowest, belowNormal, normal, aboveNormal, highest), `framePriority` (`low` true/false switches the one-or-two-processor thread priorities of `Services/FrameThreadPolicy.cs` at run time; without `low` it only reports `low`, `processors`, `uiThread`, the priority last applied to Avalonia's composition thread, `renderThread`, and the window composition mode requested at start-up, `composition`), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
-  Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText`,
+  `uiThreadPriority` (`priority`: lowest, belowNormal, normal, aboveNormal, highest), `framePriority` (`low` true/false switches the one-or-two-processor thread priorities of `Services/FrameThreadPolicy.cs` at run time; without `low` it only reports `low`, `processors`, `uiThread`, the priority last applied to Avalonia's composition thread, `renderThread`, and the window composition mode requested at start-up, `composition`, and `windowPresent`: `state`, `frames` and `wholeFrames` of our swap chain, `pictures` lent or copied), `windowPresent` (`direct` true/false: our swap chain's changed parts or the framework's layer; `lend` true/false: the window drawn from the world's picture or from a copy; `fail:true` lets the next lent picture fail, after which copies are used until the graphics context is made anew), `hudOnly` (`enabled` switches the saved HUD-only World view; records `hud-only` with the mode, deferred object counts and texture demand; `/status.renderer.meshBuilds.hudOnly`), `hud` (sets Show HUD attachments, the same check as
+  Alt+Shift+H; `/status.renderer` reports `cloudsPaused` and the accumulated `cloudScrollDelta`), `hoverText` (`enabled`, or `rest` alone),
   `voice` (spatial voice: optional `enabled` (EnableVoiceChat, saved), `volume` 0-100 (AudioLevelVoice), `mute`
   (MuteVoice), `earLocation` 0-2, `muteUser`/`unmuteUser` agent id (session-only), `toggleVoiceMute` {id, name} (the
   mute list's voice flag, as the Nearby menu does), `userVolume` {id, volume 0-100, 50 = normal, saved per resident},
@@ -1770,7 +1857,8 @@ their value. Main groups:
   Ctrl+Shift+R: main-view scene batches drawn through mirrored GL_LINES index twins over a grey clear, sky and
   occlusion off; impostor cards and particles stay filled; twins exist only while on, reported in `/status`
   renderer `wireframeBuffers`/`wireframeLineBytes`), `attachedLights`/`attachedParticles` (`enabled`; Advanced
-  Rendering Attached Lights/Particles; `/status` `renderer.attachedEffects`), `nameTags` (`mode` 0 Off, 1 On, 2 Show
+  Rendering Attached Lights/Particles; `/status` `renderer.attachedEffects`), `particleView` (`enabled`: particles outside the view
+  are left out of the frame, on; `renderer.frameLoop.particlesOutsideView`), `nameTags` (`near` alone: avatars too far away for a tag are not measured, on; `mode` 0 Off, 1 On, 2 Show
   briefly; `/status` renderer `nameTagMode`/`nameTagsDrawn`/`briefNameTagTimers`), `physicsShapes` (`enabled`; Develop physics shapes view: nearby
   prims' physics representations coloured by object cost; shape types, costs and mesh decompositions are fetched
   only while on; `/status` renderer `physicsShape*` counts, `physics-shapes` events per rebuild and per failed
@@ -1787,11 +1875,18 @@ their value. Main groups:
 - **Measurement/maintenance:** `loseGraphics` (makes this viewer alone believe that the graphics device was removed; `window=true` for the drawing of the
   windows too, `away=<seconds>` without a new one for that long; `renderer.graphicsLosses` counts), `resetPerformance`, `benchmark`, `gpuStress` (`repeat` 1-16: weak-GPU simulation,
   the sky and the main scene pass drawn that many times a frame; `ballast` 0-512: that many GPU-only full-screen draws into a private target before each frame; a field left out is reset; see "Measuring performance"), `gpuTiming`, `samplerBenchmark`,
-  `invalidateStaticCells`, `settleArenas` (`now`; `enabled`; `staged`: write arenas through a small buffer), `staticArenaUploads`, `staticAssemblyPool`, `collectGarbage`, `traceProbe`,
+  `invalidateStaticCells`, `settleArenas` (`now`; `enabled`; `staged`: write arenas through a small buffer), `staticArenaUploads`, `staticAssemblyPool` (`enabled`: reuse of replaced cell arrays, `meshBuilds.staticAssembly`), `collectGarbage`, `traceProbe`,
   `cpuStress` (`threads` 0-16 synthetic compute threads at `priority` lowest..highest, `duty` percent, `yield`
   ms between `Thread.Yield` calls, `paced` true: they stop at `WorldWorkBudget.Checkpoint` like budgeted jobs;
   without `threads` it reports the state with `unitsPerSecond`, the work done, in thousands of loop rounds:
   the dose-response tool for "what does background work of this kind cost the frame", `Services/CpuStress.cs`).
+- **Camera sweep:** `cameraSweep` (`turn` degrees and `speed` metres a second, `period` seconds one way) moves the camera evenly to and fro,
+  set anew in every frame, for measurements of a moving camera; without turn and speed it stops.
+- **Frame burst:** `frameBurst` (`folder`, `frames` up to 60, 24; `rate` 60) writes every frame shown, one after the other, as `00w.png` (whole) or `01b.png` (in between). A screenshot asks for
+  a whole frame and so can show neither. A running sweep starts anew and goes on by 1 / `rate` s a frame, so two bursts show the same places: compare with one taken with `worldLayer=false between=false`.
+- **Ultra-lite:** `liteMode ultra=true|false` (the persisted mode), `worldLayer=` (holds only the world layer on or off), `layerSlices=`
+  (1-16, 4), `layerMargin=` (0-0.25, 0.07), `layerKeep=` (true), `layerFrozen=` (no new pictures, to compare the warp with the real thing), `between=true|false` (frames in between), `betweenLayer=true|false` (the world layer's slices in them or in the whole frames), `betweenHeld=true` (every frame from the last whole one, to compare), `nearSearch=` and `sharpWarp=` (true; the parts of the warps' search), `restingFps=` (30, 0 off), `farSleep=` (true);
+  `renderer.liteMode.worldLayer` and `renderer.liteMode.betweenFrames` (`frames`, and `reason`: why the last frame was a whole one); `worldLayer.metres` how far the camera may go on one picture; `renderer.liteMode.nearSearch`.
 - **Lite mode:** `liteMode` with `enabled` (the whole persisted mode: graphics bundle plus lite path; off restores
   the stored settings), `renderPath` (only the viewport's lite path, at unchanged graphics settings, for A/B),
   `avatarPixels` (clustering cell in rendered pixels, 0 off, default 1.5), `avatarTriangles` / `avatarDraws`
@@ -1799,12 +1894,14 @@ their value. Main groups:
   `pixelCull` (smallest drawn batch radius in pixels, 0 the tier's own), `depthCards` (false: flat cards),
   `cardPoseThrottle` (false: cards are posed every tick), `visibleUploads` (false: world textures upload in arrival
   order as outside lite), `mipTail` (side in pixels of the last mip level of new array pages, 0 whole chains),
-  `layerSeasoning` (true/false/lite: idle-frame seasoning of array layers), `demandUploads` (false: textures
+  `layerSeasoning` (true/false/lite: idle-frame seasoning of array layers), `directTextures` (false: textures are written through
+  OpenGL), `surfaceMaps` (true: maps that lite does not read are loaded all the same), `demandUploads` (false: textures
   upload at the size they arrive in), `deferGeometry` (false: geometry of out-of-range objects loads on arrival), `avatarMorphs` (true: physics, blink, lip and hand
   morphs run as usual), `cadence` (rebuild cadence multiplier, 1-8, default 2.5), `deferTextures` (false: textures
   load on every object update as outside lite, and everything waiting is queued; start-up A/B
   `LIBFOPSLOP_LITE_DEFER_TEXTURES=0`), `demandDecode` (false: a deferred texture's first decode is at the tier
-  cap again; start-up A/B `LIBFOPSLOP_LITE_DEMAND_DECODE=0`), `textureScale` (0.125-1 factor on the projected
+  cap again; start-up A/B `LIBFOPSLOP_LITE_DEMAND_DECODE=0`; textures wanted at 512 px or more come
+  at 128 px first while a region is entered or 32 loads wait, and skins of avatars as well: `LIBFOPSLOP_COARSE_FIRST=0`), `textureScale` (0.125-1 factor on the projected
   size texture demand is chosen from, default 0.5, 1 = the usual buckets; start-up
   `LIBFOPSLOP_LITE_TEXTURE_SCALE`), `detail` (0-1 pins the scene detail level, negative returns it to the
   controller), `leafThinning` (-2, the default, lets the governor decide; -1 never thins, 0 always thins the leaf card
@@ -1846,7 +1943,7 @@ their value. Main groups:
 - **Benchmarks:** `render-view-benchmark.ps1` (per-view pacing, `-Compare`, `-GpuTiming`),
   `benchmark-world-fixture.ps1`, `benchmark-live.ps1` (one JSON object; `-ColdObjectCache`, `-ColdDiskCache`,
   `-Location`), `interaction-benchmark.ps1`, `frame-hitches.ps1` (hitches of a load, see "Load smoothness"),
-  `thread-cpu.ps1` (CPU by named OS thread), `thread-states.ps1` (scheduler state of the UI thread while
+  `thread-cpu.ps1` (CPU by named OS thread), `ab-cycles.py` (two settings by processor time, resolves some 10 ms a second), `thread-states.ps1` (scheduler state of the UI thread while
   frames are late: running, ready or waiting, and who held the processors), `capture-ab.ps1` (before/after pixel diff around an action), `perf-ab.ps1`
   (interleaved A/B of two diagnostics states with drift-corrected differences and a verdict per metric; see
   "Measuring performance").
@@ -1969,7 +2066,7 @@ their value. Main groups:
   and each active sampler adds ≈0.35–0.9 µs per texture-changing draw. Drive down `drawStats.textureBindCalls`
   and active samplers: `renderer.frameLoop.shaderVariants.group` lists each variant's active samplers, draws,
   and program switches per pass (`switchesByPass`; its `keyBits` count, per variant-key bit, the switches where
-  that bit differed, `renderMode`, and `uber` for switches to or from the uber program). A sampler is only dropped
+  that bit differed, `renderMode`, and `uber` for switches to or from the whole program or its stand-in). A sampler is only dropped
   when its reference folds away completely (a lone constant `if` or a preprocessor block; `CONST && uniform` keeps it).
 - `/frames` splits every frame into stages; `otherMs` is the render time no timed stage covers (its parts:
   `preMs` frame start to the sky stage, `setupMs` camera/light setup, `overlayMs` the post-scene overlay block
@@ -2016,7 +2113,7 @@ their value. Main groups:
 - Environment switches for A/B: `LIBFOPSLOP_KEEP_TEXTURE_PAYLOADS=1` (keep CPU texture payloads after upload),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS` (idle GPU texture eviction, 0 off), `LIBFOPSLOP_AUX_PASS_SHARE=1` (no
   probe/spot-shadow duty cycle), `LIBFOPSLOP_WORK_PRIORITY=low` (background jobs below normal priority),
-  `LIBFOPSLOP_SHADER_VARIANTS=0` (uber shader only), `LIBFOPSLOP_SHADER_VARIANT_POLICY=sticky`,
+  `LIBFOPSLOP_SHADER_VARIANTS=0` (whole shader only, the stand-in until it is compiled), `LIBFOPSLOP_SHADER_COMPILES=n` (programs compiling at once), `LIBFOPSLOP_SHADER_VARIANT_POLICY=sticky`,
   `LIBFOPSLOP_UNIFORM_VALUE_COMPARE=off` (every uniform set bumps its version and replays on a variant switch),
   `LIBFOPSLOP_MESH_VERTEX_CACHE=0` (mesh faces keep asset triangle order), `LIBFOPSLOP_AVATAR_HIDDEN_FACES=keep`
   (never-drawn faces stay in remote avatar builds), `LIBFOPSLOP_RIGGED_GLOW=immediate` (rigged glow redrawn per
@@ -2056,8 +2153,6 @@ their value. Main groups:
   fragment; `meshBuilds.staticArena.lastMaskedDepthPrepassBatches`), `LIBFOPSLOP_GPU_SCENE_SPLIT=1` (scene pass
   GPU split on from start-up), `LIBFOPSLOP_LITE_SHADING=0` (lite mode keeps the official shading),
   `LIBFOPSLOP_CRASH_FATAL=1` (an exception that reaches the dispatcher ends the process instead of being reported and survived),
-  `LIBFOPSLOP_MESH_DECODE_SCRATCH=0` (a mesh LOD decode allocates its face lists and copies the LLSD binaries
-  again instead of filling kept lists from slices of the inflated block),
   `LIBFOPSLOP_LATE_SKY=0` (sky drawn first over the whole target), `LIBFOPSLOP_LITE_BUILD_MARGIN=<metres>` (lite mode's
   static build ring beyond the draw distance, default 16), `LIBFOPSLOP_FLAT_MERGE_LAYER=1` (the world
   shader's merge-layer varying `flat` again, which gives every world draw ANGLE's geometry shader: only for
@@ -2070,13 +2165,15 @@ their value. Main groups:
   `LIBFOPSLOP_STATIC_ARENA_VERTICES=<n>` (initial static arena vertex capacity, A/B for arena write cost),
   `LIBFOPSLOP_IDLE_TEXTURE_SECONDS=<s>` (seconds an undrawn texture keeps its held payload, default 20, 0 keeps
   them; `/memory` `scene.idleInactiveEvicted`/`idleInactiveBytesEvicted`/`inactiveEvictedReactivated`, and
-  `idleInactiveChainsReleased`/`idleInactiveChainBytesReleased` for the compressed chains the eviction drops in
+  `orphanedChainsReleased`/`orphanedChainBytesReleased` for the chains of records the memory trim, the store limit or a newer version
+  removed, `idleInactiveChainsReleased`/`idleInactiveChainBytesReleased` for the compressed chains the eviction drops in
   place for every holder, `LIBFOPSLOP_EVICTED_TEXTURE_CHAINS=keep` to leave them; the JPEG2000 sample
   pool also drops after 15 s without a decode, `scene.decoderPoolIdleTrims`),
   `LIBFOPSLOP_SCENE_GLOW=0` (glow suppression as a separate redraw pass instead of in the alpha blend;
   `meshBuilds.drawStats.transparentOrder.sceneGlowLastFrame`; `sceneGlowPlannedFrames`/`sceneGlowWaterFallbackFrames`
   count main-view frames that planned in-pass glow and those that kept the separate pass because the water-exclusion
   mask borrowed the scene alpha),
+  `LIBFOPSLOP_PRESENT=copy` (the framework's copies of the world picture on its way to the window),
   `LIBFOPSLOP_COMPOSITION=lowlatency|dcomp|winui|redirection|swapchain|default` (Win32 composition mode; unset
   is `lowlatency` with one or two processors or with lite mode saved on, and Avalonia's default otherwise; `Program.ApplyCompositionOverride`). Cached avatar fragments
   settled for 5 s keep only their packed GPU bytes plus a 12-byte tag per vertex: `/status` memory
@@ -2130,7 +2227,10 @@ their value. Main groups:
   threads really burn CPU; a busy thread with no managed samples is native (driver, ANGLE, GC), and
   `tools/thread-cpu.ps1 [-Seconds n]` names those: CPU per OS thread with the runtime's thread descriptions
   (".NET Tiered JIT", ".NET Server GC", ".NET TP Worker") or the module an unnamed thread started in
-  (`[igd10um64xe.DLL]` is the Intel driver). `tracewalk -- stacks x.nettrace [top] [method] [threadId]` prints
+  (`[igd10um64xe.DLL]` is the Intel driver). To compare two settings do not use its windows: the clock swings by a third
+  within seconds. `python tools/ab-cycles.py "liteMode joined=false" "liteMode joined=true"` switches every second or two in
+  random order and reads cycle counters: mean difference with its standard error for the process, UI, compositor and driver
+  threads. A stage timer alone does not show what a change costs the other threads. `tracewalk -- stacks x.nettrace [top] [method] [threadId]` prints
   full stacks (14 frames) for a method or thread, which is how to find who holds a lock another thread waits
   for. `tracewalk -- gaps x.nettrace [top] [marker=OnOpenGlRender] [minMs=50]` lists what the UI thread was in
   during stretches without the render callback, with runtime suspensions by reason and GC counts when the
@@ -2147,7 +2247,8 @@ their value. Main groups:
   `textureCache.gpuTextureBias` with `gpuTextureBiasIncreases`/`Decreases`, `gpuTexturesOverCapDetail` (active textures
   still above their bias cap: unresolved, payload released, present, RGBA-only, queued, deferred) and
   `gpuTextureResolutionReductions` (the last-resort global halving);
-  `loadTimeline.objectAdds` (object rows the library reported as new since login; a region whose circuit restarted
+  `loadTimeline.jpeg2000DecodesBySize` (decodes and their milliseconds by the size asked for, skins apart) and
+  `loadTimeline.coarseStarts` (textures and skins that came coarse first), `loadTimeline.objectAdds` (object rows the library reported as new since login; a region whose circuit restarted
   resends every object, so a crossing shows up here as a burst), `loadTimeline.textureRepeatedLoads` (assets read from the disk cache or decoded more than once),
   `loadTimeline.textureLoadTrace` (first load of each world texture from request to first GPU upload, last 4,096
   arrivals, p50/p90/mean ms per stage, split into `network` and `cache` loads: `queue` waiting for a download slot,
@@ -2156,7 +2257,7 @@ their value. Main groups:
   `textureCacheLaneStarts`/`textureCacheLaneNetworkFetches` (loads routed to the disk-cache lane because the decoded
   cache index lists the asset, and lane loads that missed and went back to the network queue),
   `textureDiskCacheIndexedAssets`, `textureDiskCacheReads` (`hits`, `notFound`, `skipped` by the per-dimension index,
-  `rejected`, `slimRejected`, `failed`, `indexReady`) and `textureLowerCacheHits` (first loads served from a smaller
+  `rejected`, `slimRejected`, `failed`, `indexReady`; `fromLarger` = served from the smaller levels of an entry stored larger) and `textureLowerCacheHits` (first loads served from a smaller
   cached decode and refined later), `textureDownloadWindow`/`textureActiveDownloads` (adaptive network fetch window,
   4-32, and fetches in flight; a slot is released when its fetch completes) and `textureAwaitingDecode` (fetched
   codestreams waiting for or in a decode; new fetches wait above 48). `LIBFOPSLOP_TEXTURE_FETCH_SLOTS=legacy` holds
@@ -2186,7 +2287,9 @@ their value. Main groups:
   object is in it: `flexible`, `moving`, `animesh`, `wornAnimated`); `timers.animationStageTotalMs` (`prep`,
   `avatars`, `publish` summed since start: read twice for the animation tick's share of a processor and its
   split), `timers.animationPosedAvatars` and `timers.animationAttachmentChildRefreshes` (avatars posed, and
-  avatars whose attachment children were recomposed because their worn list changed between poses);
+  avatars whose attachment children were recomposed because their worn list changed between poses),
+  `timers.animationAttachmentFramesCopied` (avatars whose worn things' transforms were written into the published table)
+  and `timers.animationWornListChanges` (ticks on which some worn object's record had changed);
   `renderer.textureCache.textureArrays` `freshWriteMs`/`reusedWriteMs` (array-layer write time into layers never
   written and into layers another texture left; a reused layer costs several times more),
   `freshFirstLevelMs`/`reusedFirstLevelMs` (the first mip level's call within them) and `slowWrites` (writes of
@@ -2203,17 +2306,24 @@ their value. Main groups:
   another object or an earlier arrival); `loadTimeline.assetRetries` (failed shapes, materials and the own outfit: `waiting`, `issued`, `recovered`, `kinds`), `loadTimeline.legacyMaterialRequests` (`loaded`, `unknown`, `failed`, `requests`, `refusals`), `loadTimeline.geometryLoads`, `geometryRepeatLoads` and
   `geometryLiveReuses` (geometry loads
   started; those of an asset and LOD loaded before that had left the 256-entry session cache; requests answered
-  with an evicted mesh an object still used, `WorldGeometryAssetService._evicted`), `meshLodRaises` and
+  with an evicted mesh an object still used, or with the mesh of another level made of the same block,
+  `WorldGeometryAssetService._evicted`), `renderer.meshBuilds.staticTessellationReasons` (why static objects were
+  tessellated: `newCell`, `newInCell`, `mesh`, `firstMesh`, `detail`, `tree`, `materials`, `transform`, `duplicates`,
+  `other`), `staticCellMissReasons` (why a build could not take a cell over as it was: `first` no entry, also after
+  everything was marked as changed; `distance`; `scene` something in it changed; `reach` other objects in range),
+  `restyledObjects` (objects whose look a script changed four times within 45 s: drawn from the dynamic mesh since,
+  `WorldSceneObject.IsRestyled`) and `apartObjectUpdates` (changes of those, of moving prims and of flexible prims that spared a static build),
+  `staticObjectsTessellated`, `staticObjectMsTotal` and `staticAssemblyMsTotal` (what that and putting the
+  cells together has cost the workers since the start), `meshLodRaises` and
   `meshLodDrops` (LOD changes the scan asked for, counted at every scan pass until the load lands),
-  `cacheFileOpens` (`CacheFileOpenStats`: opens of asset, mesh block and decoded texture cache files with
+  `cacheFileOpens` (`CacheFileOpenStats`: opens of asset, mesh block and decoded texture cache files of the layout before the packs with
   their milliseconds, those of 8 ms or more, those made at normal thread priority or above, and the split by
   cache; a file's first open since the system started is checked by the on-access scanner inside the call,
   about 3 ms against 0.1 ms afterwards, so compare runs only after the same files were opened before),
   `geometryWaitingWorn` and `geometryWaitingWorld` (shapes waiting for a download slot), `meshHeaderBlocks` (LOD and skin blocks that came with
   the header's 4 KB), `farAvatars` (`dressed` avatars whose worn things are loaded or null for all, `waitingAvatars` and `waitingObjects` too far
   for it, `wakes`), `surfacesWaitedForShape` (times a mesh's textures and materials were held back because its shape was not here yet),
-  `meshDecodeScratchRents` and `meshDecodeScratchReuses`
-  (mesh LOD decodes, and those that filled face lists kept from an earlier decode); `renderer.textureCache.uploadParts` (the upload stage by part: `select`,
+  `meshBlocksPrepared` (mesh levels and skins unpacked from the asset's own form; the others came from the disk as `PreparedMesh`); `renderer.textureCache.uploadParts` (the upload stage by part: `select`,
   `makeRoom`, `arrayWrite`, `plainCompressedWrite`, `uncompressedWrite`, `afterWrite`, each with `ms`, `slow`
   and `slowMs` for parts of 16 ms or more); `renderer.frameLoop.shaderVariants.group.compiled` (variants
   compiled since start; each also records a "Shader variant compiled." event with its time); `drawStats.transparentOrder.staticKeys` (the materials of the static blended draws: faces,
@@ -2224,7 +2334,7 @@ their value. Main groups:
   the distinct base-colour textures of the last main pass grouped by upload shape (format, width × height).
 - Base-colour textures that upload compressed with power-of-two sides of 4–1024 texels live in
   `GL_TEXTURE_2D_ARRAY` pages (one shape per page: format, width, height, mip count). Square 128–1024 shapes start
-  with a 4 MB page doubling to 64 MB; other shapes start at 1 MB / 32 layers and double; layers are capped by
+  with a 4 MB page doubling to 64 MB (16 MB in the lite modes); other shapes start at 1 MB / 32 layers and double; layers are capped by
   `GL_MAX_ARRAY_TEXTURE_LAYERS` (2048 on D3D11). The world and
   shadow programs sample them on unit 5 through `sampleBaseTexture`; `uMaterialFlags.x` (shadow `uTextureFlags.x`)
   is 0 untextured, 1 plain 2D, 2 + layer arrayed, and the shader variants fold that test into a constant (key bit
@@ -2265,13 +2375,16 @@ their value. Main groups:
   as much as the heap itself.
 - **Caches that empty themselves** (`ITrimmableCache.TidyIdle`, every 10 s, without any pressure): the JPEG2000 decoder's buffers after 15 s,
   and the decoded textures of the own clothing (about 38 MB) one minute after they were last used; the appearance editor holds them while it
-  is open and loads them again. `/memory` `scene.ownClothingReleases`, `ownClothingBytesReleased`.
+  is open and loads them again. `/memory` `scene.ownClothingReleases`, `ownClothingBytesReleased`. Decoded sounds over 256 KB (3 s) that no
+  source holds go after 2 minutes, under pressure after 10 s; their files stay in the disk cache. Action `audio`: `clips.bytesReleased`.
 - Memory: `/memory` for the budget and cache sizes (`meshAssets` counts each shared mesh, sculpt map and
   interned face material once: `uniqueMeshes`/`meshBytes`, `uniqueSculptMaps`/`sculptBytes`,
   `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
   for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
   for allocation rate by type. `LIBFOPSLOP_MEMORY_BUDGET_MB=<n>` fixes the budget (the default is 40% of
   physical memory, at least 2 GB); a value below the process floor shows the behaviour of a small machine. A
+  trim at Elevated that releases under 1% of the budget doubles the interval of the next one (10 s up to 5 min,
+  `elevatedTrimIntervalSeconds`), unless the process grew by 2% of the budget: a small machine stays Elevated for good. A
   compaction that leaves the level Critical doubles the compaction interval (30 s up to 5 min) however much it
   recovered, and a Critical trim only drops scene textures held undrawn for 6 s
   (`WorldScene.CriticalTrimGraceSeconds`).
@@ -2336,6 +2449,13 @@ their value. Main groups:
   at most 8 LOD rebuilds start per avatar tick.
 - **Program binary cache** (`GlProgramBinaryCache`) speeds start-up; shader-compile fallbacks surface as
   `trace` events.
+- **First start** (new installation, graphics driver or shader): nothing waits for the whole world shader, which takes the D3D compiler 10-40 s.
+  The program a session starts with is a stand-in with lite shading alone (`GlProgramVariantGroup.CreateStandInFragment`, about 0.5 s). A draw whose variant is still to
+  come uses a ready one that draws the same picture (`CanServe`), or else the stand-in: until then water is plain and there are no bumps or probes. Half as many
+  programs as there are processors compile at once, 1-4 (`LIBFOPSLOP_SHADER_COMPILES`), those first that end the stand-in for most draws. The whole program is compiled last,
+  and only when 60 frames wanted it; never in lite mode. Reflection probes captured with the stand-in are captured again. The locations of the uniforms are numbered in
+  the source order (`AssignLocations`), so every uniform must be a plain one: no array, no block. Needs `GL_CHROMIUM_bind_uniform_location`; without it the whole program is waited for as before.
+  Look at `shaderVariants.group`: `pending`, `withoutSubstitute`, `standInDraws`, `wholeProgram`. `LIBFOPSLOP_SHADER_CACHE=0` makes every start a first one.
 - **Opaque-white maps are not bound.** Uploads of at most 256x256 whose texels all decode to (255, 255, 255, 255)
   (`WorldGpuTexture.OpaqueWhite`; the blank IMG_WHITE `5748decc-...` is the common case, often set as both diffuse
   and specular map) are left unbound as a prim base, specular/ORM, emissive or occlusion map, since the shader's
@@ -2374,13 +2494,14 @@ their value. Main groups:
   always cards; past the 24 built avatars, merged proxies. Card bakes are duty-capped to ~5% of wall time (the next
   bake waits 20× the last bake's duration) and skip avatars without uploaded batches. Loading cloud until shape + head/upper/lower
   bakes decode (60 s cap). Bakes decode at 512 (remote), 1024 for self and the 3 nearest within 8 m (released
-  beyond 16 m). Rigged attachments never draw through an identity palette (rest-pose fallback). Avatars are
+  beyond 16 m); in lite mode 256, and 512 for self and those 3, from the first 64 or 256 KB of the file. Rigged attachments never draw through an identity palette (rest-pose fallback). Avatars are
   picked by their 26 collision volumes, never by rigged meshes.
 - **Textures:** in-tree JPEG2000 (`LibFopSLop.Jpeg2000`) decodes at the discard level for the demand cap (1024
   px, 512 on Low); BC1/BC3 compressed on workers and uploaded compressed when S3TC exists; RGBA dropped after
   compression (1-bit pick mask kept). Opaque means alpha ≥ 254. GPU budget per tier (512 MiB/1/2 GiB) with
   eviction then resolution reduction. Pending textures render mid-grey. Progressive HTTP Range previews
-  (8/32/64 KB prefixes) for demand-capped textures, refined later (`LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` off).
+  (8/32/64 KB prefixes) for demand-capped textures, refined later; a code-block the file breaks off in keeps what earlier
+  layers brought, unlike OpenJPEG (`J2kDecoder.DropsCutBlocks`) (`LIBFOPSLOP_PROGRESSIVE_TEXTURES=0` off).
 - **Transparency:** official alpha rules (blend faces without alpha draw opaque; 1-bit alpha → alpha-mask pass;
   faces under 8 px dropped); static blend faces re-sorted far-to-near per face into material runs; rigged alpha is
   a depth-writing pre-pass ordered by avatar then attachment point; hair/skirt use LLViewerJoint's 3-pass/2-pass
@@ -2408,24 +2529,29 @@ their value. Main groups:
 
 ## Caches and networking
 
-- Asset disk cache: `%LOCALAPPDATA%\LibFopSLop\assets\v1` (2 GiB LRU) for textures, bakes, meshes, glTF,
-  animations, sounds. Decoded-texture cache `decoded-textures-v1` (1 GiB, trimmed LRU to 95% when the bytes written since the last directory listing reach the room that listing left, `DiskCacheTrimSchedule`, as the mesh block cache; v3
-  entries migrate on read; v2 rejected because a Skia `InstallPixels` experiment wrote zero RGBA). Upload-only
+- The caches of downloads, decoded textures, meshes and sculpt maps are `PackStore`s (`LibFopSLop.Client/PackStore.cs`): a few files of up to 64 MB (`*.pack`) that are only appended to, held open, with an index in
+  memory. **Do not add a cache with a file per entry**: a write cost 2.7 ms (temporary file, rename, virus scanner), an append costs 0.05. The oldest file is dropped as a
+  whole at the limit; entries in use are appended again before. Files of the older layout beside them (`*.asset`, `*.rgba`, `*.meshblocks`, `*.sculptmap`) are moved in
+  when read (`OldCacheFiles`). A new kind of entry gets a new `PackKey.Kind`; the numbers in use must not change.
+- Asset disk cache: `%LOCALAPPDATA%\LibFopSLop\assets\v1` for textures, bakes, meshes, glTF,
+  animations, sounds. Decoded-texture cache `decoded-textures-v1` (4 of every 9 GB of the limit in the preferences; `textureDiskCacheReads` has its size, limit,
+  files of the old layout left and last failure). Upload-only
   loads write slim `LFTEX005` entries (BC chain, alpha-mask verdict, 1-bit pick mask, no RGBA; ~5× smaller);
   pixel loads write `LFTEX004` entries with the RGBA base level, and a pixel reader treats a v5 entry as a miss.
   World texture loads and avatar bakes are upload-only (`GetAsync` / `GetAvatarBakedAsync` with
   `pixelsRequired: false`): a compressed result the context can upload carries no RGBA, only the alpha-mask
-  verdict and pick mask (v4 cache reads stream the pixels through a pooled buffer; decodes drop them after the
+  verdict and pick mask (v4 cache reads leave the pixels in a pooled buffer; decodes drop them after the
   cache write). Terrain PBR ids and other callers (standard bump sources, wearables,
   diagnostics) keep pixels; a pixel caller that meets an upload-only entry reloads it
-  (`/status` `texturePixelReloads`). Object cache: `viewer/object-cache/v1` (gzipped JSON per
-  region keyed by local id + CRC, with persisted material overrides); `ObjectUpdateCached` hits restore objects
+  (`/status` `texturePixelReloads`). Object cache: `viewer/object-cache/v1` (a binary file per
+  region, `LibFopSLop.Client/ObjectCacheFile.cs`, keyed by local id + CRC, with persisted material overrides; a field added to `WorldObjectSnapshot` has to be
+  added there, with a new magic); `ObjectUpdateCached` hits restore objects
   without a simulator request; files are cleaned when read and regions left behind leave memory (archive,
   "Object cache clean-up"). A region's file is read outside the cache's lock (`ObjectDiskCache.EnsureLoaded`):
   stores and removals never wait for a read, lookups and that region's flush do. Keep it so: the session thread
   stores while holding the object lock the UI thread needs, so a read under the cache lock froze the window for
   as long as a neighbour's file took to parse (3 s on two processors). Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
-  `_MESH_BLOCK_CACHE_DIR`, `_DECODED_TEXTURE_CACHE_DIR`.
+  `_MESH_BLOCK_CACHE_DIR` (finished sculpt maps go into a folder in it), `_SCULPT_MAP_CACHE_DIR`, `_DECODED_TEXTURE_CACHE_DIR`.
 - HTTP: 32 connections per server (HTTP/2 preferred), texture/mesh download windows adapt 4–16 / 4–24.
   Regions without ViewerAsset fall back to the public asset CDN by UUID.
 - Login object updates are coalesced on a 40 ms timer (8 ms budget; 24 ms while the settling cover shows).

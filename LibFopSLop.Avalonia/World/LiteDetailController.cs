@@ -114,6 +114,21 @@ namespace LibFopSLop.Avalonia.World
             return sample.TimeSeconds - _slowFramesSinceSeconds >= SlowFrameSeconds;
         }
 
+        /// <summary>Goes straight down to a level that is known to be needed. Never up.</summary>
+        public void DropTo(double now, double detail)
+        {
+            if (detail >= Detail)
+            {
+                return;
+            }
+
+            Detail = Math.Max(0, detail);
+            _lastChangeSeconds = now;
+            _raiseEligibleSinceSeconds = double.NaN;
+            Reason = "as before the rest";
+            Adjustments++;
+        }
+
         /// <summary>Feeds one frame. Returns true when <see cref="Detail"/> changed.</summary>
         public bool Update(in LiteDetailSample sample)
         {

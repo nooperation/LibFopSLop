@@ -61,6 +61,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             public int BatchIndex { get; init; } = -1;
 
+            /// <summary>The arena cell the batch is from; null for other draws.</summary>
+            public GpuStaticCell? Cell { get; init; }
+
             public static DeferredStaticDraw Create(WorldDrawBatch batch, float distance, uint arrayPage, int mapClass)
             {
                 var material = batch.Material;
@@ -548,6 +551,11 @@ namespace LibFopSLop.Avalonia.Controls
         /// </summary>
         private int DrawMapClass(WorldSurfaceMaterial material)
         {
+            if (_surfaceMapsUnread)
+            {
+                return IsBoundMap(material.PbrEmissiveTextureId) ? 4 : 0;
+            }
+
             var specular = material.SpecularTextureId != Guid.Empty ? material.SpecularTextureId : material.PbrMetallicRoughnessTextureId;
             return (material.NormalTextureId != Guid.Empty ? 1 : 0)
                 | (IsBoundMap(specular) ? 2 : 0)
@@ -637,7 +645,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 var gap = cellBatches[index];
                 if (gap.MergeGroup != group
-                    || _gpuTextures.TryGetValue(gap.Material.TextureId, out var texture) == false
+                    || TryGetBaseTexture(gap.Material.TextureId, out var texture) == false
                     || texture.ArrayPage is not { } texturePage
                     || texturePage.Handle != page
                     || Vector3.Distance(gap.SortCenter, eye) - gap.BoundingRadius > drawDistance)
@@ -673,7 +681,7 @@ namespace LibFopSLop.Avalonia.Controls
             foreach (var batch in members)
             {
                 if ((uint)batch.MergeSlot >= (uint)WorldMeshBuilder.StaticLayerMergeSlots
-                    || _gpuTextures.TryGetValue(batch.Material.TextureId, out var texture) == false
+                    || TryGetBaseTexture(batch.Material.TextureId, out var texture) == false
                     || texture.ArrayPage is not { } texturePage
                     || texturePage.Handle != page)
                 {
@@ -841,6 +849,7 @@ namespace LibFopSLop.Avalonia.Controls
                 lastLayerMergedDraws = _lastLayerMergedDraws,
                 lastLayerMergedMembers = _lastLayerMergedMembers,
                 lastLayerMergeBridged = _lastLayerMergeBridged,
+                joined = DescribeMaterialTable(),
                 multiDrawExtension = _multiDrawStatus,
                 uploadSplit = _arenaUploadSplit.Describe(),
                 cellPatch = _staticCellPatchEnabled,
@@ -854,7 +863,7 @@ namespace LibFopSLop.Avalonia.Controls
         private bool TryUploadStaticCellToArena(OpenGlApi api, PreparedStaticCell part, out GpuStaticCell cell)
         {
             cell = null!;
-            var indexCount = part.Indices.Length;
+            var indexCount = part.IndexCount;
             if (_staticArenaUploadsEnabled == false
                 || api.CopyBufferSubData is null
                 || part.VertexDataLength <= 0
@@ -894,7 +903,7 @@ namespace LibFopSLop.Avalonia.Controls
             var indexHandle = default(GCHandle);
             try
             {
-                WorldVolumeMeshBuilder.OffsetIndices(part.Indices, offsetIndices.AsSpan(0, indexCount), (uint)vertexStart);
+                WorldVolumeMeshBuilder.OffsetIndices(part.Indices.AsSpan(0, indexCount), offsetIndices.AsSpan(0, indexCount), (uint)vertexStart);
                 offsetDone = Stopwatch.GetTimestamp();
                 indexHandle = GCHandle.Alloc(offsetIndices, GCHandleType.Pinned);
                 WriteArenaRange(
@@ -1095,7 +1104,7 @@ namespace LibFopSLop.Avalonia.Controls
             cell = null!;
             writtenBytes = 0;
             var layout = part.Layout;
-            var indexCount = part.Indices.Length;
+            var indexCount = part.IndexCount;
             if (_staticCellPatchEnabled == false
                 || _staticArenaUploadsEnabled == false
                 || replaced.ArenaReleased == true
@@ -1146,7 +1155,7 @@ namespace LibFopSLop.Avalonia.Controls
             var indexHandle = default(GCHandle);
             try
             {
-                WorldVolumeMeshBuilder.OffsetIndices(part.Indices, offsetIndices.AsSpan(0, indexCount), (uint)vertexStart);
+                WorldVolumeMeshBuilder.OffsetIndices(part.Indices.AsSpan(0, indexCount), offsetIndices.AsSpan(0, indexCount), (uint)vertexStart);
                 offsetDone = Stopwatch.GetTimestamp();
                 indexHandle = GCHandle.Alloc(offsetIndices, GCHandleType.Pinned);
                 WriteArenaRange(
@@ -1296,8 +1305,9 @@ namespace LibFopSLop.Avalonia.Controls
                 // Attribute pointers capture the ARRAY_BUFFER bound when they are specified.
                 api.BindBuffer(OpenGlApi.ArrayBuffer, grown);
                 ConfigureStaticVertexAttributes(api);
-                // The sorted-alpha VAO points at the same vertex buffer.
+                // The sorted-alpha and joined-draw VAOs point at the same vertex buffer.
                 _sortedBlendVertexArrayStale = true;
+                _materialTableVertexArrayStale = true;
             }
             else
             {
@@ -1317,6 +1327,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             cell.ArenaReleased = true;
+            ForgetCellMaterials(cell);
             _staticArenaVertices?.Free(cell.ArenaVertexStart, cell.ArenaVertexCount);
             _staticArenaIndices?.Free(cell.ArenaIndexStart, cell.IndexCount);
         }
@@ -1339,6 +1350,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             DeleteSortedBlendResources(api);
+            DeleteMaterialTable(api);
             ResetStaticArenaHandles();
         }
 
@@ -1350,6 +1362,7 @@ namespace LibFopSLop.Avalonia.Controls
             _staticArenaVertices = null;
             _staticArenaIndices = null;
             ResetSortedBlendHandles();
+            ResetMaterialTableHandles();
         }
     }
 }

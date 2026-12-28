@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace LibFopSLop.Avalonia.World
 {
@@ -97,7 +99,7 @@ namespace LibFopSLop.Avalonia.World
                 // counts doubles as the number of unemitted triangles per vertex: emitted triangles leave the lists.
                 for (var vertex = 0; vertex < vertexCount; vertex++)
                 {
-                    vertexScores[vertex] = Score(-1, counts[vertex]);
+                    vertexScores[vertex] = s_cacheScores[0] + s_liveScores[Math.Min(counts[vertex], ValenceMaximum)];
                 }
 
                 for (var face = 0; face < faceCount; face++)
@@ -108,107 +110,16 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 Array.Clear(emitted, 0, faceCount);
-                Span<int> cache = stackalloc int[CacheSize + 4];
-                Span<int> cacheNew = stackalloc int[CacheSize + 4];
-                var cacheCount = 0;
-                var current = 0;
-                var inputCursor = 1;
-                var output = 0;
-                while (current >= 0)
-                {
-                    if ((output & 0x3FF) == 0)
-                    {
-                        // Every 1,024 triangles' worth of output (output advances by three, so every third hit).
-                        WorldWorkBudget.Checkpoint();
-                    }
-
-                    var a = indices[current * 3];
-                    var b = indices[(current * 3) + 1];
-                    var c = indices[(current * 3) + 2];
-                    destination[output++] = a;
-                    destination[output++] = b;
-                    destination[output++] = c;
-                    emitted[current] = true;
-                    triangleScores[current] = 0;
-
-                    // The new triangle goes to the front of the cache; older entries follow in order.
-                    var cacheWrite = 0;
-                    cacheNew[cacheWrite++] = a;
-                    cacheNew[cacheWrite++] = b;
-                    cacheNew[cacheWrite++] = c;
-                    for (var index = 0; index < cacheCount; index++)
-                    {
-                        var vertex = cache[index];
-                        if (vertex != a && vertex != b && vertex != c)
-                        {
-                            cacheNew[cacheWrite++] = vertex;
-                        }
-                    }
-
-                    var swap = cache;
-                    cache = cacheNew;
-                    cacheNew = swap;
-                    cacheCount = Math.Min(cacheWrite, CacheSize);
-
-                    // Remove the emitted triangle from its vertices' lists.
-                    for (var corner = 0; corner < 3; corner++)
-                    {
-                        var vertex = indices[(current * 3) + corner];
-                        var start = offsets[vertex];
-                        var size = counts[vertex];
-                        for (var index = 0; index < size; index++)
-                        {
-                            if (adjacency[start + index] == current)
-                            {
-                                adjacency[start + index] = adjacency[start + size - 1];
-                                counts[vertex]--;
-                                break;
-                            }
-                        }
-                    }
-
-                    // Re-score the vertices that moved in the cache and pick the best triangle among theirs.
-                    var best = -1;
-                    var bestScore = 0f;
-                    for (var index = 0; index < cacheWrite; index++)
-                    {
-                        var vertex = cache[index];
-                        var live = counts[vertex];
-                        if (live == 0)
-                        {
-                            continue;
-                        }
-
-                        var score = Score(index >= CacheSize ? -1 : index, live);
-                        var difference = score - vertexScores[vertex];
-                        vertexScores[vertex] = score;
-                        var start = offsets[vertex];
-                        for (var neighbor = 0; neighbor < live; neighbor++)
-                        {
-                            var face = adjacency[start + neighbor];
-                            var faceScore = triangleScores[face] + difference;
-                            if (bestScore < faceScore)
-                            {
-                                best = face;
-                                bestScore = faceScore;
-                            }
-
-                            triangleScores[face] = faceScore;
-                        }
-                    }
-
-                    current = best;
-                    if (current < 0)
-                    {
-                        // Dead end: continue with the next unemitted triangle in input order.
-                        while (inputCursor < faceCount && emitted[inputCursor] == true)
-                        {
-                            inputCursor++;
-                        }
-
-                        current = inputCursor < faceCount ? inputCursor : -1;
-                    }
-                }
+                Emit(
+                    ref MemoryMarshal.GetReference(indices),
+                    ref MemoryMarshal.GetReference(destination),
+                    faceCount,
+                    ref MemoryMarshal.GetArrayDataReference(counts),
+                    ref MemoryMarshal.GetArrayDataReference(offsets),
+                    ref MemoryMarshal.GetArrayDataReference(adjacency),
+                    ref MemoryMarshal.GetArrayDataReference(vertexScores),
+                    ref MemoryMarshal.GetArrayDataReference(triangleScores),
+                    ref MemoryMarshal.GetArrayDataReference(emitted));
             }
             finally
             {
@@ -218,6 +129,133 @@ namespace LibFopSLop.Avalonia.World
                 ArrayPool<float>.Shared.Return(vertexScores);
                 ArrayPool<float>.Shared.Return(triangleScores);
                 ArrayPool<bool>.Shared.Return(emitted);
+            }
+        }
+
+        /// <summary>
+        /// The greedy loop, without bounds checks: every triangle visits some hundred scores, and the checks were 40% of its
+        /// time. The caller has verified all indices, from which every other position here follows.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private static void Emit(
+            ref int indices,
+            ref int destination,
+            int faceCount,
+            ref int counts,
+            ref int offsets,
+            ref int adjacency,
+            ref float vertexScores,
+            ref float triangleScores,
+            ref bool emitted)
+        {
+            // Score of each cache position; those just pushed out count as not in the cache
+            Span<float> positionScores = stackalloc float[CacheSize + 4];
+            positionScores.Fill(s_cacheScores[0]);
+            s_cacheScores.AsSpan(1).CopyTo(positionScores);
+            ref var positionScore = ref MemoryMarshal.GetReference(positionScores);
+            ref var liveScore = ref MemoryMarshal.GetArrayDataReference(s_liveScores);
+            Span<int> caches = stackalloc int[(CacheSize + 4) * 2];
+            ref var cache = ref MemoryMarshal.GetReference(caches);
+            ref var cacheNew = ref Unsafe.Add(ref cache, CacheSize + 4);
+            var cacheCount = 0;
+            var current = 0;
+            var inputCursor = 1;
+            var output = 0;
+            while (current >= 0)
+            {
+                if ((output & 0x3FF) == 0)
+                {
+                    // Every 1,024 triangles' worth of output (output advances by three, so every third hit).
+                    WorldWorkBudget.Checkpoint();
+                }
+
+                ref var triangle = ref Unsafe.Add(ref indices, current * 3);
+                var a = triangle;
+                var b = Unsafe.Add(ref triangle, 1);
+                var c = Unsafe.Add(ref triangle, 2);
+                Unsafe.Add(ref destination, output) = a;
+                Unsafe.Add(ref destination, output + 1) = b;
+                Unsafe.Add(ref destination, output + 2) = c;
+                output += 3;
+                Unsafe.Add(ref emitted, current) = true;
+                Unsafe.Add(ref triangleScores, current) = 0;
+
+                // The new triangle goes to the front of the cache; older entries follow in order.
+                cacheNew = a;
+                Unsafe.Add(ref cacheNew, 1) = b;
+                Unsafe.Add(ref cacheNew, 2) = c;
+                var cacheWrite = 3;
+                for (var index = 0; index < cacheCount; index++)
+                {
+                    var vertex = Unsafe.Add(ref cache, index);
+                    Unsafe.Add(ref cacheNew, cacheWrite) = vertex;
+                    cacheWrite += vertex != a && vertex != b && vertex != c ? 1 : 0;
+                }
+
+                ref var swap = ref cache;
+                cache = ref cacheNew;
+                cacheNew = ref swap;
+                cacheCount = Math.Min(cacheWrite, CacheSize);
+
+                // Remove the emitted triangle from its vertices' lists.
+                for (var corner = 0; corner < 3; corner++)
+                {
+                    var vertex = Unsafe.Add(ref triangle, corner);
+                    ref var faces = ref Unsafe.Add(ref adjacency, Unsafe.Add(ref offsets, vertex));
+                    ref var live = ref Unsafe.Add(ref counts, vertex);
+                    for (var index = 0; index < live; index++)
+                    {
+                        if (Unsafe.Add(ref faces, index) == current)
+                        {
+                            live--;
+                            Unsafe.Add(ref faces, index) = Unsafe.Add(ref faces, live);
+                            break;
+                        }
+                    }
+                }
+
+                // Re-score the vertices that moved in the cache and pick the best triangle among theirs.
+                var best = -1;
+                var bestScore = 0f;
+                for (var index = 0; index < cacheWrite; index++)
+                {
+                    var vertex = Unsafe.Add(ref cache, index);
+                    var live = Unsafe.Add(ref counts, vertex);
+                    if (live == 0)
+                    {
+                        continue;
+                    }
+
+                    var score = Unsafe.Add(ref positionScore, index) + Unsafe.Add(ref liveScore, Math.Min(live, ValenceMaximum));
+                    ref var vertexScore = ref Unsafe.Add(ref vertexScores, vertex);
+                    var difference = score - vertexScore;
+                    vertexScore = score;
+                    ref var faces = ref Unsafe.Add(ref adjacency, Unsafe.Add(ref offsets, vertex));
+                    for (var neighbor = 0; neighbor < live; neighbor++)
+                    {
+                        var face = Unsafe.Add(ref faces, neighbor);
+                        ref var faceScore = ref Unsafe.Add(ref triangleScores, face);
+                        var updated = faceScore + difference;
+                        faceScore = updated;
+                        if (bestScore < updated)
+                        {
+                            best = face;
+                            bestScore = updated;
+                        }
+                    }
+                }
+
+                current = best;
+                if (current < 0)
+                {
+                    // Dead end: continue with the next unemitted triangle in input order.
+                    while (inputCursor < faceCount && Unsafe.Add(ref emitted, inputCursor))
+                    {
+                        inputCursor++;
+                    }
+
+                    current = inputCursor < faceCount ? inputCursor : -1;
+                }
             }
         }
 
@@ -249,11 +287,6 @@ namespace LibFopSLop.Avalonia.World
             }
 
             return misses / (double)faceCount;
-        }
-
-        private static float Score(int cachePosition, int liveTriangles)
-        {
-            return s_cacheScores[1 + cachePosition] + s_liveScores[Math.Min(liveTriangles, ValenceMaximum)];
         }
     }
 }

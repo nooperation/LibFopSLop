@@ -13,7 +13,7 @@ namespace LibFopSLop.Avalonia.Controls;
 /// <summary>
 /// The graphics card can drop out while the viewer runs: a driver update or crash, a laptop changing between its two cards, a
 /// remote desktop session. Everything on the card is gone then. Avalonia makes a new context right after it told so
-/// (OpenGlControlBase.EnsureInitialized); the scene itself is still in memory and is uploaded to it again.
+/// (GlSurfaceControl.EnsureInitialized); the scene itself is still in memory and is uploaded to it again.
 /// </summary>
 public sealed partial class WorldViewport
 {

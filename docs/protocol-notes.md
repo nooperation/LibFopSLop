@@ -592,6 +592,8 @@ General rules the library follows:
   (`llwearable.cpp:725-747`) makes worn wearables authoritative for self parameters.
 - **Avatar physics:** `llpolymesh.cpp:630-680` clones six morphs into `*_Driven`; `llphysicsmotion.cpp` drives params
   1200–1207, clamped to declared min/max.
+- **Texture files by layers:** Second Life's JPEG 2000 files are ordered layer by layer (LRCP, 641 of 642 live files) in 1 to 8
+  quality layers; the larger ones begin a new layer near 8, 32 and 128 KB. The appearance service honours `Range` for baked textures; skins have five components, the fifth is relief.
 - **Bakes on Mesh:** `IMG_USE_BAKED_*` sentinels (`indra_constants.cpp:80-90`) resolve to the owner's bakes
   (`getBakedTextureForMagicId`); never download them.
 - **Plain notecards:** create via `CreateInventoryItem` (subtype 0, `PERM_ALL = 0x7fffffff`; the AIS create branch is

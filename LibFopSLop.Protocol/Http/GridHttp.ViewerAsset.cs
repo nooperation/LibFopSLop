@@ -7,6 +7,7 @@ namespace LibFopSLop.Protocol.Http
     /// The viewer builds the query from <c>LLAssetType::lookup</c> (llassettype.cpp:74-100) and fetches any
     /// stored type through this capability: textures, meshes, scripts and glTF assets each have a named id
     /// (<c>texture_id</c>, <c>mesh_id</c>, <c>lsltext_id</c>, <c>gltf_id</c>, <c>glbin_id</c>) taken from that table.
+    /// The asset cache on disk uses the numbers: add new types at the end.
     /// </remarks>
     public enum ViewerAssetType
     {
@@ -156,7 +157,11 @@ namespace LibFopSLop.Protocol.Http
         /// GETs an absolute asset URL such as an agent-appearance service baked texture. The viewer's texture
         /// fetcher sends <c>Accept: image/x-j2c</c> for these requests (lltexturefetch.cpp:2476-2477).
         /// </summary>
-        public async Task<byte[]> GetAbsoluteAssetAsync(Uri uri, CancellationToken token)
+        public async Task<byte[]> GetAbsoluteAssetAsync(Uri uri, CancellationToken token) =>
+            (await GetAbsoluteAssetStartAsync(uri, null, token).ConfigureAwait(false)).Bytes;
+
+        /// <summary>The same, but no more than the first <paramref name="maximumBytes"/> when the server allows it.</summary>
+        public async Task<ViewerAssetRange> GetAbsoluteAssetStartAsync(Uri uri, int? maximumBytes, CancellationToken token)
         {
             ArgumentNullException.ThrowIfNull(uri);
             if (IsAssetUri(uri) == false)
@@ -166,13 +171,19 @@ namespace LibFopSLop.Protocol.Http
 
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.Accept.ParseAdd("image/x-j2c");
+            if (maximumBytes is { } bytes)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(bytes, 1);
+                request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, bytes - 1);
+            }
+
             var response = await SendAsync(request, accept: null, token, timeout: TimeSpan.FromSeconds(45)).ConfigureAwait(false);
             if (response.Status is < 200 or >= 300 || response.Body.Length == 0)
             {
                 throw new GridException(GridErrorCode.InvalidCapabilityResponse, response.Status);
             }
 
-            return response.Body;
+            return ViewerAssetRange.FromResponse(response.Body, response.Status == 206, response.ContentRange);
         }
     }
 

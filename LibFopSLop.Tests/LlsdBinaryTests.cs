@@ -64,6 +64,26 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void KeysThatShareASlotStayApartAndABrokenKeyIsStillRefused()
+        {
+            // Far more names than slots, so most push another one out
+            var names = Enumerable.Range(0, 2_000).Select(index => $"name{index}").Append(new string('k', 40)).Append("Gr\u00f6\u00dfe").ToArray();
+            for (var turn = 0; turn < 2; turn++)
+            {
+                foreach (var name in names)
+                {
+                    var map = Assert.IsType<LlsdXml.Map>(LlsdBinary.Read(EncodeMap((name, [(byte)'1']))));
+                    Assert.Equal(name, Assert.Single(map.Entries).Key);
+                }
+            }
+
+            var broken = EncodeMap(("ab", [(byte)'1']));
+            var at = broken.AsSpan().IndexOf("ab"u8);
+            broken[at] = 0xFF;
+            Assert.Throws<DecoderFallbackException>(() => LlsdBinary.Read(broken));
+        }
+
+        [Fact]
         public void ASharedReadRejectsTrailingBytesLikeTheOrdinaryOne()
         {
             byte[] payload = [.. EncodeMap(("a", Binary([1]))), 0];

@@ -14,7 +14,7 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>What the viewer can fetch or make again is not copied.</summary>
         private static readonly HashSet<string> s_notCopied = new(StringComparer.OrdinalIgnoreCase)
         {
-            "assets", "cache", "crash-reports", "decoded-textures-v1", "mesh-blocks", "object-cache", "shader-cache",
+            "assets", "cache", "crash-reports", "decoded-textures-v1", "mesh-blocks", "object-cache", "sculpt-maps", "shader-cache",
         };
 
         private static readonly Lazy<string> s_root = new(static () => RootFor(ProgramFolder, UsualRoot));

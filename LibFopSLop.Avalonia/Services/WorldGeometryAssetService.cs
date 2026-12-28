@@ -9,18 +9,20 @@ namespace LibFopSLop.Avalonia.Services
     public sealed class WorldGeometryAssetService : ITrimmableCache
     {
         private readonly MeshBlockDiskCache? _meshBlocks;
+        private readonly SculptMapDiskCache? _sculptMaps;
         private long _meshRangeFetches;
         private long _meshBlockCacheHits;
         private long _meshWholeDownloads;
         private long _meshRangeFallbacks;
 
-        public long MeasureDiskCache() => _meshBlocks?.Measure() ?? 0;
+        public long MeasureDiskCache() => (_meshBlocks?.Measure() ?? 0) + (_sculptMaps?.Measure() ?? 0);
 
-        public long ClearDiskCache() => _meshBlocks?.Clear() ?? 0;
+        public long ClearDiskCache() => (_meshBlocks?.Clear() ?? 0) + (_sculptMaps?.Clear() ?? 0);
 
-        public WorldGeometryAssetService(MeshBlockDiskCache? meshBlocks = null)
+        public WorldGeometryAssetService(MeshBlockDiskCache? meshBlocks = null, SculptMapDiskCache? sculptMaps = null)
         {
             _meshBlocks = meshBlocks;
+            _sculptMaps = sculptMaps;
         }
 
         /// <summary>LOD and skin blocks fetched through HTTP Range instead of the whole mesh asset.</summary>
@@ -29,11 +31,27 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Mesh loads served entirely from the block cache.</summary>
         public long MeshBlockCacheHits => Interlocked.Read(ref _meshBlockCacheHits);
 
+        private long _meshBlocksPrepared;
+
+        /// <summary>Levels and skins unpacked from the asset's own form; the rest came prepared from the disk (<see cref="PreparedMesh"/>).</summary>
+        public long MeshBlocksPrepared => Interlocked.Read(ref _meshBlocksPrepared);
+
+        /// <summary>Sculpt maps read finished from disk, and those decoded and written there.</summary>
+        public (long Hits, long Writes) SculptMapCache => (_sculptMaps?.Hits ?? 0, _sculptMaps?.Writes ?? 0);
+
         /// <summary>Range requests the server answered with the whole asset.</summary>
         public long MeshWholeDownloads => Interlocked.Read(ref _meshWholeDownloads);
 
         /// <summary>Range mesh loads that failed and fell back to a normal full download.</summary>
         public long MeshRangeFallbacks => Interlocked.Read(ref _meshRangeFallbacks);
+
+        private long _finerLoads;
+
+        /// <summary>Loads answered with a finer level than asked for (<see cref="FinerMeshBytes"/>).</summary>
+        public long FinerLoads => Interlocked.Read(ref _finerLoads);
+
+        /// <summary>The largest block that stands in for a coarser level's; 0 for the level asked for.</summary>
+        public Func<int> FinerMeshBytes { get; set; } = static () => 0;
 
         private long _loadsStarted;
         private long _repeatLoads;
@@ -367,8 +385,15 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 // A local texture id (LT2b) builds from its file, as LLLocalBitmap feeds the sculpt fetch.
-                var sculptTexture = LocalTextureRegistry.Shared.TryGetPath(key.AssetId, out var localSculptPath)
-                    ? await File.ReadAllBytesAsync(localSculptPath, request.Wanted).ConfigureAwait(false)
+                var isLocal = LocalTextureRegistry.Shared.TryGetPath(key.AssetId, out var localSculptPath);
+                var isKnownKind = sculptKind <= 4;
+                if (isLocal == false && isKnownKind && _sculptMaps?.TryRead(key.AssetId, key.SculptType) is { } finished)
+                {
+                    return new WorldObjectMesh([], [], [], []) { SculptMap = finished };
+                }
+
+                var sculptTexture = isLocal
+                    ? await File.ReadAllBytesAsync(localSculptPath!, request.Wanted).ConfigureAwait(false)
                     : await DownloadAsync(token =>
                         client.Inventory.GetTextureAsync(key.AssetId, token), request).ConfigureAwait(false);
                 var decoded = await DecodeAsync(() =>
@@ -380,6 +405,11 @@ namespace LibFopSLop.Avalonia.Services
                     width = decoded.SculptMap?.Width,
                     height = decoded.SculptMap?.Height,
                 });
+                if (isLocal == false && decoded.SculptMap is { } map)
+                {
+                    _sculptMaps?.Write(key.AssetId, map);
+                }
+
                 return decoded;
             }
             catch (OperationCanceledException) when (request.Wanted.IsCancellationRequested)
@@ -426,13 +456,12 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             // Only this level's blocks; a write keeps the others that are on disk.
-            var stored = _meshBlocks is null
-                ? null
-                : await _meshBlocks.TryReadAsync(key.AssetId, key.MeshLod, token).ConfigureAwait(false);
+            var finerBytes = FinerMeshBytes();
+            var stored = _meshBlocks?.TryRead(key.AssetId, layout => SecondLifeAssetMeshDecoder.FinerLodWhereSmall(layout, key.MeshLod, finerBytes));
 
             try
             {
-                return await LoadMeshRangeAsync(client, key, request, stored).ConfigureAwait(false);
+                return await LoadMeshRangeAsync(client, key, request, stored, finerBytes).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -458,7 +487,8 @@ namespace LibFopSLop.Avalonia.Services
             SecondLifeClient client,
             AssetKey key,
             LoadRequest request,
-            SecondLifeMeshBlockSet? stored)
+            SecondLifeMeshBlockSet? stored,
+            int finerBytes)
         {
             const int HeaderRequestBytes = 4096;
             var headerBytes = stored?.Header;
@@ -491,13 +521,19 @@ namespace LibFopSLop.Avalonia.Services
                 throw new FormatException("MeshHeaderUnreadable");
             }
 
+            var lod = SecondLifeAssetMeshDecoder.FinerLodWhereSmall(layout, key.MeshLod, finerBytes);
+            if (lod != key.MeshLod)
+            {
+                Interlocked.Increment(ref _finerLoads);
+            }
+
             var blocks = stored is null
                 ? new Dictionary<string, byte[]>(StringComparer.Ordinal)
                 : new Dictionary<string, byte[]>(stored.Blocks, StringComparer.Ordinal);
             // The coarse levels are a few hundred bytes and follow the header, so most came with it
             // (LLMeshRepoThread::fetchMeshLOD reads them from the header's cache entry, mLodInCache).
             var missing = new List<string>(2);
-            foreach (var name in GetRequiredMeshBlocks(layout, key.MeshLod))
+            foreach (var name in GetRequiredMeshBlocks(layout, lod))
             {
                 if (blocks.ContainsKey(name))
                 {
@@ -527,17 +563,27 @@ namespace LibFopSLop.Avalonia.Services
                 }
             }
 
-            if (stored is not null && missing.Count == 0)
+            var isCached = stored is not null && missing.Count == 0;
+            if (isCached)
             {
                 Interlocked.Increment(ref _meshBlockCacheHits);
             }
-            else if (_meshBlocks is not null)
+
+            var (mesh, prepared) = await DecodeAsync(() =>
+                (SecondLifeAssetMeshDecoder.DecodeMesh(layout, headerBytes, blocks, lod, out var ready), ready)).ConfigureAwait(false);
+            if (_meshBlocks is not null && (isCached == false || prepared is not null))
             {
-                _ = WriteMeshBlocksAsync(key.AssetId, new SecondLifeMeshBlockSet(headerBytes, fetched));
+                foreach (var (name, block) in prepared ?? [])
+                {
+                    fetched[name] = block;
+                    Interlocked.Increment(ref _meshBlocksPrepared);
+                }
+
+                _meshBlocks.Write(key.AssetId, new SecondLifeMeshBlockSet(headerBytes, fetched));
             }
 
-            return await DecodeAsync(() =>
-                SecondLifeAssetMeshDecoder.DecodeMesh(layout, headerBytes, blocks, key.MeshLod)).ConfigureAwait(false);
+            ShareWithOtherLevels(key, mesh, layout, finerBytes);
+            return mesh;
         }
 
         /// <summary>
@@ -548,12 +594,7 @@ namespace LibFopSLop.Avalonia.Services
         public async Task<SecondLifeMeshPhysics?> LoadMeshPhysicsAsync(SecondLifeClient client, Guid assetId, CancellationToken token)
         {
             var request = new LoadRequest(false, new DownloadUrgency(0), token);
-            byte[]? headerBytes = null;
-            if (_meshBlocks is not null && await _meshBlocks.TryReadAsync(assetId, token).ConfigureAwait(false) is { } cached)
-            {
-                headerBytes = cached.Header;
-            }
-
+            var headerBytes = _meshBlocks?.TryReadHeader(assetId);
             if (headerBytes is null)
             {
                 var response = await DownloadAsync(
@@ -589,6 +630,26 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return new SecondLifeMeshPhysics(hulls, baseHull, physicsPositions, physicsIndices);
+        }
+
+        /// <summary>
+        /// Levels made of the same block get the same mesh. An object that comes nearer then keeps its shape through such a step:
+        /// nothing is read, decoded or built again.
+        /// </summary>
+        private void ShareWithOtherLevels(AssetKey key, WorldObjectMesh mesh, SecondLifeMeshLayout layout, int finerBytes)
+        {
+            WeakReference<WorldObjectMesh>? shared = null;
+            lock (_gate)
+            {
+                foreach (var level in SecondLifeAssetMeshDecoder.LevelsWithSameBlock(layout, key.MeshLod, finerBytes))
+                {
+                    var other = key with { MeshLod = level };
+                    if (_cache.ContainsKey(other) == false)
+                    {
+                        _evicted[other] = shared ??= new WeakReference<WorldObjectMesh>(mesh);
+                    }
+                }
+            }
         }
 
         private async Task<byte[]> FetchMeshBlockAsync(
@@ -644,23 +705,6 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             return required;
-        }
-
-        private async Task WriteMeshBlocksAsync(Guid assetId, SecondLifeMeshBlockSet blockSet)
-        {
-            try
-            {
-                await _meshBlocks!.WriteAsync(assetId, blockSet, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                DiagnosticsHub.Record("mesh-blocks", "Mesh block cache write failed.", new
-                {
-                    assetId,
-                    type = exception.GetType().Name,
-                    message = exception.Message,
-                });
-            }
         }
 
         /// <summary>Downloads are I/O-bound and can run well ahead of the CPU decoders.</summary>

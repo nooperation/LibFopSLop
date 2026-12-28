@@ -692,7 +692,7 @@ namespace LibFopSLop.Avalonia.World
                         }
 
                         var start = Math.Max(0, pickObject.IndexStart);
-                        var end = Math.Min(pickIndices.Length, pickObject.IndexStart + pickObject.IndexCount);
+                        var end = Math.Min(pickTable.IndexCount, pickObject.IndexStart + pickObject.IndexCount);
                         for (var index = start; index + 2 < end; index += 3)
                         {
                             AppendPackedTriangle(cell, packed, tags, objects, pickIndices[index], pickIndices[index + 1], pickIndices[index + 2]);
@@ -702,7 +702,7 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
-                for (var index = 0; index + 2 < cell.LocalIndices.Length; index += 3)
+                for (var index = 0; index + 2 < cell.IndexCount; index += 3)
                 {
                     AppendPackedTriangle(cell, packed, tags, objects, cell.LocalIndices[index], cell.LocalIndices[index + 1], cell.LocalIndices[index + 2]);
                 }

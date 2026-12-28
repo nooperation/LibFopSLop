@@ -188,6 +188,7 @@ public partial class App : Application
         budget.Register(viewModel.RenderScene);
         budget.Register(DecoderBufferTrim.Instance);
         budget.Register(viewModel.SelfWearables);
+        budget.Register(viewModel.Audio);
         budget.Start();
     }
 

@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Numerics;
 using LibFopSLop.Avalonia.Audio.Voice;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client.Voice;
 
 namespace LibFopSLop.Avalonia.Audio
@@ -121,7 +123,7 @@ namespace LibFopSLop.Avalonia.Audio
     /// UI thread into an LRU cache. The output device opens on the first sound, so sessions without audio, the
     /// fixture and tests never touch the device.
     /// </summary>
-    public sealed class WorldAudioEngine : IDisposable
+    public sealed class WorldAudioEngine : IDisposable, ITrimmableCache
     {
         /// <summary>LL_MAX_AUDIO_CHANNELS (llaudioengine.h:53).</summary>
         public const int MaxChannels = 30;
@@ -133,6 +135,12 @@ namespace LibFopSLop.Avalonia.Audio
         public const double PendingTriggerTimeoutSeconds = 10;
 
         private const long ClipCacheBytes = 64L * 1024 * 1024;
+
+        /// <summary>Clips up to this size (3 s) stay when idle: footsteps and clicks come again, and should start at once.</summary>
+        internal const long ShortClipBytes = 256 * 1024;
+
+        internal static readonly TimeSpan ClipIdleTime = TimeSpan.FromMinutes(2);
+        private static readonly TimeSpan s_pressureClipIdleTime = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan s_failedRetry = TimeSpan.FromSeconds(60);
         private readonly AudioMixer _mixer = new();
         private readonly Dictionary<Guid, AudioSource> _sources = [];
@@ -140,6 +148,7 @@ namespace LibFopSLop.Avalonia.Audio
         private readonly Dictionary<Guid, AudioClip> _clips = [];
         private readonly LinkedList<Guid> _clipOrder = new();
         private readonly Dictionary<Guid, LinkedListNode<Guid>> _clipNodes = [];
+        private readonly Dictionary<Guid, long> _clipUsed = [];
         private readonly HashSet<Guid> _loading = [];
         private readonly Dictionary<Guid, DateTime> _failed = [];
         private readonly Func<IVoiceAudioDevice>? _outputFactory;
@@ -148,6 +157,7 @@ namespace LibFopSLop.Avalonia.Audio
         private CancellationTokenSource _fetchLifetime = new();
         private IVoiceAudioDevice? _output;
         private long _clipBytes;
+        private long _clipBytesReleased;
         private bool _disposed;
         private long _triggered;
         private long _dropped;
@@ -585,6 +595,7 @@ namespace LibFopSLop.Avalonia.Audio
                     var node = _clipNodes[soundId];
                     _clipOrder.Remove(node);
                     _clipOrder.AddFirst(node);
+                    _clipUsed[soundId] = Stopwatch.GetTimestamp();
                     return clip;
                 }
 
@@ -716,18 +727,79 @@ namespace LibFopSLop.Avalonia.Audio
         {
             _clips[clip.Id] = clip;
             _clipNodes[clip.Id] = _clipOrder.AddFirst(clip.Id);
+            _clipUsed[clip.Id] = Stopwatch.GetTimestamp();
             _clipBytes += clip.Bytes;
             // Evict least recently used clips over the budget; a playing voice keeps its own reference.
             while (_clipBytes > ClipCacheBytes && _clipOrder.Last is { } last && last.Value != clip.Id)
             {
-                _clipOrder.RemoveLast();
-                _clipNodes.Remove(last.Value);
-                if (_clips.Remove(last.Value, out var evicted))
-                {
-                    _clipBytes -= evicted.Bytes;
-                }
+                RemoveClip(last.Value);
             }
         }
+
+        private long RemoveClip(Guid soundId)
+        {
+            if (_clips.Remove(soundId, out var clip) == false)
+            {
+                return 0;
+            }
+
+            _clipOrder.Remove(_clipNodes[soundId]);
+            _clipNodes.Remove(soundId);
+            _clipUsed.Remove(soundId);
+            _clipBytes -= clip.Bytes;
+            return clip.Bytes;
+        }
+
+        string ITrimmableCache.Name => "sounds";
+
+        int ITrimmableCache.TrimPriority => 4;
+
+        long ITrimmableCache.EstimatedBytes => ClipStats().Bytes;
+
+        long ITrimmableCache.Trim(MemoryPressure level) => level switch
+        {
+            MemoryPressure.Critical => ReleaseIdleClips(TimeSpan.Zero, 0),
+            MemoryPressure.Elevated => ReleaseIdleClips(s_pressureClipIdleTime, ShortClipBytes),
+            _ => 0,
+        };
+
+        void ITrimmableCache.TidyIdle() => ReleaseIdleClips(ClipIdleTime, ShortClipBytes);
+
+        /// <summary>
+        /// Decoded sounds are about ten times their files, which stay in the disk cache. In a busy city 62 of 69 clips, 60 MB,
+        /// belonged to no source. A clip that a source holds stays: dropping it would free nothing and decode it twice.
+        /// </summary>
+        internal long ReleaseIdleClips(TimeSpan idle, long keepBytes)
+        {
+            long released = 0;
+            lock (_mixer.Gate)
+            {
+                lock (_clipGate)
+                {
+                    foreach (var source in _sources.Values)
+                    {
+                        if (source.Voice.Clip is { } held && _clipUsed.ContainsKey(held.Id))
+                        {
+                            _clipUsed[held.Id] = Stopwatch.GetTimestamp();
+                        }
+                    }
+
+                    HashSet<Guid> inUse = [.. _sources.Values.Select(static source => source.Voice.Clip?.Id ?? Guid.Empty)];
+                    foreach (var clip in _clips.Values.ToArray())
+                    {
+                        if (clip.Bytes > keepBytes && inUse.Contains(clip.Id) == false && Stopwatch.GetElapsedTime(_clipUsed[clip.Id]) >= idle)
+                        {
+                            released += RemoveClip(clip.Id);
+                        }
+                    }
+                }
+            }
+
+            Interlocked.Add(ref _clipBytesReleased, released);
+            return released;
+        }
+
+        internal long ClipBytesReleased => Interlocked.Read(ref _clipBytesReleased);
 
         internal void CacheClipForTests(AudioClip clip)
         {

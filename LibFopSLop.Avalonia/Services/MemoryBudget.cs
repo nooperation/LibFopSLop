@@ -266,6 +266,12 @@ namespace LibFopSLop.Avalonia.Services
         internal const double LowWatermarkRatio = 0.75;
         internal const double EffectiveCompactionRatio = 0.05;
 
+        /// <summary>An Elevated trim that released less than this share of the budget found nothing worth another round soon.</summary>
+        internal const double EffectiveTrimRatio = 0.01;
+
+        /// <summary>Growth since the last futile trim that makes one worthwhile again before the longer interval is over.</summary>
+        internal const double TrimAgainGrowthRatio = 0.02;
+
         private static readonly Lazy<MemoryBudget> s_shared = new(
             () => new MemoryBudget(MemoryBudgetOptions.FromEnvironment(), RuntimeMemoryStatusProvider.Instance, TrueTime.Provider, compact: null),
             LazyThreadSafetyMode.ExecutionAndPublication);
@@ -293,6 +299,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompactionTimestamp;
         private bool _hasCompacted;
         private TimeSpan _compactionInterval;
+        private TimeSpan _elevatedTrimInterval;
+        private long _processAtLastTrim;
         private long _compactions;
         private long _backgroundCollections;
         private DateTime? _lastCompactionUtc;
@@ -347,6 +355,7 @@ namespace LibFopSLop.Avalonia.Services
             _collectInBackground = collectInBackground ?? CollectInBackground;
             _quietInterval = options.QuietInterval;
             _compactionInterval = options.CompactionInterval;
+            _elevatedTrimInterval = options.ElevatedTrimInterval;
         }
 
         public MemoryPressure Level
@@ -557,6 +566,7 @@ namespace LibFopSLop.Avalonia.Services
                 if (level != previous)
                 {
                     _levelChanges++;
+                    _elevatedTrimInterval = _options.ElevatedTrimInterval;
                     DiagnosticsHub.Record("memory", "Memory pressure level changed.", new
                     {
                         from = previous.ToString(),
@@ -581,9 +591,14 @@ namespace LibFopSLop.Avalonia.Services
                     return;
                 }
 
-                var trimInterval = level == MemoryPressure.Critical
-                    ? _options.CriticalTrimInterval
-                    : _options.ElevatedTrimInterval;
+                var trimInterval = _options.CriticalTrimInterval;
+                if (level == MemoryPressure.Elevated)
+                {
+                    trimInterval = status.ProcessBytes - _processAtLastTrim > _budgetBytes * TrimAgainGrowthRatio
+                        ? _options.ElevatedTrimInterval
+                        : _elevatedTrimInterval;
+                }
+
                 var trimDue = _hasTrimmed == false || _time.GetElapsedTime(_lastTrimTimestamp, now) >= trimInterval;
                 compact = level == MemoryPressure.Critical
                     && (_hasCompacted == false || _time.GetElapsedTime(_lastCompactionTimestamp, now) >= _compactionInterval);
@@ -602,6 +617,7 @@ namespace LibFopSLop.Avalonia.Services
                 if (trimDue == true)
                 {
                     _lastTrimTimestamp = now;
+                    _processAtLastTrim = status.ProcessBytes;
                 }
             }
 
@@ -643,6 +659,14 @@ namespace LibFopSLop.Avalonia.Services
                     _bytesTrimmed += released;
                     _bytesTrimmedSinceGen2 += released;
                     _gen2AtLastTrim = status.Gen2Collections;
+                    if (level == MemoryPressure.Elevated)
+                    {
+                        // A small machine can stay Elevated for good: what is left is in use. A full collection every ten
+                        // seconds then only costs processor time.
+                        _elevatedTrimInterval = released < _budgetBytes * EffectiveTrimRatio
+                            ? TimeSpan.FromTicks(Math.Min(_elevatedTrimInterval.Ticks * 2, _options.MaximumCompactionInterval.Ticks))
+                            : _options.ElevatedTrimInterval;
+                    }
                 }
             }
 
@@ -655,7 +679,7 @@ namespace LibFopSLop.Avalonia.Services
                 // Most of the process figure between gen2 collections is garbage, not cache. A background
                 // (concurrent, non-compacting) gen2 reclaims it and the bytes just trimmed without the
                 // stop-the-world pause of a compaction; it runs at most once per Elevated trim interval.
-                GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: false);
+                _collectInBackground();
                 lock (_gate)
                 {
                     _backgroundCollections++;
@@ -1034,6 +1058,7 @@ namespace LibFopSLop.Avalonia.Services
                     compactions = _compactions,
                     backgroundCollections = _backgroundCollections,
                     compactionIntervalSeconds = _compactionInterval.TotalSeconds,
+                    elevatedTrimIntervalSeconds = _elevatedTrimInterval.TotalSeconds,
                     requestedCompactions = _requestedCompactions,
                     requestedCompactionsSkipped = _requestedCompactionsSkipped,
                     requestedCompactionPending = _requestedCompactionReason,

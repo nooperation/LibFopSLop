@@ -366,6 +366,13 @@ namespace LibFopSLop.Avalonia.World
             return false;
         }
 
+        /// <summary>Goes straight down to a scale that is known to be needed. Never up.</summary>
+        public bool DropTo(double now, double scale)
+        {
+            var next = Quantize(scale);
+            return next < Scale && Apply(now, next);
+        }
+
         private bool Apply(double now, double next)
         {
             if (Math.Abs(next - Scale) < 1e-6)

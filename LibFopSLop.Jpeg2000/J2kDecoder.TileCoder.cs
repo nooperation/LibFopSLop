@@ -289,18 +289,21 @@ internal sealed unsafe partial class J2kDecoder
             {
                 RentSamples(ref tilec.Data, (int)size);
             }
-            tilec.Data.AsSpan(0, (int)size).Clear();
+            if (compNo < UsedComponents)
+            {
+                tilec.Data.AsSpan(0, (int)size).Clear();
+            }
         }
 
         DecodePackets(tileNo, tileData, tileDataLength);
 
         var checkPterm = false; // only produces warnings upstream
-        for (var compNo = 0; compNo < _numComps; compNo++)
+        for (var compNo = 0; compNo < UsedComponents; compNo++)
         {
             DecodeCodeBlocks(_tileComps[compNo], tcp.Tccps[compNo], tileData, checkPterm);
         }
 
-        for (var compNo = 0; compNo < _numComps; compNo++)
+        for (var compNo = 0; compNo < UsedComponents; compNo++)
         {
             var tilec = _tileComps[compNo];
             var numRes = _comps[compNo].ResNoDecoded + 1;
@@ -336,6 +339,21 @@ internal sealed unsafe partial class J2kDecoder
     /// the DC level shift to the caller (<see cref="ImageComponent.DcShiftPending"/>), which fuses it into RGBA interleaving.
     /// </summary>
     internal bool DeferDcShift { get; set; }
+
+    /// <summary>
+    /// Port extension: components from this one on are not decoded and hold nothing useful. An avatar skin has a fifth one
+    /// (its relief) that nobody reads.
+    /// </summary>
+    internal int ComponentLimit { get; set; } = int.MaxValue;
+
+    private int UsedComponents => Math.Min(_numComps, ComponentLimit);
+
+    /// <summary>
+    /// What OpenJPEG does with a code-block whose newest data the file does not hold any more: drop it, with what earlier
+    /// layers brought. False (port extension) keeps the block as those layers left it. Second Life's files begin a new layer
+    /// near 8, 32 and 128 KB, where viewers cut them, and what is dropped there are the blocks of the coarsest level.
+    /// </summary>
+    internal bool DropsCutBlocks { get; set; }
 
     private bool CanDeferDcShift()
     {
@@ -562,7 +580,7 @@ internal sealed unsafe partial class J2kDecoder
     /// <summary>opj_tcd_dc_level_shift_decode (whole tile).</summary>
     private void DcLevelShift()
     {
-        for (var compNo = 0; compNo < _numComps; compNo++)
+        for (var compNo = 0; compNo < UsedComponents; compNo++)
         {
             DcLevelShiftComponent(compNo);
         }

@@ -376,6 +376,51 @@ public sealed class WorldViewportSelectionTests
         Assert.Equal(1.0, viewport.LiteCadence);
     }
 
+    [Theory]
+    [InlineData(0, 0, 0)]
+    [InlineData(0, 30, 30)]
+    [InlineData(60, 30, 30)]
+    [InlineData(20, 30, 20)]
+    [InlineData(60, 0, 60)]
+    public void TheLowerFrameLimitCounts(int maximum, int own, int expected)
+    {
+        Assert.Equal(expected, WorldViewport.SelectFrameRateCap(maximum, own));
+    }
+
+    [Theory]
+    [InlineData(true, 30, false, 2.0, true)]
+    [InlineData(true, 30, false, 0.5, false)]
+    [InlineData(true, 30, true, 2.0, false)]
+    [InlineData(true, 0, false, 2.0, false)]
+    [InlineData(false, 30, false, 2.0, false)]
+    public void FramesRestOnlyInUltraLiteWithAStandingCamera(bool ultraLite, int rate, bool recording, double seconds, bool rests)
+    {
+        Assert.Equal(rests, WorldViewport.SelectFramesRest(ultraLite, rate, recording, seconds));
+    }
+
+    [Fact]
+    public void UltraLiteDrawsTheWorldInTurnsAndGoesBackToTheLiteBudgets()
+    {
+        var viewport = new WorldViewport { LiteMode = true };
+        var lite = (viewport.LiteAvatarPixels, viewport.LitePixelCull);
+        Assert.False(viewport.WorldLayerEnabled);
+
+        viewport.UltraLite = true;
+        Assert.True(viewport.WorldLayerEnabled);
+        Assert.True(viewport.LiteAvatarPixels > lite.LiteAvatarPixels);
+
+        viewport.UltraLite = false;
+        Assert.False(viewport.WorldLayerEnabled);
+        Assert.Equal(lite, (viewport.LiteAvatarPixels, viewport.LitePixelCull));
+
+        // The bindings may set the two in either order; without lite mode nothing of it applies
+        viewport.LiteMode = false;
+        viewport.UltraLite = true;
+        Assert.Equal(0f, viewport.LiteAvatarPixels);
+        viewport.LiteMode = true;
+        Assert.True(viewport.LiteAvatarPixels > lite.LiteAvatarPixels);
+    }
+
     [Fact]
     public void LiteDetailShortensTheDrawDistanceAndRaisesTheSmallObjectCull()
     {

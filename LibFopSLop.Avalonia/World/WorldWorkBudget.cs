@@ -50,6 +50,7 @@ namespace LibFopSLop.Avalonia.World
         private long _canceled;
         private long _waitTicks;
         private long _longestWaitTicks;
+        private long _heldTicks;
 
         private WorldWorkOrigin(string name)
         {
@@ -94,6 +95,9 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>A job of this origin had its slot for so long.</summary>
+        internal void NoteHeld(long ticks) => Interlocked.Add(ref _heldTicks, ticks);
+
         public static object[] SnapshotAll()
         {
             var scale = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -106,6 +110,7 @@ namespace LibFopSLop.Avalonia.World
                     waiting = origin.Waiting,
                     granted = origin.Granted,
                     canceled = origin.Canceled,
+                    heldMs = Math.Round(Interlocked.Read(ref origin._heldTicks) * scale),
                     waitMsAverage = origin.Granted == 0 ? 0 : Math.Round(Interlocked.Read(ref origin._waitTicks) * scale / origin.Granted, 1),
                     waitMsLongest = Math.Round(Volatile.Read(ref origin._longestWaitTicks) * scale, 1),
                 })
@@ -276,13 +281,21 @@ namespace LibFopSLop.Avalonia.World
             WorldWorkOrigin? origin = null)
         {
             using var lease = await AcquireAsync(priority, cancellationToken, origin).ConfigureAwait(false);
-            return await Task.Run(
-                () =>
-                {
-                    using var scope = WorldWorkBudget.EnterBackground();
-                    return work();
-                },
-                cancellationToken).ConfigureAwait(false);
+            var held = Stopwatch.GetTimestamp();
+            try
+            {
+                return await Task.Run(
+                    () =>
+                    {
+                        using var scope = WorldWorkBudget.EnterBackground();
+                        return work();
+                    },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                origin?.NoteHeld(Stopwatch.GetTimestamp() - held);
+            }
         }
 
         /// <summary>Changes the slot count; raising it grants the new slots to queued waiters at once.</summary>

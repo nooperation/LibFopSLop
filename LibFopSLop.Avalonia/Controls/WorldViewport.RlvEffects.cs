@@ -142,7 +142,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             var aspect = renderWidth / (float)Math.Max(1, renderHeight);
-            var projection = Matrix4x4.CreatePerspectiveFieldOfView(_currentFieldOfView, aspect, 0.1f, _lastDrawDistance + 64f);
+            var projection = Matrix4x4.CreatePerspectiveFieldOfView(_currentFieldOfView, aspect, 0.1f, WorldSkyline.FarPlane(_lastDrawDistance));
             Matrix4x4.Invert(projection, out var inverseProjection);
             var avatar = Vector3.Zero;
             if (_renderedViewProjection is { } viewProjection && Camera?.Capture().Position is { } position)

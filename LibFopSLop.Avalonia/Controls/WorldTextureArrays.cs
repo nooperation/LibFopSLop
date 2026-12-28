@@ -46,6 +46,9 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>The GL texture name; assigned by the renderer once the storage exists.</summary>
         public uint Handle { get; set; }
 
+        /// <summary>The Direct3D texture behind it (<see cref="DirectTextureWriter"/>); zero where OpenGL has to write.</summary>
+        public IntPtr DirectTexture;
+
         public WorldTextureArrayClass Shape { get; }
 
         public int Capacity { get; }
@@ -302,6 +305,15 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>Layers one page may hold; the renderer raises it to the context's limit.</summary>
         public int MaximumLayers { get; set; } = GuaranteedLayers;
 
+        /// <summary>
+        /// Bytes one page may hold. Pages double, so half of a shape's last page is empty on average; the lite modes stop at
+        /// <see cref="LitePageBytes"/>. A 64 MB page also has to fit the texture budget whole: opening one threw out some 4,000
+        /// textures nobody was looking at (renderer-todo archive, "Smaller texture pages in the lite modes").
+        /// </summary>
+        public long PageByteLimit { get; set; } = MaximumPageBytes;
+
+        internal const long LitePageBytes = 16L * 1024 * 1024;
+
         private readonly Dictionary<WorldTextureArrayClass, List<WorldTextureArrayPage>> _pages = [];
 
         public int PageCount { get; private set; }
@@ -401,7 +413,7 @@ namespace LibFopSLop.Avalonia.Controls
             var existing = _pages.TryGetValue(shape, out var pages) ? pages.Count : 0;
             var common = IsCommonShape(shape.Width, shape.Height);
             var targetBytes = (common ? FirstPageBytes : RareFirstPageBytes) << Math.Min(existing, 6);
-            targetBytes = Math.Min(targetBytes, MaximumPageBytes);
+            targetBytes = Math.Min(targetBytes, PageByteLimit);
             var layers = layerBytes <= 0 ? MaximumLayers : targetBytes / layerBytes;
             var layerCap = common ? MaximumLayers : Math.Min(MaximumLayers, RareFirstPageLayers << Math.Min(existing, 6));
             return (int)Math.Clamp(layers, Math.Min(MinimumLayers, layerCap), layerCap);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Avalonia.OpenGL;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -247,7 +248,7 @@ namespace LibFopSLop.Avalonia.Controls
             api.ActiveTexture(OpenGlApi.Texture0 + 1);
             api.BindTexture(OpenGlApi.Texture2D, _sceneDepthTexture);
             api.Uniform1i(_ssrCopyDepthLocation, 1);
-            api.Uniform2f(_ssrCopyNearFarLocation, 0.1f, _lastDrawDistance + 64f);
+            api.Uniform2f(_ssrCopyNearFarLocation, 0.1f, WorldSkyline.FarPlane(_lastDrawDistance));
             api.DrawArrays(OpenGlApi.Triangles, 0, 3);
             api.BindTexture(OpenGlApi.Texture2D, 0);
             api.ActiveTexture(OpenGlApi.Texture0);

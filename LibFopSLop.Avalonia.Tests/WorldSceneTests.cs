@@ -1774,10 +1774,9 @@ public sealed class WorldSceneTests
 
         // Official calcLOD tangents for radius 0.866: 3 m -> 0.31, 3.5 m -> 0.26, 4.2 m -> 0.22,
         // 4.4 m -> 0.21, 20 m -> 0.05, 25 m -> 0.04, 28 m -> 0.03, 40 m -> 0.02.
-        // 3 m clears the 0.24 boundary by more than the 10% margin, so the mesh steps up.
+        // Up at the official boundary, however little it is crossed: only the way down has a margin.
         Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3f)));
-        // 3.5 m crosses it by less than the margin; the current LOD is kept.
-        Assert.Equal(2, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3.5f)));
+        Assert.Equal(3, WorldMeshBuilder.SelectMeshLod(mesh, new Vector3(0, 0, 3.5f)));
 
         var high = mesh with { GeometryLod = 3 };
         // 4.2 m is below the boundary but not below the 10% margin.
@@ -1932,6 +1931,93 @@ public sealed class WorldSceneTests
         scene.AddOrUpdate(CreateObject(second, new Vector3(4, 0, 0)) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 20 });
         scene.CaptureAvatarRoots(roots);
         Assert.Equal(new Vector3(4, 0, 0), roots.Single(item => item.Id == second).Position);
+    }
+
+    [Fact]
+    public void AForestListTakesFreshAvatarsUntilSomebodyComesOrLeaves()
+    {
+        var scene = new WorldScene();
+        var avatarId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        var attachmentId = Guid.NewGuid();
+        var avatar = CreateObject(avatarId, Vector3.Zero) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 10 };
+        scene.AddOrUpdate(avatar);
+        scene.AddOrUpdate(CreateObject(attachmentId, Vector3.UnitZ) with { LocalId = 11, ParentLocalId = 10, AttachmentPoint = 1 });
+        var forest = new List<WorldSceneObject>();
+        var avatars = new List<int>();
+        var generation = scene.CaptureAvatarForest(forest, avatars);
+
+        scene.AddOrUpdate(avatar with { Position = new Vector3(4, 0, 0) });
+        Assert.True(scene.TryRefreshForestAvatars(forest, avatars, generation));
+        Assert.Equal(new Vector3(4, 0, 0), forest.Single(item => item.Id == avatarId).Position);
+        Assert.Contains(forest, item => item.Id == attachmentId);
+
+        scene.AddOrUpdate(CreateObject(otherId, Vector3.One) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 20 });
+        Assert.False(scene.TryRefreshForestAvatars(forest, avatars, generation));
+        generation = scene.CaptureAvatarForest(forest, avatars);
+        Assert.Equal(new HashSet<Guid> { avatarId, otherId }, avatars.Select(index => forest[index].Id).ToHashSet());
+        Assert.True(scene.TryRefreshForestAvatars(forest, avatars, generation));
+        scene.Remove(otherId);
+        Assert.False(scene.TryRefreshForestAvatars(forest, avatars, generation));
+        Assert.False(scene.TryRefreshForestAvatars(forest, avatars, generation - 1));
+    }
+
+    [Fact]
+    public void PublishedAttachmentTransformsAreKeptUntilTheNextOnes()
+    {
+        var scene = new WorldScene();
+        var id = Guid.NewGuid();
+        var none = new Dictionary<Guid, Matrix4x4>();
+        var first = new Dictionary<Guid, Matrix4x4> { [id] = Matrix4x4.CreateTranslation(1, 0, 0) };
+        var second = new Dictionary<Guid, Matrix4x4> { [id] = Matrix4x4.CreateTranslation(2, 0, 0) };
+        scene.PublishAvatarAttachmentTransforms(first, second, changed: true);
+        Assert.Equal(first[id], scene.CaptureAvatarAttachmentTransforms()[id]);
+        Assert.Equal(second[id], scene.CaptureAvatarAttachmentLocalTransforms()[id]);
+
+        scene.PublishAvatarAttachmentTransforms(second, none, changed: false);
+        first.Clear();
+        Assert.Equal(second[id], scene.CaptureAvatarAttachmentTransforms()[id]);
+        Assert.Empty(scene.CaptureAvatarAttachmentLocalTransforms());
+
+        // Given to be copied, and a scene that is emptied does not empty what was published
+        scene.SetAvatarAttachmentTransforms(first, first);
+        Assert.Empty(scene.CaptureAvatarAttachmentTransforms());
+        scene.PublishAvatarAttachmentTransforms(second, second, changed: true);
+        scene.Clear();
+        Assert.Single(second);
+    }
+
+    [Fact]
+    public void AForestCaptureTellsWhetherAnythingWornChanged()
+    {
+        var scene = new WorldScene();
+        var avatar = CreateObject(Guid.NewGuid(), Vector3.Zero) with { Shape = WorldPrimitiveShape.Avatar, LocalId = 10 };
+        var hat = CreateObject(Guid.NewGuid(), Vector3.UnitZ) with { LocalId = 11, ParentLocalId = 10, AttachmentPoint = 1 };
+        var shoe = CreateObject(Guid.NewGuid(), Vector3.UnitX) with { LocalId = 12, ParentLocalId = 10, AttachmentPoint = 7 };
+        scene.AddOrUpdate(avatar);
+        scene.AddOrUpdate(hat);
+        scene.AddOrUpdate(shoe);
+        var forest = new List<WorldSceneObject>();
+        var avatars = new List<int>();
+        Assert.True(Capture());
+        Assert.False(Capture());
+
+        scene.AddOrUpdate(avatar with { Position = new Vector3(4, 0, 0) });
+        Assert.False(Capture());
+        Assert.Equal(new Vector3(4, 0, 0), forest[avatars.Single()].Position);
+
+        scene.AddOrUpdate(hat with { Color = Vector4.Zero });
+        Assert.True(Capture());
+        scene.Remove(shoe.Id);
+        Assert.True(Capture());
+        Assert.Equal(2, forest.Count);
+        Assert.False(Capture());
+
+        bool Capture()
+        {
+            scene.CaptureAvatarForest(forest, avatars, out var changed);
+            return changed;
+        }
     }
 
     [Fact]
@@ -2179,6 +2265,44 @@ public sealed class WorldSceneTests
         // cell is marked instead of clearing the whole grid.
         Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
         Assert.NotEqual(before.StaticCellSerials[StaticCellTestHelper.RegionCell(0)], after.StaticCellSerials[StaticCellTestHelper.RegionCell(0)]);
+    }
+
+    [Fact]
+    public void AnObjectSetDownElsewhereInvalidatesOnlyTheCellsItAndItsChildrenLeaveAndEnter()
+    {
+        // Moved and recoloured in one update (moved alone it joins the moving prims): every cell of the world was built again.
+        var scene = new WorldScene();
+        var root = CreateObject(Guid.NewGuid(), new Vector3(10, 10, 0)) with { LocalId = 20 };
+        var child = CreateObject(Guid.NewGuid(), new Vector3(40, 0, 0)) with { LocalId = 21, ParentLocalId = 20 };
+        scene.AddOrUpdate(root);
+        scene.AddOrUpdate(child);
+        var before = scene.Capture();
+
+        // A quarter turn swings the child from (50, 10) to (10, 50); the root stays in its cell.
+        var turned = root with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f), Color = new Vector4(0, 1, 0, 1) };
+        scene.AddOrUpdate(turned);
+        var after = scene.Capture();
+        Assert.Equal(before.StaticCellEpoch, after.StaticCellEpoch);
+        Assert.Equal(new[] { 0, 1, 8 }.Select(StaticCellTestHelper.RegionCell).Order(), ChangedCells(before, after));
+
+        // (10, 10) to (100, 10), and the child from (10, 50) to (100, 50)
+        scene.AddOrUpdate(turned with { Position = new Vector3(100, 10, 0), Color = Vector4.One });
+        var moved = scene.Capture();
+        Assert.Equal(before.StaticCellEpoch, moved.StaticCellEpoch);
+        Assert.Equal(new[] { 0, 3, 8, 11 }.Select(StaticCellTestHelper.RegionCell).Order(), ChangedCells(after, moved));
+
+        static IEnumerable<int> ChangedCells(WorldSceneSnapshot first, WorldSceneSnapshot second) =>
+            Enumerable.Range(0, WorldScene.StaticCellCount).Where(cell => first.StaticCellSerials[cell] != second.StaticCellSerials[cell]);
+    }
+
+    [Fact]
+    public void TheSkylineIsMeasuredFromTheMiddleOfA48MetreCube()
+    {
+        var centre = WorldSkyline.BuildCentre(new Vector3(100, 10, 25));
+        Assert.Equal(new Vector3(120, 24, 24), centre);
+        Assert.Equal(centre, WorldSkyline.BuildCentre(new Vector3(143, 47, 1)));
+        Assert.NotEqual(centre, WorldSkyline.BuildCentre(new Vector3(145, 47, 1)));
+        Assert.Equal(-24f, WorldSkyline.BuildCentre(new Vector3(-1, 0, 0)).X);
     }
 
     [Fact]
@@ -2503,6 +2627,44 @@ public sealed class WorldSceneTests
     }
 
     [Fact]
+    public void ALinksetThatTurnsIsBuiltAnewInEveryCellItTouches()
+    {
+        var scene = new WorldScene();
+        var root = CreateObject(Guid.NewGuid(), new Vector3(10, 10, 0)) with { LocalId = 20 };
+        var child = CreateObject(Guid.NewGuid(), new Vector3(40, 0, 0)) with { LocalId = 21, ParentLocalId = 20 };
+        scene.AddOrUpdate(root);
+        scene.AddOrUpdate(child);
+        scene.AddOrUpdate(CreateObject(Guid.NewGuid(), new Vector3(200, 200, 0)) with { LocalId = 30 });
+        var cache = new WorldStaticCellCache();
+        WorldMesh Build(WorldStaticCellCache cells) => WorldMeshBuilder.Build(
+            scene.Capture(),
+            new Vector3(100, 100, 0),
+            400,
+            includeAvatars: false,
+            geometryFilter: WorldGeometryFilter.Static,
+            staticCellCache: cells,
+            reuseStaticCells: true);
+        Build(cache);
+
+        scene.AddOrUpdate(root with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f), Color = new Vector4(0, 1, 0, 1) });
+        var misses = cache.Misses;
+        var reused = Build(cache);
+        Assert.Equal(misses + 3, cache.Misses);
+
+        var fresh = Build(new WorldStaticCellCache());
+        Assert.Equal(fresh.StaticCells.Count, reused.StaticCells.Count);
+        for (var index = 0; index < fresh.StaticCells.Count; index++)
+        {
+            Assert.Equal(fresh.StaticCells[index].ContainsObject(child.Id), reused.StaticCells[index].ContainsObject(child.Id));
+            Assert.Equal(fresh.StaticCells[index].ContainsObject(root.Id), reused.StaticCells[index].ContainsObject(root.Id));
+        }
+
+        Assert.Equal(
+            fresh.StaticCells.Select(static cell => (cell.Center, cell.BoundsRadius)),
+            reused.StaticCells.Select(static cell => (cell.Center, cell.BoundsRadius)));
+    }
+
+    [Fact]
     public void StaticCellCacheReplaysUnchangedCellsExactly()
     {
         var scene = new WorldScene();
@@ -2763,7 +2925,7 @@ public sealed class WorldSceneTests
             staticCellCache: new WorldStaticCellCache(),
             reuseStaticCells: false);
         var freshCell = Assert.Single(fresh.StaticCells, layout => layout.CellIndex == StaticCellTestHelper.RegionCell(0));
-        Assert.Equal(freshCell.PackedVertices, alphaCell.PackedVertices);
+        Assert.Equal(StaticCellTestHelper.WithoutTableCodes(freshCell.PackedVertices), StaticCellTestHelper.WithoutTableCodes(alphaCell.PackedVertices));
         Assert.Equal(freshCell.LocalIndices, alphaCell.LocalIndices);
         Assert.Equal(freshCell.LocalBatches.Count, alphaCell.LocalBatches.Count);
         for (var index = 0; index < freshCell.LocalBatches.Count; index++)
@@ -4193,8 +4355,8 @@ public sealed class WorldSceneTests
             WorldTextureCompressionSupport.BcAvailable = true;
             Assert.Equal(2, scene.ReleaseCompressedTexturePixels());
 
-            // Only the BC payloads plus the 8-byte packed pick mask remain (the RGBA was 2 x 256 bytes).
-            Assert.Equal((2 * compressed.ByteCount) + 8, scene.TextureBytes);
+            // Only the BC payloads plus the 2-byte packed pick mask remain (the RGBA was 2 x 256 bytes).
+            Assert.Equal((2 * compressed.ByteCount) + 2, scene.TextureBytes);
             Assert.True(scene.TryGetTexture(maskId, out var mask));
             Assert.NotNull(mask);
             Assert.Empty(mask.Rgba);
@@ -4215,16 +4377,17 @@ public sealed class WorldSceneTests
         using var compressedUploads = EnableCompressedUploads();
         var scene = new WorldScene();
         var textureId = Guid.NewGuid();
-        // 16x1: texel 9 is transparent, all others opaque; texel 9 exercises the second mask byte.
-        var rgba = Enumerable.Repeat(byte.MaxValue, 16 * 4).ToArray();
-        rgba[(9 * 4) + 3] = 0;
-        scene.ApplyTexture(new WorldTextureAsset(textureId, 16, 1, rgba, HasAlpha: true)
+        // 32x1, every second texel has a bit: 18 is transparent and in the second mask byte; 5 is transparent and not sampled.
+        var rgba = Enumerable.Repeat(byte.MaxValue, 32 * 4).ToArray();
+        rgba[(18 * 4) + 3] = 0;
+        rgba[(5 * 4) + 3] = 0;
+        scene.ApplyTexture(new WorldTextureAsset(textureId, 32, 1, rgba, HasAlpha: true)
         {
             Compressed = new WorldCompressedTexture(
                 WorldTextureCompression.Bc1,
-                16,
+                32,
                 1,
-                new byte[][] { new byte[16] }),
+                new byte[][] { new byte[32] }),
         });
 
         Assert.True(scene.TryGetTexture(textureId, out var texture));
@@ -4233,10 +4396,46 @@ public sealed class WorldSceneTests
         Assert.Null(texture.MipLevels);
         Assert.NotNull(texture.PickAlphaMask);
         Assert.True(texture.IsPickAlphaVisible(0, 0));
-        Assert.True(texture.IsPickAlphaVisible(8, 0));
-        Assert.False(texture.IsPickAlphaVisible(9, 0));
-        Assert.True(texture.IsPickAlphaVisible(15, 0));
+        Assert.True(texture.IsPickAlphaVisible(5, 0));
+        Assert.True(texture.IsPickAlphaVisible(17, 0));
+        Assert.False(texture.IsPickAlphaVisible(18, 0));
+        Assert.False(texture.IsPickAlphaVisible(19, 0));
+        Assert.True(texture.IsPickAlphaVisible(31, 0));
         Assert.Equal(2, texture.PickAlphaMask!.Length);
+    }
+
+    [Theory]
+    [InlineData(64, 32)]
+    [InlineData(7, 5)]
+    [InlineData(1, 9)]
+    public void PickMasksFromPixelsAndFromOlderCacheEntriesAgree(int width, int height)
+    {
+        var random = new Random(width * 31 + height);
+        var rgba = new byte[width * height * 4];
+        random.NextBytes(rgba);
+        var full = new byte[((width * height) + 7) >> 3];
+        for (var texel = 0; texel < width * height; texel++)
+        {
+            if (rgba[(texel * 4) + 3] > 32)
+            {
+                full[texel >> 3] |= (byte)(1 << (texel & 7));
+            }
+        }
+
+        var mask = WorldTextureAsset.BuildPickAlphaMask(width, height, rgba)!;
+        Assert.Equal(mask, WorldTextureAsset.HalvePickMask(full, width, height));
+
+        // The answer is the same with the pixels and with only the mask.
+        var pixels = new WorldTextureAsset(Guid.NewGuid(), width, height, rgba, true);
+        var masked = new WorldTextureAsset(Guid.NewGuid(), width, height, [], true) { PickAlphaMask = mask };
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                Assert.Equal(rgba[((((y / 2 * 2) * width) + (x / 2 * 2)) * 4) + 3] > 32, masked.IsPickAlphaVisible(x, y));
+                Assert.Equal(pixels.IsPickAlphaVisible(x, y), masked.IsPickAlphaVisible(x, y));
+            }
+        }
     }
 
     [Fact]

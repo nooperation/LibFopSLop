@@ -1,10 +1,15 @@
+using System.Numerics;
+
 namespace LibFopSLop.Avalonia.World
 {
     /// <summary>
-    /// Exact-length pool for the large arrays a static cell assembly produces (packed vertices, pick
-    /// tags, raw pick indices and batched local indices). Consumers read <c>packed.Length / Stride</c>
-    /// and <c>LocalIndices.Length</c> directly, so an over-sized ArrayPool rental cannot stand in for an
-    /// assembly array; only an array of exactly the requested length is handed back.
+    /// Pool for the large arrays a static cell assembly produces (packed vertices, pick tags, raw pick
+    /// indices and batched local indices). An array handed out may be longer than asked for: the cell types
+    /// carry their vertex and index counts beside the arrays (<see cref="WorldStaticCellGeometry.VertexCount"/>,
+    /// <see cref="WorldStaticCellGeometry.IndexCount"/>, <see cref="WorldPickTable.IndexCount"/>), and whatever
+    /// lies behind the count is left over from an earlier cell. New arrays are rounded up with
+    /// <see cref="RoundUp"/>, because a cell that is still loading grows with every build and would otherwise
+    /// never find an array of its next size.
     /// <para>
     /// Ownership is explicit. When a cell's cached assembly is replaced, the arrays only it referenced are
     /// <see cref="Retire">retired</see> under the build sequence that replaced them. They are still
@@ -29,6 +34,9 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>Released arrays not rented within this many build sequences are dropped.</summary>
         public const long MaximumIdleSequences = 8;
 
+        /// <summary>With no array taken or given back for this long the scene has settled, and everything held is let go.</summary>
+        public const long RestMilliseconds = 10_000;
+
         private sealed class PooledBuffer(Array buffer, long bytes, long sequence)
         {
             public Array Buffer { get; } = buffer;
@@ -41,10 +49,11 @@ namespace LibFopSLop.Avalonia.World
 
         private readonly object _gate = new();
         private readonly List<PooledBuffer> _pending = [];
-        private readonly Dictionary<int, List<PooledBuffer>> _freeBytes = [];
-        private readonly Dictionary<int, List<PooledBuffer>> _freeUInts = [];
+        private readonly List<PooledBuffer> _freeBytes = [];
+        private readonly List<PooledBuffer> _freeUInts = [];
         private readonly HashSet<object> _members = new(ReferenceEqualityComparer.Instance);
         private long _pendingBytes;
+        private long _lastUse = Environment.TickCount64;
         private long _pooledBytes;
         private long _rents;
         private long _rentedBytes;
@@ -96,7 +105,23 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        /// <summary>A released byte array of exactly <paramref name="length"/> elements, or null.</summary>
+        /// <summary>
+        /// The length to allocate for a large array of <paramref name="length"/> elements: the next of eight steps
+        /// between two powers of two, so at most an eighth more. Lengths too small to pool are returned as they are.
+        /// </summary>
+        public static int RoundUp(int length, int elementSize)
+        {
+            if ((long)length * elementSize < MinimumPooledBytes)
+            {
+                return length;
+            }
+
+            var step = 1L << (BitOperations.Log2((uint)length) - 3);
+            var rounded = (length + step - 1) / step * step;
+            return rounded * elementSize > Array.MaxLength ? length : (int)rounded;
+        }
+
+        /// <summary>The shortest released byte array with room for <paramref name="length"/> elements and at most half as many again, or null.</summary>
         public byte[]? RentBytes(int length)
         {
             if (length < MinimumPooledBytes)
@@ -104,10 +129,10 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
-            return Rent(_freeBytes, length, length) as byte[];
+            return Rent(_freeBytes, length) as byte[];
         }
 
-        /// <summary>A released uint array of exactly <paramref name="length"/> elements, or null.</summary>
+        /// <summary>The shortest released uint array with room for <paramref name="length"/> elements and at most half as many again, or null.</summary>
         public uint[]? RentUInts(int length)
         {
             if ((long)length * sizeof(uint) < MinimumPooledBytes)
@@ -115,29 +140,37 @@ namespace LibFopSLop.Avalonia.World
                 return null;
             }
 
-            return Rent(_freeUInts, length, (long)length * sizeof(uint)) as uint[];
+            return Rent(_freeUInts, length) as uint[];
         }
 
-        private Array? Rent(Dictionary<int, List<PooledBuffer>> free, int length, long bytes)
+        private Array? Rent(List<PooledBuffer> free, int length)
         {
+            var longest = length + (length / 2L);
             lock (_gate)
             {
-                if (free.TryGetValue(length, out var list) == false || list.Count == 0)
+                var best = -1;
+                for (var index = 0; index < free.Count; index++)
+                {
+                    var candidate = free[index].Buffer.Length;
+                    if (candidate >= length && candidate <= longest && (best < 0 || candidate < free[best].Buffer.Length))
+                    {
+                        best = index;
+                    }
+                }
+
+                if (best < 0)
                 {
                     return null;
                 }
 
-                var entry = list[^1];
-                list.RemoveAt(list.Count - 1);
-                if (list.Count == 0)
-                {
-                    free.Remove(length);
-                }
-
+                _lastUse = Environment.TickCount64;
+                var entry = free[best];
+                free[best] = free[^1];
+                free.RemoveAt(free.Count - 1);
                 _members.Remove(entry.Buffer);
                 _pooledBytes -= entry.Bytes;
                 Interlocked.Increment(ref _rents);
-                Interlocked.Add(ref _rentedBytes, bytes);
+                Interlocked.Add(ref _rentedBytes, entry.Bytes);
                 return entry.Buffer;
             }
         }
@@ -167,6 +200,7 @@ namespace LibFopSLop.Avalonia.World
                     return;
                 }
 
+                _lastUse = Environment.TickCount64;
                 _pending.Add(new PooledBuffer(buffer, bytes, sequence));
                 _pendingBytes += bytes;
                 Interlocked.Add(ref _retiredBytes, bytes);
@@ -214,14 +248,7 @@ namespace LibFopSLop.Avalonia.World
                     }
 
                     entry.Sequence = sequence;
-                    var free = entry.Buffer is byte[] ? _freeBytes : _freeUInts;
-                    if (free.TryGetValue(entry.Buffer.Length, out var list) == false)
-                    {
-                        list = [];
-                        free[entry.Buffer.Length] = list;
-                    }
-
-                    list.Add(entry);
+                    (entry.Buffer is byte[] ? _freeBytes : _freeUInts).Add(entry);
                     _pooledBytes += entry.Bytes;
                 }
 
@@ -231,37 +258,41 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
-        private void DropIdle(Dictionary<int, List<PooledBuffer>> free, long sequence)
+        private void DropIdle(List<PooledBuffer> free, long sequence)
         {
-            List<int>? emptied = null;
-            foreach (var (length, list) in free)
+            for (var index = free.Count - 1; index >= 0; index--)
             {
-                for (var index = list.Count - 1; index >= 0; index--)
+                var entry = free[index];
+                if (sequence - entry.Sequence <= MaximumIdleSequences)
                 {
-                    var entry = list[index];
-                    if (sequence - entry.Sequence <= MaximumIdleSequences)
-                    {
-                        continue;
-                    }
-
-                    list.RemoveAt(index);
-                    _members.Remove(entry.Buffer);
-                    _pooledBytes -= entry.Bytes;
-                    Interlocked.Add(ref _droppedBytes, entry.Bytes);
+                    continue;
                 }
 
-                if (list.Count == 0)
-                {
-                    (emptied ??= []).Add(length);
-                }
+                free[index] = free[^1];
+                free.RemoveAt(free.Count - 1);
+                _members.Remove(entry.Buffer);
+                _pooledBytes -= entry.Bytes;
+                Interlocked.Add(ref _droppedBytes, entry.Bytes);
             }
+        }
 
-            if (emptied is not null)
+        /// <summary>
+        /// Leaves everything to the garbage collector once nothing was rented or retired for <see cref="RestMilliseconds"/>:
+        /// up to hundreds of megabytes are worth holding only while cells are being rebuilt. Safe for pending arrays
+        /// too, which their last readers simply keep. True when something was let go.
+        /// </summary>
+        public bool DropAfterRest(long now)
+        {
+            lock (_gate)
             {
-                foreach (var length in emptied)
+                if (_members.Count == 0 || now - _lastUse < RestMilliseconds)
                 {
-                    free.Remove(length);
+                    return false;
                 }
+
+                Interlocked.Add(ref _droppedBytes, _pendingBytes + _pooledBytes);
+                Clear();
+                return true;
             }
         }
 

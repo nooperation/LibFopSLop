@@ -78,6 +78,24 @@ public sealed class WorldTextureArrayTests
     }
 
     [Fact]
+    public void LitePagesStopGrowingSooner()
+    {
+        var allocator = new WorldTextureArrayAllocator
+        {
+            MaximumLayers = WorldTextureArrayAllocator.LayerCeiling,
+            PageByteLimit = WorldTextureArrayAllocator.LitePageBytes,
+        };
+        var shape = new WorldTextureArrayClass(Bc1, 512, 512, 8);
+        var capacities = new List<int>();
+        for (var index = 0; index < 5; index++)
+        {
+            capacities.Add(allocator.AddPage(shape, 175_000).Capacity);
+        }
+
+        Assert.Equal([23, 47, 95, 95, 95], capacities);
+    }
+
+    [Fact]
     public void FreedLayersAreReusedOldestFirstAndAnEmptyPageIsReported()
     {
         var allocator = new WorldTextureArrayAllocator();

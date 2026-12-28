@@ -542,8 +542,8 @@ public sealed class WorldMeshPickerTests
         var textureId = new Guid("c9c9c9c9-c9c9-c9c9-c9c9-c9c9c9c9c9c9");
         var nearId = new Guid("dadadada-dada-dada-dada-dadadadadada");
         var farId = new Guid("ecececec-ecec-ecec-ecec-ecececececec");
-        // Row 0 (top of the decoded image), column 0 is fully transparent; every other texel is opaque.
-        var rgba = new byte[2 * 2 * 4];
+        // The top left quarter of the decoded image is fully transparent, the rest opaque (the mask has a bit for 2 x 2 texels).
+        var rgba = new byte[4 * 4 * 4];
         for (var offset = 0; offset < rgba.Length; offset += 4)
         {
             rgba[offset] = 255;
@@ -552,10 +552,14 @@ public sealed class WorldMeshPickerTests
             rgba[offset + 3] = 255;
         }
 
-        rgba[3] = 0;
+        foreach (var texel in new[] { 0, 1, 4, 5 })
+        {
+            rgba[(texel * 4) + 3] = 0;
+        }
+
         var textures = new Dictionary<Guid, WorldTextureAsset>
         {
-            [textureId] = new WorldTextureAsset(textureId, 2, 2, rgba, HasAlpha: true),
+            [textureId] = new WorldTextureAsset(textureId, 4, 4, rgba, HasAlpha: true),
         };
 
         WorldMesh CreateMesh(bool flipTextureV)

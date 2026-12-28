@@ -306,6 +306,8 @@ namespace LibFopSLop.Avalonia.Controls
             /// <summary>Index range override (-1: the batch's own range).</summary>
             public int IndexStart;
             public int IndexCount;
+            /// <summary>Static runs: which array layers the draw reads (<see cref="WorldBlendLayerKeys"/>), or -1.</summary>
+            public int LayerKey;
             /// <summary>Index into the frame's particle batches, or -1.</summary>
             public int ParticleBatch;
             public Vector3 Center;
@@ -346,6 +348,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Order = batchIndex,
                     IndexStart = -1,
                     IndexCount = -1,
+                    LayerKey = -1,
                     ParticleBatch = -1,
                     Center = center,
                     NearDepth = depth - radius,
@@ -475,6 +478,7 @@ namespace LibFopSLop.Avalonia.Controls
             public WorldDrawBatch Batch;
             public int IndexStart;
             public int IndexCount;
+            public int LayerKey;
             public float Depth;
             public float NearDepth;
             public float MinY;
@@ -497,7 +501,10 @@ namespace LibFopSLop.Avalonia.Controls
             public required int[] FaceIndexCount { get; init; }
             public required Vector3[] FaceCenter { get; init; }
             public required Vector3[] FaceHalfExtent { get; init; }
-            /// <summary>Cell-local vertex indices of every face, concatenated.</summary>
+            /// <summary>
+            /// The cell's own batched indices, which the face ranges point into. Pooled with the cell: read only while
+            /// the cell is drawn, like <see cref="WorldStaticCellLayout.LocalIndices"/> itself.
+            /// </summary>
             public required uint[] Indices { get; init; }
 
             public int FaceCount => FaceIndexStart.Length;
@@ -554,7 +561,6 @@ namespace LibFopSLop.Avalonia.Controls
             var faceCounts = new List<int>();
             var centers = new List<Vector3>();
             var halves = new List<Vector3>();
-            var faceIndices = new List<uint>();
             for (var batchIndex = 0; batchIndex < batches.Length; batchIndex++)
             {
                 var batch = batches[batchIndex];
@@ -579,6 +585,13 @@ namespace LibFopSLop.Avalonia.Controls
                     var c = indices[index + 2];
                     if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
                     {
+                        // A face is one range of indices, so a triangle that is left out ends it
+                        if (open)
+                        {
+                            CloseFace(index, minimum, maximum);
+                            open = false;
+                        }
+
                         continue;
                     }
 
@@ -587,12 +600,12 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         if (open)
                         {
-                            CloseFace(minimum, maximum);
+                            CloseFace(index, minimum, maximum);
                         }
 
                         open = true;
                         currentTag = tag;
-                        faceStarts.Add(faceIndices.Count);
+                        faceStarts.Add(index);
                         minimum = new Vector3(float.PositiveInfinity);
                         maximum = new Vector3(float.NegativeInfinity);
                     }
@@ -602,14 +615,11 @@ namespace LibFopSLop.Avalonia.Controls
                     var pc = ReadPackedPosition(vertices, c);
                     minimum = Vector3.Min(minimum, Vector3.Min(pa, Vector3.Min(pb, pc)));
                     maximum = Vector3.Max(maximum, Vector3.Max(pa, Vector3.Max(pb, pc)));
-                    faceIndices.Add(a);
-                    faceIndices.Add(b);
-                    faceIndices.Add(c);
                 }
 
                 if (open)
                 {
-                    CloseFace(minimum, maximum);
+                    CloseFace(stop, minimum, maximum);
                 }
 
                 end[batchIndex] = faceStarts.Count;
@@ -632,12 +642,12 @@ namespace LibFopSLop.Avalonia.Controls
                 FaceIndexCount = faceCounts.ToArray(),
                 FaceCenter = centers.ToArray(),
                 FaceHalfExtent = halves.ToArray(),
-                Indices = faceIndices.ToArray(),
+                Indices = indices,
             };
 
-            void CloseFace(Vector3 min, Vector3 max)
+            void CloseFace(int faceEnd, Vector3 min, Vector3 max)
             {
-                faceCounts.Add(faceIndices.Count - faceStarts[^1]);
+                faceCounts.Add(faceEnd - faceStarts[^1]);
                 centers.Add((min + max) * 0.5f);
                 halves.Add((max - min) * 0.5f);
             }
@@ -716,6 +726,7 @@ namespace LibFopSLop.Avalonia.Controls
                     Order = index,
                     IndexStart = run.IndexStart,
                     IndexCount = run.IndexCount,
+                    LayerKey = run.LayerKey,
                     ParticleBatch = -1,
                     Center = run.Center,
                     NearDepth = run.NearDepth,
@@ -732,6 +743,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             if (_staticBlendSortValid == false
                 || _sortedBlendVertexArrayStale == true
+                || _staticBlendSortTolerance != StaticBlendTolerance
+                || StaticBlendLayersAreCurrent() == false
                 || _staticBlendSortedCandidates.Count != _staticBlendCandidates.Count
                 || Vector3.DistanceSquared(eye, _staticBlendSortEye) > _transparentResortDistance * _transparentResortDistance
                 || Vector3.Dot(forward, _staticBlendSortForward) < _transparentResortCosine)
@@ -770,6 +783,7 @@ namespace LibFopSLop.Avalonia.Controls
             EnsureCapacity(ref _staticBlendFaceOrder, faceTotal);
             EnsureCapacity(ref _staticBlendFaceRun, faceTotal);
             _staticBlendKeyMaterials.Clear();
+            _staticBlendKeySlots.Clear();
             Array.Clear(_staticBlendKeyFaces);
             Array.Clear(_staticBlendKeyIndices);
             var faces = _staticBlendFaces;
@@ -779,7 +793,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 ref readonly var candidate = ref candidates[candidateIndex];
                 var table = candidate.Cell.BlendFaces!;
-                var key = FindStaticBlendKey(candidate.Batch.Material);
+                var key = FindStaticBlendKey(candidate.Batch.Material, candidate.Batch.BlendSlot);
                 for (var face = table.BatchFirstFace[candidate.BatchIndex]; face < table.BatchFaceEnd[candidate.BatchIndex]; face++)
                 {
                     var center = table.FaceCenter[face];
@@ -809,12 +823,15 @@ namespace LibFopSLop.Avalonia.Controls
             _staticBlendIndexCount = indexTotal;
             Array.Sort(_staticBlendFaceKeys, _staticBlendFaceOrder, 0, count);
 
+            AssignStaticBlendLayers();
             var builder = _staticBlendRunBuilder;
             builder.Reset();
+            _staticBlendSortTolerance = StaticBlendTolerance;
             for (var sorted = 0; sorted < count; sorted++)
             {
                 ref readonly var face = ref faces[_staticBlendFaceOrder[sorted]];
-                _staticBlendFaceRun[sorted] = builder.Add(face.Key, face.Bounds, face.Depth);
+                builder.OverlapTolerance = _staticBlendSortTolerance * MathF.Max(0f, face.Depth);
+                _staticBlendFaceRun[sorted] = builder.Add(_staticBlendRunKeys[face.Key], face.Bounds, face.Depth);
             }
 
             _staticBlendPulledForward = builder.PulledForward;
@@ -871,6 +888,9 @@ namespace LibFopSLop.Avalonia.Controls
                 {
                     run.Batch = candidate.Batch;
                     run.Center = center;
+                    // Run keys below the number of layer keys are layer keys (AssignStaticBlendLayers)
+                    var runKey = _staticBlendRunKeys[face.Key];
+                    run.LayerKey = runKey < _staticBlendLayers.Count ? runKey : -1;
                 }
 
                 run.MinY = MathF.Min(run.MinY, center.Y - half.Y);
@@ -927,6 +947,7 @@ namespace LibFopSLop.Avalonia.Controls
                     glow = material.Glow,
                     autoDetect = material.AutoDetectAlpha,
                     textureAlpha = texture is null ? "missing" : texture.HasAlpha == false ? "opaque" : texture.IsAlphaMask ? "mask" : "soft",
+                    nearlyMask = texture?.IsNearlyAlphaMask,
                     textureSize = texture is null ? null : $"{texture.Width}x{texture.Height}",
                     // Share of the texels that are neither clear nor solid: what a 0.5 cutoff would get wrong.
                     softShare = texture is { HasAlpha: true, Rgba.Length: > 0 }
@@ -943,21 +964,156 @@ namespace LibFopSLop.Avalonia.Controls
             return rows.Select(static row => row.Row).ToArray();
         }
 
-        private int FindStaticBlendKey(WorldSurfaceMaterial material)
+        private int FindStaticBlendKey(WorldSurfaceMaterial material, int slot)
         {
             var keys = _staticBlendKeyMaterials;
             for (var index = 0; index < keys.Count; index++)
             {
                 var existing = keys[index];
-                if (ReferenceEquals(existing, material)
-                    || (existing.TextureId == material.TextureId && existing.Equals(material)))
+                if (_staticBlendKeySlots[index] == slot
+                    && (ReferenceEquals(existing, material)
+                        || (existing.TextureId == material.TextureId && existing.Equals(material))))
                 {
                     return index;
                 }
             }
 
             keys.Add(material);
+            _staticBlendKeySlots.Add(slot);
             return keys.Count - 1;
+        }
+
+        // Blended faces whose materials differ only in the base texture go into one draw when their textures lie in one
+        // array page, as the opaque batches do (StaticArena, "Layer merging").
+        private readonly List<int> _staticBlendKeySlots = new(64);
+        private readonly WorldBlendLayerKeys _staticBlendLayers = new();
+        private readonly List<StaticBlendKeyTexture> _staticBlendKeyTextures = new(64);
+        private int[] _staticBlendRunKeys = [];
+        private bool _staticBlendLayerMerge = true;
+        private bool _staticBlendLayersAllowed;
+        private float? _staticBlendToleranceOverride;
+        private float _staticBlendSortTolerance;
+
+        /// <summary>
+        /// Lite mode: surfaces whose distance differs by less than this share of it may be drawn in either order. The
+        /// wrong one is a slightly different tint where two see-through surfaces lie close behind each other; the
+        /// right one everywhere cost a draw for nearly every face.
+        /// </summary>
+        private const float LiteBlendTolerance = 0.1f;
+
+        private float StaticBlendTolerance => _staticBlendToleranceOverride ?? (_liteMode ? LiteBlendTolerance : 0f);
+
+        private readonly record struct StaticBlendKeyTexture(Guid TextureId, uint Page, int Layer);
+
+        private bool CanMergeBlendLayers()
+        {
+            return _staticBlendLayerMerge && _staticLayerMergeEnabled && DebugUvChecker == false && _worldOverrideHandle == 0;
+        }
+
+        private StaticBlendKeyTexture LocateBlendTexture(Guid textureId)
+        {
+            if (TryGetBaseTexture(textureId, out var texture) == false || texture.ArrayPage is not { } page)
+            {
+                return new StaticBlendKeyTexture(textureId, 0, 0);
+            }
+
+            texture.LastAccess = ++_textureAccessSequence;
+            return new StaticBlendKeyTexture(textureId, page.Handle, texture.ArrayLayer);
+        }
+
+        /// <summary>Whether every texture is still where the runs were built to read it (a new size or a page drain moves it).</summary>
+        private bool StaticBlendLayersAreCurrent()
+        {
+            if (CanMergeBlendLayers() != _staticBlendLayersAllowed)
+            {
+                return false;
+            }
+
+            if (_staticBlendLayersAllowed)
+            {
+                foreach (var known in _staticBlendKeyTextures)
+                {
+                    if (LocateBlendTexture(known.TextureId) != known)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Gives every material key its run key: that of the layer key it can share draws under, numbered from 0, or one
+        /// of its own after those.
+        /// </summary>
+        private void AssignStaticBlendLayers()
+        {
+            var keys = _staticBlendKeyMaterials;
+            EnsureCapacity(ref _staticBlendRunKeys, keys.Count);
+            _staticBlendLayers.Reset();
+            _staticBlendKeyTextures.Clear();
+            _staticBlendLayersAllowed = CanMergeBlendLayers();
+            for (var index = 0; index < keys.Count; index++)
+            {
+                _staticBlendRunKeys[index] = -1;
+                if (_staticBlendLayersAllowed == false)
+                {
+                    continue;
+                }
+
+                var texture = LocateBlendTexture(keys[index].TextureId);
+                _staticBlendKeyTextures.Add(texture);
+                if (texture.Page != 0 && _staticBlendKeySlots[index] >= 0)
+                {
+                    _staticBlendRunKeys[index] = _staticBlendLayers.Find(keys[index].WithoutBaseTexture(), texture.Page, _staticBlendKeySlots[index], texture.Layer);
+                }
+            }
+
+            for (var index = 0; index < keys.Count; index++)
+            {
+                if (_staticBlendRunKeys[index] < 0)
+                {
+                    _staticBlendRunKeys[index] = _staticBlendLayers.Count + index;
+                }
+            }
+        }
+
+        private bool _blendLayerDraw;
+
+        private void FinishBlendLayers()
+        {
+            _layerMergedDraw = false;
+            _blendLayerDraw = false;
+        }
+
+        /// <summary>Loads the layers a run reads, before its draws; <see cref="FinishBlendLayers"/> comes after them.</summary>
+        private void PrepareBlendLayers(OpenGlApi api, int layerKey)
+        {
+            if (layerKey < 0)
+            {
+                return;
+            }
+
+            _layerMergedDraw = true;
+            _blendLayerDraw = true;
+            var rows = _staticBlendLayers.UsedRows(layerKey);
+            var layers = _staticBlendLayers.Layers(layerKey);
+            for (var row = 0; row < WorldBlendLayerKeys.Slots / 4; row++)
+            {
+                if ((rows & (1u << row)) != 0)
+                {
+                    var offset = row * 4;
+                    SetMaterialUniform4f(
+                        api,
+                        MaterialUniformSlot.MergeLayers0 + row,
+                        _mergeLayersLocations[row],
+                        layers[offset],
+                        layers[offset + 1],
+                        layers[offset + 2],
+                        layers[offset + 3]);
+                }
+            }
         }
 
         private static void EnsureCapacity<T>(ref T[] array, int required)
@@ -1299,6 +1455,7 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     api.BindVertexArray(entry.VertexArray);
+                    PrepareBlendLayers(api, entry.LayerKey);
                     if (suppress)
                     {
                         DrawBatch(api, batch, entry.Skin, indexStartOverride: entry.IndexStart, indexCountOverride: entry.IndexCount, glowAttenuate: true);
@@ -1309,6 +1466,8 @@ namespace LibFopSLop.Avalonia.Controls
                     {
                         DrawBatch(api, batch, entry.Skin, glowMask: true, indexStartOverride: entry.IndexStart, indexCountOverride: entry.IndexCount);
                     }
+
+                    FinishBlendLayers();
                 }
             }
         }
@@ -1389,7 +1548,9 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 api.BindVertexArray(entry.VertexArray);
+                PrepareBlendLayers(api, entry.LayerKey);
                 DrawBatch(api, batch, entry.Skin, indexStartOverride: entry.IndexStart, indexCountOverride: entry.IndexCount);
+                FinishBlendLayers();
                 _depthOfFieldAlphaDraws++;
             }
 
@@ -1412,9 +1573,17 @@ namespace LibFopSLop.Avalonia.Controls
             float? resortAngleDegrees,
             bool? glowScreenCull = null,
             bool? sceneGlow = null,
-            bool? sceneGlowAfterWaterMask = null)
+            bool? sceneGlowAfterWaterMask = null,
+            bool? layerMerge = null,
+            float? tolerance = null)
         {
             EnsureUiThread();
+            _staticBlendLayerMerge = layerMerge ?? _staticBlendLayerMerge;
+            if (tolerance is { } share)
+            {
+                _staticBlendToleranceOverride = share < 0f ? null : share;
+            }
+
             if (sceneGlow is { } inPassGlow)
             {
                 _sceneGlowEnabled = inPassGlow;
@@ -1486,6 +1655,11 @@ namespace LibFopSLop.Avalonia.Controls
                 staticIndices = _staticBlendIndexCount,
                 staticRuns = _staticBlendRuns.Count,
                 staticMaterialKeys = _staticBlendMaterialKeys,
+                // Draws whose faces may have any of several textures of one array page, and the share of the distance
+                // within which the order of two overlapping surfaces is left open.
+                staticLayerKeys = _staticBlendLayers.Count,
+                staticLayerRuns = _staticBlendRuns.Count(static run => run.LayerKey >= 0),
+                staticTolerance = _staticBlendSortTolerance,
                 staticKeys = StaticBlendKeyCensus(),
                 staticPulledForward = _staticBlendPulledForward,
                 staticCappedJoins = _staticBlendCappedJoins,

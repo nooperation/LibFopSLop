@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
+using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
@@ -118,6 +119,10 @@ namespace LibFopSLop.Avalonia.Controls
         // A long pan decodes a new tile for every step; keep only a bounded window so the map cannot
         // grow the process by hundreds of MB per hour of exploring.
         private const int MaximumCachedTiles = 512;
+
+        // Two screens of region names on the world map; what is over is shaped again
+        private const int MaximumShapedTexts = 4096;
+        private readonly Dictionary<(string Text, double Size, IBrush Brush), TextLayout> _shapedTexts = [];
         private bool _dragging;
         private bool _dragPanned;
         private Point _dragStart;
@@ -532,6 +537,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnDetachedFromVisualTree(e);
             ClearTileCache();
+            ClearShapedTexts();
         }
 
         private void ClearTileCache()
@@ -597,19 +603,45 @@ namespace LibFopSLop.Avalonia.Controls
                 // from hiding neighbouring region labels at tighter zoom levels.
                 using (context.PushClip(cell.Intersect(new Rect(Bounds.Size))))
                 {
-                    var text = new FormattedText(
-                        ShowCoordinates ? LabelWithCoordinates(label) : label.Name,
-                        CultureInfo.CurrentCulture,
-                        FlowDirection.LeftToRight,
-                        Typeface.Default,
-                        Math.Clamp(scale / 14, 9, 13),
-                        LabelForeground);
+                    var text = ShapeText(ShowCoordinates ? LabelWithCoordinates(label) : label.Name, Math.Clamp(scale / 14, 9, 13), LabelForeground);
                     var x = cell.X + 3;
                     var y = cell.Y + 2;
                     context.FillRectangle(LabelBackground, new Rect(x - 3, y - 1, text.Width + 6, text.Height + 2), 3);
-                    context.DrawText(text, new Point(x, y));
+                    text.Draw(context, new Point(x, y));
                 }
             }
+        }
+
+        /// <summary>
+        /// A label laid out once and drawn many times. The mini map draws again with every turn of the camera, and
+        /// shaping each name anew (FormattedText does it for its size and again to draw) was a tenth of the UI
+        /// thread's time while the camera moved among 50 people.
+        /// </summary>
+        private TextLayout ShapeText(string text, double size, IBrush brush)
+        {
+            if (_shapedTexts.TryGetValue((text, size, brush), out var known))
+            {
+                return known;
+            }
+
+            if (_shapedTexts.Count >= MaximumShapedTexts)
+            {
+                ClearShapedTexts();
+            }
+
+            var layout = new TextLayout(text, Typeface.Default, size, brush);
+            _shapedTexts[(text, size, brush)] = layout;
+            return layout;
+        }
+
+        private void ClearShapedTexts()
+        {
+            foreach (var layout in _shapedTexts.Values)
+            {
+                layout.Dispose();
+            }
+
+            _shapedTexts.Clear();
         }
 
         private void DrawDots(DrawingContext context, double scale, double viewLeft, double viewTop)
@@ -653,13 +685,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var text = new FormattedText(
-                    entry.Dot.IsSelf == true ? "You" : entry.Dot.Name,
-                    CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    Typeface.Default,
-                    11,
-                    LabelForeground);
+                var text = ShapeText(entry.Dot.IsSelf == true ? "You" : entry.Dot.Name, 11, LabelForeground);
                 var radius = entry.Dot.IsSelf == true || entry.Dot.IsLandmark == true ? 7 : 5;
                 if (TryFindLabelOrigin(text, entry.X, entry.Y, radius, occupied, out var origin) == false)
                 {
@@ -667,7 +693,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 context.FillRectangle(LabelBackground, new Rect(origin.X - 3, origin.Y - 1, text.Width + 6, text.Height + 2), 3);
-                context.DrawText(text, origin);
+                text.Draw(context, origin);
             }
         }
 
@@ -739,14 +765,8 @@ namespace LibFopSLop.Avalonia.Controls
                     context.DrawRectangle(brush, OtherPen, box, 3, 3);
                 }
 
-                var text = new FormattedText(
-                    glyph,
-                    CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    Typeface.Default,
-                    9,
-                    glyphBrush);
-                context.DrawText(text, new Point(x - text.Width / 2, y - text.Height / 2));
+                var text = ShapeText(glyph, 9, glyphBrush);
+                text.Draw(context, new Point(x - text.Width / 2, y - text.Height / 2));
             }
         }
 
@@ -773,7 +793,7 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         private bool TryFindLabelOrigin(
-            FormattedText text,
+            TextLayout text,
             double dotX,
             double dotY,
             double radius,

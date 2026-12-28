@@ -27,6 +27,11 @@ namespace LibFopSLop.Avalonia.Services
         private const int MaximumAvatarBakedDimension = 512;
 
         /// <summary>
+        /// Lite mode: the skins of avatars further than a few metres, most of which are pictures of 256 pixels there.
+        /// </summary>
+        private const int LiteAvatarBakedDimension = 256;
+
+        /// <summary>
         /// The self avatar's bakes decode up to this size. The official viewer boosts its own bakes
         /// (BOOST_AVATAR_BAKED_SELF >= BOOST_HIGH skips the resolution clamp, llviewertexture.cpp:1755) and
         /// sizes remote bakes from the avatar's pixel area; remote bakes stay at 512 here to bound memory
@@ -96,10 +101,22 @@ namespace LibFopSLop.Avalonia.Services
         // fetch window wider than decode throughput cannot pile up undecoded bytes.
         private const int MaximumAwaitingDecode = 48;
         private int _awaitingDecode;
+
+        // Coarse first (lite mode): what waits is mostly the first 8 KB of a file, so the line may be long. Then the fetches do not wait
+        // for the decodes, and the average colour of everything is known early (TextureColors).
+        private const int MaximumAwaitingCoarse = 4096;
+        private const long MaximumAwaitingBytes = 32L * 1024 * 1024;
+        private long _awaitingBytes;
+        private readonly PriorityLine _decodeLine = new(WorldWorkBudget.Capacity + 1);
         private static readonly AsyncLocal<DownloadSlot?> s_slot = new();
 
-        private sealed class DownloadSlot(long started)
+        private sealed class DownloadSlot(long started, CacheEntry entry)
         {
+            public CacheEntry Entry { get; } = entry;
+
+            /// <summary>Size of what was fetched, counted in _awaitingBytes.</summary>
+            public int Bytes { get; set; }
+
             public long Started { get; } = started;
 
             public bool Released { get; set; }
@@ -154,6 +171,8 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompressDecodeTicks;
         private long _jpeg2000DecodeTicksTotal;
         private long _jpeg2000Decodes;
+        private readonly (long Count, long Ticks)[] _decodesBySize = new (long, long)[12];
+        private static readonly TimeSpan s_slowDecode = TimeSpan.FromMilliseconds(50);
         private long _bcCompressTicksTotal;
         private long _bcCompressions;
         private long _bcCompressSkippedNoBcHost;
@@ -191,6 +210,14 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Cumulative wall-clock milliseconds spent in JPEG2000 decode (decoder A/B metric).</summary>
         public double Jpeg2000DecodeTotalMilliseconds =>
             Interlocked.Read(ref _jpeg2000DecodeTicksTotal) * 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>Decodes and their milliseconds by the size asked for, avatar skins apart.</summary>
+        public object[] DescribeDecodesBySize() =>
+        [
+            .. _decodesBySize
+                .Select(static (item, index) => new { size = 128 << (index % 6), bake = index >= 6, decodes = item.Count, milliseconds = item.Ticks / 1000 })
+                .Where(static item => item.decodes > 0),
+        ];
 
         /// <summary>JPEG2000 decodes counted in <see cref="Jpeg2000DecodeTotalMilliseconds"/>.</summary>
         public long Jpeg2000Decodes => Interlocked.Read(ref _jpeg2000Decodes);
@@ -494,6 +521,9 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>The lowest demand bucket: after everything visible, at 128 pixels.</summary>
+        internal const int OffScreenPriority = 4;
+
         /// <summary>
         /// Demand bucket for a surface: 0 for large or near coverage through 3 for tiny/distant surfaces,
         /// and 4 for surfaces outside the view cone so visible work wins while they are hidden.
@@ -502,7 +532,7 @@ namespace LibFopSLop.Avalonia.Services
         {
             if (offScreen == true)
             {
-                return 4;
+                return OffScreenPriority;
             }
 
             return projectedRadiusOverDistance >= 0.25f
@@ -533,7 +563,7 @@ namespace LibFopSLop.Avalonia.Services
 
         public long MeasureDiskCache() => _diskCache?.Measure() ?? 0;
 
-        public long ClearDiskCache() => _diskCache?.Clear() ?? 0;
+        public long ClearDiskCache() => (_diskCache?.Clear() ?? 0) + TextureColors.Shared.Clear();
 
         internal WorldTextureAssetService(DecodedTextureDiskCache? diskCache = null)
         {
@@ -571,6 +601,73 @@ namespace LibFopSLop.Avalonia.Services
                 2 => Math.Min(cap, 256),
                 _ => Math.Min(cap, 128),
             };
+        }
+
+        private volatile bool _fittingReads;
+
+        /// <summary>
+        /// Lite mode: a texture is read from the decoded cache at the size it is uploaded at, not at the tier's largest. Of 1,300
+        /// textures read at 512 pixels in a city some 90 were near enough for it; the card got 256 pixels of the others.
+        /// </summary>
+        public bool FittingReads
+        {
+            get => _fittingReads;
+            set => _fittingReads = value;
+        }
+
+        /// <summary>The smallest size a warm texture is read at while <see cref="FittingReads"/> is on: what lite mode uploads at least.</summary>
+        internal const int FittingReadFloor = Controls.WorldViewport.LiteDemandUploadDimension;
+
+        /// <summary>The size a texture wanted at <paramref name="wanted"/> pixels is looked up at first in the decoded cache.</summary>
+        internal static int SelectWarmDimension(int wanted, int largest, bool fitting) =>
+            fitting ? Math.Min(largest, Math.Max(wanted, FittingReadFloor)) : largest;
+
+        private volatile bool _coarseFirst;
+        private long _coarseStarts;
+        private long _coarseSkins;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, RoughSkin> _roughSkins = new();
+
+        /// <summary>
+        /// Lite mode: while many textures wait, each comes at <see cref="CoarseDimension"/> from the beginning of its file first,
+        /// and what is wanted larger follows when nothing else is left to decode. On two processors in a city 246 textures at
+        /// 512 pixels took 13.6 s, and 2,500 small ones that need 7 s together stood behind them.
+        /// </summary>
+        public bool CoarseFirst
+        {
+            get => _coarseFirst;
+            set => _coarseFirst = value;
+        }
+
+        /// <summary>A region is being entered: everything comes coarse first, before the line has grown.</summary>
+        public bool IsSettling
+        {
+            get => _isSettling;
+            set => _isSettling = value;
+        }
+
+        private volatile bool _isSettling;
+
+        internal const int CoarseDimension = 128;
+
+        /// <summary>
+        /// The smallest size that is worth two decodes: 256 pixels from the beginning of the file take 9 ms, against 5 ms for the
+        /// coarse picture and 21 ms for the whole file later.
+        /// </summary>
+        private const int CoarseFrom = 512;
+        private const int CoarseBytes = 8192;
+
+        /// <summary>With fewer loads waiting than this, each comes at its size at once.</summary>
+        internal const int CoarseBacklog = 32;
+
+        /// <summary>World textures and avatar skins that came coarse first.</summary>
+        public (long World, long Skins) CoarseStarts => (Interlocked.Read(ref _coarseStarts), Interlocked.Read(ref _coarseSkins));
+
+        private WorldWorkPriority UpgradePriority => _coarseFirst ? WorldWorkPriority.Low : WorldWorkPriority.Normal;
+
+        /// <summary>A skin of which only a rough picture was made yet: its file, and the one job that makes the finished one.</summary>
+        private sealed record RoughSkin(byte[] Bytes, int Dimension, bool PixelsRequired)
+        {
+            public Lazy<Task>? Finish { get; set; }
         }
 
         private volatile bool _savesData;
@@ -680,7 +777,8 @@ namespace LibFopSLop.Avalonia.Services
                 startPriority,
                 retainResult: prioritize,
                 fullDownload: progressive ? FullDownload : null,
-                pixelsRequired: pixelsRequired);
+                pixelsRequired: pixelsRequired,
+                coarse: progressive == false || pixelsRequired ? CoarseUse.Never : prioritize == false && demandPriority is not null ? CoarseUse.UntilDemand : CoarseUse.UntilIdle);
         }
 
         /// <summary>
@@ -694,7 +792,8 @@ namespace LibFopSLop.Avalonia.Services
             Guid assetId,
             CancellationToken cancellationToken,
             int maximumDimension = MaximumAvatarBakedDimension,
-            bool pixelsRequired = true)
+            bool pixelsRequired = true,
+            bool startOnly = false)
         {
             ArgumentNullException.ThrowIfNull(client);
             if (avatarId == Guid.Empty || assetId == Guid.Empty)
@@ -702,7 +801,7 @@ namespace LibFopSLop.Avalonia.Services
                 return Task.FromResult<WorldTextureAsset?>(null);
             }
 
-            maximumDimension = Math.Clamp(maximumDimension, MaximumAvatarBakedDimension, MaximumSelfAvatarBakedDimension);
+            maximumDimension = Math.Clamp(maximumDimension, LiteAvatarBakedDimension, MaximumSelfAvatarBakedDimension);
             var bakeKey = new TextureKey(assetId, Bake: true);
             lock (_gate)
             {
@@ -730,7 +829,9 @@ namespace LibFopSLop.Avalonia.Services
                 bakeKey,
                 _ => DownloadAndDecodeAsync(
                     assetId,
-                    token => client.Inventory.GetAvatarBakedTextureAsync(avatarId, textureName, assetId, token),
+                    token => startOnly
+                        ? client.Inventory.GetAvatarBakedTextureStartAsync(avatarId, textureName, assetId, SelectBakeStart(maximumDimension), token)
+                        : client.Inventory.GetAvatarBakedTextureAsync(avatarId, textureName, assetId, token),
                     maximumDimension: maximumDimension,
                     retain: true,
                     writeDiskCache: true,
@@ -742,6 +843,92 @@ namespace LibFopSLop.Avalonia.Services
                 retainResult: true,
                 pixelsRequired: pixelsRequired);
         }
+
+        /// <summary>
+        /// Finishes a skin that came coarse first (<see cref="CoarseFirst"/>), after everything else that waits for a decode; the
+        /// next request then gets it.
+        /// </summary>
+        public Task FinishAvatarBakedAsync(Guid assetId)
+        {
+            if (_roughSkins.TryGetValue(assetId, out var skin) == false)
+            {
+                return Task.CompletedTask;
+            }
+
+            lock (skin)
+            {
+                skin.Finish ??= new Lazy<Task>(() => FinishAsync(assetId, skin));
+            }
+
+            return skin.Finish.Value;
+        }
+
+        private async Task FinishAsync(Guid assetId, RoughSkin skin)
+        {
+            WorldTextureAsset? finished = null;
+            try
+            {
+                finished = await DecodeAssetBytesAsync(
+                    assetId,
+                    skin.Bytes,
+                    skin.Dimension,
+                    retain: true,
+                    writeDiskCache: true,
+                    CancellationToken.None,
+                    bake: true,
+                    pixelsRequired: skin.PixelsRequired,
+                    priority: WorldWorkPriority.Low).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                // The rough picture stays
+                DiagnosticsHub.Record("texture", "A skin could not be finished.", new
+                {
+                    assetId,
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                });
+            }
+            finally
+            {
+                _roughSkins.TryRemove(new KeyValuePair<Guid, RoughSkin>(assetId, skin));
+            }
+
+            if (finished is null)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_cache.TryGetValue(new TextureKey(assetId, Bake: true), out var entry)
+                    && entry.PayloadReleased == false
+                    && entry.Task.IsCompletedSuccessfully
+                    && entry.Task.Result is { Preview: true })
+                {
+                    _completedBytes += finished.RetainedByteCount - entry.ByteCount;
+                    entry.ByteCount = finished.RetainedByteCount;
+                    entry.UpgradedAsset = finished;
+                }
+            }
+        }
+
+        /// <summary>
+        /// How much of a skin's file is read for a size: the picture then differs from the whole file's at that size by 0.2 of
+        /// 255 on average (the worst tenth of 186 skins and large textures by 0.9), and takes two thirds of the time to decode.
+        /// </summary>
+        internal static int SelectBakeStart(int dimension) => Math.Max(dimension, 128) * dimension;
+
+        /// <summary>
+        /// The size an avatar's skins are decoded at. A skin of 1024 or 2048 pixels takes 200-500 ms at 512 on a laptop
+        /// core, and a crowd brings hundreds of them.
+        /// </summary>
+        internal static int SelectBakeDimension(bool isSelf, bool isNear, bool lite) => (isSelf || isNear, lite) switch
+        {
+            (true, false) => MaximumSelfAvatarBakedDimension,
+            (false, true) => LiteAvatarBakedDimension,
+            _ => MaximumAvatarBakedDimension,
+        };
 
         /// <summary>
         /// True when a completed bake should be decoded again for <paramref name="requestedDimension"/>:
@@ -771,7 +958,10 @@ namespace LibFopSLop.Avalonia.Services
             return existing.PayloadReleased == false
                 && existing.Task.IsCompletedSuccessfully
                 && existing.Task.Result is not null
-                && ShouldRedecodeBake(existing.FixedDimension, existing.Task.Result, requestedDimension, sourceDimension);
+                // A rough first picture says nothing about the size of the source
+                && (existing.Task.Result.Preview
+                    ? existing.FixedDimension != requestedDimension
+                    : ShouldRedecodeBake(existing.FixedDimension, existing.Task.Result, requestedDimension, sourceDimension));
         }
 
         /// <summary>Bakes re-decoded at another size (nearer or farther avatar) since start-up.</summary>
@@ -787,9 +977,9 @@ namespace LibFopSLop.Avalonia.Services
         /// as a bake, so key separation, priorities and the failure backoff can be checked without a grid.
         /// </summary>
         /// <summary>Test seam: one decode of JPEG2000 bytes as a world texture, without the disk cache write.</summary>
-        internal Task<WorldTextureAsset?> DecodeForTestAsync(byte[] bytes, int maximumDimension, bool pixelsRequired)
+        internal Task<WorldTextureAsset?> DecodeForTestAsync(byte[] bytes, int maximumDimension, bool pixelsRequired, Guid? assetId = null)
         {
-            return DecodeAssetBytesAsync(Guid.NewGuid(), bytes, maximumDimension, retain: false, writeDiskCache: false, CancellationToken.None, pixelsRequired: pixelsRequired);
+            return DecodeAssetBytesAsync(assetId ?? Guid.NewGuid(), bytes, maximumDimension, retain: false, writeDiskCache: false, CancellationToken.None, pixelsRequired: pixelsRequired);
         }
 
         internal Task<WorldTextureAsset?> GetForTestAsync(
@@ -798,7 +988,8 @@ namespace LibFopSLop.Avalonia.Services
             Func<int, Task<WorldTextureAsset?>> download,
             Func<int, Task<WorldTextureAsset?>>? fullDownload = null,
             bool pixelsRequired = true,
-            int demandPriority = DefaultDownloadPriority)
+            int demandPriority = DefaultDownloadPriority,
+            CoarseUse coarse = CoarseUse.Never)
         {
             return GetOrCreateAsync(
                 new TextureKey(assetId, bake),
@@ -808,7 +999,21 @@ namespace LibFopSLop.Avalonia.Services
                 bake ? BakedDownloadPriority : demandPriority,
                 retainResult: bake,
                 fullDownload: fullDownload,
-                pixelsRequired: pixelsRequired);
+                pixelsRequired: pixelsRequired,
+                coarse: coarse);
+        }
+
+        /// <summary>Test seam: an avatar skin from the bytes of its file.</summary>
+        internal Task<WorldTextureAsset?> GetSkinForTestAsync(Guid assetId, byte[] bytes, int dimension)
+        {
+            return GetOrCreateAsync(
+                new TextureKey(assetId, Bake: true),
+                _ => DownloadAndDecodeAsync(assetId, _ => Task.FromResult(bytes), dimension, retain: true, writeDiskCache: false, bake: true, pixelsRequired: false),
+                fixedDimension: dimension,
+                CancellationToken.None,
+                BakedDownloadPriority,
+                retainResult: true,
+                pixelsRequired: false);
         }
 
         private const int DefaultImageDimension = 8;
@@ -842,9 +1047,10 @@ namespace LibFopSLop.Avalonia.Services
             int priority,
             bool retainResult,
             Func<int, Task<WorldTextureAsset?>>? fullDownload = null,
-            bool pixelsRequired = true)
+            bool pixelsRequired = true,
+            CoarseUse coarse = CoarseUse.Never)
         {
-            var texture = await GetOrCreateCoreAsync(key, create, fixedDimension, cancellationToken, priority, retainResult, fullDownload, pixelsRequired).ConfigureAwait(false);
+            var texture = await GetOrCreateCoreAsync(key, create, fixedDimension, cancellationToken, priority, retainResult, fullDownload, pixelsRequired, coarse).ConfigureAwait(false);
             if (pixelsRequired == true && IsUploadOnly(texture) == true)
             {
                 // This caller joined an upload-only load that was still in flight; the completed entry is now
@@ -875,7 +1081,8 @@ namespace LibFopSLop.Avalonia.Services
             int priority,
             bool retainResult,
             Func<int, Task<WorldTextureAsset?>>? fullDownload,
-            bool pixelsRequired)
+            bool pixelsRequired,
+            CoarseUse coarse = CoarseUse.Never)
         {
             Task<WorldTextureAsset?> task;
             lock (_gate)
@@ -935,6 +1142,7 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     task = StartEntryLocked(key, create, fullDownload, fixedDimension, priority, attempts, publishOnComplete: false);
+                    _cache[key].Coarse = coarse;
                 }
                 StartQueuedDownloads();
             }
@@ -1122,7 +1330,18 @@ namespace LibFopSLop.Avalonia.Services
                         continue;
                     }
 
-                    if (entry.Started == true || pair.Value == entry.Priority)
+                    if (entry.Started == true)
+                    {
+                        if (_coarseFirst)
+                        {
+                            // It may stand in the line for a decode
+                            entry.Priority = pair.Value;
+                        }
+
+                        continue;
+                    }
+
+                    if (pair.Value == entry.Priority)
                     {
                         continue;
                     }
@@ -1280,7 +1499,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             while (_activeDownloads < _downloadConcurrency.Limit
-                && _awaitingDecode < MaximumAwaitingDecode
+                && MayFetchMore()
                 && _downloads.TryDequeue(out var entry, out _))
             {
                 if (entry.Started)
@@ -1296,6 +1515,13 @@ namespace LibFopSLop.Avalonia.Services
                 // a crowded region, and inside _gate when a completion started the next download.
                 _ = Task.Run(() => StartLoad(entry, cacheLane: false));
             }
+        }
+
+        private bool MayFetchMore()
+        {
+            return _coarseFirst
+                ? _awaitingDecode < MaximumAwaitingCoarse && _awaitingBytes < MaximumAwaitingBytes
+                : _awaitingDecode < MaximumAwaitingDecode;
         }
 
         /// <summary>Loads started in the disk-cache lane, and those that missed and fetched from the network.</summary>
@@ -1339,7 +1565,7 @@ namespace LibFopSLop.Avalonia.Services
         /// Called when a network-lane load's fetch completed: frees its window slot for the next fetch and counts it
         /// as awaiting decode until the load finishes. The window learns from the fetch time.
         /// </summary>
-        private void ReleaseSlotAfterFetch()
+        private void ReleaseSlotAfterFetch(int bytes)
         {
             if (s_legacyFetchSlots == true || s_slot.Value is not { Released: false } slot)
             {
@@ -1349,6 +1575,8 @@ namespace LibFopSLop.Avalonia.Services
             lock (_gate)
             {
                 slot.Released = true;
+                slot.Bytes = bytes;
+                _awaitingBytes += bytes;
                 _activeDownloads--;
                 _awaitingDecode++;
                 _downloadConcurrency.Record(Stopwatch.GetElapsedTime(slot.Started), succeeded: true);
@@ -1371,12 +1599,39 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>What sharpens a texture that came coarse first.</summary>
+        internal enum CoarseUse
+        {
+            /// <summary>It never comes coarse.</summary>
+            Never,
+
+            /// <summary>The demand scan knows it and asks for the size it then needs.</summary>
+            UntilDemand,
+
+            /// <summary>Nothing does (terrain, worn things, a surface the scan has not seen): it follows on its own.</summary>
+            UntilIdle,
+        }
+
+        private bool StartsCoarse()
+        {
+            if (_coarseFirst == false || IsSettling)
+            {
+                return _coarseFirst;
+            }
+
+            lock (_gate)
+            {
+                return _downloads.Count + _awaitingDecode >= CoarseBacklog;
+            }
+        }
+
         private async Task CompleteDownloadAsync(CacheEntry entry, bool cacheLane)
         {
             var started = Stopwatch.GetTimestamp();
             var succeeded = false;
             s_inCacheLane.Value = cacheLane;
-            var slot = cacheLane ? null : new DownloadSlot(started);
+            var sharpen = false;
+            var slot = cacheLane ? null : new DownloadSlot(started, entry);
             s_slot.Value = slot;
             try
             {
@@ -1386,6 +1641,15 @@ namespace LibFopSLop.Avalonia.Services
                     ?? Math.Max(
                         DemandDimension(entry.TraceId, entry.Priority),
                         Math.Min(entry.RestoreDimension ?? 0, MaximumDecodedDimension));
+                var isCoarse = cacheLane == false && dimension >= CoarseFrom && entry is { Coarse: not CoarseUse.Never, RestoreDimension: null }
+                    && IsReduced(entry.TraceId) == false && StartsCoarse();
+                var wanted = dimension;
+                if (isCoarse)
+                {
+                    dimension = CoarseDimension;
+                    Interlocked.Increment(ref _coarseStarts);
+                }
+
                 entry.RequestedDimension = dimension;
                 var download = entry.RestoreFull == true && entry.FullDownload is { } restoreFull
                     ? restoreFull
@@ -1404,6 +1668,7 @@ namespace LibFopSLop.Avalonia.Services
 
                 entry.Completion.SetResult(result);
                 succeeded = true;
+                sharpen = isCoarse && entry.Coarse == CoarseUse.UntilIdle && result is not null && Math.Max(result.Width, result.Height) < wanted;
             }
             catch (CacheLaneMissException)
             {
@@ -1442,6 +1707,7 @@ namespace LibFopSLop.Avalonia.Services
                     else if (slot is { Released: true })
                     {
                         _awaitingDecode--;
+                        _awaitingBytes -= slot.Bytes;
                     }
                     else
                     {
@@ -1452,7 +1718,18 @@ namespace LibFopSLop.Avalonia.Services
                     }
 
                     StartQueuedDownloads();
+                    sharpen = sharpen && entry.UpgradeInFlight == false;
+                    if (sharpen)
+                    {
+                        entry.UpgradeInFlight = true;
+                        entry.ProgressiveRefined = true;
+                    }
                 }
+            }
+
+            if (sharpen)
+            {
+                StartTextureUpgrade(entry.TraceId, entry, entry.Priority, forceFull: true);
             }
         }
 
@@ -1477,10 +1754,22 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-            var cached = await _diskCache.TryReadAsync(assetId, cacheDimension, cancellationToken, bake, preview, pixelsRequired).ConfigureAwait(false);
+            var cached = _diskCache.TryRead(assetId, cacheDimension, bake, preview, pixelsRequired);
+            if (cached is null && preview == false && pixelsRequired == false)
+            {
+                cached = _diskCache.TryReadLarger(assetId, cacheDimension, bake);
+            }
+
             if (cached is null)
             {
                 return null;
+            }
+
+            if (_coarseFirst && bake == false && cached.Compressed is not null
+                && TextureColors.Shared.Knows(assetId) == false
+                && TextureColors.TryReadAverage(cached.Compressed, out var color))
+            {
+                TextureColors.Shared.Learn(assetId, color);
             }
 
             if (cached.Compressed is not null)
@@ -1530,13 +1819,22 @@ namespace LibFopSLop.Avalonia.Services
                 Interlocked.Exchange(ref _lastMipDecodeTicks, Stopwatch.GetTimestamp() - mipStarted);
             }
 
-            return cached with
+            var settled = cached with
             {
                 Retain = retain,
                 MipLevels = cachedMips,
                 Compressed = cachedCompressed,
             };
+            if (pixelsRequired || cachedCompressed is null)
+            {
+                return settled;
+            }
+
+            // The entry had no compressed chain. Kept with one now, or it would be compressed again at every visit
+            _diskCache.Write(settled, cacheDimension, bake, preview, keepPixels: false);
+            return StripForUpload(settled);
         }
+
 
         /// <summary>
         /// A smaller decode of the asset already on disk (whole or preview, largest first), returned as a preview so
@@ -1610,7 +1908,15 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 TextureLoadTrace.FetchEnd(assetId, fetchStarted);
-                ReleaseSlotAfterFetch();
+                ReleaseSlotAfterFetch(bytes.Length);
+
+                if (bake && _coarseFirst && pixelsRequired == false && maximumDimension > CoarseDimension && bytes.Length > CoarseBytes * 2
+                    && await DecodeAssetBytesAsync(assetId, bytes[..CoarseBytes], CoarseDimension, retain, writeDiskCache: false, CancellationToken.None, strictPrefix: true, bake: true, pixelsRequired: false).ConfigureAwait(false) is { } rough)
+                {
+                    Interlocked.Increment(ref _coarseSkins);
+                    _roughSkins[assetId] = new RoughSkin(bytes, maximumDimension, pixelsRequired);
+                    return rough with { Preview = true };
+                }
 
                 return await DecodeAssetBytesAsync(assetId, bytes, maximumDimension, retain, writeDiskCache, CancellationToken.None, bake: bake, pixelsRequired: pixelsRequired).ConfigureAwait(false);
             }
@@ -1650,7 +1956,8 @@ namespace LibFopSLop.Avalonia.Services
             bool strictPrefix = false,
             bool bake = false,
             bool pixelsRequired = true,
-            bool writePreviewCache = false)
+            bool writePreviewCache = false,
+            WorldWorkPriority? priority = null)
         {
             if (bytes.Length == 0 || bytes.Length > MaximumSourceBytes)
             {
@@ -1678,9 +1985,81 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            var isInLine = false;
+            if (_coarseFirst)
+            {
+                if (bake == false)
+                {
+                    LearnColor(assetId, bytes);
+                }
+
+                if (priority is null && s_noLowerCache.Value == false && s_slot.Value is { Released: true } waiting)
+                {
+                    await _decodeLine.EnterAsync(() => waiting.Entry.Priority).ConfigureAwait(false);
+                    isInLine = true;
+                }
+            }
+
+            try
+            {
+                return await DecodeInTurnAsync(
+                    assetId, bytes, maximumDimension, retain, writeDiskCache, token, strictPrefix, bake, pixelsRequired, writePreviewCache, priority).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (isInLine)
+                {
+                    _decodeLine.Leave();
+                }
+            }
+        }
+
+        /// <summary>
+        /// The average colour from the coarsest picture in the file, 0.1 ms. Not a job of the work budget: there it would wait behind
+        /// the decodes it is to be ahead of.
+        /// </summary>
+        private static void LearnColor(Guid assetId, byte[] bytes)
+        {
+            if (TextureColors.Shared.Knows(assetId))
+            {
+                return;
+            }
+
+            try
+            {
+                using var background = WorldWorkBudget.EnterBackground(paced: false);
+                var start = bytes.Length > ColorBytes ? bytes[..ColorBytes] : bytes;
+                if (DecodeTextureRgba(start, ColorDimension, strictPrefix: true) is { } image)
+                {
+                    TextureColors.Shared.Learn(assetId, TextureColors.Average(image.Rgba));
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // The real decode reports what is wrong with the file
+                Debug.WriteLine($"No colour for {assetId}: {exception.Message}");
+            }
+        }
+
+        private const int ColorBytes = 1024;
+        private const int ColorDimension = 16;
+
+        private async Task<WorldTextureAsset?> DecodeInTurnAsync(
+            Guid assetId,
+            byte[] bytes,
+            int maximumDimension,
+            bool retain,
+            bool writeDiskCache,
+            CancellationToken token,
+            bool strictPrefix,
+            bool bake,
+            bool pixelsRequired,
+            bool writePreviewCache,
+            WorldWorkPriority? priority)
+        {
             var decodeEntered = Stopwatch.GetTimestamp();
             long decodeSlotTaken = 0;
-            var decodedResult = await WorldWorkBudget.RunAsync(WorldWorkPriority.Normal, token, () =>
+            var decodedResult = await WorldWorkBudget.RunAsync(priority ?? (s_noLowerCache.Value ? UpgradePriority : WorldWorkPriority.Normal), token, () =>
             {
                 decodeSlotTaken = Stopwatch.GetTimestamp();
                 var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
@@ -1689,8 +2068,29 @@ namespace LibFopSLop.Avalonia.Services
                     var decodeStarted = Stopwatch.GetTimestamp();
                     // Upload-only decodes write into pooled buffers, returned once the asset is stripped below.
                     var image = DecodeTextureRgba(bytes, maximumDimension, strictPrefix, pooledOutput: pixelsRequired == false);
+                    var decodeTook = Stopwatch.GetElapsedTime(decodeStarted);
                     Interlocked.Add(ref _jpeg2000DecodeTicksTotal, Stopwatch.GetTimestamp() - decodeStarted);
                     Interlocked.Increment(ref _jpeg2000Decodes);
+                    var size = Math.Clamp(System.Numerics.BitOperations.Log2((uint)Math.Max(1, maximumDimension)) - 7, 0, 5) + (bake ? 6 : 0);
+                    Interlocked.Increment(ref _decodesBySize[size].Count);
+                    Interlocked.Add(ref _decodesBySize[size].Ticks, (long)(decodeTook.TotalMilliseconds * 1000));
+                    if (decodeTook > s_slowDecode)
+                    {
+                        DiagnosticsHub.Record("texture", "A texture took long to decode.", new
+                        {
+                            assetId,
+                            milliseconds = (int)decodeTook.TotalMilliseconds,
+                            sourceBytes = bytes.Length,
+                            maximumDimension,
+                            width = image?.Width,
+                            height = image?.Height,
+                            bake,
+                            isPrefix = strictPrefix,
+                            isCached = writeDiskCache || writePreviewCache,
+                            pixelsRequired,
+                        });
+                    }
+
                     var imageAllocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
                     Interlocked.Add(ref _decodeImageAllocatedBytes, imageAllocated);
                     if (image is null)
@@ -1786,18 +2186,18 @@ namespace LibFopSLop.Avalonia.Services
                 _ = asset.PickAlphaMaskOrBuild();
             }
 
-            // Entries are keyed by dimension ({id}-{dimension}.rgba), so a demand-capped whole-asset decode
+            // Entries are keyed by dimension, so a demand-capped whole-asset decode
             // (128/256/512 px) gets its own entry next to any higher-resolution one. Prefix (preview) decodes
-            // write the separate -preview entry below instead.
+            // write the separate -start entry below instead.
             if (_diskCache is not null && writeDiskCache == true)
             {
                 var cacheDimension = Math.Clamp(maximumDimension, 128, MaximumDimension);
-                await _diskCache.WriteAsync(asset, cacheDimension, CancellationToken.None, bake, keepPixels: pixelsRequired).ConfigureAwait(false);
+                _diskCache.Write(asset, cacheDimension, bake, keepPixels: pixelsRequired);
             }
 
             if (_diskCache is not null && writePreviewCache == true)
             {
-                await _diskCache.WriteAsync(asset, Math.Clamp(maximumDimension, 128, MaximumDimension), CancellationToken.None, bake: false, preview: true, keepPixels: pixelsRequired).ConfigureAwait(false);
+                _diskCache.Write(asset, Math.Clamp(maximumDimension, 128, MaximumDimension), bake: false, preview: true, keepPixels: pixelsRequired);
             }
 
             if (pixelsRequired == true)
@@ -1858,10 +2258,11 @@ namespace LibFopSLop.Avalonia.Services
             try
             {
                 // Warm cache first: the full decoded asset at the tier cap is always at least as good as
-                // a prefix and avoids both the range request and the prefix decode.
+                // a prefix and avoids both the range request and the prefix decode. Lite mode takes no more of it than it uploads.
+                var warm = SelectWarmDimension(maximumDimension, MaximumDecodedDimension, FittingReads && pixelsRequired == false);
                 var cached = await TryReadCachedAssetAsync(
                     assetId,
-                    MaximumDecodedDimension,
+                    warm,
                     retain: false,
                     CancellationToken.None,
                     pixelsRequired: pixelsRequired).ConfigureAwait(false);
@@ -1871,7 +2272,7 @@ namespace LibFopSLop.Avalonia.Services
                 }
 
                 var target = Math.Clamp(maximumDimension, 128, MaximumDimension);
-                if (target != MaximumDecodedDimension)
+                if (target != warm)
                 {
                     // A whole-asset decode at this size, then a preview decoded on an earlier visit or
                     // before a payload release: both skip the range request and the JPEG2000 decode.
@@ -1911,7 +2312,7 @@ namespace LibFopSLop.Avalonia.Services
                         prefixBytes,
                         timeout.Token).ConfigureAwait(false);
                     TextureLoadTrace.FetchEnd(assetId, fetchStarted);
-                    ReleaseSlotAfterFetch();
+                    ReleaseSlotAfterFetch(range.Bytes.Length);
                 }
                 catch (Exception exception) when (exception is not (OutOfMemoryException or CacheLaneMissException))
                 {
@@ -2742,6 +3143,9 @@ namespace LibFopSLop.Avalonia.Services
 
             /// <summary>The asset id for <see cref="TextureLoadTrace"/>; empty for bakes.</summary>
             public Guid TraceId { get; init; }
+
+            /// <summary>Whether it may come coarse first, and what asks for its size later.</summary>
+            public CoarseUse Coarse { get; set; }
 
             /// <summary>Queued in the disk-cache lane (the decoded cache index lists the asset).</summary>
             public bool CacheLane { get; set; }

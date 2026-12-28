@@ -246,7 +246,7 @@ namespace LibFopSLop.Avalonia.World
             var textureCoordinates2 = vertices.Select(vertex => vertex.TextureCoordinate2).ToArray();
             var textureCoordinates3 = vertices.Select(vertex => vertex.TextureCoordinate3).ToArray();
             var vertexColors = vertices.Select(vertex => vertex.Color).ToArray();
-            SecondLifeAssetMeshDecoder.FillMissingNormals(positions, normals, indices);
+            SecondLifeAssetMeshDecoder.FillMissingNormals(positions, normals, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(indices));
             var animation = bindings is null ? null : ReadAnimation(root, nodes, bufferList, skins, bindings, indices);
             return new WorldObjectMesh(positions, normals, textureCoordinates, indices.ToArray())
             {

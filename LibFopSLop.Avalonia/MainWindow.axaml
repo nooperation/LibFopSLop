@@ -138,6 +138,10 @@
                   ToggleType="CheckBox"
                   IsChecked="{Binding WorldLiteMode, Mode=TwoWay}"
                   AutomationProperties.HelpText="Trades detail for frame rate: low graphics at reduced resolution, a 64 metre draw distance, simplified avatar attachments, and only the most visible avatars drawn in full while the others become flat cards. Turning it off restores your previous graphics settings." />
+        <MenuItem Header="_Ultra-lite mode (old computers)"
+                  ToggleType="CheckBox"
+                  IsChecked="{Binding WorldUltraLite, Mode=TwoWay}"
+                  AutomationProperties.HelpText="Lite mode and more: the world is drawn in turns, a part in each frame, and the picture follows the camera in between, so looking around stays smooth on an old computer. Things at the edge of the view may arrive a moment late. A 48 metre draw distance and fewer avatars in full detail. Turning it off goes back to lite mode." />
         <MenuItem x:Name="GraphicsPresetsMenu" Header="_Graphics presets" SubmenuOpened="OnGraphicsPresetsMenuOpened">
           <MenuItem Header="(loading)" />
         </MenuItem>
@@ -969,6 +973,7 @@
                                       HudVisible="{Binding WorldShowHudAttachments}"
                                       HudOnly="{Binding WorldHudOnly}"
                                       LiteMode="{Binding WorldLiteMode}"
+                                      UltraLite="{Binding WorldUltraLite}"
                                       CloudsPaused="{Binding WorldPauseClouds}"
                                       Wireframe="{Binding WorldWireframe}"
                                       RenderAttachedLights="{Binding WorldRenderAttachedLights}"
@@ -1071,6 +1076,7 @@
                         ToolTip.Tip="Caps how far the 3D view builds and draws. Lower values keep very dense regions responsive.">
                 <ComboBoxItem Content="Quality preset" />
                 <ComboBoxItem Content="32 m" />
+                <ComboBoxItem Content="48 m" />
                 <ComboBoxItem Content="64 m" />
                 <ComboBoxItem Content="96 m" />
                 <ComboBoxItem Content="128 m" />

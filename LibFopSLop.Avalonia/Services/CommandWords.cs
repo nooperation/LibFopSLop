@@ -43,6 +43,7 @@ public static class CommandWords
         ["Map and people at the right"] = ["radar", "minimap", "right panel", "nearby people"],
         ["Less motion"] = ["freeze", "particles off"],
         ["Lite mode (weak computers)"] = ["low graphics", "faster"],
+        ["Ultra-lite mode (old computers)"] = ["low graphics", "faster", "potato"],
         ["HUD-only world view"] = ["text only", "no 3d"],
         ["Performance"] = ["fps", "auto tune", "improve speed"],
         ["Statistics"] = ["fps", "ping", "bandwidth"],
