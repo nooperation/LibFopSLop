@@ -27,7 +27,7 @@ implementation to compare against. Open work is in `docs/rlv-todo.md`.
 | `LibFopSLop.Client/Rlv/RlvClient.Offers.cs` | Give to `#RLV`: object folder offers named `#RLV/~name` moved under `#RLV` once accepted. |
 | `LibFopSLop.Client/Rlv/RlvInventoryMapBuilder.cs` | Builds the engine's `InventoryMap` from the `#RLV` tree, the Current Outfit Folder and the scene's attachments. |
 | `LibFopSLop.Client/Rlv/IRlvHost.cs` | What only an application can supply (camera, environment and debug settings, its own sit/stand flow). |
-| `LibFopSLop.Avalonia/ViewModels/MainViewModel.Rlv.cs` | The viewer's part: preference, hidden command lines, names, location, window gates, diagnostics. |
+| `LibFopSLop.Viewer/ViewModels/MainViewModel.Rlv.cs` | The viewer's part: preference, hidden command lines, names, location, window gates, diagnostics. |
 | `LibFopSLop.LiveTests/Features/RlvChecks.cs` | `--feature rlv`: a relay script drives the whole path in-world. |
 
 ## Using it from the library
@@ -82,7 +82,7 @@ limits, the focus lock, scripted offsets) and mouselook follows `CameraRestricti
 `WorldViewport.RlvEffects.cs` every frame.
 `@getdebug`/`@setdebug` follow the reference's short list (`RlvDebugSettings`); the viewer answers them and
 applies `RenderResolutionDivisor`. `@setenv`/`@getenv` sky values map onto the personal sky
-(`LibFopSLop.Avalonia/World/RlvSkyCommands.cs`), `preset`, `daycycle` and
+(`LibFopSLop.Viewer/World/RlvSkyCommands.cs`), `preset`, `daycycle` and
 `asset` load a settings item, and `@setenv` closes and locks the environment windows.
 The user's settings (`RlvSettings`, on `RlvService.Settings`: OOC chat, ellipsis, forbid give-to-`#RLV`, no setenv,
 shared wear, temporary attachments, hiding locked layers and attach points from scripts, typing while redirected,

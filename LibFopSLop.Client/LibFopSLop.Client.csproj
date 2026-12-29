@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <!-- One copy of the avatar skeleton; the viewer draws with the same file. -->
-    <EmbeddedResource Include="..\LibFopSLop.Avalonia\Character\Assets\avatar_skeleton.xml" LogicalName="LibFopSLop.Client.Models.avatar_skeleton.xml" />
+    <EmbeddedResource Include="..\LibFopSLop.Viewer\Character\Assets\avatar_skeleton.xml" LogicalName="LibFopSLop.Client.Models.avatar_skeleton.xml" />
   </ItemGroup>
 
   <ItemGroup>

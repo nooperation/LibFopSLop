@@ -22,7 +22,7 @@ This project is not affiliated with, sponsored by, or endorsed by Linden Researc
 
 ## Viewer character assets
 
-The files under `LibFopSLop.Avalonia/Character/Assets/` are the Second Life avatar character data from the official
+The files under `LibFopSLop.Viewer/Character/Assets/` are the Second Life avatar character data from the official
 viewer source tree (`newview/character`):
 
 - `avatar_skeleton.xml` - joint hierarchy, pivots, collision volumes and attachment points
@@ -32,28 +32,28 @@ viewer source tree (`newview/character`):
 
 They were copied without modification. The viewer source distributes these files with the
 GNU Lesser General Public License, version 2.1. A copy of that license is included at
-`LibFopSLop.Avalonia/Character/Assets/COPYING-LGPL-2.1.txt`.
+`LibFopSLop.Viewer/Character/Assets/COPYING-LGPL-2.1.txt`.
 
 Copyright (C) 2001-2025 Linden Research, Inc. All rights reserved except as licensed.
 
 These assets are data from the viewer distribution, not code from this project. Code in
-`LibFopSLop.Avalonia/Character` that reads them is a clean-room C# implementation of the documented file
+`LibFopSLop.Viewer/Character` that reads them is a clean-room C# implementation of the documented file
 formats.
 
 Other viewer data files copied unmodified under the same terms: the terrain alpha ramp
-`LibFopSLop.Avalonia/Shaders/alpha_gradient_2d.bin` and the default particle texture (`pixiesmall.j2c`)
-embedded as base64 in `LibFopSLop.Avalonia/World/WorldDefaultParticleTexture.cs`, and the script error icon
-`LibFopSLop.Avalonia/World/Assets/script_error.j2c` and the voice dot textures `voice_meter_dot.j2c` and
+`LibFopSLop.Viewer/Shaders/alpha_gradient_2d.bin` and the default particle texture (`pixiesmall.j2c`)
+embedded as base64 in `LibFopSLop.Viewer/World/WorldDefaultParticleTexture.cs`, and the script error icon
+`LibFopSLop.Viewer/World/Assets/script_error.j2c` and the voice dot textures `voice_meter_dot.j2c` and
 `voice_meter_rings.j2c` in the same folder (from `newview/skins/default/textures`, embedded resources).
-The `ATTACH_*` attachment location display strings in `LibFopSLop.Avalonia/Services/AttachmentLocationNames.cs`
+The `ATTACH_*` attachment location display strings in `LibFopSLop.Viewer/Services/AttachmentLocationNames.cs`
 are copied from `newview/skins/default/xui/en/strings.xml` under the same terms. The default chat auto-replace
-lists `LibFopSLop.Avalonia/Services/Assets/autoreplace.xml` are `newview/app_settings/autoreplace.xml`, copied
+lists `LibFopSLop.Viewer/Services/Assets/autoreplace.xml` are `newview/app_settings/autoreplace.xml`, copied
 unmodified under the same terms (an embedded resource).
 
 ## SMAA anti-aliasing
 
 The SMAA (Subpixel Morphological Anti-Aliasing) shaders and lookup tables in
-`LibFopSLop.Avalonia/Shaders` are ported from the secondlife/viewer SMAA integration
+`LibFopSLop.Viewer/Shaders` are ported from the secondlife/viewer SMAA integration
 (`indra/newview/app_settings/shaders/class1/deferred/SMAA*.glsl`,
 `indra/newview/SMAAAreaTex.h` and `indra/newview/SMAASearchTex.h`; Copyright (C) 2024 Linden
 Research, Inc., LGPL-2.1) and from the original SMAA implementation:
@@ -186,7 +186,7 @@ https://datatracker.ietf.org/ipr/1526/
 
 ## meshoptimizer vertex cache optimization
 
-`LibFopSLop.Avalonia/World/WorldVertexCacheOptimizer.cs` reorders mesh face triangles for the GPU vertex cache. It is
+`LibFopSLop.Viewer/World/WorldVertexCacheOptimizer.cs` reorders mesh face triangles for the GPU vertex cache. It is
 a C# implementation of the greedy score-table method of meshoptimizer's `meshopt_optimizeVertexCache`
 (https://github.com/zeux/meshoptimizer), which the official viewer calls from `LLVolumeFace::cacheOptimize`; the
 vertex score tables are meshoptimizer's. No meshoptimizer source file is included.
@@ -220,7 +220,7 @@ SOFTWARE.
 
 ## Emoji shortcodes
 
-`LibFopSLop.Avalonia/Services/Assets/emoji.tsv` is a reformatted subset of the official viewer's emoji data
+`LibFopSLop.Viewer/Services/Assets/emoji.tsv` is a reformatted subset of the official viewer's emoji data
 (`newview/skins/default/xui/en/emoji_characters.xml`, `emoji_categories.xml` and `app_settings/emoji_groups.xml`):
 characters, shortcodes, categories and picker groups, single code points only. The characters and shortcodes come from
 the viewer's `emoji_shortcodes` package (https://github.com/secondlife/3p-emoji-shortcodes), built from Emojibase data.
@@ -244,7 +244,7 @@ is viewer data under the LGPL-2.1 terms above.
 
 ## LSL and SLua keyword definitions
 
-`LibFopSLop.Avalonia/Scripting/Assets/lsl_keywords.xml` and `lua_keywords.xml` are the generated keyword files of
+`LibFopSLop.Viewer/Scripting/Assets/lsl_keywords.xml` and `lua_keywords.xml` are the generated keyword files of
 `secondlife/lsl-definitions` (https://github.com/secondlife/lsl-definitions, `generated/lsl_keywords_pretty.xml` and
 `generated/lua_keywords_pretty.xml` at commit 680dd394), with comments and indentation removed. The script editor uses
 them when the region sends no keyword files.
@@ -281,5 +281,5 @@ identification and reference only and does not imply endorsement.
 
 ## Other dependencies
 
-The projects reference the .NET runtime and the Avalonia UI framework, which are distributed under
-their own licenses. Refer to those projects for their license terms.
+The projects reference the .NET runtime and the Avalonia UI framework, and the phone app the AndroidX
+libraries that come with `Avalonia.Android`. They are distributed under their own licenses. Refer to those projects for their license terms.

@@ -15,7 +15,7 @@ public partial class App : Application
 {
     private static ViewerTheme _currentTheme = ViewerTheme.System;
     private static DispatcherTimer? _themeClock;
-    private static DiagnosticsServer? s_diagnosticsServer;
+    private static DesktopDiagnosticsServer? s_diagnosticsServer;
 
     public override void Initialize()
     {
@@ -62,7 +62,7 @@ public partial class App : Application
 
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
-            RegisterMemoryBudget(viewModel);
+            ViewerCaches.Register(viewModel);
             var window = new MainWindow { DataContext = viewModel };
             CrashReporter.AddSection("Session", viewModel.DescribeSessionForCrashReport);
             CrashReporter.AddSection("Renderer", () => window.Viewport?.DescribeForCrashReport());
@@ -85,7 +85,7 @@ public partial class App : Application
                 viewModel.NoteNotCopied(PortableData.NotCopied);
             }
 
-            s_diagnosticsServer = DiagnosticsServer.StartFromEnvironment(
+            s_diagnosticsServer = DesktopDiagnosticsServer.StartFromEnvironment(
                 viewModel,
                 () => window.Viewport,
                 tab => window.SelectCenterTab(tab));
@@ -162,83 +162,11 @@ public partial class App : Application
             desktop.MainWindow = window;
             if (ViewerTestHooks.Enabled == true)
             {
-                TryAutoLogin(viewModel);
+                ViewerTestHooks.TryAutoLogin(viewModel);
             }
         }
 
         base.OnFrameworkInitializationCompleted();
-    }
-
-    /// <summary>
-    /// Registers the session-lifetime caches with the process memory budget (trimmed cheapest first under
-    /// pressure; see <see cref="MemoryBudget"/>) and starts its 2 s sampler. The viewport's static cell
-    /// cache registers itself.
-    /// </summary>
-    private static void RegisterMemoryBudget(MainViewModel viewModel)
-    {
-        var budget = MemoryBudget.Shared;
-        foreach (var cache in viewModel.Textures.TrimmableCaches)
-        {
-            budget.Register(cache);
-        }
-
-        budget.Register(viewModel.MapTiles.TrimmableCache);
-        budget.Register(viewModel.WorldTextureAssets);
-        budget.Register(viewModel.WorldGeometryAssets);
-        budget.Register(viewModel.RenderScene);
-        budget.Register(DecoderBufferTrim.Instance);
-        budget.Register(viewModel.SelfWearables);
-        budget.Register(viewModel.Audio);
-        budget.Start();
-    }
-
-    /// <summary>
-    /// Automation hook for the live GUI smoke test and benchmarks (Debug builds, or any build started with the
-    /// diagnostics server enabled; see <see cref="ViewerTestHooks"/>). The digest is already password-equivalent,
-    /// is read from the process environment, is never displayed, and is only present in local test runs.
-    /// </summary>
-    /// <param name="suffix">"_2" for the second test account (diagnostics action signInAs).</param>
-    internal static void TryAutoLogin(MainViewModel viewModel, string suffix = "", string? startAt = null)
-    {
-        var user = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_USER" + suffix);
-        var digestText = Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_DIGEST" + suffix);
-        var start = startAt ?? Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_START");
-        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(digestText))
-        {
-            return;
-        }
-
-        byte[] digest;
-        try
-        {
-            digest = Convert.FromBase64String(digestText);
-        }
-        catch (FormatException)
-        {
-            viewModel.Announcer.Announce("The test login digest is not valid base64.", AnnouncementPriority.Assertive);
-            return;
-        }
-
-        if (digest.Length == 0)
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(async () =>
-        {
-            try
-            {
-                var credential = LoginCredential.FromDigest(digest);
-                await viewModel.ConnectWithCredentialAsync(
-                    user,
-                    credential,
-                    string.IsNullOrWhiteSpace(start) ? "last" : start);
-            }
-            finally
-            {
-                System.Security.Cryptography.CryptographicOperations.ZeroMemory(digest);
-            }
-        }, DispatcherPriority.Background);
     }
 
     /// <summary>Changes the theme when its time has come; signed in or not.</summary>

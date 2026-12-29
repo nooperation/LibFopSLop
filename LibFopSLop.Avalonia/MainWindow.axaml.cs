@@ -228,75 +228,34 @@ public partial class MainWindow : Window
         };
         WorldViewport.LostFocus += OnWorldViewportLostFocus;
         WorldViewport.SelectionFamilyChanged += selected => _viewModel?.SetSelectedForDetail(selected);
-        WorldViewport.FrameUpdating += (_, _) =>
-        {
-            _viewModel?.RefreshRenderCamera();
-            if (_viewModel is not null && WorldViewport.Bounds.Height > 0)
-            {
-                _viewModel.WorldViewAspectRatio = WorldViewport.Bounds.Width / WorldViewport.Bounds.Height;
-            }
-
-            _viewModel?.UpdateAgentLookAt(WorldViewport.LookAtPointer);
-            // The grab tool sends region-local positions; the scene frame is the agent region, and
-            // neighbour objects render at an offset, so only same-region objects may be grabbed.
-            WorldViewport.ActiveRegionHandle = _viewModel?.RenderFrameRegion(_viewModel.Client?.Avatar.Location?.RegionHandle ?? 0) ?? 0;
-            if (_viewModel is { } frameViewModel)
-            {
-                WorldViewport.AnimeshPalettes = frameViewModel.AnimeshPalettes;
-                WorldViewport.AnimeshPaletteRevision = frameViewModel.AnimeshPaletteRevision;
-                WorldViewport.TextureDemandBuckets = frameViewModel.TextureDemandBuckets;
-            }
-        };
         WorldViewport.ObjectContextRequested += OnWorldObjectContextRequested;
-        WorldViewport.PerformanceTuningChanged += (_, update) => _viewModel?.ApplyPerformanceTunerChanges(update);
-        WorldViewport.ScriptErrorIconClicked += (_, objectId) => _viewModel?.OpenScriptDebugFor(objectId);
         WorldViewport.InventoryDragEvaluator = EvaluateWorldInventoryDrag;
         WorldViewport.InventoryDropped += OnWorldInventoryDropped;
         WorldViewport.ObjectTouchRequested += OnWorldObjectTouchRequested;
         WorldViewport.ObjectGrabStarted += OnWorldObjectGrabStarted;
-        WorldViewport.ObjectGrabMoved += (_, move) => _viewModel?.MoveObjectGrab(move.GrabPosition);
-        WorldViewport.ObjectSpinDeltaRequested += (_, delta) => _viewModel?.SpinObjectGrab(delta.DeltaX, delta.DeltaY, delta.PitchAxis);
         WorldViewport.ObjectGrabEnded += (_, _) => RunInBackground(() => _viewModel?.EndObjectGrabAsync() ?? Task.CompletedTask);
         WorldViewport.CameraDragForwardRequested += OnCameraDragForwardRequested;
         WorldViewport.VoiceKeyRequested += OnVoiceKeyRequested;
-        WorldViewport.GrabEdgeTurnRequested += (_, request) => _viewModel?.YawBy(request.DeltaYaw);
         WorldViewport.ManipulatorMoveRequested += OnWorldManipulatorMoveRequested;
         WorldViewport.ManipulatorCopyRequested += OnWorldManipulatorCopyRequested;
         WorldViewport.ManipulatorRotateRequested += OnWorldManipulatorRotateRequested;
         WorldViewport.ManipulatorScaleRequested += OnWorldManipulatorScaleRequested;
         WorldViewport.ManipulatorFaceScaleRequested += OnWorldManipulatorFaceScaleRequested;
-        // LLSelectMgr::updatePointAt / LLToolGrabBase::handleObjectHit broadcast the selection hint so
-        // nearby viewers see the avatar point at the object; the client throttles and owns the effect id.
-        WorldViewport.PointAtChanged += (_, request) => _viewModel?.UpdatePointAt(request.ObjectId, request.LocalOffset, request.Grab);
-        WorldViewport.LookAtChanged += (_, request) => _viewModel?.UpdateSelectionLookAt(request.ObjectId, request.LocalOffset);
         // Hover tooltip (LLToolPie::handleToolTip): the viewport reports the throttled hover target,
         // the view model resolves name/description/owner/sale, and the shell shows it at the pointer.
         WorldViewport.HoverChanged += (_, hover) => OnWorldHoverChanged(hover);
         WorldViewport.PropertyChanged += (_, change) =>
         {
-            if (change.Property == WorldViewport.HasSelectedObjectProperty)
+            if (change.Property == LibFopSLop.Avalonia.Controls.WorldViewport.HasSelectedObjectProperty)
             {
                 UpdateAgentEditing();
             }
         };
         // A plain left click is touch-only by user request; typed Sit/Pay/Buy/Open/Zoom actions come
         // from the right-click context menu instead of LLToolPie's left-click action routing.
-        WorldViewport.IsSelfSeated = () => _viewModel?.IsSeated == true;
         WorldViewport.WorldNavigateRequested += OnWorldNavigateRequested;
-        // Left-drag camera steering turns the body (LLToolPie::steerCameraWithMouse); the local heading must
-        // change synchronously, so this is not posted to the background runner.
-        WorldViewport.CameraSteerRequested += (_, request) => _viewModel?.SteerCameraBy(request.DeltaYaw);
-        WorldViewport.CameraSteerEnded += (_, _) => _viewModel?.EndCameraSteering();
         WorldViewport.MouselookLookRequested += OnMouselookLookRequested;
         WorldViewport.FlycamLookRequested += OnFlycamLookRequested;
-        // A script that took the left mouse button receives clicks as AgentUpdate control flags instead of
-        // the world selection (LLAgent::leftButtonGrabbed, script_trigger_lbutton).
-        WorldViewport.ScriptLeftButtonGrabbed = mouselook => _viewModel?.IsLeftButtonGrabbed(mouselook) == true;
-        WorldViewport.MediaFaceClicked = (objectId, face) => _viewModel?.HandleMediaFaceClick(objectId, face) == true;
-        WorldViewport.ScriptMouseButtonRequested += (_, request) =>
-        {
-            _ = _viewModel?.SendScriptMouseButtonAsync(request.Down);
-        };
         StartAwayWatch();
         Opened += (_, _) =>
         {
@@ -388,11 +347,6 @@ public partial class MainWindow : Window
     private void Attach(MainViewModel viewModel)
     {
         _viewModel = viewModel;
-        // The texture-demand scan prefers the projected size of geometry the viewport actually
-        // submitted last second over the object-level radius estimate.
-        viewModel.DrawnTextureRadiiProvider = () => WorldViewport.CaptureDrawnTextureProjectedRadii();
-        viewModel.TextureDemandFocalScaleProvider = () => WorldViewport.TextureDemandFocalScale;
-        WorldViewport.FaceCountResolver = viewModel.ResolveObjectFaceCount;
         viewModel.IsWorldViewVisible = ReferenceEquals(CenterTabs.SelectedItem, WorldTab);
         viewModel.IsViewerWindowActive = IsActive;
         viewModel.FocusComposerRequested += OnFocusComposerRequested;
@@ -424,9 +378,6 @@ public partial class MainWindow : Window
         viewModel.ChatLinkLabelsChanged += OnChatLinkLabelsChanged;
         viewModel.UrlRulesChanged += OnUrlRulesChanged;
         LinkText.Host = this;
-        viewModel.DebugBeaconsRequested += (_, beacons) =>
-            WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
-        viewModel.FoundObjectBeaconsRequested += (_, beacons) => WorldViewport.SetDebugBeacons(beacons, WorldDebugBeaconSource.ObjectSearch);
         viewModel.ZoomToObjectRequested += (_, target) => FrameInWorld(target.ObjectId, target.Position);
         viewModel.CategoryBeaconsRequested += (_, beacons) =>
         {
@@ -439,9 +390,6 @@ public partial class MainWindow : Window
             _landHighlights = ids;
             WorldViewport.SetCategoryHighlights([.. _beaconHighlights, .. _landHighlights]);
         };
-        viewModel.RenderParcelOverlayChanged += (_, _) =>
-            WorldViewport.SetParcelOverlay(viewModel.RenderParcelOverlay);
-        WorldViewport.SetParcelOverlay(viewModel.RenderParcelOverlay);
         viewModel.ObjectsRequested += OnObjectsRequested;
         viewModel.AttachmentsRequested += OnAttachmentsRequested;
         viewModel.SearchRequested += OnSearchRequested;

@@ -24,10 +24,6 @@
       <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
       <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
     </PackageReference>
-    <PackageReference Include="NAudio" Version="2.2.1" />
-    <PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
-    <PackageReference Include="System.Speech" Version="11.0.0" />
   </ItemGroup>
 
   <!--
@@ -71,43 +67,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
-    <ProjectReference Include="..\LibFopSLop.Jpeg2000\LibFopSLop.Jpeg2000.csproj" />
+    <ProjectReference Include="..\LibFopSLop.Viewer\LibFopSLop.Viewer.csproj" />
     <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />
   </ItemGroup>
 
-  <ItemGroup>
-    <EmbeddedResource Include="Character\Assets\avatar_skeleton.xml">
-      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_skeleton.xml</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Character\Assets\avatar_lad.xml">
-      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_lad.xml</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Character\Assets\*.llm">
-      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Character\Assets\Layers\*.tga">
-      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Services\Assets\autoreplace.xml">
-      <LogicalName>LibFopSLop.Avalonia.Services.Assets.autoreplace.xml</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Services\Assets\emoji.tsv">
-      <LogicalName>LibFopSLop.Avalonia.Services.Assets.emoji.tsv</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Scripting\Assets\*.xml">
-      <LogicalName>LibFopSLop.Avalonia.Scripting.Assets.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Shaders\*.glsl">
-      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="Shaders\*.bin">
-      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-    <EmbeddedResource Include="World\Assets\*.j2c">
-      <LogicalName>LibFopSLop.Avalonia.World.Assets.%(Filename)%(Extension)</LogicalName>
-    </EmbeddedResource>
-  </ItemGroup>
   <ItemGroup>
     <Using Include="LibFopSLop.Protocol.TrueTime" Alias="TrueTime" />
   </ItemGroup>

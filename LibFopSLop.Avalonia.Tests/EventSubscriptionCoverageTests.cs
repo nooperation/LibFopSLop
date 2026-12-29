@@ -19,12 +19,12 @@ namespace LibFopSLop.Avalonia.Tests
         public void HandledClientEventsAreSubscribed()
         {
             var root = FindRepositoryRoot();
-            var viewModels = Path.Combine(root, "LibFopSLop.Avalonia", "ViewModels");
+            var viewModels = Path.Combine(root, "LibFopSLop.Viewer", "ViewModels");
             var handled = Directory.EnumerateFiles(viewModels, "MainViewModel*.cs")
                 .SelectMany(file => HandledEvent().Matches(File.ReadAllText(file)).Select(match => match.Groups[1].Value))
                 .ToHashSet(StringComparer.Ordinal);
             var subscribed = SubscribedEvent()
-                .Matches(File.ReadAllText(Path.Combine(root, "LibFopSLop.Avalonia", "Services", "SlSessionService.cs")))
+                .Matches(File.ReadAllText(Path.Combine(root, "LibFopSLop.Viewer", "Services", "SlSessionService.cs")))
                 .Select(match => match.Groups[1].Value)
                 .ToHashSet(StringComparer.Ordinal);
             var clientEventTypes = typeof(LibFopSLop.Client.ClientEvent).Assembly.GetTypes()

@@ -2,7 +2,7 @@
 
 Source of truth for behaviour: the official viewer source (`D:\libs\viewer\indra`). A Rust/Vulkan
 viewer at `D:\libs\Aurora-Viewer` is a compact secondary reference, and other open viewer forks are an
-alternate area to look for Second Life logic. Paths below: `AV` = `LibFopSLop.Avalonia`, `OFF` =
+alternate area to look for Second Life logic. Paths below: `AV` = `LibFopSLop.Viewer` (windows: `LibFopSLop.Avalonia`), `OFF` =
 `D:\libs\viewer\indra`.
 
 Status: `[ ]` open, `[x]` done and verified (say how), `[~]` partly done (say what is left).

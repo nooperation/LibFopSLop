@@ -1,6 +1,6 @@
 ﻿# FopSLop Viewer: agent guide
 
-Condensed working knowledge for `LibFopSLop.Avalonia` (Avalonia 12 desktop viewer on LibFopSLop; OpenGL
+Condensed working knowledge for `LibFopSLop.Avalonia` and the `LibFopSLop.Viewer` it shares with the phone app (Avalonia 12 desktop viewer on LibFopSLop; OpenGL
 World tab through ANGLE/D3D11 on Windows). Where code lives: `docs/agent-source-map.md`. Completed work
 history with measurements: `docs/archive/todo/`. Open work: `docs/renderer-todo.md`, `docs/parity-todo.md`,
 `docs/viewer-todos.md`.

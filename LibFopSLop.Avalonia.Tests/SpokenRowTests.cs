@@ -25,7 +25,7 @@ namespace LibFopSLop.Avalonia.Tests
         [Fact]
         public void EveryRowSaysWhatItShows()
         {
-            var types = typeof(App).Assembly.GetTypes().GroupBy(static type => type.Name).ToDictionary(static group => group.Key, static group => group.First());
+            var types = typeof(App).Assembly.GetTypes().Concat(typeof(ViewModels.MainViewModel).Assembly.GetTypes()).GroupBy(static type => type.Name).ToDictionary(static group => group.Key, static group => group.First());
             var project = Path.Combine(FindRepositoryRoot(), "LibFopSLop.Avalonia");
             var files = Directory.EnumerateFiles(Path.Combine(project, "Views"), "*.axaml").Append(Path.Combine(project, "MainWindow.axaml"));
             var silent = new List<string>();

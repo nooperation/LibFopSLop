@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    What the desktop viewer and the phone app share: the world and its renderer, services, view models and controls.
+    No windows, no start-up, nothing that needs a desktop package. Namespaces are those of the desktop project, where
+    these files came from.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>LibFopSLop.Avalonia</RootNamespace>
+    <AvaloniaAccessUnstablePrivateApis>true</AvaloniaAccessUnstablePrivateApis>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);AVA3001</MSBuildWarningsAsMessages>
+    <!-- The Debug settings editor (DS1) shows each ViewerSettings property's <summary> as its comment, read from this
+         file. Only that use matters, so missing or imperfect doc comments elsewhere are not warnings. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1570;CS1572;CS1573;CS1574;CS1584;CS1587;CS1658;CS1723;CS1734;CS1580;CS1581;CS0419</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <!-- Comes with Avalonia.Desktop and Avalonia.Android anyway; named here because the pictures code calls it. -->
+    <PackageReference Include="Avalonia.Skia" Version="12.2.1" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="NAudio.Vorbis" Version="1.5.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
+    <PackageReference Include="System.Speech" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibFopSLop.Client\LibFopSLop.Client.csproj" />
+    <ProjectReference Include="..\LibFopSLop.Jpeg2000\LibFopSLop.Jpeg2000.csproj" />
+    <InternalsVisibleTo Include="LibFopSLop.Android" />
+    <InternalsVisibleTo Include="LibFopSLop.Avalonia" />
+    <InternalsVisibleTo Include="LibFopSLop.Avalonia.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Character\Assets\avatar_skeleton.xml">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_skeleton.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\avatar_lad.xml">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.avatar_lad.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\*.llm">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Character\Assets\Layers\*.tga">
+      <LogicalName>LibFopSLop.Avalonia.Character.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Services\Assets\autoreplace.xml">
+      <LogicalName>LibFopSLop.Avalonia.Services.Assets.autoreplace.xml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Services\Assets\emoji.tsv">
+      <LogicalName>LibFopSLop.Avalonia.Services.Assets.emoji.tsv</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Scripting\Assets\*.xml">
+      <LogicalName>LibFopSLop.Avalonia.Scripting.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Shaders\*.glsl">
+      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Shaders\*.bin">
+      <LogicalName>LibFopSLop.Avalonia.Shaders.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="World\Assets\*.j2c">
+      <LogicalName>LibFopSLop.Avalonia.World.Assets.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="LibFopSLop.Protocol.TrueTime" Alias="TrueTime" />
+  </ItemGroup>
+</Project>
