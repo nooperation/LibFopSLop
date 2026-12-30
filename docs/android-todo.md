@@ -288,7 +288,12 @@ unless it says otherwise.
     piece of the overlay, attachments included; from behind, where the camera follows, no eyelid is seen. They are skipped
     there now (`MainViewModel.IsFaceTowards`, docs/renderer-todo.md AR9; other avatars seen from behind gain the same). Pixel 7
     Pro in Dore, two minutes standing: 0 builds (7 to 9 a minute before); four minutes in, 343 MB of managed heap and 1.20 GB
-    total PSS, graphics 499 MB.
+    total PSS, graphics 499 MB. A heap dump at 240 s (`world3`): 210 MB live, half of the 417 MB before: the build scratch and
+    its pools have emptied.
+  - Done: the arrays of the overlay before the current one were kept for the next build to write into, 13 MB of vertices plus
+    skin and indices for this avatar, also when no build came. They go after 30 s without one
+    (`WorldViewport.RetiredOverlayIdleSeconds`, own and other avatars). Seen in a heap dump of the desktop viewer in Dore, 100 s
+    standing: one copy of the vertices left, and the avatar builds and draws again when the camera turns to its face.
   - To look into: whether the
     unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the 240 MB
     of graphics memory that are not our textures or buffers (see PH22).

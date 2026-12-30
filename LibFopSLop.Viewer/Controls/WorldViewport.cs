@@ -1386,6 +1386,13 @@ namespace LibFopSLop.Avalonia.Controls
         private long _smallAvatarBatchesCulled;
         private long _occludedStaticCells;
         private WorldMesh? _activeAvatarMesh;
+
+        /// <summary>
+        /// The arrays of the overlay before this one, for the next build to write into. After this long without a build
+        /// they go: an avatar that stands still is not built again, and a dressed one's arrays are some 20 MB.
+        /// </summary>
+        private const double RetiredOverlayIdleSeconds = 30;
+
         private WorldAvatarOverlayBuffers? _retiredAvatarBuffers;
         private PreparedMesh? _pendingAvatarMesh;
         private Task? _avatarMeshBuild;
@@ -8901,6 +8908,12 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedAvatarCameraPosition.X, _preparedAvatarCameraPosition.Y)) >= 64f;
             var now = Stopwatch.GetTimestamp();
+            if (_retiredAvatarBuffers is not null
+                && Stopwatch.GetElapsedTime(_lastAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= RetiredOverlayIdleSeconds)
+            {
+                _retiredAvatarBuffers = null;
+            }
+
             var animatedSeconds = LiteCadence * SelectAnimatedOverlayRebuildSeconds(
                 _activeAvatarMesh?.HasAnimatedObjects == true,
                 _activeAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
@@ -9036,6 +9049,12 @@ namespace LibFopSLop.Avalonia.Controls
                     new Vector2(cameraPosition.X, cameraPosition.Y),
                     new Vector2(_preparedRemoteAvatarCameraPosition.X, _preparedRemoteAvatarCameraPosition.Y)) >= 16f;
             var now = Stopwatch.GetTimestamp();
+            if (_retiredRemoteAvatarBuffers is not null
+                && Stopwatch.GetElapsedTime(_lastRemoteAvatarFlexibleRebuildTimestamp, now).TotalSeconds >= RetiredOverlayIdleSeconds)
+            {
+                _retiredRemoteAvatarBuffers = null;
+            }
+
             var animatedSeconds = LiteCadence * SelectAnimatedOverlayRebuildSeconds(
                 _activeRemoteAvatarMesh?.HasAnimatedObjects == true,
                 _activeRemoteAvatarMesh?.NearestAnimatedDistance ?? float.PositiveInfinity);
