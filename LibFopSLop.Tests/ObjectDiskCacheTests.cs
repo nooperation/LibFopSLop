@@ -314,6 +314,133 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void WithOnlyAnIndexSavedRowsGiveUpTheirObjectsAndGetThemBackWhenAskedFor()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000141UL;
+                var id = Guid.NewGuid();
+                var first = CreateSnapshot(handle) with { LocalId = 61 };
+                var second = CreateSnapshot(handle) with { LocalId = 62 };
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root });
+                Assert.False(cache.HasEntries(handle, id));
+                cache.Store(handle, first.LocalId, crc: 1, first);
+                cache.Store(handle, second.LocalId, crc: 2, second);
+
+                // With the world shown nothing is taken
+                Assert.Equal(0, cache.Slim(TimeSpan.Zero));
+                cache.KeepsIndexOnly = true;
+                // Not in the file yet
+                Assert.Equal(0, cache.Slim(TimeSpan.Zero));
+                cache.Flush();
+                Assert.Equal(0, cache.Slim(TimeSpan.FromHours(1)));
+                Assert.Equal(2, cache.Slim(TimeSpan.Zero));
+                Assert.Equal((1, 2), cache.InMemory);
+                Assert.Equal(0, cache.RowsWithObjects);
+                Assert.True(cache.Contains(handle, first.LocalId));
+
+                // A different version is not in the cache, and needs no file
+                Assert.False(cache.TryGet(handle, first.LocalId, 9, out _));
+                Assert.Equal(0, cache.RowsWithObjects);
+                Assert.True(cache.TryGet(handle, first.LocalId, 1, out var stored));
+                Assert.Equal(first.Id, stored.Id);
+                Assert.Equal(2, cache.RowsWithObjects);
+                Assert.True(cache.TryGet(handle, second.LocalId, 2, out stored));
+                Assert.Equal(second.Id, stored.Id);
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void WithOnlyAnIndexAChangedRowIsWrittenWithTheOnesThatAreInTheFileOnly()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000142UL;
+                var id = Guid.NewGuid();
+                var kept = CreateSnapshot(handle) with { LocalId = 71 };
+                var changed = CreateSnapshot(handle) with { LocalId = 72 };
+                var added = CreateSnapshot(handle) with { LocalId = 73 };
+                var options = new ObjectCacheOptions { Directory = root, KeepsIndexOnly = true };
+                using (var cache = new ObjectDiskCache(options))
+                {
+                    Assert.False(cache.HasEntries(handle, id));
+                    cache.Store(handle, kept.LocalId, crc: 1, kept);
+                    cache.Store(handle, changed.LocalId, crc: 2, changed);
+                    cache.StoreMaterialOverride(handle, kept.LocalId, [5]);
+                    cache.Flush();
+                    Assert.Equal(2, cache.Slim(TimeSpan.Zero));
+
+                    // The same again changes nothing, a new version and a new object keep theirs until they are written
+                    cache.Store(handle, kept.LocalId, crc: 1, kept);
+                    cache.Store(handle, changed.LocalId, crc: 3, changed with { Text = "changed" });
+                    cache.Store(handle, added.LocalId, crc: 4, added);
+                    Assert.Equal(0, cache.Slim(TimeSpan.Zero));
+                    Assert.Equal(2, cache.RowsWithObjects);
+                    cache.Flush();
+                    Assert.Equal(3, cache.Slim(TimeSpan.Zero));
+                    Assert.Equal(0, cache.RowsWithObjects);
+                }
+
+                using var again = new ObjectDiskCache(options);
+                Assert.True(again.HasEntries(handle, id));
+                Assert.True(again.TryGet(handle, kept.LocalId, 1, out var stored));
+                Assert.Equal(kept.Id, stored.Id);
+                Assert.True(again.TryGetMaterialOverride(handle, kept.LocalId, out _));
+                Assert.False(again.TryGet(handle, changed.LocalId, 2, out _));
+                Assert.True(again.TryGet(handle, changed.LocalId, 3, out stored));
+                Assert.Equal("changed", stored.Text);
+                Assert.True(again.TryGet(handle, added.LocalId, 4, out stored));
+                Assert.Equal(added.Id, stored.Id);
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
+        public void WithOnlyAnIndexARowWhoseFileIsGoneIsNotInTheCache()
+        {
+            var root = NewDirectory();
+            try
+            {
+                var handle = 0x000003E800000143UL;
+                var id = Guid.NewGuid();
+                var first = CreateSnapshot(handle) with { LocalId = 81 };
+                var later = CreateSnapshot(handle) with { LocalId = 82 };
+                using var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = root, KeepsIndexOnly = true });
+                Assert.False(cache.HasEntries(handle, id));
+                cache.Store(handle, first.LocalId, crc: 1, first);
+                cache.Flush();
+                Assert.Equal(1, cache.Slim(TimeSpan.Zero));
+                foreach (var file in Directory.GetFiles(root))
+                {
+                    File.Delete(file);
+                }
+
+                Assert.False(cache.TryGet(handle, first.LocalId, 1, out _));
+                Assert.False(cache.Contains(handle, first.LocalId));
+
+                // What comes after that is kept as ever
+                cache.Store(handle, later.LocalId, crc: 2, later);
+                cache.Flush();
+                Assert.Equal(1, cache.Slim(TimeSpan.Zero));
+                Assert.True(cache.TryGet(handle, later.LocalId, 2, out var stored));
+                Assert.Equal(later.Id, stored.Id);
+            }
+            finally
+            {
+                DeleteDirectory(root);
+            }
+        }
+
+        [Fact]
         public void ARegionThatWasDroppedKeepsTheCacheIdOfThisSession()
         {
             var root = NewDirectory();

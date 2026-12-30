@@ -848,6 +848,14 @@ settings.
   (`llmutelist.h:40-64`). `MuteName` is sent with `addString` (`llmutelist.cpp:480`, `:585`), so the Variable 1 field
   counts and carries the NUL. The simulator drops the field's last byte. A bare name is stored one character short
   (live: "LibFopSLop BN1 probe" came back from the server file as "LibFopSLop BN1 prob").
+- **Questions before the list (live, 2026-12-30):** a worn object's `ScriptDialog` arrives right after the region handshake, a
+  second or more before the answer to `MuteListRequest`. The official viewer asks `isMuted` at once
+  (`llviewermessage.cpp:6559`), so a blocked attachment's dialog shows at every sign-in. Deliberate divergence:
+  `ClientSession.HoldsQuestion` keeps `ScriptDialog` and `ScriptQuestion` until the list is known (file, cache or empty), 10 s at
+  most and 32 questions, then runs them through the usual checks (`SessionServices.HoldQuestionsUntilMutesAreKnown`, on for the
+  real client). The cache is read before the list counts as known, so nothing sees it "known" and empty. Held questions are
+  let go before any later one is taken: the prompt stores drop a lower packet sequence for the same object as a repeat. A
+  request that could not be sent ends the hold too (no answer and no 30 s fallback would follow); that path has no test.
 - `LLMuteList::add(mute, flags)` takes the channels *to mute*: it keeps an existing entry's bits and clears those, and
   flags 0 mutes everything (`llmutelist.cpp:394-421`). Voice mute is `add(agent, flagVoiceChat)`, stored as `0xD`
   (`llavataractions.cpp:1188-1211`). `isMuted(id, flag)` is false only when that bit is set, so `isMuted(id)` (flags 0)

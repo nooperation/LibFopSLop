@@ -274,6 +274,115 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task WhatAScriptAsksRightAfterSignInWaitsForTheListOfWhatIsBlocked()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            var directory = Path.Combine(Path.GetTempPath(), "libfopslop-mute-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var blocked = Guid.NewGuid();
+                var other = Guid.NewGuid();
+                await File.WriteAllTextAsync(Path.Combine(directory, GridFixture.Agent.ToString("D") + ".cached_mute"), $"2 {blocked:D} Blocked thing|0\n", token);
+                using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { MuteCacheDirectory = directory, HoldQuestionsUntilMutesAreKnown = true };
+                await using var client = grid.CreateClient(enableDisplayNames: false);
+                using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+                await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+                try
+                {
+                    await grid.ConnectAsync(client, token);
+                    await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                    // What is worn asks at once, before the simulator has answered
+                    grid.Simulator.Send(MessageId.ScriptDialog, 105, ScriptDialogBody(blocked, -1234, false));
+                    grid.Simulator.Send(MessageId.ScriptQuestion, 106, ScriptQuestionBody(blocked, Guid.NewGuid(), ScriptPermissions.TriggerAnimation));
+                    grid.Simulator.Send(MessageId.ScriptDialog, 107, ScriptDialogBody(other, -1234, false));
+                    await Task.Delay(300, token);
+                    Assert.Empty(client.Scripts.PendingDialogs);
+                    Assert.Empty(client.Scripts.PendingPermissions);
+
+                    grid.Simulator.Send(MessageId.UseCachedMuteList, 108, GridFixture.Agent.ToByteArray(bigEndian: true), PacketFlags.Reliable);
+                    var shown = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+                    Assert.Equal(other, shown.ObjectId);
+                    Assert.Equal(other, Assert.Single(client.Scripts.PendingDialogs).ObjectId);
+                    Assert.Empty(client.Scripts.PendingPermissions);
+
+                    // Later ones do not wait
+                    grid.Simulator.Send(MessageId.ScriptDialog, 109, ScriptDialogBody(Guid.NewGuid(), -5, false));
+                    await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true);
+                }
+                finally
+                {
+                    grid.Simulator.ClosePeer();
+                }
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+
+        [Fact]
+        public async Task WhatAScriptAsksDoesNotWaitLongForAListThatDoesNotCome()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { HoldQuestionsUntilMutesAreKnown = true };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var asking = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ScriptDialog, 105, ScriptDialogBody(asking, -1234, false));
+                await Task.Delay(300, token);
+                Assert.Empty(client.Scripts.PendingDialogs);
+
+                grid.Clock.Advance(TimeSpan.FromSeconds(11));
+                Assert.Equal(asking, (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request.ObjectId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task WhatWaitedForTheListComesBeforeALaterQuestionOfTheSameScript()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { HoldQuestionsUntilMutesAreKnown = true };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var asking = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await grid.Simulator.ExpectAsync(MessageId.MuteListRequest, token);
+                grid.Simulator.Send(MessageId.ScriptDialog, 105, ScriptDialogBody(asking, -1234, false));
+                await Task.Delay(300, token);
+                Assert.Empty(client.Scripts.PendingDialogs);
+
+                // The list and the next question in one go: the session may read the question before it lets the first one
+                // go, and by its sequence the first one would then be an old repeat
+                grid.Simulator.Send(MessageId.UseCachedMuteList, 106, GridFixture.Agent.ToByteArray(bigEndian: true), PacketFlags.Reliable);
+                grid.Simulator.Send(MessageId.ScriptDialog, 107, ScriptDialogBody(asking, -1234, true));
+                var first = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+                var second = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+                Assert.False(first.IsTextBox);
+                Assert.True(second.IsTextBox);
+                Assert.Equal(2, client.Scripts.PendingDialogs.Count);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task ScriptTextRejectsOversizedInvalidUnicodeAndNullCharactersBeforeConnecting()
         {
             await using var client = new SecondLifeClient();

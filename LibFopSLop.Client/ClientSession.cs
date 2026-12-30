@@ -82,6 +82,10 @@ namespace LibFopSLop.Client
 
         internal (int Regions, int Rows) ObjectCacheInMemory => (_services.ObjectCache as ObjectDiskCache)?.InMemory ?? default;
 
+        internal int ObjectCacheRowsWithObjects => (_services.ObjectCache as ObjectDiskCache)?.RowsWithObjects ?? 0;
+
+        internal (long Fills, long LostRows) ObjectCacheRefilled => (_services.ObjectCache as ObjectDiskCache)?.Refilled ?? default;
+
         /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
         internal long ObjectCacheMisses => Objects.ObjectCacheMisses;
 
@@ -748,6 +752,9 @@ namespace LibFopSLop.Client
                     break;
                 case ScriptDialogAnswer dialog:
                     HandleScriptDialogAnswer(dialog);
+                    break;
+                case MutesKnown:
+                    ReleaseHeldQuestions();
                     break;
                 case ScriptDialogReopen reopen:
                     HandleScriptDialogReopen(reopen);
@@ -1617,6 +1624,11 @@ namespace LibFopSLop.Client
             var now = Now;
             _scriptPermissions.Expire();
             _scriptDialogs.Expire();
+            if (_heldQuestions.Count > 0 && now - _questionsHeldSince >= s_longestQuestionHold)
+            {
+                ReleaseHeldQuestions();
+            }
+
             TickDisplayNames(now);
             TickOutfit(now);
             TickFriendTracking(now);

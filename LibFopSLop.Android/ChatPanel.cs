@@ -173,7 +173,8 @@ internal sealed class ChatPanel : Decorator
 
     /// <summary>
     /// A line in a bubble, the own ones on the right. Lines that follow each other from the same person stand together under
-    /// one name; what the viewer says itself has no bubble.
+    /// one name; what the viewer says itself has no bubble. What was said nearby before signing in comes from the log as
+    /// written lines, and is shown the same way where it can be told who said it (<see cref="LoggedChatLine"/>).
     /// </summary>
     private Control Line(ChatMessage? message)
     {
@@ -199,7 +200,8 @@ internal sealed class ChatPanel : Decorator
         }
 
         var isLogged = message.IsHistory && message.SenderLabel.Length == 0;
-        if (isLogged || message.SenderKind is not (ChatSenderKind.Agent or ChatSenderKind.Object))
+        var logged = isLogged ? Logged(message) : null;
+        if (logged is null && (isLogged || message.SenderKind is not (ChatSenderKind.Agent or ChatSenderKind.Object)))
         {
             var note = PhoneStyle.Text(brush: message.Kind == ChatMessageKind.Error ? PhoneStyle.Trouble : PhoneStyle.Quiet, size: 14);
             note.Inlines = [];
@@ -210,11 +212,16 @@ internal sealed class ChatPanel : Decorator
             return line;
         }
 
-        var isTogether = before is not null && before.SenderId == message.SenderId && before.SenderLabel == message.SenderLabel && before.IsOwn == message.IsOwn && message.Timestamp - before.Timestamp < s_together;
+        var isOwn = logged is { } said ? said.Sender == _viewModel.SelfName : message.IsOwn;
+        var isTogether = before is not null && message.Timestamp - before.Timestamp < s_together && (logged is { } now
+            ? before.IsHistory && before.SenderLabel.Length == 0 && Logged(before) is { } earlier && earlier.Sender == now.Sender && earlier.Manner == now.Manner
+            : before.SenderId == message.SenderId && before.SenderLabel == message.SenderLabel && before.IsOwn == message.IsOwn);
         var content = new StackPanel { Spacing = 2 };
-        if (isTogether == false && message.IsOwn == false && _shown?.Kind != ConversationKind.Direct)
+        if (isTogether == false && isOwn == false && _shown?.Kind != ConversationKind.Direct)
         {
-            content.Children.Add(PhoneStyle.Text(message.SenderLabel, message.SenderKind == ChatSenderKind.Object ? PhoneStyle.Quiet : PhoneStyle.Name, 14, isBold: true));
+            var name = logged is { } read ? read.Manner.Length > 0 ? $"{read.Sender} {read.Manner}" : read.Sender : message.SenderLabel;
+            var isObject = logged?.IsFromObject ?? message.SenderKind == ChatSenderKind.Object;
+            content.Children.Add(PhoneStyle.Text(name, isObject ? PhoneStyle.Quiet : PhoneStyle.Name, 14, isBold: true));
         }
 
         var text = PhoneStyle.Text();
@@ -224,24 +231,39 @@ internal sealed class ChatPanel : Decorator
             Add(text, message.SenderLabel);
         }
 
-        AddParts(text);
-        content.Children.Add(text);
-        if (message.Translation.Length > 0)
+        if (logged is { } words)
         {
-            content.Children.Add(PhoneStyle.Text(message.Translation, PhoneStyle.Quiet, 14));
+            var start = words.TextStart(message.Text);
+            foreach (var part in MessageParts.Of(words.Text, message.Links.Select(link => link with { Start = link.Start - start }), _viewModel.ChatLinkNames))
+            {
+                Add(text, part.Text, part.IsLink);
+            }
+        }
+        else
+        {
+            AddParts(text);
         }
 
-        var foot = PhoneStyle.Text(ChatMessage.FormatTimestamp(message.Timestamp, _viewModel.Settings) + message.RepeatsText + (message.IsUndelivered ? $" · {ChatMessage.UndeliveredText}" : string.Empty),
+        var foot = PhoneStyle.Line(ChatMessage.FormatTimestamp(message.Timestamp, _viewModel.Settings) + message.RepeatsText + (message.IsUndelivered ? $" · {ChatMessage.UndeliveredText}" : string.Empty),
             message.IsUndelivered ? PhoneStyle.Trouble : PhoneStyle.Quiet, 12);
         foot.HorizontalAlignment = HorizontalAlignment.Right;
-        content.Children.Add(foot);
+        if (message.Translation.Length > 0)
+        {
+            content.Children.Add(text);
+            content.Children.Add(PhoneStyle.Text(message.Translation, PhoneStyle.Quiet, 14));
+            content.Children.Add(foot);
+        }
+        else
+        {
+            content.Children.Add(new FootedText(text, foot));
+        }
         line.Children.Add(new Border
         {
-            Background = message.IsOwn ? PhoneStyle.Own : PhoneStyle.Card,
+            Background = isOwn ? PhoneStyle.Own : PhoneStyle.Card,
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(12, 6),
-            Margin = message.IsOwn ? new Thickness(48, isTogether ? 1 : 8, 0, 0) : new Thickness(0, isTogether ? 1 : 8, 48, 0),
-            HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Margin = isOwn ? new Thickness(48, isTogether ? 1 : 8, 0, 0) : new Thickness(0, isTogether ? 1 : 8, 48, 0),
+            HorizontalAlignment = isOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             MaxWidth = 520,
             Child = content,
         });
@@ -267,6 +289,18 @@ internal sealed class ChatPanel : Decorator
                 });
             }
         }
+    }
+
+    /// <summary>Who said a line of the log and what, unless it is not that plain or a link reaches into the name.</summary>
+    private static LoggedChatLine? Logged(ChatMessage message)
+    {
+        if (LoggedChatLine.TryRead(message.Text, out var read) == false)
+        {
+            return null;
+        }
+
+        var start = read.TextStart(message.Text);
+        return message.Links.Any(link => link.Start < start) ? null : read;
     }
 
     private ChatMessage? Before(ChatMessage message)

@@ -554,7 +554,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ConversationKind.Nearby => "No nearby chat yet. Messages from people, objects, and the region appear here.",
                 ConversationKind.Direct => $"No messages with {Title} yet. Type a message below to start.",
-                ConversationKind.Group => $"No group chat in {Title} yet. Type a message below to start the session.",
+                ConversationKind.Group => $"No messages in {Title} yet. Type a message below to start.",
                 _ => $"No conference messages in {Title} yet.",
             };
 

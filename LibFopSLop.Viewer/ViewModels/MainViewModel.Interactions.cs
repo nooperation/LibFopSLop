@@ -351,9 +351,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                     AddSystemMessage(say, ChatMessageKind.System);
                 }
             }
-            catch (Exception) when (say is null)
+            catch (Exception exception) when (say is null || exception is ScriptDialogException)
             {
-                // It ran out in the meantime, which is as good
+                // It ran out or its object was blocked in the meantime, which is as good: nothing to tell
                 _pendingScriptDialogs.Remove(request.Id);
             }
             catch (Exception exception)

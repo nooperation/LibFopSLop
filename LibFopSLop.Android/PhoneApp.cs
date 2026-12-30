@@ -205,6 +205,7 @@ public sealed class PhoneApp : Application
         {
             s_diagnostics.TopLevelAccessor = static () => TopLevel.GetTopLevel(s_screen);
             s_diagnostics.MusicAccessor = static () => s_music?.Player;
+            s_diagnostics.AppAction = PhoneNotifications.Try;
         }
 
         if (ViewerTestHooks.Enabled)

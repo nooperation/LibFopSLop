@@ -164,7 +164,7 @@ public sealed class SessionService : Service
         };
         var signOut = PendingIntent.GetService(this, 0, new Intent(this, typeof(SessionService)).SetAction(SignOutAction), PendingIntentFlags.Immutable);
         return new Notification.Builder(this, PhoneNotifications.SessionChannel)
-            .SetSmallIcon(Android.Resource.Drawable.StatNotifyChat)!
+            .SetSmallIcon(PhoneNotifications.StatusIcon)!
             .SetContentTitle(s_viewModel is { State: SessionState.Connected } ? "Signed in to Second Life" : "FopSLop Viewer")!
             .SetContentText(text)!
             .SetContentIntent(PhoneNotifications.OpenApp(this, null))!

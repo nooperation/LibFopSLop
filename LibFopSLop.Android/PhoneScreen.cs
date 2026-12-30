@@ -38,6 +38,7 @@ internal sealed class PhoneScreen : Panel
     private bool _wasIn;
     private readonly Stack<Control> _pagesBelow = [];
     private readonly PhoneToast _toast = new();
+    private readonly MessageBanner _banner;
     private readonly SignInPanel _signIn;
     private readonly CardStack _cards;
     private readonly PhoneQuestions _questions;
@@ -100,6 +101,8 @@ internal sealed class PhoneScreen : Panel
         _safe.Children.Add(_pageFrame);
         _safe.Children.Add(_signIn);
         _safe.Children.Add(_toast);
+        _banner = new MessageBanner(ShowChat);
+        _safe.Children.Add(_banner);
         _over.Children.Add(_safe);
         Children.Add(_over);
         Children.Add(_cards);
@@ -171,6 +174,7 @@ internal sealed class PhoneScreen : Panel
     {
         base.OnAttachedToVisualTree(e);
         _viewModel.PropertyChanged += OnChanged;
+        _viewModel.MessagePopupRequested += OnMessage;
         _questions.Attach();
         _topLevel = TopLevel.GetTopLevel(this);
         if (_topLevel is not null)
@@ -197,6 +201,7 @@ internal sealed class PhoneScreen : Panel
     {
         base.OnDetachedFromVisualTree(e);
         _viewModel.PropertyChanged -= OnChanged;
+        _viewModel.MessagePopupRequested -= OnMessage;
         _questions.Detach();
         if (_topLevel is not null)
         {
@@ -228,6 +233,12 @@ internal sealed class PhoneScreen : Panel
         var safe = _topLevel?.InsetsManager?.SafeAreaPadding ?? default;
         // Its height is told without the bar below it
         var keyboard = _topLevel?.InputPane is { State: InputPaneState.Open } pane ? pane.OccludedRect.Height : 0;
+        if (_isTyping && keyboard == 0)
+        {
+            // Put away with its own key: the stick comes back with that one step
+            _controls.StopWriting();
+        }
+
         _home.IsTyping = _isTyping = keyboard > 0;
         _safe.Margin = _cards.Covered = new Thickness(safe.Left, safe.Top, safe.Right, safe.Bottom + keyboard);
         ShowControls();
@@ -251,7 +262,15 @@ internal sealed class PhoneScreen : Panel
         }
         else if (_controls.IsVisible)
         {
-            CloseWorld();
+            if (_controls.IsWriting)
+            {
+                _controls.StopWriting();
+            }
+            else
+            {
+                CloseWorld();
+            }
+
             e.Handled = true;
         }
         else if ((_home.IsVisible && _home.GoBack()) || (_signIn.IsVisible && _signIn.GoBack()))
@@ -314,6 +333,7 @@ internal sealed class PhoneScreen : Panel
 
         if (isIn == false)
         {
+            _banner.Hide();
             _controls.LetGo();
             CloseAllPages();
             _cards.ForgetOffers();
@@ -372,6 +392,7 @@ internal sealed class PhoneScreen : Panel
         }
 
         _controls.LetGo();
+        _controls.StopWriting();
         ReleaseWorld();
         _viewModel.IsTextOnly = true;
         ShowControls();
@@ -419,6 +440,11 @@ internal sealed class PhoneScreen : Panel
 
         // Clear of the stick over the world, and of the line to write in on a page
         _toast.VerticalAlignment = _controls.IsVisible ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        if (_controls.IsVisible)
+        {
+            _banner.Hide();
+        }
+
         // There is no world to see until the connection is back
         _over.Background = _controls.IsVisible && _viewModel.IsReconnecting == false ? null : PhoneStyle.Page;
         // Android goes on giving out frames for a while after the app has left the screen, and behind a page nobody sees
@@ -534,8 +560,22 @@ internal sealed class PhoneScreen : Panel
         }
     }
 
+    /// <summary>
+    /// A message that is told about. Behind other apps Android tells it; here it is shown unless its chat is being read.
+    /// Over the 3D world the line itself stands for a while, next to the button that opens the chats.
+    /// </summary>
+    private void OnMessage(object? sender, MessagePopupRequest request)
+    {
+        var isRead = _page.Child is ChatPanel && ReferenceEquals(_viewModel.SelectedConversation, request.Conversation);
+        if (_isInFront && _signIn.IsVisible == false && _controls.IsVisible == false && isRead == false)
+        {
+            _banner.Show(request.Conversation, request.Message, MessageParts.Text(request.Message.MessageText, request.Message.Links, _viewModel.ChatLinkNames));
+        }
+    }
+
     private void ShowChat(ConversationViewModel chat)
     {
+        _banner.HideFor(chat);
         // Back leads to the list of chats, however this one was opened, and never through a row of chats
         if (_worldLayer is null)
         {
@@ -687,6 +727,7 @@ internal sealed class PhoneScreen : Panel
     private void ShowMenu()
     {
         _controls.LetGo();
+        _controls.StopWriting();
         _cards.Show(new PhoneCard(nameof(ShowMenu), _viewModel.SelfName, _viewModel.ParcelSummaryText,
         [
             new CardChoice(_viewModel.IsFlying ? "Stop flying" : "Fly", () => _viewModel.FlyCommand.Execute(null)) { Icon = _viewModel.IsFlying ? PhoneIcons.Land : PhoneIcons.Fly },
@@ -696,7 +737,7 @@ internal sealed class PhoneScreen : Panel
             .. MusicMenu.For(_music).Select(static entry => new CardChoice(entry.Title, entry.Act) { Icon = entry.Icon }),
             new CardChoice("Outfits", OpenOutfits) { Icon = PhoneIcons.Hanger },
             new CardChoice("Your things", OpenThings) { Icon = PhoneIcons.Folder },
-            new CardChoice("Leave the 3D world", CloseWorld) { Icon = PhoneIcons.Chat },
+            new CardChoice("Leave the 3D world", CloseWorld) { Icon = PhoneIcons.Back },
             new CardChoice("Sign out", AskSignOut) { Icon = PhoneIcons.SignOut, IsGrave = true },
         ])
         {

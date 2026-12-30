@@ -613,6 +613,12 @@ namespace LibFopSLop.Client
         /// <summary>Regions of the object cache that are in memory now, and their rows.</summary>
         public (int Regions, int Rows) ObjectCacheInMemory => _client.GetConnectedSession().ObjectCacheInMemory;
 
+        /// <summary>Of those rows, the ones that hold their object and not only its local id and CRC.</summary>
+        public int ObjectCacheRowsWithObjects => _client.GetConnectedSession().ObjectCacheRowsWithObjects;
+
+        /// <summary>How often a region's file was read again for such rows, and how many rows it no longer had.</summary>
+        public (long Fills, long LostRows) ObjectCacheRefilled => _client.GetConnectedSession().ObjectCacheRefilled;
+
         /// <summary>ObjectUpdateCached probes that required a simulator request.</summary>
         public long ObjectCacheMisses => _client.GetConnectedSession().ObjectCacheMisses;
 

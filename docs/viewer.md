@@ -1461,6 +1461,10 @@ their value. Main groups:
   permissions; use the fixture, as the grid knows nothing of them and an answer fails there.
   `hearNotice` (`group` = its id, `subject`, `text`, `name` = the sender) does it for a group notice. `nameTags`
   takes `distance`. Event: `open-chats`.
+- **What only the app around the viewer can do:** `app` (`name`, `value`) calls `DiagnosticsServer.AppAction`. The phone app has
+  `notificationLines` (what the notification of a chat shows), `notificationReply` and `notificationRead`, with `value` = the chat's
+  id and, after a space, the text: they give the app the intent Android sends when a notification is answered. Events
+  `phone-notification`, `phone-banner`.
 - **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
   Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.
 - **Region alerts and ratings:** `regionAlert` (`message`, `name`, `parameters`, `modal`) makes up an alert on this computer. `contentRating` reads the
@@ -2559,7 +2563,11 @@ their value. Main groups:
   "Object cache clean-up"). A region's file is read outside the cache's lock (`ObjectDiskCache.EnsureLoaded`):
   stores and removals never wait for a read, lookups and that region's flush do. Keep it so: the session thread
   stores while holding the object lock the UI thread needs, so a read under the cache lock froze the window for
-  as long as a neighbour's file took to parse (3 s on two processors). Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
+  as long as a neighbour's file took to parse (3 s on two processors). In text only (`ObjectDiskCache.KeepsIndexOnly`) a row that
+  is in the file and was not asked for in 60 s keeps local id and CRC and gives up its object; the file is read again when a
+  simulator names such a row (`Fill`) and before the region is written, which then waits 1 to 5 minutes for more changes.
+  `/status` `objectCache.rowsWithObjects` counts the rows that hold their object, `filesReadAgain` the reads for rows that did
+  not, and `rowsLost` what such a read no longer found. Overrides: `LIBFOPSLOP_ASSET_CACHE_DIR`, `_OBJECT_CACHE_DIR`,
   `_MESH_BLOCK_CACHE_DIR` (finished sculpt maps go into a folder in it), `_SCULPT_MAP_CACHE_DIR`, `_DECODED_TEXTURE_CACHE_DIR`.
 - HTTP: 32 connections per server (HTTP/2 preferred), texture/mesh download windows adapt 4–16 / 4–24.
   Regions without ViewerAsset fall back to the public asset CDN by UUID.

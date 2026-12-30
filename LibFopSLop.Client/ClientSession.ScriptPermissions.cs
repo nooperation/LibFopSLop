@@ -97,6 +97,15 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptPermissionDiagnosticEvent("MalformedScriptPermissionRequest"));
                 return;
             }
+
+            if (HoldsQuestion(new HeldQuestion(null, question, packet.Sequence, senderRegionHandle)) == false)
+            {
+                AcceptScriptQuestion(question, packet.Sequence, senderRegionHandle);
+            }
+        }
+
+        private void AcceptScriptQuestion(SimScriptQuestion question, uint sequence, ulong senderRegionHandle)
+        {
             if (IsMuted(question.ObjectId, question.ObjectName) == true || IsOwnerMuted(question.OwnerName) == true)
             {
                 return;
@@ -122,7 +131,7 @@ namespace LibFopSLop.Client
             {
                 SenderRegionHandle = senderRegionHandle,
             };
-            if (_scriptPermissions.Observe((question.ObjectId, question.ItemId), packet.Sequence, create, out var request) == true)
+            if (_scriptPermissions.Observe((question.ObjectId, question.ItemId), sequence, create, out var request) == true)
             {
                 _events.TryWrite(new ScriptPermissionRequestEvent(request));
             }

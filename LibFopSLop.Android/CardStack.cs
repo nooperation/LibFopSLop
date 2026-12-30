@@ -47,6 +47,12 @@ internal sealed record CardChoice(string Label, Func<bool> Pressed, bool IsMain 
 
     /// <summary>Cannot be taken back easily.</summary>
     public bool IsGrave { get; init; }
+
+    /// <summary>
+    /// The app's own way out of a script's question: a row with a picture under a line, which no button of the script can
+    /// look like, whatever the script calls it.
+    /// </summary>
+    public bool IsApart { get; init; }
 }
 
 /// <summary>Shows cards one after the other, in the order they came; a menu the user opens goes before what waits.</summary>
@@ -282,8 +288,23 @@ internal sealed class CardStack : Panel
             choices = [.. choices.Skip(2)];
         }
 
+        var hasLine = false;
         foreach (var choice in choices)
         {
+            if (choice.IsApart)
+            {
+                if (hasLine == false)
+                {
+                    hasLine = true;
+                    list.Children.Add(new Border { Height = 1, Background = PhoneStyle.Raised, Margin = new Thickness(20, 8, 20, 4) });
+                }
+
+                var row = PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null);
+                row.Padding = new Thickness(20, 6);
+                list.Children.Add(row);
+                continue;
+            }
+
             if (card.IsMenu)
             {
                 list.Children.Add(PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null));
@@ -316,13 +337,15 @@ internal sealed class CardStack : Panel
 
     private Control GridOf(PhoneCard card)
     {
-        var grid = new UniformGrid { Columns = ButtonsInRow, Margin = new Thickness(16, 0, 16, 8) };
-        var rows = (card.Buttons.Count + ButtonsInRow - 1) / ButtonsInRow;
+        // One or two fill the row: a lone "OK" a third wide looked like a part was missing
+        var inRow = Math.Min(ButtonsInRow, card.Buttons.Count);
+        var grid = new UniformGrid { Columns = inRow, Margin = new Thickness(16, 0, 16, 8) };
+        var rows = (card.Buttons.Count + inRow - 1) / inRow;
         for (var row = rows - 1; row >= 0; row--)
         {
-            for (var column = 0; column < ButtonsInRow; column++)
+            for (var column = 0; column < inRow; column++)
             {
-                var index = (row * ButtonsInRow) + column;
+                var index = (row * inRow) + column;
                 if (index >= card.Buttons.Count)
                 {
                     grid.Children.Add(new Panel());

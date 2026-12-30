@@ -88,6 +88,12 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>What plays the music of parcels, for apps without the desktop's own action.</summary>
         public Func<MusicPlayer?>? MusicAccessor { get; set; }
 
+        /// <summary>
+        /// What only the app around the viewer can do, by name and one value: on the phone, what Android would call when a
+        /// notification is answered. Null when it does not know the name.
+        /// </summary>
+        public Func<string, string, object?>? AppAction { get; set; }
+
         internal TopLevel? GetUiTopLevel()
         {
             return TopLevelAccessor?.Invoke()
@@ -592,6 +598,8 @@ namespace LibFopSLop.Avalonia.Services
             UnhandledObjectMessages? unhandledObjectMessages = null;
             long objectCacheHits = 0;
             (int Regions, int Rows) objectCacheInMemory = default;
+            var objectCacheRowsWithObjects = 0;
+            (long Fills, long LostRows) objectCacheRefilled = default;
             long objectCacheMisses = 0;
             long cachedRowsReceived = 0;
             MaterialOverrideStatistics materialOverrides = default;
@@ -606,6 +614,8 @@ namespace LibFopSLop.Avalonia.Services
                     unhandledObjectMessages = connectedClient.Objects.UnhandledMessages;
                     objectCacheHits = connectedClient.Objects.ObjectCacheHits;
                     objectCacheInMemory = connectedClient.Objects.ObjectCacheInMemory;
+                    objectCacheRowsWithObjects = connectedClient.Objects.ObjectCacheRowsWithObjects;
+                    objectCacheRefilled = connectedClient.Objects.ObjectCacheRefilled;
                     objectCacheMisses = connectedClient.Objects.ObjectCacheMisses;
                     cachedRowsReceived = connectedClient.Objects.CachedRowsReceived;
                     materialOverrides = connectedClient.Objects.MaterialOverrideStatistics;
@@ -643,6 +653,9 @@ namespace LibFopSLop.Avalonia.Services
                     hits = objectCacheHits,
                     regionsInMemory = objectCacheInMemory.Regions,
                     rowsInMemory = objectCacheInMemory.Rows,
+                    rowsWithObjects = objectCacheRowsWithObjects,
+                    filesReadAgain = objectCacheRefilled.Fills,
+                    rowsLost = objectCacheRefilled.LostRows,
                     misses = objectCacheMisses,
                     cachedRows = cachedRowsReceived,
                     materialOverrides,
@@ -7843,6 +7856,16 @@ namespace LibFopSLop.Avalonia.Services
                 var isTextOnly = ReadFlag(root, "value");
                 await Dispatcher.UIThread.InvokeAsync(() => _viewModel.IsTextOnly = isTextOnly);
                 return JsonResponse(200, new { ok = true, action, value = isTextOnly, objects = _viewModel.RenderScene.ObjectCount });
+            }
+
+            if (string.Equals(action, "app", StringComparison.Ordinal) == true)
+            {
+                var name = ReadString(root, "name");
+                var value = ReadString(root, "value", string.Empty);
+                var done = await Dispatcher.UIThread.InvokeAsync(() => AppAction?.Invoke(name, value));
+                return done is null
+                    ? JsonResponse(400, new { ok = false, action, error = $"This app has no action \"{name}\"." })
+                    : JsonResponse(200, new { ok = true, action, name, result = done });
             }
 
             if (string.Equals(action, "stopAllAnimations", StringComparison.Ordinal) == true)

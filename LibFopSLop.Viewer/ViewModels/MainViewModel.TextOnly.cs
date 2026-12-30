@@ -41,6 +41,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _isTextOnly = value;
                 OnPropertyChanged();
                 SetTimerPace(value);
+                _session.ObjectCacheKeepsIndexOnly = value;
                 MemoryBudget.Shared.SmallHeapGrowthBytes = value ? TextOnlyHeapGrowth : 0;
                 TickWorldRest();
                 if (value)

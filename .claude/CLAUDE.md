@@ -1,6 +1,6 @@
 # LibFopSLop: agent instructions
 
-This project is developed entirely by AI agents. The user sets direction and commits; you do the work.
+This project is developed entirely by AI agents. The user sets direction; you do the work and commit it.
 Everything below is a standing decision by the user unless marked otherwise.
 
 ## Start here
@@ -25,7 +25,9 @@ Everything below is a standing decision by the user unless marked otherwise.
   `%LOCALAPPDATA%\LibFopSLop\smoke-test.json`; `tools/start-live-viewer.ps1` uses them without printing.
 - Do not name third-party viewer forks in files you write. Say "other open viewer forks are an alternate
   place to look for Second Life logic" instead.
-- Do not commit; the user commits. When asked for a commit message, write one.
+- Commit finished work yourself, unsigned (`git commit --no-gpg-sign`), with a proper commit message. Before every
+  commit, review the diff (code review) and fix what it finds; build and tests must pass. Never push, and never
+  rewrite commits that are already there.
 - Do not spawn subagents or workflows unless the user asks in that turn. Create no loops or cron jobs.
 - Live grid testing only in Ahern or Dore; rezzing and running scripts in Sandbox Island (clean up after,
   no parcel edit rights there). Never touch land, money, estates or groups beyond what a check explicitly

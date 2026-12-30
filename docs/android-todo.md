@@ -164,6 +164,52 @@ unless it says otherwise.
   parcels are called alike. Home asks first and can be set to where one is.
   - Seen on the phone: saving, renaming (button and Enter), the map, Dore to Ahern by "Visited last" and back by the favourite, removing.
   - Left: copying a link (it would replace what the user of the phone has copied), setting home, a favourite that is a link.
+- [x] **PH44 A chat reads like a chat.** Seen on the Pixel 7 Pro on 2026-12-30.
+  - What was said nearby before signing in comes from the log as the lines the desktop shows, "[1:18 AM] Name (user): words", and
+    the phone showed them so, grey and one under the other, while everything new was in bubbles. `LoggedChatLine` (tests) reads who
+    said what from such a line, and `ChatPanel.Line` gives it the bubble, the name once for lines that follow each other, the own
+    ones on the right. An emote, a line of the viewer and one where a link reaches into the name stay as written.
+  - The time stood on a line of its own under every message, which made a one-word answer two lines high. `FootedText` puts it on
+    the last line of the words where that line leaves room, else under them: 17 messages on the screen where 9 were.
+  - Not seen: a whisper or shout from the log ("Name whispers" over the bubble; tests only), large text.
+- [x] **PH45 Saying something without leaving the world.** Seen on the Pixel 7 Pro on 2026-12-30.
+  - The chat button of the 3D world opened the list of chats: two taps to say a word nearby, and the world covered meanwhile.
+    It now puts a line to write in over the world, in place of the stick and the buttons, with the keyboard
+    (`WorldControls.Write`, on the shared `WorldChatText`/`SendWorldChatAsync`). The last lines stand right above it, the line
+    stays open after a send, and Back or putting the keyboard away gives the stick back. "All chats", with the number of
+    unread ones, is the button left of the line.
+  - Seen: the line and keyboard, a line sent (the viewer's own `/pos`, which says nothing to anybody) shown above the line and
+    the box emptied, Back, a message from NopBot counted on "All chats", the list opened from there and Back to the world.
+  - "Leave the 3D world" in the world's menu had the picture of the chat button; it has the arrow of the button that does it.
+  - Not seen: a real line said nearby from this line (no chatting near people), the keyboard's own key to put it away as a
+    step of its own, a screen on its side, and the button while the connection is away: it then opens the list of chats as
+    before, as nothing can be said (found in review; without it the button did nothing until the connection was back).
+- [x] **PH43 Messages told as phone apps tell them.** Seen on the Pixel 7 Pro on 2026-12-30, the other test account writing.
+  - Behind other apps a chat's notification has its last lines with who said them (`Notification.MessagingStyle`, six at most), "Reply"
+    with a box to type in, and "Mark as read" (`PhoneNotifications`, `NotificationAnswers`). A reply goes out through
+    `MainViewModel.SendLineAsync` without choosing the chat, so what is open or half written in the app stays; the notification then
+    shows the reply too, without a second sound. A reply that cannot be sent comes back as "Your reply was not sent" with its text.
+    The status bar has the app's cube (`ic_stat.xml`) instead of Android's bubble for text messages.
+    Somebody's own notification shade is not ours to open: seen through `dumpsys notification` (style, three lines, both buttons)
+    and the action `app` with `notificationReply`, `notificationRead`, `notificationLines`, which hand `NotificationAnswers` the same
+    intent Android would. The reply arrived at the other account; reading emptied the count and took the notification away.
+  - The same by hand in the emulator's shade: "Reply", a typed line and Send arrived at the other account and stood in the
+    notification under "You"; "Mark as read" took it away; after swiping it away the next message began with one line; a tap opened
+    the chat. Signed out the notification keeps its lines and loses both buttons (`Show` again when `IsConnected` changes); before
+    that, a reply typed then came back as "Your reply was not sent", which is still what a reply does that fails.
+    Not tried: the buttons coming back when the app signs in again by itself.
+  - In front, a message for another chat than the one being read is a banner at the top for 5 s (`MessageBanner`): a tap opens the
+    chat, a push upwards sends it away. Before, only the number on the Chats tab told of it, and inside another chat nothing did.
+    Not over the 3D world, where the line itself is shown. Seen on a tab, inside another chat, not inside its own chat, the tap,
+    the push upwards (gone within 2 s) and its going by itself.
+    As on the desktop it is messages of one person and lines that name the user, not all that is said in a group.
+  - A script's question: its own buttons fill the row when they are one or two (a lone "OK" was a third wide), and the app's two ways
+    out are rows with a picture under a line, "Ignore" and "Block this object" (`CardChoice.IsApart`). They were "Ignore (viewer)" and
+    "Block this object (viewer)" so that no button of the script could pass for them; now the look tells them apart.
+  - A blocked thing that is worn asked at every sign-in all the same: its question comes before the simulator has sent the list of
+    what is blocked. The library holds such questions back until then (protocol-notes.md, "Mute list"). Seen: the question of the
+    blocked tail at the first sign-in of the day, none at the two after the change. "Ignore" on a question whose object was blocked
+    meanwhile said "The operation failed: script dialog muted."; it closes without a word now (`DropScriptDialogAsync`).
 - [x] **PH42 The screen made anew.** Android makes the activity again when the size of the text or the language changes; the view model lives on.
   To cause it without touching the phone's settings: `adb shell cmd locale set-app-locales org.libfopslop.viewer --locales de-DE`, and
   `--locales ""` back. Seen on the phone, signed in: a question or offer that was open comes back or counts as unanswered, the 3D world
@@ -177,11 +223,24 @@ unless it says otherwise.
     (`PhoneScreen.OpenPage`), "Do not open" being the marked choice.
   - Left: music after a call, sound after Android's audio server restarts, the code question at sign-in while the screen is made anew,
     blocking a worn object from its permission question (unit test only).
-- [ ] **PH41 Text only after a trip.** Dore to Ahern and back leaves about 27 MB more managed heap in text only (42 to 69 MB after the
-  compaction; 414 MB total PSS), and 2-4 MB for each further trip. Heap walk on the desktop, same trips: the objects of the region left,
-  about 24,000 instead of 5,700 snapshots with their dictionaries, and the rows of `ObjectDiskCache`. The region stays connected as a
-  neighbour, so its simulator does not tell them again, and the 3D world needs them when it is opened. To try: letting go of the
-  neighbours in text only and asking for them again on opening the 3D world.
+- [~] **PH41 Text only after a trip.** Dore to Ahern and back left about 27 MB more managed heap in text only (42 to 69 MB after the
+  compaction; 414 MB total PSS), and 2-4 MB for each further trip.
+  - Most of it was the object cache (2026-12-30, `tools/heapwalk` on the desktop, the same trips): of 47,900 `WorldObjectSnapshot`
+    32,600 were held by `ObjectDiskCache`, which keeps every row of a region's file while the region is connected, and gives the
+    session a copy of the ones a simulator names. At 32 m it names few. `ObjectDiskCache.KeepsIndexOnly`, set by `IsTextOnly`: a
+    row that is in the file and was not asked for in 60 s keeps local id and CRC only (docs/viewer.md, "Object cache"); three tests.
+    Desktop, live bytes at start / after one trip / after two: 75.0 / 98.6 / 100.2 MB before, 72.5 / 86.1 / 87.5 MB now, with
+    13,500 snapshots instead of 47,000 and no row lost in eight re-reads of a file.
+    Pixel 7 Pro: managed heap 33 MB after signing in (42 before) and 56 MB after the trip (69 before); the 3D world opened after it
+    showed the buildings and trees of Dore.
+  - Left: the phone still gains 22 MB with the trip (the desktop 14). What the desktop's is: the 7,800 objects of the region left
+    and their byte arrays 6.5 MB, the cache's index 1.7 MB (34,000 rows), animations of the avatars met 3 MB. The region stays
+    connected as a neighbour, so its simulator does not tell its objects again, and the 3D world needs them when it is opened.
+    To try: a heap walk on the phone, and the ideas below.
+  - A cheaper way to try first (2026-12-30, read from the code only): in text only a teleport to an adjacent region could go the way
+    of a far one (`previousStaysChild` false in `ClientSession.PromoteRegionAsync`). The region left then comes back as a new child
+    circuit, which at 32 m is sent little, as after signing in. To check: what the view model keeps of the region left (people
+    nearby), and that the 3D world opened afterwards gets the neighbour's objects once the distance is raised.
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
@@ -391,5 +450,7 @@ unless it says otherwise.
 - Two quick taps: `adb shell "cmd input tap X Y; cmd input tap X Y"`; two adb calls are too slow.
 - The on-screen keyboard hides while the computer's works: `adb shell settings put secure show_ime_with_hard_keyboard 1`.
 - Behind other apps and without the service the app is frozen, and a request to its diagnostics port hangs: use `curl -m`.
-- Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`.
+- Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`, `phone-banner`.
+- The notification shade: `adb shell cmd statusbar expand-notifications` (`collapse`), then `uiautomator dump` for where "Reply" is.
+  A build for the phone and one for the emulator do not share `obj/Release`: delete it in between.
 - Large text: `adb shell settings put system font_scale 1.3` (1.0 puts it back); the activity starts anew.

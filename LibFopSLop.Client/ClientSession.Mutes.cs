@@ -96,6 +96,9 @@ namespace LibFopSLop.Client
         private volatile IReadOnlyList<ObjectMuteEntry> _serverMutes = Array.Empty<ObjectMuteEntry>();
         private int _muteListRequested;
         private volatile bool _muteListSatisfied;
+
+        // The request did not go out: no answer and no fallback will come until it is made again
+        private volatile bool _muteListRequestFailed;
         private int _muteListRegionRetry;
         private int _muteListLoadGeneration;
 
@@ -107,6 +110,76 @@ namespace LibFopSLop.Client
         {
             _muteListSatisfied = true;
             TryAutoRequestOfflineMessages();
+            WriteInbox(new MutesKnown());
+        }
+
+        // The list usually comes within a second or two of the region
+        private static readonly TimeSpan s_longestQuestionHold = TimeSpan.FromSeconds(10);
+        private const int MostHeldQuestions = 32;
+
+        // Used by the session's reader only
+        private readonly List<HeldQuestion> _heldQuestions = [];
+        private TimeSpan _questionsHeldSince;
+
+        private sealed record MutesKnown : Input;
+
+        /// <summary>What a script asked before it was known whether the script's object is blocked.</summary>
+        private readonly record struct HeldQuestion(SimScriptDialog? Dialog, SimScriptQuestion? Question, uint Sequence, ulong Region);
+
+        /// <summary>
+        /// Whether a script's question has to wait. What is worn asks right after signing in, before the simulator has
+        /// told what is blocked: a blocked object's question came up at every sign-in. It waits until the list is there,
+        /// and no longer than <see cref="s_longestQuestionHold"/>.
+        /// </summary>
+        private bool HoldsQuestion(HeldQuestion question)
+        {
+            if (_services.HoldQuestionsUntilMutesAreKnown == false)
+            {
+                return false;
+            }
+
+            if (_muteListSatisfied == true || _muteListRequestFailed == true)
+            {
+                // The ones that waited go first. The list can count as known while MutesKnown is still behind this packet
+                // in the inbox, and a later question of the same script would make the earlier one look like a repeat.
+                ReleaseHeldQuestions();
+                return false;
+            }
+
+            if (_heldQuestions.Count >= MostHeldQuestions)
+            {
+                return false;
+            }
+
+            if (_heldQuestions.Count == 0)
+            {
+                _questionsHeldSince = Now;
+            }
+
+            _heldQuestions.Add(question);
+            return true;
+        }
+
+        private void ReleaseHeldQuestions()
+        {
+            if (_heldQuestions.Count == 0)
+            {
+                return;
+            }
+
+            HeldQuestion[] held = [.. _heldQuestions];
+            _heldQuestions.Clear();
+            foreach (var question in held)
+            {
+                if (question.Dialog is { } dialog)
+                {
+                    AcceptScriptDialog(dialog, question.Sequence, question.Region);
+                }
+                else if (question.Question is { } asked)
+                {
+                    AcceptScriptQuestion(asked, question.Sequence, question.Region);
+                }
+            }
         }
 
         /// <summary>
@@ -298,6 +371,7 @@ namespace LibFopSLop.Client
             }
 
             _muteListSatisfied = false;
+            _muteListRequestFailed = false;
             try
             {
                 await Objects.SendAsync(MessageId.MuteListRequest, SimMessages.MuteListRequest(_login!.Agent, _login.Session, muteCrc), token)
@@ -307,6 +381,9 @@ namespace LibFopSLop.Client
             catch
             {
                 Interlocked.Exchange(ref _muteListRequested, 0);
+                // Nothing is on its way that a script's question could wait for
+                _muteListRequestFailed = true;
+                WriteInbox(new MutesKnown());
                 throw;
             }
         }
@@ -530,17 +607,16 @@ namespace LibFopSLop.Client
                         return;
                     }
 
-                    SetMuteListSatisfied();
-                    _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
-                    if (LoadMuteCache() is { } cached)
+                    // The list first: who waits for it looks at it as soon as it counts as known
+                    var cached = LoadMuteCache();
+                    if (cached is not null)
                     {
                         _serverMutes = cached;
-                        _events.TryWrite(new MuteListCacheLoadedEvent(cached));
                     }
-                    else
-                    {
-                        _events.TryWrite(new MuteListCacheMissingEvent());
-                    }
+
+                    SetMuteListSatisfied();
+                    _events.TryWrite(new MuteListCachePreferredEvent(cachedAgentId));
+                    _events.TryWrite(cached is not null ? new MuteListCacheLoadedEvent(cached) : new MuteListCacheMissingEvent());
 
                     break;
             }
@@ -724,15 +800,15 @@ namespace LibFopSLop.Client
         /// <summary>Loads the per-account cache after a failed transfer and publishes the same events as UseCachedMuteList.</summary>
         private IReadOnlyList<ObjectMuteEntry> ApplyMuteCacheFallback()
         {
+            var cached = LoadMuteCache();
+            _serverMutes = cached ?? [];
             SetMuteListSatisfied();
-            if (LoadMuteCache() is { } cached)
+            if (cached is not null)
             {
-                _serverMutes = cached;
                 _events.TryWrite(new MuteListCacheLoadedEvent(cached));
                 return cached;
             }
 
-            _serverMutes = [];
             _events.TryWrite(new MuteListCacheMissingEvent());
             return Array.Empty<ObjectMuteEntry>();
         }

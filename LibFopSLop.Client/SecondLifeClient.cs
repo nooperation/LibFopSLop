@@ -146,6 +146,22 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
+        /// For a client that shows no world: the object cache keeps the objects of a region in its file only, and in
+        /// memory what a simulator may ask for (<see cref="ObjectDiskCache.KeepsIndexOnly"/>). Changes apply live.
+        /// </summary>
+        public bool ObjectCacheKeepsIndexOnly
+        {
+            get => _services.ObjectCache is ObjectDiskCache { KeepsIndexOnly: true };
+            set
+            {
+                if (_services.ObjectCache is ObjectDiskCache cache)
+                {
+                    cache.KeepsIndexOnly = value;
+                }
+            }
+        }
+
+        /// <summary>
         /// Total simulator bandwidth requested with AgentThrottle, in Kbps. The default channel shares
         /// (Resend, Land, Wind, Cloud, Task, Texture, Asset) scale proportionally. Applies at the next connect.
         /// </summary>
@@ -358,6 +374,7 @@ namespace LibFopSLop.Client
                 hub,
                 muteCacheDirectory ?? Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "LibFopSLop", "mute"),
                 AutoFetchConferenceHistory: true,
+                HoldQuestionsUntilMutesAreKnown: true,
                 AgentPreferencesStore: agentPreferencesStore,
                 AssetCacheOptions: cacheOptions,
                 ObjectCache: objectCache,
@@ -541,5 +558,6 @@ namespace LibFopSLop.Client
         AssetDiskCache? AssetCache = null,
         IObjectCacheStore? ObjectCache = null,
         float InitialDrawDistance = 256f,
-        NameCache? Names = null);
+        NameCache? Names = null,
+        bool HoldQuestionsUntilMutesAreKnown = false);
 }

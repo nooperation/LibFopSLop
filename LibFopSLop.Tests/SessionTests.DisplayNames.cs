@@ -886,6 +886,8 @@ namespace LibFopSLop.Tests
             public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? DirectDeliveryHandler { get; set; }
             /// <summary>Per-account mute cache directory; null disables the on-disk cache in tests.</summary>
             public string? MuteCacheDirectory { get; set; }
+            /// <summary>As the viewer has it: what scripts ask waits for the list of what is blocked.</summary>
+            public bool HoldQuestionsUntilMutesAreKnown { get; set; }
             /// <summary>Status returned for ChatSessionRequest posts; null returns 200 with <see cref="ConferenceReplyBody"/>.</summary>
             public System.Net.HttpStatusCode? ConferenceFailureStatus { get; set; }
             public string ConferenceReplyBody { get; set; } = "";
@@ -918,7 +920,8 @@ namespace LibFopSLop.Tests
                     AutoFetchConferenceHistory: autoFetchConferenceHistory,
                     AgentPreferencesStore: agentPreferencesStore,
                     MaximumNeighborRegions: maximumNeighborRegions,
-                    ObjectCache: objectCache
+                    ObjectCache: objectCache,
+                    HoldQuestionsUntilMutesAreKnown: HoldQuestionsUntilMutesAreKnown
                 ));
             }
 

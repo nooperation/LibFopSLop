@@ -82,6 +82,15 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptDialogDiagnosticEvent("MalformedScriptDialog"));
                 return;
             }
+
+            if (HoldsQuestion(new HeldQuestion(dialog, null, packet.Sequence, senderRegionHandle)) == false)
+            {
+                AcceptScriptDialog(dialog, packet.Sequence, senderRegionHandle);
+            }
+        }
+
+        private void AcceptScriptDialog(SimScriptDialog dialog, uint sequence, ulong senderRegionHandle)
+        {
             if (IsDialogMuted(dialog.ObjectId, dialog.ObjectName, dialog.OwnerIds) == true)
             {
                 return;
@@ -92,7 +101,7 @@ namespace LibFopSLop.Client
             var owners = Array.AsReadOnly(dialog.OwnerIds);
             // The store tracks sequences per object/channel but keeps older prompts, so the viewer's stacked dialogs
             // are all available while a stale retransmission is still ignored.
-            if (_scriptDialogs.Observe((dialog.ObjectId, dialog.Channel), packet.Sequence, (id, expiresAt) =>
+            if (_scriptDialogs.Observe((dialog.ObjectId, dialog.Channel), sequence, (id, expiresAt) =>
                 new ScriptDialogRequest(id, dialog.ObjectId, dialog.FirstName, dialog.LastName, dialog.ObjectName, dialog.Message, dialog.Channel, dialog.ImageId, buttons, owners, expiresAt)
                 {
                     SenderRegionHandle = senderRegionHandle,

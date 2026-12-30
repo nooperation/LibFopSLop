@@ -4,6 +4,8 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -12,10 +14,23 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Phone;
 
-/// <summary>What lies over the world while signed in: where one is, the last lines of chat, the stick and a few buttons.</summary>
+/// <summary>
+/// What lies over the world while signed in: where one is, the last lines of chat, the stick and a few buttons. The chat button
+/// puts a line to write in over the world, so that what is said nearby is said without leaving it; the other chats are one
+/// button further.
+/// </summary>
 internal sealed class WorldControls : Panel
 {
+    private static readonly Thickness s_linesOverStick = new(0, 0, 90, 132);
+    private static readonly Thickness s_linesOverWriting = new(0, 0, 0, PhoneStyle.TouchHeight + 12);
+
     private readonly MainViewModel _viewModel;
+    private readonly StackPanel _buttons;
+    private readonly ItemsControl _lines;
+    private readonly TextBox _say;
+    private readonly DockPanel _writing;
+    private readonly Button _chats;
+    private readonly Decorator _unreadChats = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private readonly MoveStick _stick = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly Decorator _unread = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private readonly Button _chat;
@@ -60,11 +75,22 @@ internal sealed class WorldControls : Panel
         _stick.Released += viewModel.EndMovementHold;
         Children.Add(_stick);
 
-        _chat = PhoneStyle.RoundButton(PhoneIcons.Chat, "Chat", openChat);
+        _chat = PhoneStyle.RoundButton(PhoneIcons.Chat, "Chat", () =>
+        {
+            if (viewModel.IsConnected)
+            {
+                Write();
+            }
+            else
+            {
+                // Nothing can be said while the connection is away, but the chats can be read
+                openChat();
+            }
+        });
         _stand = PhoneStyle.RoundButton(PhoneIcons.Stand, "Stand up", () => viewModel.StandCommand.Execute(null));
         _down = PhoneStyle.RoundButton(PhoneIcons.Down, "Down", held: isDown => Hold(MovementControls.Down, isDown));
         _jump = PhoneStyle.RoundButton(PhoneIcons.Up, "Jump, hold to fly", held: Jump);
-        var buttons = new StackPanel { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
+        var buttons = _buttons = new StackPanel { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
         var chat = new Panel();
         chat.Children.Add(_chat);
         chat.Children.Add(_unread);
@@ -75,16 +101,59 @@ internal sealed class WorldControls : Panel
         buttons.Children.Add(_jump);
         Children.Add(buttons);
 
-        Children.Add(new ItemsControl
+        _lines = new ItemsControl
         {
             ItemsSource = viewModel.WorldChatLines,
             IsHitTestVisible = false,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Bottom,
             MaxWidth = 420,
-            Margin = new Thickness(0, 0, 90, 132),
+            Margin = s_linesOverStick,
             ItemTemplate = new FuncDataTemplate<WorldChatLine>(static (line, _) => ChatLine(line)),
+        };
+        Children.Add(_lines);
+
+        _say = PhoneStyle.Box("Say to everyone nearby");
+        _say.CornerRadius = new CornerRadius(PhoneStyle.TouchHeight / 2);
+        _say.Padding = new Thickness(16, 8);
+        _say.MaxHeight = 110;
+        _say.TextWrapping = TextWrapping.Wrap;
+        TextInputOptions.SetReturnKeyType(_say, TextInputReturnKeyType.Send);
+        TextInputOptions.SetAutoCapitalization(_say, true);
+        _say.Bind(TextBox.TextProperty, new Binding(nameof(MainViewModel.WorldChatText)) { Mode = BindingMode.TwoWay });
+        _say.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                Say();
+            }
+        };
+        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", Say);
+        send.Classes.Add("accent");
+        send.ClearValue(BackgroundProperty);
+        send.VerticalAlignment = VerticalAlignment.Bottom;
+        // Tapping it must not take the keyboard away
+        send.Focusable = false;
+        send.Bind(IsEnabledProperty, new Binding(nameof(MainViewModel.CanSendWorldChat)));
+        _chats = PhoneStyle.IconButton(PhoneIcons.Chat, "All chats", () =>
+        {
+            StopWriting();
+            openChat();
         });
+        _chats.Background = PhoneStyle.OverWorld;
+        _chats.Focusable = false;
+        var chats = new Panel { VerticalAlignment = VerticalAlignment.Bottom };
+        chats.Children.Add(_chats);
+        chats.Children.Add(_unreadChats);
+        _writing = new DockPanel { VerticalAlignment = VerticalAlignment.Bottom, HorizontalSpacing = 8, IsVisible = false };
+        DockPanel.SetDock(chats, Dock.Left);
+        DockPanel.SetDock(send, Dock.Right);
+        _writing.Children.Add(chats);
+        _writing.Children.Add(send);
+        // The box lets what is behind it shine through, which on a page is the page
+        _writing.Children.Add(new Border { Background = PhoneStyle.Page, CornerRadius = _say.CornerRadius, VerticalAlignment = VerticalAlignment.Bottom, Child = _say });
+        Children.Add(_writing);
         Refresh();
         AttachedToVisualTree += (_, _) =>
         {
@@ -99,6 +168,60 @@ internal sealed class WorldControls : Panel
             viewModel.Conversations.CollectionChanged -= OnConversationsChanged;
             viewModel.Notifications.Changed -= OnConversationsChanged;
         };
+    }
+
+    /// <summary>The line to say something nearby with is open, in place of the stick and the buttons.</summary>
+    public bool IsWriting => _writing.IsVisible;
+
+    /// <summary>Opens the line to say something nearby with, and the keyboard.</summary>
+    public void Write()
+    {
+        if (_viewModel.IsConnected == false)
+        {
+            return;
+        }
+
+        LetGo();
+        _viewModel.WorldChatOpen = true;
+        _writing.IsVisible = true;
+        Refresh();
+        Dispatcher.UIThread.Post(() => _say.Focus(), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>Gives the world its stick back. What was written stays for the next time.</summary>
+    public void StopWriting()
+    {
+        if (IsWriting == false)
+        {
+            return;
+        }
+
+        _writing.IsVisible = false;
+        _viewModel.WorldChatOpen = false;
+        Refresh();
+        // The keyboard goes with the focus
+        TopLevel.GetTopLevel(this)?.FocusManager?.Focus(null);
+    }
+
+    private async void Say()
+    {
+        if (_viewModel.CanSendWorldChat == false)
+        {
+            return;
+        }
+
+        try
+        {
+            await _viewModel.SendWorldChatAsync();
+        }
+        finally
+        {
+            // The desktop folds its bar away with every line. Here that would take the keyboard along, in the middle of a talk.
+            if (IsWriting)
+            {
+                _viewModel.WorldChatOpen = true;
+            }
+        }
     }
 
     /// <summary>Lets go of everything held, for when the app leaves the screen.</summary>
@@ -192,13 +315,19 @@ internal sealed class WorldControls : Panel
     {
         // Nobody walks while the connection comes back; the chat can be read
         var canMove = _viewModel.IsReconnecting == false;
+        var isWriting = IsWriting;
         _place.IsVisible = canMove;
-        _stick.IsVisible = canMove;
+        _stick.IsVisible = canMove && isWriting == false;
+        _buttons.IsVisible = isWriting == false;
         _jump.IsVisible = canMove;
         _down.IsVisible = canMove && _viewModel.IsFlying;
         _stand.IsVisible = canMove && _viewModel.IsSeated;
+        _lines.Margin = isWriting ? s_linesOverWriting : s_linesOverStick;
+        // Nearby chat is read right here; what waits elsewhere is behind the button
         var unread = _viewModel.Conversations.Sum(static conversation => conversation.UnreadCount) + _viewModel.Notifications.UnreadNotices + Waiting;
-        _unread.Child = unread > 0 ? ChatList.Badge(unread) : null;
+        _unread.Child = unread > 0 && isWriting == false ? ChatList.Badge(unread) : null;
+        _unreadChats.Child = unread > 0 && isWriting ? ChatList.Badge(unread) : null;
         AutomationProperties.SetName(_chat, unread > 0 ? $"Chat, {unread} unread or waiting" : "Chat");
+        AutomationProperties.SetName(_chats, unread > 0 ? $"All chats, {unread} unread or waiting" : "All chats");
     }
 }

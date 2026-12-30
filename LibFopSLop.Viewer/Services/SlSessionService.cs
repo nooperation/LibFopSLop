@@ -292,6 +292,22 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The local port for the traffic with the simulators, from the next sign-in; 0 for any.</summary>
         public int LocalPort { get; set; }
 
+        private volatile bool _objectCacheKeepsIndexOnly;
+
+        /// <summary>Without a world to show, the object cache keeps what a simulator may ask for and not the objects themselves.</summary>
+        public bool ObjectCacheKeepsIndexOnly
+        {
+            get => _objectCacheKeepsIndexOnly;
+            set
+            {
+                _objectCacheKeepsIndexOnly = value;
+                if (Client is { } client)
+                {
+                    client.ObjectCacheKeepsIndexOnly = value;
+                }
+            }
+        }
+
         /// <summary>The space downloads may take on disk, from the next sign-in.</summary>
         public long DownloadCacheBytes { get; set; } = DiskSpace.DownloadBytes(DiskSpace.DefaultMegabytes);
 
@@ -320,6 +336,7 @@ namespace LibFopSLop.Avalonia.Services
                 objectCacheOptions: new ObjectCacheOptions
                 {
                     Directory = objectCacheDirectory,
+                    KeepsIndexOnly = _objectCacheKeepsIndexOnly,
                 },
                 localUdpPort: LocalPort,
                 nameCachePath: Path.Combine(ViewerPaths.RootDirectory, "names.json"),

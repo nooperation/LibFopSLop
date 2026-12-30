@@ -311,9 +311,9 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, I
             }
         }
 
-        // Named so that a script cannot give its own buttons these words and be taken for the viewer
-        choices.Add(new CardChoice("Ignore (viewer)", () => _ = viewModel.DismissScriptDialogAsync(request)));
-        choices.Add(new CardChoice("Block this object (viewer)", () => _ = viewModel.MuteScriptDialogAsync(request)) { IsGrave = true });
+        // Apart from the script's buttons, which may be called anything, these words too
+        choices.Add(new CardChoice("Ignore", () => _ = viewModel.DismissScriptDialogAsync(request)) { Icon = PhoneIcons.Close, IsApart = true });
+        choices.Add(new CardChoice("Block this object", () => _ = viewModel.MuteScriptDialogAsync(request)) { Icon = PhoneIcons.Block, IsGrave = true, IsApart = true });
         Show(new PhoneCard(request.Id, $"{(owner.Length > 0 ? owner : "An object")}'s \"{request.ObjectName}\"", request.Message, choices, () => _ = viewModel.DismissScriptDialogAsync(request), answer) { Buttons = buttons });
     }
 
