@@ -517,7 +517,7 @@ normalizing, which would throw on them. A failed name lookup is asked again afte
 every 10 minutes (`LookupRetry`).
 
 **Address questions and rules.** Fetching an address tells its owner the resident's internet address, so nothing a
-resident, object or parcel supplies is fetched without a saved rule or an answer (`MainWindow.UrlGuard.cs`,
+resident, object or parcel supplies is fetched without a saved rule or an answer (`MainWindow.UrlGuard.cs`, `Services/UrlPermission.cs`, `Services/MusicPlayer.cs`,
 `UrlPermissionWindow`). The answers are allow or block, each for this time, for the domain or for the exact address.
 "Always allow" covers the exact host and hosts under it, for that one use (music, clicked links, pages objects ask for);
 "Always block" covers the owner's whole domain, for every use. An exact address counts before a domain, a longer domain
@@ -1122,7 +1122,7 @@ Few of these are in the official viewer. They change nothing for other people ex
   `watchForeground` (follow it) and `inBackground` (pretend). Event `foreground`.
 - **My stations** (World menu, "♪" in the toolbar; `MainViewModel.Stations.cs`, `StationsWindow`): the user's own music addresses, played through the same guard as parcel music. A server of the same registered domain is followed without the
   question (`MusicStation.IsSameSite`), unless it goes from https to http; block rules still count.
-- **Music that breaks off** (`MainWindow.Music.cs`): a station whose connection ends, or that sends nothing for 20 seconds, is tried again after 2, 5, 15, 30 and 60 seconds; a minute of music starts the
+- **Music that breaks off** (`Services/MusicPlayer.cs`): a station whose connection ends, or that sends nothing for 20 seconds, is tried again after 2, 5, 15, 30 and 60 seconds; a minute of music starts the
   count anew. Nothing is asked again for the same address, but block rules and new servers count as before. A file (an answer with a length) just ends.
 - **Music keys** (`Services/MediaKeys.cs`, Preferences, Sound; on): play and pause, stop, next and previous (around My stations). Taken with `RegisterHotKey`, so they work behind other
   windows and reach the viewer alone, but only while its music plays or was paused with them.
@@ -1259,6 +1259,8 @@ Few of these are in the official viewer. They change nothing for other people ex
     is asked for nearest first, 8 ms in each 100.
   - Diagnostics: action `worldRest` (`enabled` false keeps loading, to compare; `keepSeconds`) records `world-rest` and `world-view`; `/status` has it as `timers.worldRest`. A texture asked for
     with `GET /texture` waits too while it rests.
+- **Text only** (`MainViewModel.TextOnly.cs`, the phone's start, not a setting of the desktop): there is no scene at all. Action `textOnly` (`value`) switches it, recorded as `text-only`;
+  leaving it makes the scene from the objects the session knows. `/memory` `aux.worldViews` counts the 3D views alive. `MemoryBudget.CompactAfter` plans compactions, whatever they gain. Measurements: `docs/android-todo.md`, PH20.
 - **Notification area** (Preferences > Chat, off by default, Windows, `MainWindow.NotificationArea.cs`): a minimised viewer
   is an icon there, with a dot while something is unread. The window is hidden with `ShowWindow`: `Window.Hide` would
   close the windows it owns.
@@ -1406,7 +1408,7 @@ Opt-in and loopback-only (`127.0.0.1`); normal clients never open it.
 | `/nearby` | The Nearby list before its filter: id, name, distance, region handle, position; `coarse` rows have no full avatar update (beyond the draw distance or in a neighbouring region). |
 | `/avatars` | `totals.pendingSeats` counts seated avatars hidden until their seat streams in. Render tier per avatar (`self/full/impostor/proxy/none`), `clouded`, `jelly`, `hidden`, `renderMode`, hover/`renderRoot`; `card` is the avatar's impostor card window (`centerOffset`, `halfExtent`, `bodyOffset`, lite `depth` planes, `forced`, body-joint height range); `worn=1` lists worn objects with composed face slots; `complexity=1` adds ARC-style costs and surface area. |
 | `/animations`, `/animation?id=`, `/pose`, `/skeleton?id=`, `/overrides`, `/lookat`, `/animesh`, `/gestures` | Signaled vs played animation sets (`walkAdjust`: LLWalkAdjustMotion active/`walkSpeed`/`adjustedSpeed`; `idle`: procedural motion `flags`, `pixelArea`, `flyRoll`, `targetingDegrees`, torso/chest priorities claimed; `stand`: LLKeyframeStandMotion `standId`/`frame`/`solved`, per-foot `leftDrop`/`rightDrop` below the keyframe ankle, scene-frame `footPlane`; `fall`: standup `easeIn`/`tiltDegrees`), `.anm` header/constraints, blended sample, composed skeleton, joint overrides, LOOK_AT rows (`/lookat`: `sent` is the type our own effect carries now, rows carry `offset`), animesh states (per object: worn/owner, skin, `animated`/`paletteJoints`, signalled, loaded, loading and `missingAnimations`, `hasPlayback`, `paletteUpdates`, `riggedMembers` (linkset prims skinned by the control avatar), `constraintTranslation`/`constraintScale` (getNewConstraintFixups), `skinnedBounds` in control-skeleton space, and a worn root's `attachmentWorldPosition`; `paletteUpdates` stays 0 until `selectWorld` starts the animation tick), active gestures. |
-| `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread, `largest` with the field that holds it, `staticArenaSettling`/`remoteArenaSettling`, and `textures`: textures and render targets by what they are for; null when no frame renders within 5 s: `selectWorld` first). `/nativememory?blocks=1&top=` instead lists the blocks of the largest Win32 heap by size with the start of one of each; it stops the program for a moment. |
+| `/nativememory?top=` | Process commit attribution without external tools: committed private/mapped/image bytes, GC committed, Win32 heaps (`HeapSummary`), the remaining VirtualAlloc commit (on integrated GPUs mostly D3D resources), size buckets, the largest allocations, and a GL buffer census (`glBuffers`: every live buffer object sized on the render thread, `largest` with the field that holds it, `staticArenaSettling`/`remoteArenaSettling`, and `textures`: textures and render targets by what they are for; null when no frame renders within 5 s: `selectWorld` first). `/nativememory?blocks=1&top=` instead lists the blocks of the largest Win32 heap by size with the start of one of each; it stops the program for a moment. On Linux and Android `maps` instead: the memory of each mapping from `/proc/self/smaps`, by name and the largest. |
 | `/batches`, `/cells`, `/frames?count=`, `/lights`, `/textures`, `/materials?feature=`, `/material?id=`, `/pbr?object=` | Built draw batches (`sort`, `kind`, `limit` up to 1024, `avatar=<id>` for one remote avatar's batches in draw order; `kind=terrain` keeps the terrain batches, whose rows add `terrainTextures` with each layer id's state `empty` (draws the fallback checker), `pending` (grey placeholder), `bound` or `arrayed`, and `terrainPbr`); static cell storage (`/cells?census=1`: triangles of the tessellated static objects by geometry kind and LOD instead; `/cells?stale=1`: what built cells hold that the scene no longer has, `stale`, and still objects within the draw distance that no built cell holds, `missing`; flexible ones are drawn elsewhere); per-frame timeline with every CPU stage; light/probe/shadow selection; texture residency and demand buckets (from the last completed LOD/demand pass; filters `preview=1`, `resident=1`, `bucket=N`, `inactive=1` for textures no active mesh draws, `users=1` adds up to three objects/faces using each returned texture; `totals` splits held scene bytes into GPU-resident, not-resident-but-drawn and not-resident-undrawn, the last by demand bucket); region-wide material discovery (pbr, normal, bump, blend, mask, exclusion, ...); raw glTF; per-face PBR base + override (`codec=1` gives the merged document). |
 | `/pick?x=&y=`, `/hover`, `/hudpick`, `/hudmesh`, `/camera`, `/ui?name=\|id=`, `/chat` | Pick without selecting (per-mesh candidates, `pickStats`; x/y are viewport DIPs); tooltip target; HUD picks/mesh; camera state; Avalonia visual tree with bounds/text/focus (main window and its owned tool windows); open conversations and drafts. |
 | `/rlv` | RLV state: `enabled`, `preference`, `restrictions` (behaviour, sender, args), `allows` (what the restrictions leave open, `heldInSeat`), `shown` (region text, `nameTags` all shown, `nameTagsPerAvatar` when RLV filters tags one by one), the last 50 `commands`, the last 20 `replies` sent on script channels (`channel`, `text`: query answers and notifications) `renderResolutionDivisor` (`@setdebug_renderresolutiondivisor`) `camera` (RLV `limits`, `fieldOfView`, `avatarDistance`, `focusPoint`, `mouselook`), `hideSelf`/`hideSelfHead` (`@showself`, `@showselfhead`), `hideNearby`/`nearbyListed`/`localMapVisible` (`@shownearby`, `@showminimap`) and `hoverText` (the `@showhovertext*` filter, null when none). |
@@ -1455,8 +1457,9 @@ their value. Main groups:
   `deep` `text`, `landmarks`, `links`, `copies` or `report`; `inventory-search` event with
   the rows and milliseconds), `landHoldings` (`land-holdings` event), `groupQuiet` (`group`, `quiet`, `seconds` for a while; returns the setting, the
   selected chat and every chat with its unread count).
-- **Chat without sending:** `hearChat` (`text`, `kind` normal/whisper/shout, `id`, `name`, `object`) acts out nearby chat on this computer only. `hearQuestion` (`object`, `owner`, `count` up to 20) does it for objects that ask for
-  permissions; use the fixture, as the grid knows nothing of them and an answer fails there. `nameTags`
+- **Chat without sending:** `hearChat` (`text`, `kind` normal/whisper/shout, `id`, `name`, `object`) acts out nearby chat on this computer only. `hearQuestion` (`object`, `owner`, `count` up to 20, `permissions` as names with commas between) does it for objects that ask for
+  permissions; use the fixture, as the grid knows nothing of them and an answer fails there.
+  `hearNotice` (`group` = its id, `subject`, `text`, `name` = the sender) does it for a group notice. `nameTags`
   takes `distance`. Event: `open-chats`.
 - **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
   Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.
@@ -1528,7 +1531,7 @@ their value. Main groups:
   `stopAsking` presses a button of the open question; `auto` answers later questions with that choice until "off";
   `browser:false` records pages instead of opening them; `confirmLinks` true|false; `request` url with `object` and
   `message` acts out an llLoadURL; `window:true` opens the rules window; returns the rules and the open `question`),
-  `parcelMusic` (`play` true or an address, `stop`, `station` name, `key` PlayPause|Stop|Next|Previous, `breakOff:true` ends the station's connection; returns `state`, `playing`, `source`, `contentType`, `title`, `bytes`, `retries`, `isFile`, the held `keys`),
+  `parcelMusic` (`play` true or an address, `stop`, `station` name, `key` PlayPause|Stop|Next|Previous, `breakOff:true` ends the station's connection; returns `state`, `playing`, `source`, `contentType`, `title`, `bytes`, `retries`, `isFile`, the held `keys`; on the phone without `station` and `key`, and with `parcelUrl`, which acts as if the parcel had this music),
   `translation` (`text` adds a made-up nearby line on this computer, `ask:true` translates the last line of the selected chat; point the Azure address at a loopback server to test without a real service), `chatAlerts` (`texts`, `sound`, `highlight` for the session, `sample` adds an incoming nearby line on this computer
   only; returns the settings, `uiSoundsPlayed` and the `highlighted` text). `preferences` also takes `alertTexts` (one
   per line) and `confirmLinks`. Events: `url-rule`, `web-page`, `parcel-music`, `chat-alert`.
@@ -2194,7 +2197,13 @@ their value. Main groups:
 - Heap ownership: `dotnet run -c Release --project tools/heapwalk -- <pid> [depth] [top] [types...]` attaches
   ClrMD (Microsoft.Diagnostics.Runtime) to a live viewer, marks live objects from the GC roots and sums each
   array type by its owner chain; `dotnet-gcdump report` only gives per-type totals. The viewer is suspended
-  during the walk (about 20 s for 2 M objects). It is not part of `LibFopSLop.slnx`.
+  during the walk (about 20 s for 2 M objects). It is not part of `LibFopSLop.slnx`. `--without=<type part>` leaves out what only such
+  objects hold: `--without=Controls.WorldView --without=GpuStaticCell` shows what would outlive the 3D view.
+- Heap of the phone: build with `-p:PhoneTest=true -p:DiagnosticAddress=127.0.0.1 -p:DiagnosticPort=9000
+  -p:DiagnosticSuspend=false -p:DiagnosticListenMode=connect`, `adb reverse tcp:9000 tcp:9001`, run Microsoft's
+  `dotnet-dsrouter server-server -ipcs <name> -tcps 127.0.0.1:9001` before the app starts, then `dotnet-gcdump collect
+  --diagnostic-port <name>,connect -o x.gcdump`. Its report has only totals by type; the file has the references too
+  (`Graphs.MemoryGraph` in the tool's own `dotnet-gcdump.dll`).
 - Allocation and CPU stacks: capture with `dotnet-trace collect -p <pid> --providers
   'Microsoft-DotNETCore-SampleProfiler,Microsoft-Windows-DotNETRuntime:0x1:5' --duration 00:00:00:15 -o x.nettrace`
   (GC allocation ticks with stacks plus CPU samples), then `dotnet run -c Release --project tools/tracewalk --
@@ -2382,7 +2391,7 @@ their value. Main groups:
   `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
   for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
   for allocation rate by type. `LIBFOPSLOP_MEMORY_BUDGET_MB=<n>` fixes the budget (the default is 40% of
-  physical memory, at least 2 GB); a value below the process floor shows the behaviour of a small machine. A
+  physical memory, at least 2 GB; on a phone 15%, 0.8-2 GB, with a compaction after 256 MB of growth, `MemoryBudgetOptions.Phone`); a value below the process floor shows the behaviour of a small machine. A
   trim at Elevated that releases under 1% of the budget doubles the interval of the next one (10 s up to 5 min,
   `elevatedTrimIntervalSeconds`), unless the process grew by 2% of the budget: a small machine stays Elevated for good. A
   compaction that leaves the level Critical doubles the compaction interval (30 s up to 5 min) however much it

@@ -63,8 +63,7 @@ namespace LibFopSLop.Client
                 throw new ScriptPermissionException("ScriptPermissionRequestUnavailable");
             }
 
-            await ApplyMuteAsync(new ObjectMuteEntry(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0), token)
-                .ConfigureAwait(false);
+            await MuteAskingObjectAsync(request.ObjectId, request.ObjectName, token).ConfigureAwait(false);
             foreach (var pending in _scriptPermissions.Snapshot.Where(item => item.ObjectId == request.ObjectId))
             {
                 _scriptPermissions.Close(pending.Id, "Muted");
@@ -98,7 +97,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptPermissionDiagnosticEvent("MalformedScriptPermissionRequest"));
                 return;
             }
-            if (IsMuted(question.ObjectId) == true || IsOwnerMuted(question.OwnerName) == true)
+            if (IsMuted(question.ObjectId, question.ObjectName) == true || IsOwnerMuted(question.OwnerName) == true)
             {
                 return;
             }

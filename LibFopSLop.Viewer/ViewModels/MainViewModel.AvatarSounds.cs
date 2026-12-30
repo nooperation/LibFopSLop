@@ -212,6 +212,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (IsTextOnly)
+            {
+                return;
+            }
+
             EnsureAudioFetcher();
             _audio.Trigger(SoundIds.Typing, state.AvatarId, 1f, AudioCategory.Sfx, scene, AudioNow);
             Interlocked.Increment(ref _typingSoundsPlayed);

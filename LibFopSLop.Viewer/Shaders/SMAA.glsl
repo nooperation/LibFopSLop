@@ -87,7 +87,7 @@ uniform vec4 SMAA_RT_METRICS;
  *
  * The shader has three passes, chained together as follows:
  *
- *                           |input|------------------�
+ *                           |input|------------------+
  *                              v                     |
  *                    [ SMAA*EdgeDetection ]          |
  *                              v                     |
@@ -97,7 +97,7 @@ uniform vec4 SMAA_RT_METRICS;
  *                              v                     |
  *                          |blendTex|                |
  *                              v                     |
- *                [ SMAANeighborhoodBlending ] <------�
+ *                [ SMAANeighborhoodBlending ] <------+
  *                              v
  *                           |output|
  *

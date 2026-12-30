@@ -1357,7 +1357,8 @@ namespace LibFopSLop.Avalonia.Controls
         private uint Compile(uint kind, string source)
         {
             var shader = _api.CreateShader(kind);
-            _api.ShaderSource(shader, 1, [source], [source.Length]);
+            // Up to its end mark: how many bytes a character takes differs by system (UTF-8 off Windows)
+            _api.ShaderSource(shader, 1, [source], [-1]);
             _api.CompileShader(shader);
             return shader;
         }

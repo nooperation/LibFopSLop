@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -6,6 +7,7 @@ namespace LibFopSLop.Avalonia.Services
     /// A camera view the resident made (LLFloaterCameraPresets): CameraOffsetRearView and FocusOffsetRearView in the
     /// avatar's frame, x forward, y left, z up. Plain numbers, so the settings file can hold them.
     /// </summary>
+    [method: JsonConstructor]
     public sealed record SavedCameraView(string Name, float EyeX, float EyeY, float EyeZ, float FocusX, float FocusY, float FocusZ)
     {
         public SavedCameraView(string name, Vector3 eye, Vector3 focus)

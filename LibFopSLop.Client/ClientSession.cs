@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
 using LibFopSLop.Protocol.Http;
@@ -101,7 +102,7 @@ namespace LibFopSLop.Client
         private float _regionBillableFactor;
         private Guid _regionId;
         private uint? _movementRequest;
-        private Movement? _movement;
+        private StrongBox<Movement>? _arrivedAt;
         private bool _circuitConfirmed;
         private bool _handshakeConfirmed;
         private bool _movementRequestAcknowledged;
@@ -168,6 +169,16 @@ namespace LibFopSLop.Client
         private int _disconnectQueued;
         private int _queuedChat;
         private int _typing;
+
+        /// <summary>
+        /// Where the region said the avatar is. Kept as an object of its own: a struct of another library inside this class
+        /// makes the runtime compile at each start what was compiled ahead (docs/android-todo.md, PH35).
+        /// </summary>
+        private Movement? ArrivedAt
+        {
+            get => _arrivedAt?.Value;
+            set => _arrivedAt = value is { } movement ? new StrongBox<Movement>(movement) : null;
+        }
 
         public ClientSession(
             SessionServices services,
@@ -622,7 +633,7 @@ namespace LibFopSLop.Client
                     {
                         OpenCircuit();
                     }
-                    else if (_ready == true && _movement is { } movement)
+                    else if (_ready == true && ArrivedAt is { } movement)
                     {
                         // A promoted region's seed may arrive after its circuit is already ready.
                         var isLate = _regionContext is null;
@@ -714,6 +725,9 @@ namespace LibFopSLop.Client
                     break;
                 case AddressChanged change:
                     PretendAddressChange(change);
+                    break;
+                case SeedChecked check:
+                    ObserveSeedCheck(check);
                     break;
                 case ClockTick:
                     Interlocked.Exchange(ref _tickQueued, 0);
@@ -974,7 +988,7 @@ namespace LibFopSLop.Client
                         true,
                         Now);
                     break;
-                case MessageId.AgentMovementComplete when _movementRequest is not null && _movement is null:
+                case MessageId.AgentMovementComplete when _movementRequest is not null && ArrivedAt is null:
                     if (!SimMessages.TryReadMovement(packet.Body, out var movement))
                     {
                         _invalidMovementReplies++;
@@ -990,7 +1004,7 @@ namespace LibFopSLop.Client
                     }
                     else
                     {
-                        _movement = movement;
+                        ArrivedAt = movement;
                         _channelVersion = SimMessages.ReadMovementChannelVersion(packet.Body);
                         _avatarPosition = movement.Position;
                         Volatile.Write(ref _avatarMotion, null);
@@ -1011,7 +1025,7 @@ namespace LibFopSLop.Client
                     }
 
                     break;
-                case MessageId.ChatFromSimulator when _receiveNearbyChat && _movement is not null:
+                case MessageId.ChatFromSimulator when _receiveNearbyChat && ArrivedAt is not null:
                     PublishChat(packet.Body);
                     break;
                 case MessageId.LayerData when _circuitConfirmed == true && _closing == false:
@@ -1320,7 +1334,7 @@ namespace LibFopSLop.Client
                 Publish(ConnectionStage.MovementRequested);
             }
 
-            if (_movement is not { } movement)
+            if (ArrivedAt is not { } movement)
             {
                 return;
             }
@@ -1620,7 +1634,7 @@ namespace LibFopSLop.Client
 
             if (!_closing && !_ready && _everReady == false && now >= s_startupTimeout)
             {
-                var code = (_circuitConfirmed, _movement, _handshakeConfirmed) switch
+                var code = (_circuitConfirmed, ArrivedAt, _handshakeConfirmed) switch
                 {
                     (true, null, _) => "MovementConfirmationTimeout",
                     (true, _, false) => "RegionHandshakeTimeout",
@@ -1686,7 +1700,7 @@ namespace LibFopSLop.Client
                 _nextPing = now + s_pingInterval;
             }
 
-            if (_ready && _movement is { } movement)
+            if (_ready && ArrivedAt is { } movement)
             {
                 _motion.Tick(login, movement, now);
             }
@@ -1715,7 +1729,7 @@ namespace LibFopSLop.Client
             else if (sequence == _movementRequest)
             {
                 _movementRequestExpired = true;
-                if (_movement is null)
+                if (ArrivedAt is null)
                 {
                     Fail("MovementRequestAckTimeout");
                 }
@@ -1810,7 +1824,7 @@ namespace LibFopSLop.Client
                 _handshake.HasValue,
                 _handshakeConfirmed,
                 _movementRequestAcknowledged,
-                _movement.HasValue,
+                ArrivedAt.HasValue,
                 _invalidHandshakes,
                 _invalidMovementReplies,
                 _mismatchedMovementReplies,
@@ -2090,6 +2104,7 @@ namespace LibFopSLop.Client
         private sealed record SendRawToNeighbor(ulong RegionHandle, MessageId Kind, byte[] Body, bool Reliable, bool ZeroCode, TaskCompletionSource Completion) : Input;
         private sealed record ClockTick : Input;
         private sealed record AddressChanged(bool Reopen, bool Look) : Input;
+        private sealed record SeedChecked(RegionContext Context, bool IsGone) : Input;
         /// <summary>Unacknowledged chat by packet sequence, with the line where it is one.</summary>
         private sealed class ChatInFlight : Dictionary<uint, SendChat?>
         {

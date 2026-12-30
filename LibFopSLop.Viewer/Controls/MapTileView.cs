@@ -16,7 +16,7 @@ namespace LibFopSLop.Avalonia.Controls
     /// A pannable and zoomable Second Life map with region tiles and avatar dots. It is a visual
     /// companion; every map has a textual summary and list of people elsewhere in the UI.
     /// </summary>
-    public sealed class MapTileView : Control
+    public sealed partial class MapTileView : Control
     {
         public static readonly StyledProperty<MapTileService?> TileServiceProperty =
             AvaloniaProperty.Register<MapTileView, MapTileService?>(nameof(TileService));
@@ -835,6 +835,12 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            if (e.Pointer.Type == PointerType.Touch)
+            {
+                OnTouchPressed(e);
+                return;
+            }
+
             var point = e.GetCurrentPoint(this);
             if (point.Properties.IsLeftButtonPressed == false)
             {
@@ -855,6 +861,16 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerMoved(PointerEventArgs e)
         {
             base.OnPointerMoved(e);
+            if (e.Pointer.Type == PointerType.Touch)
+            {
+                if (IsInteractive)
+                {
+                    OnTouchMoved(e);
+                }
+
+                return;
+            }
+
             if (_dragging == false)
             {
                 ShowHoverText(e.GetPosition(this));
@@ -869,11 +885,8 @@ namespace LibFopSLop.Avalonia.Controls
                 Panned?.Invoke(this, EventArgs.Empty);
             }
 
-            var (fromX, fromY) = ToRegion(_lastPointer);
-            var (toX, toY) = ToRegion(point.Position);
+            MoveBy(_lastPointer, point.Position);
             _lastPointer = point.Position;
-            CenterRegionX = MapTileMath.ClampRegionCoordinate(CenterRegionX + fromX - toX);
-            CenterRegionY = MapTileMath.ClampRegionCoordinate(CenterRegionY + fromY - toY);
             InvalidateVisual();
             e.Handled = true;
         }
@@ -892,6 +905,16 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
+            if (e.Pointer.Type == PointerType.Touch)
+            {
+                if (IsInteractive)
+                {
+                    OnTouchReleased(e);
+                }
+
+                return;
+            }
+
             if (_dragging == false)
             {
                 return;

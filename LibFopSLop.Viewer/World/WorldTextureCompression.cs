@@ -247,12 +247,15 @@ namespace LibFopSLop.Avalonia.World
             Volatile.Write(ref s_etc2Preferred, 0);
         }
 
+        // LIBFOPSLOP_ETC2=0 leaves textures uncompressed on a phone, to compare the picture.
+        private static readonly bool s_etc2Allowed = Environment.GetEnvironmentVariable("LIBFOPSLOP_ETC2") != "0";
+
         /// <summary>Publishes a freshly initialized context's capabilities to the decode workers.</summary>
         public static void Configure(WorldTextureCompressionCapabilities capabilities)
         {
             BcAvailable = capabilities.Bc;
             Volatile.Write(ref s_etc2Available, capabilities.Etc2Available ? 1 : 0);
-            Volatile.Write(ref s_etc2Preferred, capabilities.Etc2Native == true && capabilities.Bc == false ? 1 : 0);
+            Volatile.Write(ref s_etc2Preferred, capabilities.Etc2Native == true && capabilities.Bc == false && s_etc2Allowed ? 1 : 0);
             Volatile.Write(ref s_hostBc, capabilities.Bc ? HostWithBc : HostWithoutBc);
         }
 

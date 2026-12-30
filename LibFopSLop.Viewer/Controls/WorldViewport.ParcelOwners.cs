@@ -202,7 +202,7 @@ namespace LibFopSLop.Avalonia.Controls
 
             var sources = new List<(string Name, string Vertex, string Fragment)>
             {
-                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment),
+                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + ModernFragment),
                 ("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment),
                 ("GLSL 1.50", "#version 150\n" + ModernVertex, "#version 150\n" + ModernFragment),
                 ("GLSL 1.20", "#version 120\n" + CompatibilityVertex, "#version 120\n" + CompatibilityFragment),

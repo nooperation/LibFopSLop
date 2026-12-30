@@ -43,6 +43,10 @@ namespace LibFopSLop.Avalonia.Controls
         private long _dynamicGpuQueryResults;
         private long _dynamicGpuQuerySkips;
         private long _dynamicGpuDisjointEvents;
+
+        // A chip that says so on every picture (Mali-G710) says nothing: its times are as good as any then.
+        private const int DisjointRunIgnored = 30;
+        private int _dynamicGpuDisjointRun;
         private double _dynamicLastRenderMilliseconds;
         private bool _dynamicResolutionResetRequested;
         private bool? _dynamicResolutionOverride;
@@ -316,10 +320,18 @@ namespace LibFopSLop.Avalonia.Controls
             if (api.GetIntegerv is { } getIntegerv)
             {
                 getIntegerv(OpenGlApi.GpuDisjoint, out var disjoint);
-                if (disjoint != 0)
+                if (disjoint == 0)
+                {
+                    _dynamicGpuDisjointRun = 0;
+                }
+                else
                 {
                     Interlocked.Increment(ref _dynamicGpuDisjointEvents);
-                    _dynamicGpuDiscardResults = DynamicGpuQueryCount;
+                    if (_dynamicGpuDisjointRun < DisjointRunIgnored)
+                    {
+                        _dynamicGpuDisjointRun++;
+                        _dynamicGpuDiscardResults = DynamicGpuQueryCount;
+                    }
                 }
             }
 

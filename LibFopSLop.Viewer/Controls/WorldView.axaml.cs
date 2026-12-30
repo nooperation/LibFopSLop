@@ -60,11 +60,34 @@ namespace LibFopSLop.Avalonia.Controls
             viewModel.DrawnTextureRadiiProvider = () => CaptureDrawnTextureProjectedRadii();
             viewModel.TextureDemandFocalScaleProvider = () => TextureDemandFocalScale;
             FaceCountResolver = viewModel.ResolveObjectFaceCount;
-            viewModel.DebugBeaconsRequested += (_, beacons) => SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
-            viewModel.FoundObjectBeaconsRequested += (_, beacons) => SetDebugBeacons(beacons, WorldDebugBeaconSource.ObjectSearch);
-            viewModel.RenderParcelOverlayChanged += (_, _) => SetParcelOverlay(viewModel.RenderParcelOverlay);
+            viewModel.DebugBeaconsRequested += OnDebugBeacons;
+            viewModel.FoundObjectBeaconsRequested += OnFoundObjectBeacons;
+            viewModel.RenderParcelOverlayChanged += OnParcelOverlayChanged;
             SetParcelOverlay(viewModel.RenderParcelOverlay);
         }
+
+        /// <summary>Lets go of the view model, which outlives this view: nothing of it may stay in memory. It is not used again.</summary>
+        public void Release()
+        {
+            if (_viewModel is not { } viewModel)
+            {
+                return;
+            }
+
+            viewModel.DebugBeaconsRequested -= OnDebugBeacons;
+            viewModel.FoundObjectBeaconsRequested -= OnFoundObjectBeacons;
+            viewModel.RenderParcelOverlayChanged -= OnParcelOverlayChanged;
+            viewModel.DrawnTextureRadiiProvider = null;
+            viewModel.TextureDemandFocalScaleProvider = null;
+            _viewModel = null;
+            DataContext = null;
+        }
+
+        private void OnDebugBeacons(object? sender, IReadOnlyList<WorldDebugBeacon> beacons) => SetDebugBeacons(beacons, WorldDebugBeaconSource.Pathfinding);
+
+        private void OnFoundObjectBeacons(object? sender, IReadOnlyList<WorldDebugBeacon> beacons) => SetDebugBeacons(beacons, WorldDebugBeaconSource.ObjectSearch);
+
+        private void OnParcelOverlayChanged(object? sender, EventArgs e) => SetParcelOverlay(_viewModel?.RenderParcelOverlay);
 
         private void PrepareFrame()
         {

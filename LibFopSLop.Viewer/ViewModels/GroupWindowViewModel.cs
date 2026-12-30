@@ -948,24 +948,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task JoinAsync()
         {
-            var client = _owner.Client;
-            if (client is null || _owner.ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var fee = _enrollmentFee;
-            var confirmed = await _owner.ConfirmAsync(
-                $"Join {GroupName}?",
-                fee > 0 ? $"Joining costs L${fee:N0}." : "Join this group?").ConfigureAwait(true);
-            if (confirmed == false)
-            {
-                return;
-            }
-
             try
             {
-                await client.Groups.JoinAsync(GroupId, fee, _owner.SessionToken).ConfigureAwait(true);
+                if (await _owner.JoinGroupAsync(GroupId, GroupName, _enrollmentFee).ConfigureAwait(true) == false)
+                {
+                    return;
+                }
+
                 Status = $"Joined {GroupName}.";
                 _autoLoadMembersQueued = false;
                 await LoadInfoAsync().ConfigureAwait(true);

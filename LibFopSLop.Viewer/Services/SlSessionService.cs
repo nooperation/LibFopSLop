@@ -36,16 +36,28 @@ namespace LibFopSLop.Avalonia.Services
         private SecondLifeClient? _client;
         private CancellationTokenSource? _pumpCancellation;
 
+        private static readonly TimeSpan s_avatarPace = TimeSpan.FromMilliseconds(300);
+        private static readonly TimeSpan s_objectPace = TimeSpan.FromMilliseconds(40);
+        private static readonly TimeSpan s_calmAvatarPace = TimeSpan.FromSeconds(1);
+        private static readonly TimeSpan s_calmObjectPace = TimeSpan.FromMilliseconds(500);
+
+        /// <summary>Calm while nothing of the world is drawn: movements then only feed the lists.</summary>
+        internal void SetDispatchPace(bool isCalm)
+        {
+            _avatarDispatchTimer.Interval = isCalm ? s_calmAvatarPace : s_avatarPace;
+            _objectDispatchTimer.Interval = isCalm ? s_calmObjectPace : s_objectPace;
+        }
+
         public SlSessionService()
         {
             // Avatar movement arrives tens of times per second; coalesce it so chat events stay responsive.
-            _avatarDispatchTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(300) };
+            _avatarDispatchTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = s_avatarPace };
             _avatarDispatchTimer.Tick += (_, _) => FlushAvatarChanges();
 
             // Object updates are the bulk of a region load. Coalescing them per object before the
             // dispatcher collapses bursts into at most one render update per object per 40 ms while
             // keeping application on the UI thread.
-            _objectDispatchTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(40) };
+            _objectDispatchTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = s_objectPace };
             _objectDispatchTimer.Tick += (_, _) => FlushObjectChanges();
         }
 

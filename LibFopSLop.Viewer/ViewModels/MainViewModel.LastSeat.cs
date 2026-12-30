@@ -1,5 +1,6 @@
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -34,21 +35,33 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>A map link to where the avatar stands. Null, with a word about it, while <c>@showloc</c> hides that.</summary>
         public string? DescribeMyLocation()
         {
-            if (_session.Client is not { } client || client.Regions.Current is not { } region || client.Avatar.Location is not { } location)
+            if (PlaceHere is { } place)
             {
-                return null;
+                return place.Url;
             }
 
             if (RlvHidesLocation)
             {
                 AddSystemMessage("A restriction hides where you are.", ChatMessageKind.System);
-                return null;
             }
 
-            return $"https://maps.secondlife.com/secondlife/{Uri.EscapeDataString(region.Name)}/{MathF.Round(location.Position.X):0}/{MathF.Round(location.Position.Y):0}/{MathF.Round(location.Position.Z):0}";
+            return null;
         }
 
+        /// <summary>Where the avatar is; null when that is not known, or hidden by a restriction.</summary>
+        internal LinkedPlace? PlaceHere =>
+            RlvHidesLocation == false && _session.Client is { } client && client.Regions.Current is { } region && client.Avatar.Location is { } location
+                ? new LinkedPlace(region.Name, location.Position)
+                : null;
+
         public void ShowLocalNotice(string text) => AddSystemMessage(text, ChatMessageKind.System);
+
+        internal static string DescribeOutfitUndo(OutfitUndoResult? undone) => undone switch
+        {
+            null => "You have not changed your outfit since you signed in.",
+            { Missing.Count: > 0 } => $"You are wearing your earlier outfit again, without what is gone or in the Trash: {string.Join(", ", undone.Missing)}.",
+            _ => "You are wearing your earlier outfit again.",
+        };
 
         /// <summary>Wears again what was worn before the last change of outfit.</summary>
         public async Task UndoOutfitChangeAsync()
@@ -61,12 +74,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var undone = await client.Appearance.UndoOutfitChangeAsync(_sessionLifetime.Token).ConfigureAwait(true);
-                var text = undone switch
-                {
-                    null => "You have not changed your outfit since you signed in.",
-                    { Missing.Count: > 0 } => $"You are wearing your earlier outfit again, without what is gone or in the Trash: {string.Join(", ", undone.Missing)}.",
-                    _ => "You are wearing your earlier outfit again.",
-                };
+                var text = DescribeOutfitUndo(undone);
                 AddSystemMessage(text, ChatMessageKind.System);
                 Announcer.Announce(text, AnnouncementPriority.Polite);
                 DiagnosticsHub.Record("outfit-undo", text, new { client.Appearance.RememberedOutfits, undone?.Missing });

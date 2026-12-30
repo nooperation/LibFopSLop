@@ -2,8 +2,11 @@ using Microsoft.Diagnostics.Runtime;
 
 // Usage: heapwalk <pid> [depth=3] [top=50] [type substrings...]
 //        heapwalk <pid> <depth> <top> --types    every live type by bytes (count, bytes), no owner chains
+//        --without=<type name part>              as if objects of that type were gone (may be repeated)
 // Marks live objects from GC roots (first-discovered parent kept) and sums the retained-by-parent-chain
 // size of the target array types.
+var without = args.Where(static argument => argument.StartsWith("--without=", StringComparison.Ordinal)).Select(static argument => argument[10..]).ToArray();
+args = args.Where(static argument => argument.StartsWith("--without=", StringComparison.Ordinal) == false).ToArray();
 var pid = int.Parse(args[0]);
 var depth = args.Length > 1 ? int.Parse(args[1]) : 3;
 var top = args.Length > 2 ? int.Parse(args[2]) : 50;
@@ -27,7 +30,7 @@ while (stack.Count > 0)
 {
     var address = stack.Pop();
     var obj = heap.GetObject(address);
-    if (obj.Type is null)
+    if (obj.Type is null || without.Any(part => obj.Type.Name?.Contains(part, StringComparison.Ordinal) == true))
     {
         continue;
     }

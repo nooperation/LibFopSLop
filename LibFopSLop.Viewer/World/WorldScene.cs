@@ -587,6 +587,7 @@ namespace LibFopSLop.Avalonia.World
         // Why the avatar geometry version moved. The global version triggers a remote-overlay merge even
         // when one avatar's fragment is reused, so a high count from one cause is a rebuild-churn lead.
         private long _avatarVersionChangesFromUpdates;
+        private long _avatarCloudChanges;
         private long _avatarVersionChangesFromRemovals;
         private long _avatarVersionChangesFromGeometry;
         private long _avatarVersionChangesFromMaterials;
@@ -1352,6 +1353,12 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
         }
+
+        /// <summary>
+        /// How often an avatar went from the loading cloud to its body or back. Its own revision stays the same then, because its
+        /// geometry did not change, so whoever draws it has to look here as well.
+        /// </summary>
+        public long AvatarCloudChanges => Interlocked.Read(ref _avatarCloudChanges);
 
         /// <summary>The number of avatar objects in the scene, including the self avatar.</summary>
         public int AvatarCount
@@ -2242,6 +2249,7 @@ namespace LibFopSLop.Avalonia.World
                             // revision and never invalidate a heavy outfit's fragment.
                             if (existing.AppearanceLoaded != worldObject.AppearanceLoaded)
                             {
+                                Interlocked.Increment(ref _avatarCloudChanges);
                                 _avatarGeometryVersion++;
                                 _avatarVersionChanges++;
                                 _avatarVersionChangesFromUpdates++;
@@ -5696,6 +5704,12 @@ namespace LibFopSLop.Avalonia.World
                 _textureAlphaRevision++;
                 _textureRevisionChanges++;
                 InvalidateTextureArrivalCursorsLocked();
+                // Without a view nobody asks for the next one, and these would keep the whole old scene
+                _cachedStaticSnapshot = null;
+                _hasCachedStatic = false;
+                _cachedFullSnapshot = null;
+                _hasCachedFull = false;
+                _snapshotObjectsCache = null;
             }
         }
 

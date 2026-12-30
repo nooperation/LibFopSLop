@@ -76,8 +76,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsExpanded
         {
             get => _isExpanded;
-            set => SetProperty(ref _isExpanded, value);
+            set
+            {
+                if (SetProperty(ref _isExpanded, value) && value)
+                {
+                    IsUnread = false;
+                }
+            }
         }
+
+        /// <summary>A group notice nobody has opened yet.</summary>
+        public bool IsUnread { get; internal set; }
 
         public GroupInvitationEvent? Invitation { get; init; }
 
@@ -250,6 +259,25 @@ namespace LibFopSLop.Avalonia.ViewModels
                     list.Add(entry);
                 }
             }
+        }
+
+        public int UnreadNotices => GroupNotices.Count(static entry => entry.IsUnread);
+
+        /// <summary>One notice, or all of them.</summary>
+        public void MarkNoticesRead(NotificationHistoryEntry? only = null)
+        {
+            var unread = GroupNotices.Where(entry => entry.IsUnread && (only is null || entry == only)).ToArray();
+            if (unread.Length == 0)
+            {
+                return;
+            }
+
+            foreach (var entry in unread)
+            {
+                entry.IsUnread = false;
+            }
+
+            Changed?.Invoke(this, EventArgs.Empty);
         }
 
         public string MenuTitle => TotalCount == 0 ? "Noti_fications" : $"Noti_fications ({TotalCount})";
@@ -430,9 +458,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            NoteAttachmentTaken(entry);
+            _owner.RequestGroupNoticeAttachmentOffer(notice);
+        }
+
+        /// <summary>It can be taken once.</summary>
+        public void NoteAttachmentTaken(NotificationHistoryEntry entry)
+        {
             entry.MarkAttachmentTaken();
             Changed?.Invoke(this, EventArgs.Empty);
-            _owner.RequestGroupNoticeAttachmentOffer(notice);
         }
 
         private void OnCountsChanged()

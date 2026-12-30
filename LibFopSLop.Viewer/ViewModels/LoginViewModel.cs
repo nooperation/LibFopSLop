@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.ViewModels
 {
@@ -19,6 +20,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _statusText = string.Empty;
         private string _errorMessage = string.Empty;
         private int _savedAccountIndex = -1;
+        private bool _isWrongPassword;
 
         public LoginViewModel(ViewerSettings settings)
         {
@@ -137,6 +139,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             RequestFocus();
         }
 
+        /// <summary>Whether signing in to a saved account needs nothing more to be typed.</summary>
+        public bool HasPasswordOf(string name) =>
+            CredentialProtector.IsAvailable && _settings.SavedAccounts.Find(saved => SavedAccount.IsSame(saved.Name, name))?.ProtectedPassword is not null;
+
+        /// <summary>Puts an account into the form without its password, to type it; an empty name for one that is not saved.</summary>
+        public void BeginTyping(string name)
+        {
+            AccountName = name;
+            Password = string.Empty;
+            ErrorMessage = string.Empty;
+            RefreshSavedAccounts();
+        }
+
         /// <summary>The account of the form, when a shortcut could sign in to it.</summary>
         public string? ShortcutAccount =>
             _settings.SavedAccounts.Find(saved => saved.ProtectedPassword is not null && SavedAccount.IsSame(saved.Name, _accountName))?.Name;
@@ -245,9 +260,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool CanRememberPassword => CredentialProtector.IsAvailable;
 
-        public string RememberPasswordHelp => CredentialProtector.IsAvailable
-            ? "The password is encrypted with Windows Data Protection for your user account."
-            : "Saving the password is not available on this platform.";
+        public string RememberPasswordHelp => CredentialProtector.IsAvailable == false
+            ? "Saving the password is not available on this platform."
+            : OperatingSystem.IsWindows()
+                ? "The password is encrypted with Windows Data Protection for your user account."
+                : "The password is encrypted with a key that never leaves this device.";
 
         public bool IsBusy
         {
@@ -278,12 +295,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (SetProperty(ref _errorMessage, value))
                 {
+                    IsWrongPassword = false;
                     OnPropertyChanged(nameof(HasError));
                 }
             }
         }
 
         public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
+
+        /// <summary>The grid does not know this name with this password (reason "key"): no use to try the same again.</summary>
+        public bool IsWrongPassword
+        {
+            get => _isWrongPassword;
+            private set => SetProperty(ref _isWrongPassword, value);
+        }
 
         public bool CanConnect => !IsBusy
             && !string.IsNullOrWhiteSpace(AccountName)
@@ -346,7 +371,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var name = SavedAccounts[SavedAccountIndex];
+            ForgetAccount(SavedAccounts[SavedAccountIndex]);
+        }
+
+        public void ForgetAccount(string name)
+        {
             AccountName = string.Empty;
             Password = string.Empty;
             ForgetAccountRequested?.Invoke(name);
@@ -414,6 +443,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void OnConnectionError(Exception exception)
         {
             ShowError(ErrorText.Describe(exception));
+            IsWrongPassword = (exception as GridException ?? exception.InnerException as GridException)?.LoginReason == "key";
         }
     }
 }

@@ -63,7 +63,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void TickWorldRest()
         {
             var isShown = IsWorldViewVisible == true && IsMinimized == false;
-            SetWorldResting(_worldRestClock.ShouldRest(isShown || _mayWorldRest == false, IsConnected ? _renderRegionHandle : 0, Stopwatch.GetTimestamp()));
+            SetWorldResting(_worldRestClock.ShouldRest(isShown || _mayWorldRest == false, IsConnected ? _renderRegionHandle : 0, Stopwatch.GetTimestamp()) || IsTextOnly);
             if (IsWorldResting == false)
             {
                 return;

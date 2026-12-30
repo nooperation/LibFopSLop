@@ -677,6 +677,32 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public void ObjectsOfRegionsOutOfRangeAreForgottenAndWhatIsWornStays()
+        {
+            const uint AvatarLocalId = 7;
+            var login = new LibFopSLop.Protocol.Http.LoginData(GridFixture.Agent, Guid.NewGuid(), 1, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 1), GridFixture.RegionHandle, new Uri("http://127.0.0.1/"));
+            var controller = new ObjectController(() => login, () => Guid.Empty, CancellationToken.None, TimeProvider.System,
+                (message, body, token) => Task.CompletedTask, (region, message, body, reliable, token) => Task.CompletedTask, _ => { });
+            var (kept, avatar, worn, left, part) = (Guid.NewGuid(), GridFixture.Agent, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            Observe(9, kept, 0, GridFixture.RegionHandle);
+            Observe(AvatarLocalId, avatar, 0, NeighborHandle);
+            Observe(8, worn, AvatarLocalId, NeighborHandle);
+            Observe(9, left, 0, NeighborHandle);
+            Observe(10, part, 9, NeighborHandle);
+
+            controller.RetainRegions(handle => handle == GridFixture.RegionHandle);
+
+            Assert.Equal(new[] { kept, avatar, worn }.Order(), controller.GetObserved().Select(static state => state.Id).Order());
+
+            // Coming back, the region is told anew
+            Observe(9, left, 0, NeighborHandle);
+            Assert.True(controller.TryGetObserved(left, out _));
+
+            void Observe(uint localId, Guid id, uint parent, ulong region) =>
+                controller.Observe(new Packet(MessageId.ObjectUpdate, localId, ObjectFull((byte)localId, id, new Vector3(10, 10, 10), ObjectFlags.None, regionHandle: region, parentLocalId: parent), PacketFlags.None, []), region);
+        }
+
+        [Fact]
         public async Task TaskScriptTransferForANeighbourObjectUsesTheNeighbourCircuit()
         {
             using var deadline = Watchdog();

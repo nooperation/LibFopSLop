@@ -106,6 +106,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void HandleSoundPreload(SoundPreloadRequestedEvent preload)
         {
+            if (IsTextOnly)
+            {
+                return;
+            }
+
             EnsureAudioFetcher();
             foreach (var row in preload.Sounds)
             {
@@ -116,6 +121,12 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary><c>LLViewerObject::setAttachedSound</c> (llviewerobject.cpp:6592-6669).</summary>
         private void SetAttachedSound(Guid objectId, Guid soundId, Guid ownerId, float gain, byte flags, float cutoffRadius)
         {
+            // Nobody hears it. The objects are gone through again when the 3D view opens.
+            if (IsTextOnly)
+            {
+                return;
+            }
+
             if (_objectSounds.TryGetValue(objectId, out var state) == false)
             {
                 state = new ObjectSoundState();
@@ -196,6 +207,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             UpdateObjectSoundMute(source, objectId, state);
+        }
+
+        /// <summary>Without the 3D view the world is silent: nothing of it is fetched, kept or mixed.</summary>
+        private void ForgetObjectSounds()
+        {
+            foreach (var objectId in _objectSounds.Keys)
+            {
+                _audio.RemoveSource(objectId);
+            }
+
+            _objectSounds.Clear();
+            _audio.ReleaseIdleClips(TimeSpan.Zero, keepBytes: 0);
         }
 
         /// <summary>Per world tick, before the engine update: positions, cutoff radius and parcel hearing.</summary>

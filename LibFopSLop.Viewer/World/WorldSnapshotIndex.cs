@@ -253,6 +253,17 @@ namespace LibFopSLop.Avalonia.World
             return orphans;
         }
 
+        /// <summary>For a view that is closed: the indexes keep every object of the last scene.</summary>
+        internal static void Forget()
+        {
+            lock (s_gate)
+            {
+                Volatile.Write(ref s_localIdIndex, null);
+                Volatile.Write(ref s_idIndex, null);
+                Volatile.Write(ref s_terrainIndex, null);
+            }
+        }
+
         public static WorldLocalIdIndex ObjectsByLocalId(WorldSceneSnapshot scene)
         {
             ArgumentNullException.ThrowIfNull(scene);

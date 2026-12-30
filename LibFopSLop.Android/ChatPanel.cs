@@ -1,0 +1,616 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Data;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Client;
+
+namespace LibFopSLop.Phone;
+
+/// <summary>One chat: what was said, and the line to write in.</summary>
+internal sealed class ChatPanel : Decorator
+{
+    private readonly MainViewModel _viewModel;
+    private readonly CardStack _cards;
+    private readonly ChatMenus _menus;
+    private readonly Action _close;
+    private static readonly TimeSpan s_together = TimeSpan.FromMinutes(5);
+
+    private readonly ListBox _lines;
+    private readonly TextBox _input;
+    private readonly Button _newest;
+    private readonly Button _older;
+    private readonly Decorator _title = new();
+    private readonly PersonPages _pages;
+    private readonly PlacePages _places;
+    private readonly ItemPages _items;
+    private ConversationViewModel? _shown;
+    private bool _isAtEnd = true;
+
+    /// <summary>The chat to select again when the page that covers this one is closed: what is typed goes to the selected one.</summary>
+    public ConversationViewModel? Covered { get; set; }
+    private bool _isScrolling;
+    private bool _isPlacing;
+
+    public ChatPanel(MainViewModel viewModel, CardStack cards, ChatMenus menus, Action close, PersonPages pages, PlacePages places, ItemPages items)
+    {
+        _viewModel = viewModel;
+        _cards = cards;
+        _menus = menus;
+        _close = close;
+        _pages = pages;
+        _places = places;
+        _items = items;
+        DataContext = viewModel;
+        _lines = new ListBox { Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
+        AutomationProperties.SetName(_lines, "Messages");
+        ScrollViewer.SetHorizontalScrollBarVisibility(_lines, ScrollBarVisibility.Disabled);
+        _lines.ItemTemplate = new FuncDataTemplate<ChatMessage>((message, _) => Line(message));
+        _lines.Styles.Add(new Style(static selector => selector.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(TemplatedControl.PaddingProperty, new Thickness(12, 1)), new Setter(MinHeightProperty, 0d), new Setter(ContentControl.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch) },
+        });
+        _lines.SelectionChanged += (_, _) =>
+        {
+            if (_lines.SelectedItem is ChatMessage message)
+            {
+                _lines.SelectedItem = null;
+                ShowMessage(message);
+            }
+        };
+
+        _lines.AddHandler(ScrollViewer.ScrollChangedEvent, OnScrolled);
+        // Turned, or the keyboard came: lines break elsewhere, and what was at the end is not any more
+        _lines.SizeChanged += (_, _) =>
+        {
+            if (_isAtEnd)
+            {
+                ScrollToEnd();
+            }
+        };
+
+        _newest = PhoneStyle.RoundButton(PhoneIcons.Down, "Newest messages", ScrollToEnd);
+        _newest.Width = _newest.Height = PhoneStyle.TouchHeight;
+        _newest.Background = PhoneStyle.Raised;
+        _newest.HorizontalAlignment = HorizontalAlignment.Right;
+        _newest.VerticalAlignment = VerticalAlignment.Bottom;
+        _newest.Margin = new Thickness(12);
+        _newest.IsVisible = false;
+        _older = PhoneStyle.Button("Earlier messages", () => _ = LoadOlderAsync());
+        _older.HorizontalAlignment = HorizontalAlignment.Center;
+        _older.VerticalAlignment = VerticalAlignment.Top;
+        _older.Margin = new Thickness(8);
+        _older.Background = PhoneStyle.Raised;
+        _older.IsVisible = false;
+        var empty = PhoneStyle.Text(brush: PhoneStyle.Quiet);
+        empty.Margin = new Thickness(32);
+        empty.TextAlignment = TextAlignment.Center;
+        empty.IsHitTestVisible = false;
+        empty.Bind(TextBlock.TextProperty, new Binding($"{nameof(MainViewModel.SelectedConversation)}.{nameof(ConversationViewModel.EmptyState)}"));
+        empty.Bind(IsVisibleProperty, new Binding($"{nameof(MainViewModel.SelectedConversation)}.{nameof(ConversationViewModel.IsEmpty)}") { FallbackValue = false });
+
+        var typing = PhoneStyle.Text(brush: PhoneStyle.Quiet, size: 13);
+        typing.Margin = new Thickness(12, 0);
+        typing.Bind(TextBlock.TextProperty, new Binding($"{nameof(MainViewModel.SelectedConversation)}.{nameof(ConversationViewModel.TypingText)}"));
+        typing.Bind(IsVisibleProperty, new Binding($"{nameof(MainViewModel.SelectedConversation)}.{nameof(ConversationViewModel.HasTyping)}") { FallbackValue = false });
+
+        var input = PhoneStyle.Box("Message");
+        input.MaxHeight = 130;
+        input.TextWrapping = TextWrapping.Wrap;
+        input.CornerRadius = new CornerRadius(PhoneStyle.TouchHeight / 2);
+        input.Padding = new Thickness(16, 8);
+        _input = input;
+        TextInputOptionsFor(input);
+        input.Bind(TextBox.TextProperty, new Binding(nameof(MainViewModel.InputText)) { Mode = BindingMode.TwoWay });
+        input.Bind(IsEnabledProperty, new Binding($"{nameof(MainViewModel.SelectedConversation)}.{nameof(ConversationViewModel.CanType)}") { FallbackValue = true });
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                Send();
+            }
+        };
+        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", static () => { });
+        send.Classes.Add("accent");
+        send.ClearValue(TemplatedControl.BackgroundProperty);
+        send.VerticalAlignment = VerticalAlignment.Bottom;
+        send.Command = viewModel.SendCommand;
+        // Tapping it must not take the keyboard away
+        send.Focusable = false;
+        var writing = new DockPanel { Margin = new Thickness(8), HorizontalSpacing = 8 };
+        DockPanel.SetDock(send, Dock.Right);
+        writing.Children.Add(send);
+        writing.Children.Add(input);
+
+        var content = new DockPanel();
+        DockPanel.SetDock(writing, Dock.Bottom);
+        DockPanel.SetDock(typing, Dock.Bottom);
+        content.Children.Add(writing);
+        content.Children.Add(typing);
+        var middle = new Panel();
+        middle.Children.Add(_lines);
+        middle.Children.Add(empty);
+        middle.Children.Add(_older);
+        middle.Children.Add(_newest);
+        content.Children.Add(middle);
+        Child = PhoneStyle.PageOf(_title, close, content);
+
+        AttachedToVisualTree += (_, _) =>
+        {
+            viewModel.PropertyChanged += OnChanged;
+            menus.QuietChanged += ShowTitle;
+            viewModel.ChatLinkLabelsChanged += OnLinkLabelsChanged;
+            Follow(viewModel.SelectedConversation);
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            viewModel.PropertyChanged -= OnChanged;
+            menus.QuietChanged -= ShowTitle;
+            viewModel.ChatLinkLabelsChanged -= OnLinkLabelsChanged;
+            Follow(null);
+        };
+    }
+
+    private static void TextInputOptionsFor(TextBox box)
+    {
+        global::Avalonia.Input.TextInput.TextInputOptions.SetReturnKeyType(box, global::Avalonia.Input.TextInput.TextInputReturnKeyType.Send);
+        global::Avalonia.Input.TextInput.TextInputOptions.SetAutoCapitalization(box, true);
+    }
+
+    /// <summary>
+    /// A line in a bubble, the own ones on the right. Lines that follow each other from the same person stand together under
+    /// one name; what the viewer says itself has no bubble.
+    /// </summary>
+    private Control Line(ChatMessage? message)
+    {
+        if (message is null)
+        {
+            return new Panel();
+        }
+
+        var before = Before(message);
+        var line = new StackPanel();
+        // Links are read out by what they lead to, as they are shown
+        AutomationProperties.SetName(line, message.Links.Count == 0 || message.MessageText.Length == 0
+            ? message.AccessibleText
+            : message.AccessibleText.Replace(message.MessageText, MessageParts.Text(message.MessageText, message.Links, _viewModel.ChatLinkNames), StringComparison.Ordinal));
+        if (before is null || before.Timestamp.ToLocalTime().Date != message.Timestamp.ToLocalTime().Date)
+        {
+            var day = PhoneStyle.Text(DayOf(message.Timestamp), PhoneStyle.Quiet, 13);
+            day.HorizontalAlignment = HorizontalAlignment.Center;
+            // Under the button that stands over the first line
+            day.Margin = new Thickness(0, before is null && _shown is { HasOlder: true } ? 72 : 12, 0, 4);
+            line.Children.Add(day);
+            before = null;
+        }
+
+        var isLogged = message.IsHistory && message.SenderLabel.Length == 0;
+        if (isLogged || message.SenderKind is not (ChatSenderKind.Agent or ChatSenderKind.Object))
+        {
+            var note = PhoneStyle.Text(brush: message.Kind == ChatMessageKind.Error ? PhoneStyle.Trouble : PhoneStyle.Quiet, size: 14);
+            note.Inlines = [];
+            AddParts(note);
+            Add(note, message.RepeatsText);
+            note.Margin = new Thickness(8, 6);
+            line.Children.Add(note);
+            return line;
+        }
+
+        var isTogether = before is not null && before.SenderId == message.SenderId && before.SenderLabel == message.SenderLabel && before.IsOwn == message.IsOwn && message.Timestamp - before.Timestamp < s_together;
+        var content = new StackPanel { Spacing = 2 };
+        if (isTogether == false && message.IsOwn == false && _shown?.Kind != ConversationKind.Direct)
+        {
+            content.Children.Add(PhoneStyle.Text(message.SenderLabel, message.SenderKind == ChatSenderKind.Object ? PhoneStyle.Quiet : PhoneStyle.Name, 14, isBold: true));
+        }
+
+        var text = PhoneStyle.Text();
+        text.Inlines = [];
+        if (message.IsEmote)
+        {
+            Add(text, message.SenderLabel);
+        }
+
+        AddParts(text);
+        content.Children.Add(text);
+        if (message.Translation.Length > 0)
+        {
+            content.Children.Add(PhoneStyle.Text(message.Translation, PhoneStyle.Quiet, 14));
+        }
+
+        var foot = PhoneStyle.Text(ChatMessage.FormatTimestamp(message.Timestamp, _viewModel.Settings) + message.RepeatsText + (message.IsUndelivered ? $" · {ChatMessage.UndeliveredText}" : string.Empty),
+            message.IsUndelivered ? PhoneStyle.Trouble : PhoneStyle.Quiet, 12);
+        foot.HorizontalAlignment = HorizontalAlignment.Right;
+        content.Children.Add(foot);
+        line.Children.Add(new Border
+        {
+            Background = message.IsOwn ? PhoneStyle.Own : PhoneStyle.Card,
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(12, 6),
+            Margin = message.IsOwn ? new Thickness(48, isTogether ? 1 : 8, 0, 0) : new Thickness(0, isTogether ? 1 : 8, 48, 0),
+            HorizontalAlignment = message.IsOwn ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            MaxWidth = 520,
+            Child = content,
+        });
+        return line;
+
+        // Links are told by a line under them; what they open is on the sheet that a tap brings
+        void AddParts(TextBlock block)
+        {
+            foreach (var part in MessageParts.Of(message.MessageText, message.Links, _viewModel.ChatLinkNames))
+            {
+                Add(block, part.Text, part.IsLink);
+            }
+        }
+
+        void Add(TextBlock block, string part, bool isLink = false)
+        {
+            if (part.Length > 0)
+            {
+                block.Inlines!.Add(new Run(part)
+                {
+                    FontStyle = message.IsEmote ? FontStyle.Italic : FontStyle.Normal,
+                    TextDecorations = isLink ? TextDecorations.Underline : null,
+                });
+            }
+        }
+    }
+
+    private ChatMessage? Before(ChatMessage message)
+    {
+        var lines = _shown?.DisplayMessages;
+        // Mostly one of the last
+        for (var index = (lines?.Count ?? 0) - 1; index > 0; index--)
+        {
+            if (ReferenceEquals(lines![index], message))
+            {
+                return lines[index - 1];
+            }
+        }
+
+        return null;
+    }
+
+    private static string DayOf(DateTimeOffset time)
+    {
+        var day = time.ToLocalTime().Date;
+        var today = DateTime.Now.Date;
+        return day == today ? "Today" : day == today.AddDays(-1) ? "Yesterday" : day.ToString(day.Year == today.Year ? "dddd, d MMMM" : "d MMMM yyyy");
+    }
+
+    /// <summary>With whom, over the lines; a tap tells what can be done with them.</summary>
+    private Control TitleOf(ConversationViewModel chat)
+    {
+        var title = PhoneStyle.Line(chat.ShownTitle, size: 18, isBold: true);
+        if (chat.Kind == ConversationKind.Nearby)
+        {
+            return title;
+        }
+
+        var content = new DockPanel { HorizontalSpacing = 12 };
+        var isDirect = chat.Kind == ConversationKind.Direct;
+        var state = isDirect ? string.Empty : StateOf(chat);
+        var picture = PersonMenu.Picture(chat.Initial, chat.InitialBrush, chat.AvatarImage, 36);
+        DockPanel.SetDock(picture, Dock.Left);
+        content.Children.Add(picture);
+        if (state.Length == 0)
+        {
+            content.Children.Add(title);
+        }
+        else
+        {
+            var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            lines.Children.Add(title);
+            lines.Children.Add(PhoneStyle.Line(state, PhoneStyle.Quiet, 13));
+            content.Children.Add(lines);
+        }
+
+        var button = new Button
+        {
+            Content = content,
+            MinHeight = PhoneStyle.TouchHeight,
+            Background = Brushes.Transparent,
+            BorderThickness = default,
+            Padding = new Thickness(4, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(button, $"{chat.ShownTitle}{(state.Length > 0 ? $", {state}" : string.Empty)}, what to do");
+        button.Click += (_, _) =>
+        {
+            if (isDirect)
+            {
+                _cards.Show(PersonMenu.For(_viewModel, chat.TargetId, chat.Title, _pages, place: PersonMenuPlace.Chat));
+            }
+            else
+            {
+                _menus.Show(chat);
+            }
+        };
+        return button;
+    }
+
+    /// <summary>How many hear what is written here, and whether the chat is quiet.</summary>
+    private string StateOf(ConversationViewModel chat)
+    {
+        var people = chat.ParticipantCount switch
+        {
+            0 => string.Empty,
+            1 => "1 person here",
+            var count => $"{count} people here",
+        };
+        return _menus.IsQuiet(chat) ? people.Length > 0 ? $"{people} · Quiet" : "Quiet" : people;
+    }
+
+    private void ShowTitle()
+    {
+        if (_shown is { } chat)
+        {
+            _title.Child = TitleOf(chat);
+        }
+    }
+
+    private void ShowHint()
+    {
+        // Nobody should take nearby chat for a private message
+        _input.PlaceholderText = _shown switch
+        {
+            { IsSilenced: true } => "A moderator turned your text chat off",
+            { Kind: ConversationKind.Nearby } => "Say to everyone nearby",
+            _ => "Message",
+        };
+        AutomationProperties.SetName(_input, _input.PlaceholderText);
+    }
+
+    private void OnShownChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ConversationViewModel.Title) or nameof(ConversationViewModel.AvatarImage) or nameof(ConversationViewModel.ParticipantsButtonText))
+        {
+            ShowTitle();
+        }
+        else if (e.PropertyName == nameof(ConversationViewModel.IsSilenced))
+        {
+            ShowHint();
+        }
+        else if (e.PropertyName is nameof(ConversationViewModel.HasOlder) or nameof(ConversationViewModel.IsLoadingOlder))
+        {
+            ShowOlder();
+            if (e.PropertyName == nameof(ConversationViewModel.HasOlder) && _shown is { DisplayMessages.Count: > 0 } chat)
+            {
+                DrawAgain(chat.DisplayMessages[0]);
+            }
+        }
+    }
+
+    /// <summary>What a line looks like depends on the one before it, and on names that come later.</summary>
+    private void DrawAgain(ChatMessage message)
+    {
+        if (_lines.ContainerFromItem(message) is ContentControl { ContentTemplate: { } template } line)
+        {
+            line.ContentTemplate = null;
+            line.ContentTemplate = template;
+        }
+    }
+
+    private void OnLinkLabelsChanged(object? sender, EventArgs e)
+    {
+        foreach (var message in _lines.GetRealizedContainers().Select(_lines.ItemFromContainer).OfType<ChatMessage>().Where(static message => message.Links.Any(static link => link.LabelLookup != SlUrlLabelLookup.None)).ToArray())
+        {
+            DrawAgain(message);
+        }
+    }
+
+    /// <summary>Only for who has scrolled up to the first line. The button is for a chat too short to scroll, and for a screen reader.</summary>
+    private void ShowOlder()
+    {
+        _older.IsVisible = _shown is { HasOlder: true } && IsAtStart;
+        _older.IsEnabled = _shown?.IsLoadingOlder != true;
+        _older.Content = _older.IsEnabled ? "Earlier messages" : "Loading…";
+    }
+
+    private bool IsAtStart => _lines.Scroll is { Offset.Y: < 40 };
+
+    private async Task LoadOlderAsync()
+    {
+        if (_shown is not { DisplayMessages.Count: > 0, IsLoadingOlder: false } chat)
+        {
+            return;
+        }
+
+        var first = chat.DisplayMessages[0];
+        var place = PlaceOf(first);
+        _isAtEnd = false;
+        _isPlacing = true;
+        if (await _viewModel.LoadOlderMessagesAsync(chat).ConfigureAwait(true) > 0 && ReferenceEquals(chat, _shown))
+        {
+            // What was read stays in sight
+            Dispatcher.UIThread.Post(() =>
+            {
+                DrawAgain(first);
+                _lines.ScrollIntoView(first);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (place is { } before && PlaceOf(first) is { } now && _lines.Scroll is { } scroll)
+                    {
+                        scroll.Offset = scroll.Offset.WithY(Math.Max(0, scroll.Offset.Y + now - before));
+                    }
+
+                    _isPlacing = false;
+                }, DispatcherPriority.Background);
+            }, DispatcherPriority.Background);
+        }
+        else
+        {
+            _isPlacing = false;
+        }
+
+        double? PlaceOf(ChatMessage message) => _lines.ContainerFromItem(message)?.TranslatePoint(default, _lines)?.Y;
+    }
+
+    private void Send()
+    {
+        if (_viewModel.SendCommand.CanExecute(null))
+        {
+            _viewModel.SendCommand.Execute(null);
+        }
+    }
+
+    private void OnChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(MainViewModel.SelectedConversation))
+        {
+            return;
+        }
+
+        if (_shown is { } left && _viewModel.Conversations.Contains(left) == false)
+        {
+            // Left: nearby chat is selected now, and what is typed next would go to everyone
+            _close();
+        }
+        else
+        {
+            Follow(_viewModel.SelectedConversation);
+        }
+    }
+
+    private void Follow(ConversationViewModel? conversation)
+    {
+        if (ReferenceEquals(conversation, _shown))
+        {
+            return;
+        }
+
+        if (_shown is not null)
+        {
+            _shown.DisplayMessages.CollectionChanged -= OnMessagesChanged;
+            _shown.PropertyChanged -= OnShownChanged;
+        }
+
+        _shown = conversation;
+        _lines.ItemsSource = conversation?.DisplayMessages;
+        if (conversation is not null)
+        {
+            conversation.DisplayMessages.CollectionChanged += OnMessagesChanged;
+            conversation.PropertyChanged += OnShownChanged;
+            ShowTitle();
+            ShowHint();
+            conversation.MarkRead();
+            ScrollToEnd();
+        }
+    }
+
+    private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        // Somebody who reads further up is left there
+        if (_isAtEnd)
+        {
+            ScrollToEnd();
+        }
+    }
+
+    private void OnScrolled(object? sender, ScrollChangedEventArgs e)
+    {
+        if (_lines.Scroll is not { } scroll)
+        {
+            return;
+        }
+
+        var isSameSize = e.ExtentDelta.Y == 0 && e.ViewportDelta.Y == 0;
+        if (scroll.Offset.Y + scroll.Viewport.Height >= scroll.Extent.Height - 80)
+        {
+            _isAtEnd = true;
+        }
+        else if (_isScrolling == false && (e.OffsetDelta.Y < 0 || isSameSize))
+        {
+            _isAtEnd = false;
+        }
+        else if (_isAtEnd)
+        {
+            // The keyboard came up, or lines turned out higher than they were taken for
+            ScrollToEnd();
+        }
+
+        _newest.IsVisible = _isAtEnd == false;
+        ShowOlder();
+        if (e.OffsetDelta.Y < 0 && _isPlacing == false && _isAtEnd == false && IsAtStart && _shown is { HasOlder: true, IsLoadingOlder: false })
+        {
+            _ = LoadOlderAsync();
+        }
+    }
+
+    private void ScrollToEnd()
+    {
+        _isAtEnd = true;
+        if (_isScrolling)
+        {
+            return;
+        }
+
+        _isScrolling = true;
+        // After the new line has its place
+        Dispatcher.UIThread.Post(() =>
+        {
+            _isScrolling = false;
+            if (_lines.ItemCount > 0)
+            {
+                _lines.ScrollIntoView(_lines.ItemCount - 1);
+            }
+        }, DispatcherPriority.Background);
+    }
+
+    private void ShowMessage(ChatMessage message)
+    {
+        var choices = new List<CardChoice>();
+        if (message.SenderKind == ChatSenderKind.Agent && message.IsOwn == false && message.SenderId != Guid.Empty && message.SenderId != _shown?.TargetId)
+        {
+            choices.Add(new CardChoice($"Message {message.SenderLabel}", () => _pages.OpenChat(message.SenderId, message.SenderName)) { Icon = PhoneIcons.Chat });
+            choices.Add(PersonMenu.ProfileOf(message.SenderId, message.SenderName, _pages));
+        }
+
+        // Named by what the address says, not by what the link is called
+        foreach (var place in message.Links.Select(static link => LinkedPlace.Of(link.Url)).OfType<LinkedPlace>().Distinct().Take(3))
+        {
+            choices.Add(new CardChoice($"Teleport to {place.Text}", () => _places.Go(place)) { Icon = PhoneIcons.Place });
+            choices.Add(new CardChoice($"{place.Region} on the map", () => _places.ShowOnMap(place)) { Icon = PhoneIcons.Map });
+        }
+
+        foreach (var link in message.Links.Where(link => link.Kind != SlUrlKind.Http && link.LabelLookup is SlUrlLabelLookup.Agent or SlUrlLabelLookup.AgentCompleteName && link.Id != Guid.Empty && link.Id != message.SenderId).DistinctBy(static link => link.Id).Take(3))
+        {
+            if (_viewModel.ChatLinkNames.FindAgentName(link.Id, SlUrlLabelLookup.Agent) is { } name)
+            {
+                choices.Add(new CardChoice($"Profile of {name}", () => _pages.OpenProfile(link.Id, name)) { Icon = PhoneIcons.Person });
+            }
+        }
+
+        foreach (var item in message.Links.Select(static link => OwnThings.ItemOf(link.Url)).OfType<Guid>().Distinct().Take(3))
+        {
+            choices.Add(new CardChoice("Open it", () => _ = _items.OpenAsync(item)) { Icon = PhoneIcons.Folder });
+        }
+
+        // The whole address stands on the button: a link may be called anything
+        foreach (var address in message.Links.Where(static link => LinkedPlace.Of(link.Url) is null).Select(static link => LinkSafety.ParseWebAddress(link.Url)).OfType<Uri>().Distinct().Take(3))
+        {
+            if (_viewModel.EvaluateUrl(address, UrlUse.WebLink) != UrlVerdict.Block)
+            {
+                choices.Add(new CardChoice($"Open {LinkSafety.TrueAddress(address)}", () => _places.OpenPage(address)) { Icon = PhoneIcons.Open });
+            }
+        }
+
+        choices.Add(new CardChoice("Copy", () => _ = TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(message.CopyText)) { Icon = PhoneIcons.Copy });
+        _cards.Show(new PhoneCard(message, message.SenderLabel.Length > 0 ? message.SenderLabel : "Message", MessageParts.Text(message.MessageText, message.Links, _viewModel.ChatLinkNames), choices) { IsMenu = true });
+    }
+}

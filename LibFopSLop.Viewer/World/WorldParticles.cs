@@ -315,6 +315,12 @@ namespace LibFopSLop.Avalonia.World
         /// </summary>
         public bool SharesFairly { get; set; }
 
+        /// <summary>
+        /// How much of the cloud around an avatar that is still loading is drawn. Its 180 puffs lie on top of each other, up
+        /// close each over a large part of the picture: a phone took 50 ms for one cloud, and a quarter of them is white too.
+        /// </summary>
+        public float CloudShare { get; set; } = 1f;
+
         /// <summary>With <see cref="SharesFairly"/>, the most particles one source may keep; infinite when all fit.</summary>
         public float FairShare => SharesFairly ? _fairShare : float.PositiveInfinity;
 
@@ -1300,10 +1306,16 @@ namespace LibFopSLop.Avalonia.World
             return true;
         }
 
-        /// <summary>How many particles of a source would be alive at a time, with the distance throttle and no other.</summary>
-        private static float ExpectedParticles(WorldParticleSystem system, float limitedRate)
+        private float BurstInterval(WorldParticleSystem system)
         {
-            var burstsAlive = 1f + (MathF.Max(0f, system.Particle.MaxAge) / MathF.Max(0.01f, system.BurstRate));
+            var interval = MathF.Max(0.01f, system.BurstRate);
+            return system.TextureId == WorldCloudParticleTexture.Id ? interval / CloudShare : interval;
+        }
+
+        /// <summary>How many particles of a source would be alive at a time, with the distance throttle and no other.</summary>
+        private float ExpectedParticles(WorldParticleSystem system, float limitedRate)
+        {
+            var burstsAlive = 1f + (MathF.Max(0f, system.Particle.MaxAge) / BurstInterval(system));
             return MathF.Max(1f, burstsAlive * system.BurstPartCount * (1f - Math.Clamp(limitedRate, 0f, 1f)));
         }
 
@@ -1361,7 +1373,7 @@ namespace LibFopSLop.Avalonia.World
             var particleData = system.Particle;
             var firstBurst = state.TotalBursts == 0;
             var updateTime = state.Elapsed - state.LastBurstTime;
-            var burstRate = MathF.Max(0.01f, system.BurstRate);
+            var burstRate = BurstInterval(system);
             var bursts = firstBurst ? 1 : 0;
             while (updateTime >= burstRate && bursts < MaximumBurstsPerUpdate)
             {

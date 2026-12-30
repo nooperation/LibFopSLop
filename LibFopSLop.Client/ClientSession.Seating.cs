@@ -231,7 +231,7 @@ namespace LibFopSLop.Client
         /// <summary>Applies every AvatarSitResponse, including unsolicited ones, as process_avatar_sit_response does.</summary>
         private void ObserveAvatarSitResponse(SimSitResponse sit, LoginData login)
         {
-            if (_movement is { } movement)
+            if (ArrivedAt is { } movement)
             {
                 _motion.ClearFlying(login, movement);
             }

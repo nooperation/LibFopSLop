@@ -7,35 +7,6 @@ using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Views
 {
-    /// <summary>What <see cref="UrlPermissionWindow"/> asks about.</summary>
-    /// <param name="Heading">The question.</param>
-    /// <param name="Reason">Who wants the address opened.</param>
-    /// <param name="Note">What opening it does.</param>
-    /// <param name="Message">Text from the object that asks, or empty. Shown as plain text.</param>
-    /// <param name="CanStopAsking">Offer to stop asking for clicked links.</param>
-    public sealed record UrlPermissionRequest(
-        Uri Address,
-        UrlUse Use,
-        LinkSafetyReport Safety,
-        string Heading,
-        string Reason,
-        string Note,
-        string Message = "",
-        bool CanStopAsking = false);
-
-    public enum UrlPermissionChoice
-    {
-        Allow,
-        AllowDomain,
-        AllowAddress,
-        Block,
-        BlockDomain,
-        BlockAddress,
-    }
-
-    /// <param name="Rule">The rule to remember, or null for an answer that holds once.</param>
-    public sealed record UrlPermissionAnswer(bool Allowed, UrlRule? Rule, bool StopAsking);
-
     /// <summary>
     /// Asks before anything connects to an address the resident did not type (LS4, UF2, UF3). Closing the window blocks once.
     /// </summary>
@@ -102,22 +73,7 @@ namespace LibFopSLop.Avalonia.Views
                 StopAskingBox.IsChecked = stop;
             }
 
-            Close(CreateAnswer(_request, choice, StopAskingBox.IsVisible == true && StopAskingBox.IsChecked == true));
-        }
-
-        /// <summary>The answer a button gives. Only an allowed link can stop the question.</summary>
-        internal static UrlPermissionAnswer CreateAnswer(UrlPermissionRequest request, UrlPermissionChoice choice, bool stopAsking)
-        {
-            var allowed = choice is UrlPermissionChoice.Allow or UrlPermissionChoice.AllowDomain or UrlPermissionChoice.AllowAddress;
-            var rule = choice switch
-            {
-                UrlPermissionChoice.AllowDomain => new UrlRule { Allow = true, Scope = UrlRuleScope.Domain, Pattern = UrlRules.AllowDomain(request.Address), Use = request.Use },
-                UrlPermissionChoice.AllowAddress => new UrlRule { Allow = true, Scope = UrlRuleScope.Address, Pattern = UrlRules.AddressPattern(request.Address), Use = request.Use },
-                UrlPermissionChoice.BlockDomain => new UrlRule { Scope = UrlRuleScope.Domain, Pattern = UrlRules.BlockDomain(request.Address), Use = request.Use },
-                UrlPermissionChoice.BlockAddress => new UrlRule { Scope = UrlRuleScope.Address, Pattern = UrlRules.AddressPattern(request.Address), Use = request.Use },
-                _ => null,
-            };
-            return new UrlPermissionAnswer(allowed, rule, allowed && stopAsking);
+            Close(UrlPermissionAnswer.Of(_request, choice, StopAskingBox.IsVisible == true && StopAskingBox.IsChecked == true));
         }
 
         private static void SetButton(Button button, string text)

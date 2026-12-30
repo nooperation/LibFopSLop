@@ -262,20 +262,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         public void RequestGroupNoticeAttachmentOffer(GroupNoticeEvent notice)
         {
-            if (notice.AttachmentTransactionId == Guid.Empty)
+            if (NoticeItemOffer(notice) is not { } offer)
             {
                 Announcer.Announce("The attachment is no longer available.", AnnouncementPriority.Assertive);
                 return;
             }
 
-            InventoryOfferReceived?.Invoke(this, new InventoryOfferEvent(
-                Guid.Empty,
-                notice.SenderName,
-                notice.AttachmentTransactionId,
-                InventoryOfferSource.GroupNotice,
-                notice.AttachmentAssetType,
-                null,
-                string.IsNullOrWhiteSpace(notice.AttachmentName) ? notice.Subject : notice.AttachmentName));
+            InventoryOfferReceived?.Invoke(this, offer);
         }
 
         public async Task ReplyScriptDialogAsync(ScriptDialogRequest request, int buttonIndex)
@@ -774,11 +767,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        /// <summary>Diagnostics only: a made-up object asks to animate the avatar.</summary>
-        internal void InjectScriptQuestion(string objectName, string ownerName)
+        /// <summary>Diagnostics only: a made-up object asks for permissions.</summary>
+        internal void InjectScriptQuestion(string objectName, string ownerName, ScriptPermissions wanted)
         {
             HandleScriptPermissionRequest(new ScriptPermissionRequestEvent(new ScriptPermissionRequest(
-                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), objectName, ownerName, ScriptPermissions.TriggerAnimation, Guid.Empty, TrueTime.UtcNow.AddMinutes(5))));
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), objectName, ownerName, wanted, Guid.Empty, TrueTime.UtcNow.AddMinutes(5))));
         }
 
         private void HandleScriptPermissionRequest(ScriptPermissionRequestEvent permission)

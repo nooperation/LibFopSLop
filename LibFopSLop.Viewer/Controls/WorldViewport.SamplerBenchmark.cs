@@ -87,7 +87,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 foreach (var samplers in SamplerBenchmarkCounts)
                 {
-                    var fragment = new StringBuilder("#version 300 es\nprecision mediump float;\nuniform float uValue;\nout vec4 outputColor;\n");
+                    var fragment = new StringBuilder("#version 300 es\nprecision highp float;\nprecision highp int;\nuniform float uValue;\nout vec4 outputColor;\n");
                     for (var s = 0; s < samplers; s++)
                     {
                         fragment.Append("uniform sampler2D uSampler").Append(s).Append(";\n");

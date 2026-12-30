@@ -9,18 +9,22 @@ Status: `[ ]` open, `[x]` done and verified (say how), `[~]` partly done (say wh
 
 - Building: the .NET Android workload, a JDK and the Android SDK (platform 37). All three came with Visual Studio on the
   development computer. `dotnet build LibFopSLop.Android -c Release`; the package is
-  `LibFopSLop.Android/bin/Release/net11.0-android/org.libfopslop.viewer-Signed.apk` (56 MB, untrimmed).
-- Running: a 64-bit phone with Android 10 or newer, OpenGL ES 3 and USB debugging on. `tools/start-phone-fixture.ps1`
+  `LibFopSLop.Android/bin/Release/net11.0-android/org.libfopslop.viewer-Signed.apk` (49 MB).
+- Running: a 64-bit phone with Android 10 or newer, OpenGL ES 3 and USB debugging on. `tools/start-phone.ps1`
   builds, installs, forwards the diagnostics port and starts the offline scene; then `tools/sl.ps1 status -Port 18768`.
 - `-p:PhoneTest=true` makes the build take `LIBFOPSLOP_*` settings from whoever starts it (what the environment is on a
   computer). Any app on that phone could then drive the viewer through it: for tests only, never hand it out.
-- An emulator is not set up. It draws with the computer's graphics chip, so it could check layout but not speed.
+- Emulator: `tools/start-phone.ps1 -Emulator` (x86-64 build, `-p:ForEmulator=true`) with one already running. On
+  the development computer the SDK for it is in `D:\android-sdk` and the virtual phone `fopslop` (Pixel 6, Android 16) in
+  `D:\android-avd`. Do not set `ANDROID_HOME` to that SDK for the script: the build would look there too, and it has no
+  build tools. The emulator draws with the computer's graphics chip through a translator: good for shader errors, layout,
+  turning and leaving the app; its speed, heat and memory say nothing about a phone.
 
 ## Step 1: shared project
 
 - [x] **PH1 `LibFopSLop.Viewer`.** Split off from `LibFopSLop.Avalonia` 2026-12-28; namespaces unchanged. Render
   regression before and after: the same six results, the default view byte for byte; all suites pass; `/status` has the
-  same fields. Not checked: a signed-in session.
+  same fields. Signed in on both apps 2026-12-28.
 - [x] **PH2 Diagnostics server without windows.** `DiagnosticsServer` is shared; the 97 actions that need a desktop window
   are in `DesktopDiagnosticsServer`. Sixteen actions tried in the running fixture, among them moved, kept and unknown ones.
 - [x] **PH3 `WorldView`.** The 87 bindings and the wiring that needs only the view model, once for both apps.
@@ -28,28 +32,364 @@ Status: `[ ]` open, `[x]` done and verified (say how), `[~]` partly done (say wh
 ## Step 2: test scene on a phone
 
 - [~] **PH4 `LibFopSLop.Android`.** One screen with the world view and the reason when it cannot be drawn; ultra-lite on at
-  the first start. Builds (arm64). **Never run: no phone yet.**
-- [ ] **PH5 First run.** Watch for: `GlSurfaceControl` on Avalonia's EGL context (pictures go the copied way,
-  `CopiedPictures`), shader compile errors of a phone's driver, extensions that so far came from ANGLE, ETC2 textures
-  (`World/WorldEtc2Encoder.cs`, only its arithmetic is tested), start-up time.
-- [ ] **PH6 Measure.** Frame time, memory and heat over ten minutes, with the fixture and with `-Avatars`. Memory is the
-  biggest risk: the desktop viewer has taken over 4 GB in busy cities and Android ends apps far below that. Limits for
-  `MemoryBudget` and the texture budget come from this.
-- [ ] **PH7 Compiled ahead of time.** ReadyToRun is off because it needs trimming (warning XA0119), so the first minute runs
-  in the JIT. Trimming needs the reflection of settings, caches and bindings gone through first.
+  the first start. Runs in the emulator and on a Pixel 7 Pro (Android 17, Mali-G710, 12 GB; 2026-12-28).
+- [~] **PH5 First run.** Emulator, 2026-12-28: the fixture draws upright and sideways like the desktop's, in ultra-lite,
+  lite and quality 0-3 without shader errors; with `-Avatars 8` too. Home stops the drawing, coming back resumes it, Back
+  and reopening makes a new view over the same view model. Mended on the way:
+  - Shader sources went to the driver with their length in characters; off Windows they are handed over as UTF-8, so a
+    middle dot in a comment cut the end off the world shader. Now up to the end mark, and `ShaderSourcesAreAscii` keeps them ASCII.
+  - The sky's `noise2` clashes with GLSL's own on stricter compilers: `valueNoise`.
+  - The first start set the lite flags without the settings that belong to them.
+  - About one picture in ten was shown before it was finished, without the HUD that is drawn last (5 of 60 screenshots
+    sideways with `-Avatars 8`; none of 60 since): `CopiedPictures.Show` waits for the graphics chip off Windows.
+  - The view went on drawing about 27 frames a second behind the home screen: `WorldView.IsHeld`.
+
+  Pixel 7 Pro, signed in in Dore and Ahern: no shader errors, 4.4 s to the first screen, 1.2 s for the first link. Walking,
+  turning, sideways, map search and teleport, People, chat, script question, 45 s behind the home screen, a message as a
+  notification. Mended there:
+  - Mali takes `mediump` at its word (desktop chips and ANGLE do not): bands in the sky, no ripples on water. All fragment
+    shaders are `highp` now, at no measurable cost (13.1 and 13.4 ms).
+  - It reports every GPU time as disturbed: after 30 frames in a row the flag is ignored (`DisjointRunIgnored`), else the
+    resolution was never adapted.
+  - Dark ground fell into 4x4 tiles: the ETC2 encoder lacked the planar mode. `LIBFOPSLOP_ETC2=0` leaves textures
+    uncompressed for comparison.
+  - The cloud of a loading avatar took 50 ms of GPU time: a quarter of its puffs in ultra-lite (`CloudShare`). It also
+    stayed until the number of avatars changed, on the desktop too (`WorldScene.AvatarCloudChanges`).
+  - Voices went to the earpiece: `USAGE_VOICE_COMMUNICATION`. Now `USAGE_GAME`, like the other sounds.
+
+  Left: other makers' chips. The
+  GLSL ES 1.00 fallback of the world shader does not compile there (`min` of two integers); it matters only without
+  OpenGL ES 3, which the app needs anyway. Glow is stretched upright, as in the official viewer, whose glow picture is
+  always 512 square (`newview/pipeline.cpp:1319`); it is off in lite mode.
+- [~] **PH6 Measure.** Pixel 7 Pro in Dore, ten minutes, a step and a turn about every 25 s: 30 pictures a second (the cap of the first
+  start) at full resolution, GPU 10-18 ms, skin 31-33 degrees, battery 28.6, on the charger. Ahern: the same, GPU 16 ms.
+  - Memory was 2.3 GB, 1.4 GB of it managed with 0.5 GB alive; now 1.3-1.5 GB. `MemoryBudgetOptions.Phone`: 15% of the memory
+    (0.8-2 GB), and a compaction after 256 MB of growth, between two touches. It stops the app for 240 ms, twice in the ten minutes;
+    a non-aggressive one takes as long.
+  - `dumpsys thermalservice` first lists a stored temperature: read "Current temperatures from HAL".
+  - Left: a crowd, a busy city, a phone with 4-6 GB, off the charger. 30 MB of shadow, spot, mirror and water targets are
+    made but unused in ultra-lite; 240 MB of the 441 MB the system counts as graphics are not our textures or buffers. What
+    the wait in `CopiedPictures.Show` costs the UI thread; a fence with the picture shown one frame later is the alternative.
+- [x] **PH7 Compiled ahead of time.** ReadyToRun with `TrimMode` partial: only what comes with .NET is trimmed, so settings,
+  caches and bindings keep their reflection. Pixel 7 Pro, time in the JIT until signed in: 23.4 s before, 11.6 s now. One
+  composite image needs 5.7 s, but its 123 MB are copied into memory whole: off.
+- [x] **PH22 Program code once in memory instead of three times.** A library in Android's common store is copied by the loader
+  (99 MB), again by the runtime (80 MB), and the store itself is mapped (95 MB). `MappedLibrary` in the project file packs
+  a library as `lib<name>.dll.so`, which the installer unpacks; `MappedLibraries` has the runtime open it there, and only the pages in use are
+  read, which the system can drop again. Text only in Dore: 587 to 449 MB. Not possible for what is needed before our first line
+  of code: the base of Avalonia, `Mono.Android`, the core library.
+  - The rest of the store is compressed again (smaller mapping, one copy): 384 MB with the next point. Three more groups of libraries: 366 MB.
+  - **The emulator cannot judge this, nor the time to start.** .NET 11 throws all precompiled code away on an x64 processor without
+    AVX2, without a word, whatever instruction set it was compiled for; the emulator's has none, so 55,000 methods are compiled at each
+    start (15-20 s of processor time, 58 MB of code and type data). Found with `/status` `jit` and the runtime's events
+    (`0x2000000010`: no entry point found for any method); the same on the desktop with `DOTNET_EnableAVX2=0`. ARM phones keep
+    the precompiled code; what a real phone still compiles is in PH35. `DOTNET_ReadyToRunLogFile` only tells whether an image was accepted.
+  - The settings, inventory cache and notification files are read by code the compiler writes (`OwnFileTypes`) instead of 1,200
+    methods made at each start: reading and writing the settings 250 to 160 ms and 3 MB less on the desktop. `DynamicCodeSupport=false` for the
+    whole app is no way: the bridge to Java needs dynamic methods, it crashes at the start.
+  - A changed MSBuild property alone does not rebuild the package: delete `obj/Release` before comparing builds.
+  - `HardwareAccelerated = false` for the activity: Avalonia has a surface of its own, and the empty window behind it kept
+    a renderer and buffers of 30 MB.
+  - How it was found: `perfetto` with `android.heapprofd` for native memory (needs `<profileable android:shell="true" />` in
+    the manifest for that build) and `/nativememory`, whose `maps` tells what each mapping of the process takes.
 
 ## Step 3: a usable client
 
-- [ ] **PH8 Sign-in screen.** Read Linden Lab's third-party viewer policy again first; a channel name of its own.
-- [ ] **PH9 Nearby chat and messages.** With the on-screen keyboard.
-- [ ] **PH10 Touch.** Walking, turning, camera, tap for objects. `ObjectGrabEnded`, context menus and navigation requests of
-  `WorldView` are wired in the desktop's `MainWindow` only.
-- [ ] **PH11 Teleport and map.**
+Checked in the emulator on 2026-12-28 with badcoder in Dore and Ahern and NopBot on the desktop as the other person,
+unless it says otherwise.
+
+- [x] **PH20 Text only, the way the app starts.** `HomeScreen` with the tabs Chats, People, Places, 3D world and You (a rail at the
+  side when wide). "3D world" opens the view as a page (`WorldLayer`); the arrow, Back or "Leave the 3D world" throws it away.
+  Settings > "Open the app in the 3D world" starts there (`ViewerSettings.StartsInWorld`). Pixel 7 Pro, 2026-12-29: all tabs, map,
+  settings, the blocked list, chat with the keyboard, sideways, teleports between Dore and Ahern, entering and leaving repeatedly.
+  - `MainViewModel.IsTextOnly`: no scene, textures, clothes, world sounds or animation; the simulator is asked for 32 m. The
+    session still knows the objects, and the scene is made from them and the kept land when the view opens.
+  - Total PSS in Dore, screen on: 366-386 MB before the 3D world was opened, 1170 MB in it, 513 MB 20 s after leaving and 484 MB
+    after 95 s (before PH22: 595-660, 1270-1430, about 980 and 705 MB). Of the 366 MB 84 are program code the system can drop, 74 the
+    graphics of the interface, 48 the managed heap.
+  - What the view needs for a moment is given back by compactions 8, 72 and 80 s after leaving (`MemoryBudget.CompactAfter`): the
+    array pools let go of what was unused for a minute, but only during a collection. No view stays alive (`/memory`
+    `aux.worldViews` 0 after each of three visits).
+  - The view was gone, but not the scene it had shown: 311 MB of managed heap 100 s after leaving Ahern against 126 before entering.
+    Its owners, each enough to keep every mesh: the last job of the threads that build static cells (a local variable of
+    a waiting thread), the last capture of `WorldScene` and the indexes over it (`WorldSnapshotIndex`), the last animation tick
+    (`ForgetAnimatedScene`), and `WorldFarObjectSleep`, which only lite mode fills, so the desktop did not show it. Now 123 MB;
+    total PSS 100 s after leaving 555 MB (697 before, both with the diagnostics build). In Dore after Ahern the 3D world takes 1250 MB
+    after a minute, 1140 when it is the first place.
+  - Emulator, 100 s after signing in in Dore (2026-12-29, x64, diagnostics build): 278 MB, then 268 with small pictures in the rows
+    (`TextureImageService.RowDimension`, 9.6 to 1.2 MB) and 258 without sounds (interface sounds are fetched when played, those of
+    the world not at all; they come with the 3D world). 323 MB 95 s after leaving it. Of the 258: managed heap 36 MB, native 36.
+    What is left there is small: inventory 4 MB, known objects 4 MB (once as such, once for the disk cache), the shapes of the
+    avatar 3 MB, the font 4 MB.
+  - Leaving the screen in text only compacts too (20-45 ms each, `CompactTextOnlyMemory`): 315 to 307 MB after opening folders, notecards and
+    pictures. The heap holds 51 MB and has 70-90 committed soon after it is used again; the runtime sizes that by the
+    processor's cache, which the emulator has from the PC, so it is to be looked at on a phone.
+  - A screen reader's tree (`uiautomator dump`) keeps the last view alive until the next one; no fault of the app's scene.
+  - Mended on the way: the land received while signing in was thrown away at the end of it (80 of 256 patches left).
+  - The setting that starts in the 3D world, the unread count on the tab and in the list, and the notification for a message
+    that came behind the home screen were seen too. Left: tapping that notification; that the screen goes off by itself in a
+    normal build.
+- [x] **PH21 Blocked list.** Settings > Blocked, one row for each name. Blocking a worn object's question now lasts: it is blocked by
+  name too, because its id is new at each sign-in. Unblocking itself is untried.
+- [x] **PH8 Sign-in screen.** `SignInPanel`; signs in, signs out back to the form, shows why it failed and the next attempt
+  with "Stop trying". User decision 2026-12-28: phone clients are allowed by the policy and the app keeps the desktop's
+  viewer name. Multi-factor and terms questions have a card (`PhoneQuestions`) that no test account can bring up.
+- [x] **PH9 Nearby chat and messages.** `ChatList` and `ChatPanel`; a message typed on the on-screen keyboard reached NopBot, NopBot's came
+  in with the count on the Chat button. The box stays above the keyboard and the list at its end.
+- [~] **PH10 Touch.** `Input/TouchGestures.cs` tells the gestures apart (tests), `WorldViewport.Touch.cs` acts on them: one
+  finger turns (the scenery follows it), two zoom, a tap touches, two taps walk there, holding opens `WorldMenu`. Stick, Jump
+  (hold to fly), Down, Stand up in `WorldControls`. Untried: the two-finger zoom, which adb
+  cannot do, and a tap on an object with a script. HUD attachments
+  are drawn under the clock of the phone.
+- [x] **PH11 Teleport and map.** Offers as a card, a region typed in Places, and `MapPanel` over the desktop's `MapViewModel`
+  and `MapTileView`: finding Ahern by name, the zoom buttons, dragging, a tap that chooses, and Teleport all worked.
+  It says "Tap a place on the map to go there" until one is chosen, an area that did not come is no toast any more, and closing it
+  ends the tracking, whose arrow in the 3D world nothing on the phone could take away.
+  Two fingers zoom around the place between them (`MapTileView.Touch.cs`, `PinchSteps`, tested without fingers only).
+- [x] **PH18 Slow arrival.** The sky alone was the shared wait for a region to settle (`MainViewModel.BeginWorldSettling`),
+  which the desktop hides behind a cover and the phone did not. `ArrivalCover` tells the region and the number of objects,
+  with "Show it now"; the wait ends after 10 s at most there (`LongestWorldSettling`, 25 s on the desktop). Dore to Ahern:
+  cover at once, the world drawn in the picture taken about 10 s after the tap. "Show it now" itself was not pressed.
+- [~] **PH19 Interface as phone apps have it.** Seen in the emulator: icons (`PhoneIcons`, drawn for this app) and an app icon;
+  menus and questions on a sheet from the lower edge that a tap beside it or Back closes, questions only when answered or
+  with Back; a script's buttons three to a row, the first ones lowest (`lltoastnotifypanel.cpp:201`); a list of chats, bubbles
+  with days and links; People with pictures, distance, groups and search; a settings page; outcomes shown for a moment
+  (`PhoneToast`); sideways; text at 1.3 times the size; signing out asks first. The shake on holding cannot be felt there. Left:
+  - Once, right after turning the phone upright, holding a finger brought no menu; seven tries after that all did.
+- [x] **PH40 Places of one's own.** Before, a favourite could be used on the phone but not made, and one tap on any row teleported at once.
+  The first row under Places is now where one is: "Save to favorites", or the one it is saved as (`PlaceText.IsSame`, within 10 m, tests), so
+  that no twins come about. Every place opens the same card with "Teleport", "Show on the map" and "Copy a link" (`PlacePages`,
+  `LinkedPlace.Url`), also places found, visited and landmarks among one's things; a favourite has "Rename" and "Remove" too
+  (`RenameFavoritePlaceAsync`, `RemoveFavoritePlaceAsync`; a link in the folder goes, its landmark stays), and tells its region, for many
+  parcels are called alike. Home asks first and can be set to where one is.
+  - Seen on the phone: saving, renaming (button and Enter), the map, Dore to Ahern by "Visited last" and back by the favourite, removing.
+  - Left: copying a link (it would replace what the user of the phone has copied), setting home, a favourite that is a link.
+- [x] **PH42 The screen made anew.** Android makes the activity again when the size of the text or the language changes; the view model lives on.
+  To cause it without touching the phone's settings: `adb shell cmd locale set-app-locales org.libfopslop.viewer --locales de-DE`, and
+  `--locales ""` back. Seen on the phone, signed in: a question or offer that was open comes back or counts as unanswered, the 3D world
+  opens again, an old notification does not open its chat again, confirmations work.
+  - A closed activity stays in memory (its Java side does) and kept its screen and the 3D view: `MainActivity.OnDestroy` empties `Content`.
+    Six times anew in text only: 332 MB PSS before and after. The shells of the old windows remain, held by Avalonia's insets manager.
+  - Back on the first page puts the app behind the others (`MoveTaskToBack`), as Android does since version 12; before, each time ended the
+    activity and coming back made a new one.
+  - Also seen there: a card with boxes to tick shown again after another card; "Give to ..." and the map after a page had covered them; closing
+    one chat with another open beside it; stopping the music while it connects. An address with something wrong about it is asked about
+    (`PhoneScreen.OpenPage`), "Do not open" being the marked choice.
+  - Left: music after a call, sound after Android's audio server restarts, the code question at sign-in while the screen is made anew,
+    blocking a worn object from its permission question (unit test only).
+- [ ] **PH41 Text only after a trip.** Dore to Ahern and back leaves about 27 MB more managed heap in text only (42 to 69 MB after the
+  compaction; 414 MB total PSS), and 2-4 MB for each further trip. Heap walk on the desktop, same trips: the objects of the region left,
+  about 24,000 instead of 5,700 snapshots with their dictionaries, and the rows of `ObjectDiskCache`. The region stays connected as a
+  neighbour, so its simulator does not tell them again, and the 3D world needs them when it is opened. To try: letting go of the
+  neighbours in text only and asking for them again on opening the 3D world.
+  - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
+    forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
+- [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
+  Pro in Dore), and 200 s later it was still there: decoding leaves 25 MB in the array pools, and every tidying of `MemoryBudget`
+  waits for the hundreds of MB of the 3D world. `SmallHeapGrowthBytes` (10 MB, set by `IsTextOnly`; test): 20 s after the last touch
+  the heap is compacted, and again when the pools have let go; under a finger it waits. The same use now: 389 at its height, 373 after
+  45 s; managed heap 66 to 42 MB. The stop is 140-160 ms.
+  - The interface may keep 16 MB of graphics memory instead of Skia's 28 (`PhoneApplication`); the map is as smooth. Graphics driver after
+    the same use 32 MB, 37 before.
+  - After the 3D world: 432 MB after 100 s, 442 after 200 with some use between.
+  - Not possible: the empty window behind Avalonia's surface has two pictures as large as the screen (20 MB, seen in `dumpsys
+    gfxinfo`, not in PSS). `Window.TakeSurface` takes them away, but Android measures where a window can be touched by what was drawn
+    in it: the app looked right and answered to nothing.
+  - What is left of the 360: program code 80-120 (the system can drop it), window pictures 40-50, driver 30, native 45, the runtime's code
+    memory 43, managed heap 37-42.
+- [x] **PH38 Pictures looked at closer.** Two fingers, a double tap (2.5 times, and back) and dragging in `PicturePanel` (`ZoomPicture`,
+  `FingerZoom` with tests): up to 8 times, what is under the fingers stays there, no edge is pulled into the view. More than 1024 pixels
+  are loaded only when somebody comes closer. The round picture of a profile or a group opens it too.
+  - Rows that cannot be tapped are dimmed; the theme's grey field made them stand out. Those that can be given come first in the search.
+  - "13 years 0 months" in a profile is "13 years" (`AccountAge`, on the desktop as well).
+  - Left: the pinch by hand (`adb` has one finger), a picture larger than 1024.
+- [x] **PH37 Finding anything you have.** The search at the top of "Your things" goes through all folders, by name and description and in
+  any order of the words, when something is chosen to give away too: folders first (three, then "Show more folders"), then the things with
+  the folder each lies in, named so before only described so, newest first. Nothing from the Trash (`OwnThings.FindItems`, tests). It
+  looks through the copy of the inventory that is read at sign-in in text only as well, so it asks the grid nothing.
+  - A folder that has not changed opens from that copy at once instead of being fetched each time, and going back returns to the
+    same place in the list.
+  - That copy was the largest thing in the memory of somebody with much: 50,000 invented items held 170 MB after signing in, now 23 MB
+    (295 MB allocated, now 53; measured on the computer). The file was read as one text, for which the runtime borrows three
+    times its size and keeps it for minutes, and every item was there twice, for the file and for the search. The desktop gains the same.
+  - Left: a really large inventory on the phone.
+- [x] **PH36 The music of a place.** "Play the music here" under Places and in the menu of the 3D world, while the place has any; then "Stop the
+  music" with the song's name. It never starts by itself: the address is asked about first, with "always" and "never" for the site, and each
+  further site it leads to as well. `MusicPlayer` (shared; it was in the desktop's window) does the asking, the reconnecting and the fading over an
+  `IMusicOutput`; `PhoneMusic` does what Android expects: controls on the lock screen, the buttons of headphones, quiet during a call.
+  - Music goes on behind other apps and with the screen off (`MusicGoesOnBehind`), and ends with signing out.
+  - Android's `MediaPlayer` is not used: a live station that sends no faster than it is heard made it pause every few seconds ("buffer
+    low, pausing"), and AAC never began. `AndroidMusicOutput` cuts the stream into frames (`MusicFrames`, tests) for `MediaCodec` and
+    fills an `AudioTrack` some seconds ahead, then sleeps. MP3 and AAC only; anything else is refused with a sentence.
+  - Processor behind other apps, Pixel 7 Pro: 9-10% without music. With it 31% frame by frame, 20% with sleeping, 12-14% with
+    eight frames handed over at once: each call to the decoder wakes a thread.
+  - Heard of by numbers only (a station on the computer at the cable, MP3 with song names and AAC): playing within a second, 85 s
+    without a gap, going on after the station broke off, a redirect refused, pause and play by key, stop at signing out.
+    On the desktop's fixture: playing, breaking off, the music key, refusing.
+  - Left: listening to it; a real place with music; a call, another app's music and pulled-out headphones; the user's own stations.
+- [x] **PH35 Less battery in text only, and less compiled at each start.** All numbers from a Pixel 7 Pro in Dore, at the cable.
+  - Signed in and left alone, processor time of one minute: 11.6 s (19%) before, 6.2 s (10%) now; behind other apps 12.8 s (21%)
+    and 5.8 s (10%). The main thread alone: 6.2 to 0.9 s.
+  - The largest part was an endless progress bar on the hidden sign-in form: an invisible one goes on moving and wakes the
+    main thread for each picture. Every such bar is made with `PhoneStyle.WorkingBar`, which stops it.
+  - `MainViewModel.SetTimerPace`: in text only the timers for sound, animation, detail and moving objects run slowly; the 3D world
+    puts them back. The sound thread looks for something to play every 50 ms while it is silent. Seen: 3D at full pace after
+    text only, slow again afterwards; a message to the app in the background was a notification 0.7 s after it was sent.
+  - What is left are short jobs of the runtime's worker threads. The network is quiet: five requests a minute.
+  - Methods compiled in the first minute with signing in: 20,100 before, 16,100 with `--inputbubble` (libraries compiled as one
+    unit, allowed since they only ever ship together). A start without an account: 6,160 to 4,860 methods, first picture after 0.94 s
+    instead of 1.07 s, package 50 to 52.5 MB, memory the same.
+  - `--compilebubblegenerics` as well: 900 methods and 0.73 s, but a package of 80 MB and 90 MB more memory in text only. Not taken.
+  - With the bubble all libraries must be compiled in the same build. After a small change the build compiled only some, and
+    the app ended at its start with "MVID mismatch"; the target `CompileAllAheadTogether` throws the old ones away.
+  - Code that reads a field more than 4 KB into an object cannot be precompiled if the class holds a struct of another library.
+    One such struct in `MainViewModel` cost 405 methods at each start, one in `ClientSession` 34: both are in a `StrongBox` now, and
+    `LargeClassLayoutTests` watches the two classes. `WorldViewport` has the same trouble through its base class: open, 3D world only.
+- [x] **PH34 Giving and wearing single things.** The menu of a person has "Give something" (`GivePickedItemsAsync`, `ThingsPanel` with a
+  `ThingChoice`): one picks from one's things, what may not be given is grey, and the view model asks once more and warns of what cannot
+  be copied. The card of a garment, body part or object says "Wear it" (added to what is worn; a body part takes the place of the other)
+  or "Take it off". The first page of "Your things" finds folders at any depth by name; the names are known without asking the grid.
+  Seen in the emulator: a notecard offered to the other test account and received there, a bow and gloves put on and taken off.
+  - Text only 100 s after signing in with all of PH30-PH34: 269 MB (258 and 268 before).
+  - Left: a thing that cannot be copied, giving several at once.
+- [x] **PH33 Outfits.** `OutfitsPanel` (under You and in the menu of the 3D world) on the desktop's `OutfitsViewModel`: wear a saved outfit, add it,
+  take off what is in it, favourites, save what is worn under a new name, remove, undo the last change of this session. `WornPanel` lists
+  what is worn by kind (`WornThings`, tests) and takes single things off; the body is only shown. The grid does the changing, so it
+  works in text only. An outfit without anything in it is not worn any more, on the desktop too: it would have taken everything off.
+  Pictures of outfits are held only while the page is seen. Seen in the emulator: hat off and undone, another avatar and back,
+  saved and removed. Left: an outfit with a picture, a refusal by RLV.
+- [x] **PH32 Notices of groups.** Before, a notice was one line in nearby chat and its text could not be read. Now a row "Notices" stands in the
+  list of chats by the time of the newest one, with the number not read (`NotificationHistoryEntry.IsUnread`, kept over a restart), and
+  leads to `ReceivedNoticesPanel`; the page of a group has `OlderNoticesPanel` with what the grid keeps (`ReadGroupNoticesAsync`).
+  `NoticePanel` shows the text with places and addresses as rows (`LinkedText`, shared with notecards) and takes the item without
+  asking a second time. In text only the line in nearby chat is left out.
+  - Android tells of a notice without a sound, not for quiet groups. The channel is of default importance: of low importance Android 16
+    bundles it with "Signed in", and a tap on the bundle opens the app only.
+  - The grid may name the sender of an older notice by the id alone; `PassNoticeOnAsync` looks the name up, on the desktop too.
+  - The main buttons had the colour of the phone's wallpaper; the app sets its own blue (`SystemAccentColor*` in `PhoneApp`).
+  - Seen in the emulator with the notices of the test group and with made-up ones (`hearNotice`). Left: a real new notice, a group that hides its
+    notices, switching notices off for one group.
+- [x] **PH31 Your things.** `ThingsPanel` (under You, and in the menu of the 3D world): the inventory one folder at a time, notecards,
+  landmarks and pictures first, newest items first, 60 rows at once, a filter in folders with more than 12 items (`OwnThings`, tests).
+  `ItemPages` opens them: `NotecardPanel` with the places, addresses and embedded things as rows below the text, a card with Teleport and map
+  for a landmark, `PicturePanel` (1024 pixels at most). Offers of these types say "Accept and open", and the line in the chat
+  afterwards opens it again; such lines showed the bare address before. Seen in the emulator with a notecard of the other test account.
+  - Left: taking what lies in a notecard; an
+    offer from an object (its item comes after the answer).
+- [x] **PH30 People and groups lead to each other.** The groups in a profile open the group's page (the first five, then "Show all"), the
+  partner their profile (no test account has one: unseen); "You" shows the own profile picture (`MainViewModel.SelfPicture`).
+- [x] **PH27 Chats as phone apps have them.** Seen on the phone with the other test account:
+  - Group chats and conferences have a line under the title (how many are here, whether it is quiet). Tapping the title and
+    holding the chat in the list open the same menu (`ChatMenus`): who is here (`ChatPeoplePanel`), quiet for an hour, 8 hours
+    or until changed, keep at the top, leave. Leaving from inside closes the page, else the next line would go to nearby chat.
+  - Earlier messages load when the first line comes in sight (100 at a time); the button is for chats too short to scroll. The
+    list guesses its height while scrolling, so "the size did not change" is no test for a finger's scroll there.
+  - Links are shown by name (`MessageParts`, `LinkedPlace`): places, people, groups; web addresses stay whole. The sheet of a
+    message offers the teleport, the map at that place, and the profile, named by what the address says and not by the link's label.
+  - The chats are there again after the next sign-in (`ReopenChats`, always on here), at most 40 of them.
+  - Not seen: the line "A moderator turned your text chat off" (the other account may not moderate), a group with many people,
+    links to groups.
+- [x] **PH28 Signing in with few taps.** With saved accounts the screen begins with them: one tap signs in, or asks for the password
+  when it is not kept; "More" types it again or forgets the account; "Another account" opens the form, and Back leaves it. A kept
+  password the grid refuses (reason "key") leads to the form, with a short text instead of the grid's half screen. A shown password
+  is hidden again for the next one, and a kept one is never put where it could be shown. Questions the user opened (region, code)
+  begin with the keyboard, and its corner key presses their main button; a script's text box does not take the keyboard by itself.
+  Seen in the emulator. The code question at sign-in is untried: no test account has one.
+- [x] **PH29 Finding people and places.** One search box each on People and Places, with a cross to empty it; Back leaves the search
+  before the page (`IGoesBack`). Typing filters what is known already; the search in all of Second Life runs only when asked for,
+  by the key of the keyboard or a row.
+  - People: residents by name (`SearchResidentsForPickerAsync`), then the usual person menu. Offline friends are one tap away.
+  - Places: regions by the beginning of their name and the places directory together (`FindPlacesAsync`, `FoundPlace`); one that
+    is not answered does not spoil the other. A tap tells what the place is, then Teleport or the map. `Region/X/Y/Z` and links are
+    understood too. Deliberate divergence: adult places are left out until a row at the end of the list is tapped, and that row is
+    only there for accounts that chose to see them; the official viewer goes by the account's choice alone.
+  - Groups: found together with the people (general ones only, as `FindGroupsAsync` asks for them), five of each until "Show all".
+    `GroupPanel` tells members, charter, founder and price, and joins, opens the chat or leaves; also from the menu of a group chat.
+    Joining goes through `MainViewModel.JoinGroupAsync` for the desktop too: a refusal was told as "Joined" there before.
+  - Left: seeing a join and a refusal happen (tried up to the question only: the test accounts join no groups of others), leaving
+    from the page, and events.
+- [x] **PH23 List and chat side by side.** In text only from 700 wide on (`PhoneScreen.TwoPanesWidth`), a phone on its side for
+  example: the list is 300 wide next to the tabs, with the open chat marked. While typing, the chat has the whole width. Seen on
+  the phone, with turning back and forth and the keyboard.
+- [x] **PH24 Profiles.** `ProfilePanel` over the desktop's `ProfileViewModel`: picture, about, age, partner, real life, own notes
+  and groups, to read only. From the menu of a person, a message in nearby or group chat, and "Your profile" under You. Seen on the
+  phone for oneself and for the other test account, opened from their chat. Not seen: partner, real life, notes, and the way in
+  from People, the world and a single message. Two things it brought up:
+  - A page over a chat selected nearby chat, and Back showed that instead of the chat: what is typed next would have gone to
+    everybody around. `ChatPanel.Covered` keeps the chat; seen fixed.
+  - Second Life says "not online" of everybody who does not share it. Profiles said "Offline" of them, on the desktop too; now it
+    is said only of friends who share it (`ProfileViewModel.OnlineStatusOf`).
+- [~] **PH16 Cards.** Seen on the phone, sent by the other test account: friendship (also one sent while signed out), teleport
+  offer and request, a notecard, a conference (joined, talked in, left), and the teleport strip. Declined, not accepted, except
+  the conference. Script permissions (local, action
+  `hearQuestion` with `permissions`): one is a plain Allow or Deny, several are ticked at first except taking money, and Allow with
+  nothing ticked says so. Accepted from the card: a notecard, a teleport offer. Left: group
+  invitation, accepting a friendship from its card.
+- [x] **PH25 Requests can wait.** "Not now" or Back puts a request aside (`PhoneCard.CanWait`, `CardStack.Aside`); a row on top of the
+  chats leads back to it, and it counts in the badge. "See their profile first" does the same and opens the profile. They are
+  forgotten when signed out. With the app out of sight, requests of residents are told by Android in a channel of their own
+  ("Requests and offers"), objects' offers and everything under Do not disturb are not. Under
+  Do not disturb they go to that row at once (`CardStack.HoldsBack`), as the official viewer keeps them back; seen, with the reply
+  the sender gets.
+- [x] **PH26 Changes while out of sight.** Without a surface Avalonia 12.2.1 gives the window a size of one pixel: it measures for that,
+  arranges for the whole screen, and does not measure again when the surface is back. A message that came meanwhile left every
+  `DockPanel` with its docked parts at size 0, so rows lay across each other, and a request had only its shade. `PhoneScreen`
+  measures with its last real size (`MeasureOverride`). Seen before and after, with messages, requests, the 3D world and
+  the phone turned meanwhile.
 
 ## Step 4: phone services
 
-- [ ] **PH12 Sound.** `IVoiceAudioDevice` is WASAPI or silent; needs an Android device for output and microphone. Parcel
-  music and film use Media Foundation (`SoundPreviewService`, `FilmWriter`).
-- [ ] **PH13 Saved passwords.** `CredentialProtector` is Windows only; the Android key store.
-- [ ] **PH14 Background, changing networks, notifications.** `PhoneApp.SetInFront` only stops the drawing so far.
-- [ ] **PH15 Spoken announcements.** `AnnouncementService` is silent off Windows; TalkBack through Avalonia is unchecked.
+- [~] **PH12 Sound.** `AndroidAudioDevice` through `VoiceAudioDevices.Factory`: the message sound opened a stream and it paused
+  itself after 3 s of silence. Nobody has listened to it, and voice heard through it is untested. World sounds stop behind
+  other apps (`MuteWhenMinimized`, on at the first start). Left: microphone, with its permission (the choice of the
+  speaker is then ours, see PH5). Parcel music is PH36.
+- [x] **PH13 Saved passwords.** `CredentialProtector.Vault` with an AES-GCM key in the Android key store
+  (`KeyStoreCredentials`). A text was read back after a restart and a damaged one refused. Kept through the form, the app
+  stopped and started, and signed in with it by one tap (emulator; kept on the Pixel too). The smoke accounts are known by digest
+  only: `tools/start-phone.ps1 -SignIn -Setting LIBFOPSLOP_VIEWER_TEST_FORM=1` puts it into the form, for test builds
+  (`ViewerTestHooks.FindFormCredential`); starts after that need the same setting, or the grid gets a wrong password.
+- [~] **PH14 Background, changing networks, notifications.**
+  - Android freezes the app seconds after it leaves the screen, and Second Life then signs it out; `SessionService` (a
+    foreground service, type `specialUse`) holds it while signed in: still connected after 2 minutes with the screen off and 4
+    behind the home screen.
+    Google Play asks for a reason for that type, should the app ever go there.
+  - After 3 minutes out of sight the textures go: 930-980 MB in front, 640-730 MB then. The world was whole again about
+    12 s after coming back. Android sends no memory warnings to an app with such a service, hence the timer.
+  - No network: a warning after about 12 s, the session goes on when it is back within 100 s, else it signs in again by
+    itself. Both tried by switching the emulator's network off.
+  - Notifications for messages open their chat; "Sign out" in the permanent one signs out.
+  - Wi-Fi to mobile data and back (emulator, `svc wifi disable|enable`): noticed after 13 s, signed in again after 22 s, both ways.
+    Back to Wi-Fi took 100 s and more before, with everything said in between lost (protocol-notes.md, change of address).
+    In text only the open chat and what is being written stay, with "Signing in again…" and "Stop" at the top (`StatusStrips` over
+    the pages too) and Send greyed; the sign-in screen comes only when it is given up. The 3D world comes back as the 3D world, with a dark page
+    and the same line in between.
+  - Swiping the app away signs out: disconnected after 1.5 s, the service ends then, Android freezes the app 10 s later; opened
+    again it shows the sign-in screen (emulator).
+  - Left: the change of networks on a real phone.
+- [~] **PH15 Spoken announcements.** `PhoneApp.Speak` hands them to TalkBack. The emulator has no TalkBack: unheard. What a
+  screen reader is given was read with `uiautomator dump` for the tabs, a chat, settings, a profile, the world and its menu: every
+  button there has a name, a row with a switch is one stop (`PhoneStyle.Switch`), nothing under an open sheet can be reached
+  (`CoverablePanel`), and scroll bars and the slider's track are no stops (`PageScroller`, `PlainSlider`); Android ignores
+  `AccessibilityView.Raw`. Left: listening to it with TalkBack turned on.
+- [x] **PH17 What the desktop's main window did on the side.** The warning about a silent simulator, going away after the
+  chosen time and the camera's angle and size for scripts never ran on the phone. Now `PhoneClock`, over `AwayWatch` and
+  `CameraReporter`, which the desktop uses too. Seen on the phone: warning and camera report. On the desktop:
+  camera report and going away and back. Going away on the phone is untried.
+
+## Testing on a phone
+
+- `tools/start-phone.ps1` for the one at the cable, `-SignIn`, `-Setting NAME=VALUE` for `LIBFOPSLOP_*` settings. It stops the
+  app first: Android reopens an app after an update without them.
+- On somebody's own phone: only this app, and a screenshot only while it is in front. Afterwards sign out, stop it, and
+  install the normal build over the test build.
+- `adb shell` may not write to the touch screen, so two fingers need a person: pinch, two-finger turn, and the haptics.
+
+## Testing on the emulator
+
+- `tools/start-phone.ps1 -Emulator -SignIn` signs in with the smoke account, `-ScreenOnly` stops at the form.
+- With a phone plugged in as well, give adb `-s emulator-5554`.
+- Two quick taps: `adb shell "cmd input tap X Y; cmd input tap X Y"`; two adb calls are too slow.
+- The on-screen keyboard hides while the computer's works: `adb shell settings put secure show_ime_with_hard_keyboard 1`.
+- Behind other apps and without the service the app is frozen, and a request to its diagnostics port hangs: use `curl -m`.
+- Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`.
+- Large text: `adb shell settings put system font_scale 1.3` (1.0 puts it back); the activity starts anew.

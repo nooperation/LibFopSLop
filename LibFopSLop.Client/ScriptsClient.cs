@@ -286,7 +286,7 @@ namespace LibFopSLop.Client
                 }
                 if (options.MuteObject == true)
                 {
-                    await _client.Chat.AddServerMuteAsync(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0, cancellationToken).ConfigureAwait(false);
+                    await _client.GetConnectedSession().MuteAskingObjectAsync(request.ObjectId, request.ObjectName, cancellationToken).ConfigureAwait(false);
                 }
                 if (options.BlockExperience == true && request.ExperienceId != Guid.Empty)
                 {

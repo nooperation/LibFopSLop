@@ -85,7 +85,7 @@ namespace LibFopSLop.Client
                 request.Completion.TrySetCanceled(request.Token);
                 return;
             }
-            if (_ready == false || _closing == true || _login is not { } login || _movement is not { } movement
+            if (_ready == false || _closing == true || _login is not { } login || ArrivedAt is not { } movement
                 || _pendingLocalTeleport is not null || _avatarParentId != 0 || _objectPackets.Count >= ObjectCommandLimit)
             {
                 request.Completion.TrySetException(new LocalTeleportException("LocalTeleportUnavailableStandFirst"));
@@ -132,10 +132,10 @@ namespace LibFopSLop.Client
                 _avatarParentId = 0;
                 UpdateAvatarPosition(login.RegionHandle, teleport.Position);
             }
-            if (_movement is { } movement)
+            if (ArrivedAt is { } movement)
             {
-                _movement = movement with { Position = teleport.Position, LookAt = teleport.LookAt };
-                _motion.ApplyLocalTeleport(login, _movement.Value, teleport.LookAt, teleport.Flags);
+                ArrivedAt = movement with { Position = teleport.Position, LookAt = teleport.LookAt };
+                _motion.ApplyLocalTeleport(login, ArrivedAt.Value, teleport.LookAt, teleport.Flags);
             }
             var result = new LocalTeleportResult(login.RegionHandle, teleport.Position, teleport.LookAt, teleport.LocationId, teleport.Flags, packet.Sequence) { Origin = origin };
             _events.TryWrite(new LocalTeleportCompletedEvent(result));

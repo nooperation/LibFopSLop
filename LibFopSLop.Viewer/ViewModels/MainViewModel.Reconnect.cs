@@ -123,7 +123,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 for (var attempt = 1; ReconnectDelay(attempt) is { } delay; attempt++)
                 {
                     var at = TrueTime.Now.LocalDateTime + delay;
-                    ShowReconnectText(string.Create(CultureInfo.CurrentCulture, $"{reason} Signing in again at {at:T} (attempt {attempt} of {MaximumReconnects})."));
+                    // The first one comes before anybody has read when
+                    ShowReconnectText(attempt == 1
+                        ? $"{reason} Signing in again…"
+                        : string.Create(CultureInfo.CurrentCulture, $"{reason} Signing in again at {at:T} (attempt {attempt} of {MaximumReconnects})."));
                     DiagnosticsHub.Record("reconnect", "Waiting to sign in again.", new { attempt, seconds = delay.TotalSeconds });
                     await Task.Delay(delay, stop.Token).ConfigureAwait(true);
                     if (await TryReconnectAsync(mayAsk: false).ConfigureAwait(true))

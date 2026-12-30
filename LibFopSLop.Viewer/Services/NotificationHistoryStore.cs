@@ -23,6 +23,7 @@ namespace LibFopSLop.Avalonia.Services
         {
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
             WriteIndented = false,
+            TypeInfoResolver = OwnFileTypes.Resolver,
         };
 
         /// <summary>Rows newest first, without pending offers, capped at <see cref="MaximumNotifications"/>.</summary>
@@ -90,14 +91,14 @@ namespace LibFopSLop.Avalonia.Services
                 || string.Equals(name, "HUDComplexityWarning", StringComparison.Ordinal);
         }
 
-        private sealed class StoredFile
+        internal sealed class StoredFile
         {
             public int Version { get; set; }
 
             public List<StoredNotification>? Data { get; set; }
         }
 
-        private sealed class StoredNotification
+        internal sealed class StoredNotification
         {
             public NotificationHistoryTab Tab { get; set; }
             public string? Name { get; set; }
@@ -113,6 +114,7 @@ namespace LibFopSLop.Avalonia.Services
             public StoredInvitation? Invitation { get; set; }
             public StoredNotice? Notice { get; set; }
             public bool AttachmentTaken { get; set; }
+            public bool Unread { get; set; }
 
             public static StoredNotification From(NotificationHistoryEntry entry) => new()
             {
@@ -130,6 +132,7 @@ namespace LibFopSLop.Avalonia.Services
                 Invitation = entry.Invitation is { } invitation ? StoredInvitation.From(invitation) : null,
                 Notice = entry.Notice is { } notice ? StoredNotice.From(notice) : null,
                 AttachmentTaken = entry.Notice is { AttachmentTransactionId: var transaction } && transaction != Guid.Empty && entry.HasAttachment == false,
+                Unread = entry.IsUnread,
             };
 
             public NotificationHistoryEntry? ToEntry()
@@ -148,6 +151,7 @@ namespace LibFopSLop.Avalonia.Services
                     Invitation = Invitation?.ToEvent(),
                     Notice = Notice?.ToEvent(),
                     IsRestored = true,
+                    IsUnread = Unread,
                 };
                 if (AttachmentTaken)
                 {
@@ -158,7 +162,7 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
-        private sealed class StoredInvitation
+        internal sealed class StoredInvitation
         {
             public Guid GroupId { get; set; }
             public Guid InvitationId { get; set; }
@@ -188,7 +192,7 @@ namespace LibFopSLop.Avalonia.Services
             };
         }
 
-        private sealed class StoredNotice
+        internal sealed class StoredNotice
         {
             public Guid GroupId { get; set; }
             public string? SenderName { get; set; }

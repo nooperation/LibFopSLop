@@ -97,6 +97,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private LandmarkTarget? _landmarkTarget;
         // What was said about the chosen place outlasts the regions loaded around it
         private bool _isStatusAboutPlace;
+
+        /// <summary>Whether <see cref="Status"/> tells about a chosen place, not about loading.</summary>
+        public bool IsStatusAboutPlace => _isStatusAboutPlace;
+
         private CancellationTokenSource? _regionReloadCancellation;
         private bool _loadingRegions;
         private bool _regionReloadPending;
@@ -670,6 +674,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             TargetY = target.LocalY.ToString("0", CultureInfo.InvariantCulture);
             TargetZ = target.LocalZ.ToString("0", CultureInfo.InvariantCulture);
             RefreshMapDots();
+            OnPropertyChanged(nameof(HasSelection));
             ShowSelectionCommand.RaiseCanExecuteChanged();
             TargetMarkerX = double.NaN;
             TargetMarkerY = double.NaN;
@@ -748,6 +753,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             _targetRegionX = gridX;
             _targetRegionY = gridY;
+            OnPropertyChanged(nameof(HasSelection));
             ShowSelectionCommand.RaiseCanExecuteChanged();
             TargetMarkerX = regionX;
             TargetMarkerY = regionY;
@@ -800,7 +806,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ErrorMessage = ErrorText.Describe(exception);
                 Status = "The map could not be loaded.";
-                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
+                _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Polite);
             }
             finally
             {

@@ -4,6 +4,8 @@ namespace LibFopSLop.Avalonia.ViewModels;
 
 public sealed partial class MainViewModel
 {
+    public const string SilenceStartedText = "No answer from Second Life. Wait a moment, you are still signed in.";
+
     private string _connectionSilenceText = string.Empty;
 
     /// <summary>The strip over the chat while the simulator is not heard; empty hides it.</summary>
@@ -47,7 +49,7 @@ public sealed partial class MainViewModel
         // Once at the start and once at the end; the seconds would talk over everything else
         if (IsConnectionSilent)
         {
-            Announcer.Announce("No answer from Second Life. Wait a moment, you are still signed in.", AnnouncementPriority.Assertive);
+            Announcer.Announce(SilenceStartedText, AnnouncementPriority.Assertive);
         }
         else if (IsConnected)
         {

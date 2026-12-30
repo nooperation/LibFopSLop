@@ -207,6 +207,8 @@ General rules the library follows:
   and objects/clothing/body parts only when not worn; no-copy items are given after a confirmation.
 - **No-copy gifts** use the same message; the region takes the item out of the giver's inventory and the viewer drops it at once
   (`llgiveinventory.cpp:356-359`). Live 2026-12-25: gone from the giver, delivered to the other account; a decline left it in the receiver's Trash.
+- The profile (`AgentProfile` capability) also says "not online" of an online resident who is not a friend sharing it (live 2026-12-29);
+  the official viewer shows the status of such friends only (llpanelprofile.cpp, `LLPanelProfileSecondLife::updateOnlineStatus`).
 - `DirPeopleReply.Online` is false for people who are online, and `MapBlockReply.Agents` is 0 for full regions (both live 2026-12-25). Counts come
   from map items of type agent locations (`Extra` is the number at the place; the asker is left out, `llworldmapview.cpp:1136`).
 - A directory reply has one row more than the page (100) when there are more (`llpaneldirbrowser.cpp:1130`); the next `QueryStart` is 100 further.
@@ -853,6 +855,8 @@ settings.
 - Automatic unmute (`llmutelist.cpp:596-646`): an instant message to, a payment to or an inventory offer to a muted
   resident removes the entry (`llfloaterpay.cpp:575-599`, `llgiveinventory.cpp:423,585`). Paying an object unmutes its
   owner, found with `RequestObjectPropertiesFamily` and the Pay flag (`llselectmgr.cpp:6183`).
+- A worn object gets a new id at every sign-in (seen live 2026-12-29), so an OBJECT entry for it blocks nothing the next time.
+  LibFopSLop adds a BY_NAME entry when the dialog or permission question of a worn object is muted and checks both by object name as well.
 - By-name (legacy) mutes are type 0 with a null id; the cache/server line is `0 <null> Name|` with no flags field.
   Upstream refuses an empty name, a duplicate name (`MuteByNameFailed`, "You already have blocked this name.") and
   any add once the list holds `MuteListLimit` (1000) entries (`llmutelist.cpp:340-397`).
@@ -1385,6 +1389,11 @@ The viewer's local JSON-RPC 2.0 web socket for the VS Code extension `lindenlab.
   but the avatar stays with the old address: no `SimStats`, positions, parcel or object messages, also not after `CompleteAgentMovement`, nor
   after 2.5 minutes of waiting. So the session cannot be moved; a new sign-in works at the first try (4 to 5 s). Announcing a healthy circuit
   again changes nothing. `ClientSession.AddressChange.cs` uses this as the test (`NetworkAddressChanged`).
+- **Two networks at once** (a phone that comes back to its Wi-Fi while mobile data lingers; Android emulator in Dore, 2026-12-29): the
+  region is still heard, at the old address, but hears nothing from the new one, and drops the agent after 100 s. Traffic alone does not
+  prove a circuit: pings unanswered for 12 s at another local address end the session (`NetworkAddressChanged`). Once the agent is dropped,
+  the region is silent, does not answer `UseCircuitCode`, and the seed capability gives 404; that is asked for after 10 s of silence and ends
+  the session with `AgentForgottenByRegion` instead of the 100 s timeout.
 - `seconds_since_epoch` of the login reply is the grid's clock (`llstartup.cpp:4021-4036`, `gUTCOffset`); `AgentClient.ClockOffset`, and `TrueTime` goes by it.
 - An attempt that is cut off after the login was accepted leaves the avatar waiting in the region: seen once, the next sign-in there got no
   `AgentMovementComplete` for 51 s (`MovementConfirmationTimeout`), and the one after that, 16 s later, got in at once.

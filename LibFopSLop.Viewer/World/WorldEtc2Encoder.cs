@@ -5,11 +5,12 @@ namespace LibFopSLop.Avalonia.World
 {
     /// <summary>
     /// Managed ETC2 block encoder for GLES hosts without S3TC: <c>GL_COMPRESSED_RGB8_ETC2</c> colour blocks in the
-    /// individual and differential modes (the ETC1-compatible subset of ETC2), and the EAC alpha block that
+    /// individual, differential and planar modes, and the EAC alpha block that
     /// precedes each colour block in <c>GL_COMPRESSED_RGBA8_ETC2_EAC</c>. Blocks follow the Khronos data format
     /// specification (ETC2/EAC chapter): big-endian 64-bit words, pixel indices in column-major order.
-    /// The T, H and planar modes are not emitted; a differential block never overflows its 5-bit channels, so
-    /// an ETC2 decoder never reinterprets one as those modes.
+    /// ETC2's planar mode takes the smooth blocks: grass and walls otherwise fall into visible tiles of one rounded
+    /// colour each. The T and H modes are not emitted; a differential block never overflows its 5-bit channels, so
+    /// an ETC2 decoder never reinterprets one as another mode.
     /// </summary>
     internal static class WorldEtc2Encoder
     {
@@ -59,7 +60,7 @@ namespace LibFopSLop.Avalonia.World
         /// <summary>
         /// Encodes one 4×4 block (64 bytes, row-major RGBA, alpha ignored) into an 8-byte ETC2 RGB8 block.
         /// Tries both sub-block orientations in the individual (RGB444 ×2) and differential (RGB555 + delta)
-        /// modes and keeps the lowest squared error.
+        /// modes and the planar one, and keeps the lowest squared error.
         /// </summary>
         public static void EncodeColorBlock(ReadOnlySpan<byte> block, Span<byte> destination)
         {
@@ -129,7 +130,124 @@ namespace LibFopSLop.Avalonia.World
                 }
             }
 
+            if (bestError > 0 && EncodePlanar(block, out var planarWord) < bestError)
+            {
+                bestWord = planarWord;
+            }
+
             BinaryPrimitives.WriteUInt64BigEndian(destination, bestWord);
+        }
+
+        /// <summary>
+        /// The plane through the block's colours: one colour at the first pixel (O), one four pixels to the right (H) and one
+        /// four down (V), in RGB676. Returns the squared error.
+        /// </summary>
+        private static long EncodePlanar(ReadOnlySpan<byte> block, out ulong word)
+        {
+            Span<int> corners = stackalloc int[9];
+            long error = 0;
+            for (var channel = 0; channel < 3; channel++)
+            {
+                // Least squares: the mean, and the slopes over x - 1.5 and y - 1.5 (kept doubled, hence whole numbers)
+                var sum = 0;
+                var slopeX = 0;
+                var slopeY = 0;
+                for (var y = 0; y < 4; y++)
+                {
+                    for (var x = 0; x < 4; x++)
+                    {
+                        var value = block[Offset(x, y) + channel];
+                        sum += value;
+                        slopeX += ((2 * x) - 3) * value;
+                        slopeY += ((2 * y) - 3) * value;
+                    }
+                }
+
+                var perX = slopeX / 40f;
+                var perY = slopeY / 40f;
+                var origin = (sum / 16f) - (1.5f * (perX + perY));
+                var bits = channel == 1 ? 7 : 6;
+                var maximum = (1 << bits) - 1;
+                var first = QuantizeCorner(origin, maximum);
+                var right = QuantizeCorner(origin + (4f * perX), maximum);
+                var down = QuantizeCorner(origin + (4f * perY), maximum);
+                corners[channel] = first;
+                corners[3 + channel] = right;
+                corners[6 + channel] = down;
+                var o = ExpandCorner(first, bits);
+                var h = ExpandCorner(right, bits) - o;
+                var v = ExpandCorner(down, bits) - o;
+                for (var y = 0; y < 4; y++)
+                {
+                    for (var x = 0; x < 4; x++)
+                    {
+                        var difference = Math.Clamp(((x * h) + (y * v) + (4 * o) + 2) >> 2, 0, 255) - block[Offset(x, y) + channel];
+                        error += difference * difference;
+                    }
+                }
+            }
+
+            word = PackPlanar(corners);
+            return error;
+        }
+
+        private static int QuantizeCorner(float value, int maximum)
+        {
+            return Math.Clamp((int)MathF.Round(value * maximum / 255f), 0, maximum);
+        }
+
+        /// <summary>Expands a 6- or 7-bit corner channel to 8 bits by bit replication.</summary>
+        internal static int ExpandCorner(int value, int bits)
+        {
+            return bits == 6 ? (value << 2) | (value >> 4) : (value << 1) | (value >> 6);
+        }
+
+        /// <summary>
+        /// A planar block is a differential one whose blue leaves its range while red and green stay in theirs. The bits that
+        /// carry no colour are set to make it so.
+        /// </summary>
+        private static ulong PackPlanar(ReadOnlySpan<int> corners)
+        {
+            var red = corners[0];
+            var green = corners[1];
+            var blue = corners[2];
+            ulong word = 0;
+            word |= (ulong)red << 57;
+            word |= (ulong)(green >> 6) << 56;
+            word |= (ulong)(green & 0x3F) << 49;
+            word |= (ulong)(blue >> 5) << 48;
+            word |= (ulong)((blue >> 3) & 3) << 43;
+            word |= (ulong)(blue & 7) << 39;
+            word |= (ulong)(corners[3] >> 1) << 34;
+            word |= 1UL << 33;
+            word |= (ulong)(corners[3] & 1) << 32;
+            word |= (ulong)corners[4] << 25;
+            word |= (ulong)corners[5] << 19;
+            word |= (ulong)corners[6] << 13;
+            word |= (ulong)corners[7] << 6;
+            word |= (uint)corners[8];
+            if (DifferentialSum(word, 56) < 0)
+            {
+                word |= 1UL << 63;
+            }
+
+            if (DifferentialSum(word, 48) < 0)
+            {
+                word |= 1UL << 55;
+            }
+
+            var low = (int)(word >> 43) & 3;
+            var step = (int)(word >> 40) & 3;
+            return low + step >= 4
+                ? word | (7UL << 45)
+                : word | (1UL << 42);
+        }
+
+        /// <summary>What a decoder adds up for one channel of a differential block: 5 bits and a signed 3-bit step.</summary>
+        internal static int DifferentialSum(ulong word, int shift)
+        {
+            var step = (int)(word >> shift) & 7;
+            return ((int)(word >> (shift + 3)) & 31) + (step >= 4 ? step - 8 : step);
         }
 
         /// <summary>

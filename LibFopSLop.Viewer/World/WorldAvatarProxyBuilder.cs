@@ -17,6 +17,16 @@ namespace LibFopSLop.Avalonia.World
         private static readonly Stack<List<WorldVertex>> s_vertexListPool = new();
         private static readonly Stack<List<uint>> s_indexListPool = new();
 
+        /// <summary>For a view that is closed.</summary>
+        internal static void DropPooledLists()
+        {
+            lock (s_poolGate)
+            {
+                s_vertexListPool.Clear();
+                s_indexListPool.Clear();
+            }
+        }
+
         private static List<WorldVertex> RentVertexList()
         {
             lock (s_poolGate)

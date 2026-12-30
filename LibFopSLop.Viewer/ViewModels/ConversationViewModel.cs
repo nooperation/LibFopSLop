@@ -135,7 +135,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 if (imageId != Guid.Empty)
                 {
-                    AvatarImage = await textures.GetTextureAsync(client, imageId, token).ConfigureAwait(true);
+                    AvatarImage = await textures.GetTextureAsync(client, imageId, token, TextureImageService.RowDimension).ConfigureAwait(true);
                 }
             }
             catch (Exception)

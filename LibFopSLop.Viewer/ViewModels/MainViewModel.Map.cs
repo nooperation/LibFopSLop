@@ -183,7 +183,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 foreach (var avatar in NearbyAvatars)
                 {
-                    if (avatar.Position is not { } position)
+                    // The user is among those nearby too, and has the dot above
+                    if (avatar.Position is not { } position || avatar.AgentId == SelfId)
                     {
                         continue;
                     }

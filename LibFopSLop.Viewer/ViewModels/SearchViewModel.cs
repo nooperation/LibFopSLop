@@ -96,7 +96,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
                 if (profile.SlImageId != Guid.Empty)
                 {
-                    AvatarImage = await textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                    AvatarImage = await textures.GetTextureAsync(client, profile.SlImageId, token, TextureImageService.RowDimension).ConfigureAwait(true);
                 }
             }
             catch (Exception) when (token.IsCancellationRequested == false)

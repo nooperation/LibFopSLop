@@ -21,7 +21,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// What closing a chat does. Nobody can come back to a conference by themselves, so it is left, after a question
         /// (<c>LLFloaterIMSessionTab::onClickCloseBtn</c>, ConfirmLeaveAdhoc).
         /// </summary>
-        private void CloseOrLeave(ConversationViewModel conversation)
+        public void CloseOrLeave(ConversationViewModel conversation)
         {
             if (conversation.Kind == ConversationKind.Conference)
             {

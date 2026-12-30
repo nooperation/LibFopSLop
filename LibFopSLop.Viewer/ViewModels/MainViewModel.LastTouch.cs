@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Protocol.Wire;
 
@@ -7,12 +8,13 @@ namespace LibFopSLop.Avalonia.ViewModels
     public sealed partial class MainViewModel
     {
         private Guid _lastTouchedId;
-        private TouchSurfaceInfo? _lastTouchedSurface;
+        // An object of its own for the sake of starting faster, see docs/android-todo.md, PH35
+        private StrongBox<TouchSurfaceInfo>? _lastTouchedSurface;
 
         private void RememberTouch(Guid objectId, TouchSurfaceInfo? surface)
         {
             _lastTouchedId = objectId;
-            _lastTouchedSurface = surface;
+            _lastTouchedSurface = surface is { } touched ? new StrongBox<TouchSurfaceInfo>(touched) : null;
         }
 
         public async Task TouchAgainAsync()
@@ -32,7 +34,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                await TouchObjectAsync(_lastTouchedId, ResolveObjectDisplayName(_lastTouchedId) ?? "the object", _lastTouchedSurface).ConfigureAwait(true);
+                await TouchObjectAsync(_lastTouchedId, ResolveObjectDisplayName(_lastTouchedId) ?? "the object", _lastTouchedSurface?.Value).ConfigureAwait(true);
             }
         }
     }

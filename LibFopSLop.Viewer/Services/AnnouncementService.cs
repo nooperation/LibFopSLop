@@ -11,7 +11,8 @@ namespace LibFopSLop.Avalonia.Services
         Assertive,
     }
 
-    public sealed record Announcement(string Text, AnnouncementPriority Priority);
+    /// <param name="IsChat">A line of chat being read out, rather than what the viewer itself has to say.</param>
+    public sealed record Announcement(string Text, AnnouncementPriority Priority, bool IsChat = false);
 
     /// <summary>
     /// Delivers screen-reader announcements through Avalonia's UI Automation live region and,
@@ -73,7 +74,7 @@ namespace LibFopSLop.Avalonia.Services
                 LiveText = normalized + _liveSuffix;
             }
 
-            Announced?.Invoke(this, new Announcement(normalized, priority));
+            Announced?.Invoke(this, new Announcement(normalized, priority, aloud is not null));
             if (_settings.SelfVoicing == true)
             {
                 Speak(SpokenText.For(aloud is null ? normalized : NormalizeForSpeech(aloud)), priority);

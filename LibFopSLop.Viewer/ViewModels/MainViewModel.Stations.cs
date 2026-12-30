@@ -14,6 +14,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             internal set => SetProperty(ref _isMusicOn, value);
         }
 
+        /// <summary>On a phone music is listened to with the screen off, whatever else is quiet then.</summary>
+        public bool MusicGoesOnBehind { get; init; }
+
         public bool UsesMediaKeys => _settings.UseMediaKeys;
 
         public IReadOnlyList<MusicStation> MusicStations => [.. _settings.MusicStations.OrderBy(static station => station.Name, StringComparer.CurrentCultureIgnoreCase)];

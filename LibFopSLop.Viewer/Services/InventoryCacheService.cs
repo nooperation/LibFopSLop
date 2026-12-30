@@ -22,6 +22,7 @@ namespace LibFopSLop.Avalonia.Services
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = false,
+            TypeInfoResolver = OwnFileTypes.Resolver,
         };
 
         private string _directory;
@@ -189,7 +190,7 @@ namespace LibFopSLop.Avalonia.Services
                     return false;
                 }
 
-                items = folder.Items.Select(ToInventoryItem).ToArray();
+                items = folder.Items.ToArray();
                 links = folder.Links.Select(ToInventoryLink).ToArray();
                 return true;
             }
@@ -412,7 +413,7 @@ namespace LibFopSLop.Avalonia.Services
                 if (FoldersFor(source).TryGetValue(folderId, out var folder))
                 {
                     folder.Items.RemoveAll(existing => existing.Id == item.Id);
-                    folder.Items.Add(ToCachedItem(item));
+                    folder.Items.Add(item);
                     MarkDirtyLocked();
                 }
             }
@@ -424,7 +425,7 @@ namespace LibFopSLop.Avalonia.Services
             var updatedFolder = new InventoryCachedFolder
             {
                 Version = contents.Folder.Version,
-                Items = contents.Items.Select(ToCachedItem).ToList(),
+                Items = contents.Items.ToList(),
                 Links = contents.Links.Select(ToCachedLink).ToList(),
             };
 
@@ -829,7 +830,7 @@ namespace LibFopSLop.Avalonia.Services
                 copy[folderId] = new InventoryCachedFolder
                 {
                     Version = folder.Version,
-                    Items = new List<InventoryCachedItem>(folder.Items),
+                    Items = new List<InventoryItem>(folder.Items),
                     Links = new List<InventoryCachedLink>(folder.Links),
                 };
             }
@@ -847,8 +848,14 @@ namespace LibFopSLop.Avalonia.Services
 
             try
             {
-                var json = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
-                var document = JsonSerializer.Deserialize<InventoryCacheDocument>(json, s_jsonOptions);
+                // Piece by piece: as one text, a large inventory took three times its size again in borrowed buffers
+                InventoryCacheDocument? document;
+                var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, SaveBufferSize, useAsync: true);
+                await using (stream.ConfigureAwait(false))
+                {
+                    document = await JsonSerializer.DeserializeAsync<InventoryCacheDocument>(stream, s_jsonOptions, token).ConfigureAwait(false);
+                }
+
                 if (document is null
                     || document.SchemaVersion is < 1 or > CacheSchemaVersion
                     || document.AgentId != agentId)
@@ -904,17 +911,16 @@ namespace LibFopSLop.Avalonia.Services
                 destination[folderId] = folder;
                 foreach (var item in folder.Items)
                 {
-                    var decoded = ToInventoryItem(item);
-                    itemsById[decoded.Id] = decoded;
+                    itemsById[item.Id] = item;
                 }
+            }
 
-                foreach (var link in folder.Links)
+            // The item itself counts, not what a link knew of it
+            foreach (var link in source.Values.SelectMany(static folder => folder.Links))
+            {
+                if (link.Item is { } target && itemsById.TryAdd(target.Id, target) == false)
                 {
-                    if (link.Item is { } target)
-                    {
-                        var decoded = ToInventoryItem(target);
-                        itemsById[decoded.Id] = decoded;
-                    }
+                    link.Item = itemsById[target.Id];
                 }
             }
         }
@@ -934,33 +940,6 @@ namespace LibFopSLop.Avalonia.Services
             return Path.Combine(_directory, $"inventory-cache-{agentId:D}.json");
         }
 
-        private static InventoryCachedItem ToCachedItem(InventoryItem item)
-        {
-            return new InventoryCachedItem
-            {
-                Id = item.Id,
-                ParentId = item.ParentId,
-                Name = item.Name,
-                Description = item.Description,
-                AssetType = item.AssetType,
-                InventoryType = item.InventoryType,
-                Flags = item.Flags,
-                ThumbnailId = item.ThumbnailId,
-                Favorite = item.Favorite,
-                AssetId = item.AssetId,
-                CreatedAt = item.CreatedAt,
-                CreatorId = item.CreatorId,
-                OwnerId = item.OwnerId,
-                GroupId = item.GroupId,
-                BaseMask = item.BaseMask,
-                OwnerMask = item.OwnerMask,
-                GroupMask = item.GroupMask,
-                EveryoneMask = item.EveryoneMask,
-                NextOwnerMask = item.NextOwnerMask,
-                IsGroupOwned = item.IsGroupOwned,
-            };
-        }
-
         private static InventoryCachedLink ToCachedLink(InventoryLink link)
         {
             return new InventoryCachedLink
@@ -971,34 +950,7 @@ namespace LibFopSLop.Avalonia.Services
                 Description = link.Description,
                 TargetId = link.TargetId,
                 IsFolderLink = link.IsFolderLink,
-                Item = link.Item is { } item ? ToCachedItem(item) : null,
-            };
-        }
-
-        private static InventoryItem ToInventoryItem(InventoryCachedItem item)
-        {
-            return new InventoryItem(
-                item.Id,
-                item.ParentId,
-                item.Name,
-                item.Description,
-                item.AssetType,
-                item.InventoryType,
-                item.Flags,
-                item.ThumbnailId,
-                item.Favorite)
-            {
-                AssetId = item.AssetId,
-                CreatedAt = item.CreatedAt,
-                CreatorId = item.CreatorId,
-                OwnerId = item.OwnerId,
-                GroupId = item.GroupId,
-                BaseMask = item.BaseMask,
-                OwnerMask = item.OwnerMask,
-                GroupMask = item.GroupMask,
-                EveryoneMask = item.EveryoneMask,
-                NextOwnerMask = item.NextOwnerMask,
-                IsGroupOwned = item.IsGroupOwned,
+                Item = link.Item,
             };
         }
 
@@ -1011,7 +963,7 @@ namespace LibFopSLop.Avalonia.Services
                 link.Description,
                 link.TargetId,
                 link.IsFolderLink,
-                link.Item is { } item ? ToInventoryItem(item) : null,
+                link.Item,
                 null);
         }
 
@@ -1032,32 +984,8 @@ namespace LibFopSLop.Avalonia.Services
         internal sealed class InventoryCachedFolder
         {
             public int? Version { get; set; }
-            public List<InventoryCachedItem> Items { get; set; } = [];
+            public List<InventoryItem> Items { get; set; } = [];
             public List<InventoryCachedLink> Links { get; set; } = [];
-        }
-
-        internal sealed class InventoryCachedItem
-        {
-            public Guid Id { get; set; }
-            public Guid ParentId { get; set; }
-            public string Name { get; set; } = string.Empty;
-            public string Description { get; set; } = string.Empty;
-            public int? AssetType { get; set; }
-            public int? InventoryType { get; set; }
-            public int? Flags { get; set; }
-            public Guid? ThumbnailId { get; set; }
-            public bool Favorite { get; set; }
-            public Guid? AssetId { get; set; }
-            public uint? CreatedAt { get; set; }
-            public Guid? CreatorId { get; set; }
-            public Guid? OwnerId { get; set; }
-            public Guid? GroupId { get; set; }
-            public uint? BaseMask { get; set; }
-            public uint? OwnerMask { get; set; }
-            public uint? GroupMask { get; set; }
-            public uint? EveryoneMask { get; set; }
-            public uint? NextOwnerMask { get; set; }
-            public bool? IsGroupOwned { get; set; }
         }
 
         internal sealed class InventoryCachedLink
@@ -1068,7 +996,7 @@ namespace LibFopSLop.Avalonia.Services
             public string Description { get; set; } = string.Empty;
             public Guid TargetId { get; set; }
             public bool IsFolderLink { get; set; }
-            public InventoryCachedItem? Item { get; set; }
+            public InventoryItem? Item { get; set; }
         }
     }
 }

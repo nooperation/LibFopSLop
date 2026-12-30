@@ -85,6 +85,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>Set by the app; the main window for UI-tree diagnostics even when the World tab is not attached.</summary>
         public Func<TopLevel?>? TopLevelAccessor { get; set; }
 
+        /// <summary>What plays the music of parcels, for apps without the desktop's own action.</summary>
+        public Func<MusicPlayer?>? MusicAccessor { get; set; }
+
         internal TopLevel? GetUiTopLevel()
         {
             return TopLevelAccessor?.Invoke()
@@ -1944,7 +1947,8 @@ namespace LibFopSLop.Avalonia.Services
             var glBuffers = await Dispatcher.UIThread.InvokeAsync(async () => _viewportAccessor() is { } viewport
                 ? await viewport.CaptureGlBufferCensusAsync(TimeSpan.FromSeconds(5))
                 : null);
-            return JsonResponse(200, new { process, glBuffers });
+            var maps = await Task.Run(() => MemoryMaps.Capture(top)).ConfigureAwait(false);
+            return JsonResponse(200, new { process, glBuffers, maps });
         }
 
         private async Task<HttpResponse> MemoryResponse()
@@ -2009,6 +2013,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     textureImageDownloads = _viewModel.Textures.CachedDownloadCount,
                     mapTiles = _viewModel.MapTiles.CachedTileCount,
+                    worldViews = WorldViewport.AliveCount,
                 },
                 // Process budget, pressure level and per-cache trims (Services/MemoryBudget.cs).
                 memoryBudget = MemoryBudget.Shared.Describe(),
@@ -5573,18 +5578,69 @@ namespace LibFopSLop.Avalonia.Services
 
             if (string.Equals(action, "hearQuestion", StringComparison.Ordinal) == true)
             {
-                // Made-up objects that ask for permissions, on this computer only: {object?, owner?, count?}. For the fixture: the grid knows nothing of them.
+                // Made-up objects that ask for permissions, on this computer only: {object?, owner?, count?, permissions?}. For the fixture: the grid knows nothing of them.
                 var questionCount = root.TryGetProperty("count", out var questionNumber) && questionNumber.TryGetInt32(out var givenCount) ? Math.Clamp(givenCount, 1, 20) : 1;
                 var questionObject = ReadString(root, "object", "Diagnostics box");
                 var questionOwner = ReadString(root, "owner", "Diagnostics Tester");
+                if (Enum.TryParse<ScriptPermissions>(ReadString(root, "permissions", nameof(ScriptPermissions.TriggerAnimation)), out var questionWanted) == false)
+                {
+                    throw new ArgumentException("Pass \"permissions\" as names with commas between, such as TakeControls, TriggerAnimation.");
+                }
+
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     for (var index = 1; index <= questionCount; index++)
                     {
-                        _viewModel.InjectScriptQuestion(questionCount == 1 ? questionObject : $"{questionObject} {index}", questionOwner);
+                        _viewModel.InjectScriptQuestion(questionCount == 1 ? questionObject : $"{questionObject} {index}", questionOwner, questionWanted);
                     }
                 });
                 return JsonResponse(200, new { ok = true, action = "hearQuestion", count = questionCount });
+            }
+
+            if (string.Equals(action, "hearNotice", StringComparison.Ordinal) == true)
+            {
+                // A made-up group notice, on this computer only: {group = its id, subject, text, name? = the sender}.
+                if (Guid.TryParse(ReadString(root, "group"), out var noticeGroup) == false)
+                {
+                    throw new ArgumentException("Pass \"group\" as the id of a group.");
+                }
+
+                var noticeSender = ReadString(root, "name", "Diagnostics Tester");
+                var (noticeSubject, noticeText) = (ReadString(root, "subject"), ReadString(root, "text"));
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.InjectGroupNotice(noticeGroup, noticeSender, noticeSubject, noticeText));
+                return JsonResponse(200, new { ok = true, action = "hearNotice" });
+            }
+
+            if (string.Equals(action, "parcelMusic", StringComparison.Ordinal) == true)
+            {
+                // {play? = true for this parcel's stream, or an address}, {stop?}, {breakOff? = the station goes away}, {parcelUrl? = acts
+                // here as if the parcel had this music}. An address goes through the question like a parcel's own.
+                var musicResult = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var music = MusicAccessor?.Invoke() ?? throw new InvalidOperationException("Nothing plays music here.");
+                    if (ReadFlag(root, "stop"))
+                    {
+                        music.Stop();
+                    }
+
+                    if (root.TryGetProperty("parcelUrl", out _) && _viewModel.CurrentParcel is { } parcel)
+                    {
+                        _viewModel.ApplyCurrentParcel(parcel with { MusicUrl = ReadString(root, "parcelUrl") });
+                    }
+
+                    if (root.TryGetProperty("play", out var play))
+                    {
+                        _ = play.ValueKind == JsonValueKind.String ? music.PlayParcelAsync(play.GetString()) : music.PlayParcelAsync();
+                    }
+
+                    if (ReadFlag(root, "breakOff"))
+                    {
+                        music.BreakOff();
+                    }
+
+                    return music.Describe();
+                });
+                return JsonResponse(200, new { ok = true, action = "parcelMusic", result = musicResult });
             }
 
             if (string.Equals(action, "worldChat", StringComparison.Ordinal) == true)
@@ -7781,6 +7837,14 @@ namespace LibFopSLop.Avalonia.Services
                 });
             }
 
+            if (string.Equals(action, "textOnly", StringComparison.Ordinal) == true)
+            {
+                // What the phone does without the 3D world; a desktop window should show another tab then
+                var isTextOnly = ReadFlag(root, "value");
+                await Dispatcher.UIThread.InvokeAsync(() => _viewModel.IsTextOnly = isTextOnly);
+                return JsonResponse(200, new { ok = true, action, value = isTextOnly, objects = _viewModel.RenderScene.ObjectCount });
+            }
+
             if (string.Equals(action, "stopAllAnimations", StringComparison.Ordinal) == true)
             {
                 var client = _viewModel.Client ?? throw new HttpRequestException(503, "The viewer is not connected.");
@@ -7796,10 +7860,6 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     _selectCenterTab(action == "selectWorld" ? "world" : "chat");
                     viewport = _viewportAccessor();
-                }
-                else if (viewport is null && action is not ("gestureRefresh" or "gesture" or "gestureKey" or "sendChat" or "spawnEffect"))
-                {
-                    throw new HttpRequestException(503, "The 3D viewport is not available.");
                 }
 
                 WorldViewport RequireViewport()

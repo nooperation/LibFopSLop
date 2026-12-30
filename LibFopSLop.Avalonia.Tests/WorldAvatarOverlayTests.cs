@@ -838,12 +838,18 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.NotEmpty(first.Vertices);
             Assert.Equal(1, cache.FragmentsBuilt);
 
+            var cloudChanges = scene.AvatarCloudChanges;
+            var revision = scene.CaptureAvatarRevisions().Revisions[avatar.Id];
             scene.AddOrUpdate(avatar with { AppearanceLoaded = false });
             var clouded = Build();
             Assert.Empty(clouded.Vertices);
             Assert.Single(clouded.ParticleEmitters);
 
             scene.AddOrUpdate(avatar);
+
+            // The renderer rebuilds for an avatar whose revision changed or when this count did
+            Assert.Equal(revision, scene.CaptureAvatarRevisions().Revisions[avatar.Id]);
+            Assert.Equal(cloudChanges + 2, scene.AvatarCloudChanges);
             var restored = Build();
             Assert.Equal(first.Vertices.Length, restored.Vertices.Length);
             Assert.Equal(1, cache.FragmentsBuilt);

@@ -163,20 +163,21 @@ namespace LibFopSLop.Avalonia.Services
                 var musicResult = await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     var main = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    var music = main.Music ?? throw new InvalidOperationException("Nothing plays music yet.");
                     if (ReadOptionalFlag(root, "stop") == true)
                     {
-                        main.StopParcelMusic();
+                        music.Stop();
                     }
 
                     if (root.TryGetProperty("play", out var playProperty) == true)
                     {
                         var playUrl = playProperty.ValueKind == JsonValueKind.String ? playProperty.GetString() : _viewModel.CurrentParcel?.MusicUrl;
-                        _ = main.PlayParcelMusicAsync(playUrl);
+                        _ = music.PlayParcelAsync(playUrl);
                     }
 
                     if (ReadString(root, "station", string.Empty) is { Length: > 0 } stationName)
                     {
-                        _ = main.PlayStationAsync(_viewModel.MusicStations.FirstOrDefault(station => station.Name == stationName)
+                        _ = music.PlayStationAsync(_viewModel.MusicStations.FirstOrDefault(station => station.Name == stationName)
                             ?? throw new InvalidOperationException("There is no station of that name."));
                     }
 
@@ -187,7 +188,7 @@ namespace LibFopSLop.Avalonia.Services
 
                     if (ReadFlag(root, "breakOff") == true)
                     {
-                        main.BreakOffMusic();
+                        music.BreakOff();
                     }
 
                     return main.DescribeParcelMusic();

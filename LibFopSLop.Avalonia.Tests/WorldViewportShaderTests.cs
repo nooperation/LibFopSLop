@@ -631,6 +631,32 @@ public sealed class WorldViewportShaderTests
         Assert.Contains("if (uFxaaEnabled != 0)", post, StringComparison.Ordinal);
     }
 
+    /// <summary>A character of two bytes in a comment cut the end off the world shader on Android.</summary>
+    [Fact]
+    public void ShaderSourcesAreAscii()
+    {
+        var checkedSources = 0;
+        foreach (var method in typeof(WorldViewport).GetMethods(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static)
+            .Where(static method => method.Name.EndsWith("ShaderSources", StringComparison.Ordinal)
+                && method.GetParameters() is [{ ParameterType: var type }] && type == typeof(GlProfileType)))
+        {
+            foreach (var profile in new[] { GlProfileType.OpenGL, GlProfileType.OpenGLES })
+            {
+                // Name and stages, two or three of them
+                foreach (System.Runtime.CompilerServices.ITuple program in (System.Collections.IEnumerable)method.Invoke(null, [profile])!)
+                {
+                    checkedSources++;
+                    for (var part = 0; part < program.Length; part++)
+                    {
+                        Assert.True(System.Text.Ascii.IsValid((string)program[part]!), $"{method.Name} {program[0]}, part {part}");
+                    }
+                }
+            }
+        }
+
+        Assert.True(checkedSources > 20, $"Only {checkedSources} sources were found.");
+    }
+
     [Fact]
     public void WorldShaderPortsTheOfficialDeferredLightComposition()
     {

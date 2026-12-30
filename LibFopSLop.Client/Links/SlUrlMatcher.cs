@@ -75,6 +75,20 @@ namespace LibFopSLop.Client
 
         private static readonly Regex IPv6Host = new("https?://\\[[a-f0-9:]+:[a-f0-9]+]", Options, Timeout);
 
+        /// <summary>
+        /// The first scan compiles code, which took nearly the whole <see cref="ScanBudget"/> on a busy computer: the links of
+        /// the first text could be missed. So one is made here, without a budget: it begins an hour from now.
+        /// </summary>
+        static SlUrlMatcher()
+        {
+            const string sample = "see [https://example.com/a?b=c an example] or https://maps.secondlife.com/secondlife/Ahern/1/2/3 here";
+            var scan = new Scan(sample, trusted: false, Stopwatch.GetTimestamp() + (Stopwatch.Frequency * 3600));
+            for (var link = scan.Next(0); link is not null; link = scan.Next(link.End))
+            {
+                _ = ResolveLabel(link, names: null);
+            }
+        }
+
         // Characters escapeUrl leaves alone (LLUrlEntryBase::escapeUrl, llurlentry.cpp:97-113).
         private const string NoEscapeCharacters =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$?&()*+,@:;=/%#";

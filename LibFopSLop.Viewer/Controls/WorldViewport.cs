@@ -1499,6 +1499,7 @@ namespace LibFopSLop.Avalonia.Controls
         // proxy or impostor tier) then skips the whole merge/pack instead of rebuilding it.
         private Dictionary<Guid, long>? _preparedRemoteIncludedRevisions;
         private int _preparedRemoteAvatarCount = -1;
+        private long _preparedRemoteAvatarCloudChanges;
         private Vector3 _preparedRemoteAvatarCameraPosition = new(float.NaN);
         private Guid _preparedRemoteSelfAvatarId;
         private int _remoteAvatarIndexCount;
@@ -2509,8 +2510,28 @@ namespace LibFopSLop.Avalonia.Controls
             WorldVertex[]? MergedVertices,
             uint[]? MergedIndices);
 
+        private static readonly List<WeakReference<WorldViewport>> s_made = [];
+
+        /// <summary>Views that are still in memory (diagnostics): on the phone each visit to the 3D world makes one.</summary>
+        internal static int AliveCount
+        {
+            get
+            {
+                lock (s_made)
+                {
+                    s_made.RemoveAll(static made => made.TryGetTarget(out _) == false);
+                    return s_made.Count;
+                }
+            }
+        }
+
         public WorldViewport()
         {
+            lock (s_made)
+            {
+                s_made.Add(new WeakReference<WorldViewport>(this));
+            }
+
             // The viewport owns the WASD/E movement keys while the World tab is selected.
             Focusable = true;
             WireInventoryDrop();
@@ -5766,6 +5787,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerPressed(e);
             WakeFrames();
+            if (IsTouch(e))
+            {
+                PressFinger(e);
+                return;
+            }
+
             var point = e.GetCurrentPoint(this);
             // Selection stall attribution: the window closes in the finally below and only produces a
             // sample when the selection changed inside it.
@@ -5868,6 +5895,12 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             TrackLookAtPointer(e.GetPosition(this));
+            if (IsTouch(e))
+            {
+                MoveFinger(e);
+                return;
+            }
+
             if (UpdateRectangleSelection(e.GetPosition(this), e.KeyModifiers))
             {
                 // The build select drag owns the pointer: no hover cursor, manipulator hover or
@@ -6102,6 +6135,12 @@ namespace LibFopSLop.Avalonia.Controls
         {
             base.OnPointerReleased(e);
             DiagnosticPointer("Pointer release.", e.GetPosition(this), e);
+            if (IsTouch(e))
+            {
+                LiftFinger(e);
+                return;
+            }
+
             if (e.InitialPressMouseButton == MouseButton.Middle && _voiceMiddleDown)
             {
                 _voiceMiddleDown = false;
@@ -6208,6 +6247,12 @@ namespace LibFopSLop.Avalonia.Controls
         protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
         {
             base.OnPointerCaptureLost(e);
+            if (UsesTouchGestures && e.Pointer.Type == PointerType.Touch)
+            {
+                LoseFinger(e.Pointer);
+                return;
+            }
+
             // A capture lost before the release (window deactivated, pointer stolen) never delivers the
             // physical button-up; drop the click/grab state instead of holding a phantom press.
             _scriptMouseButtonDown = false;
@@ -6967,6 +7012,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 var particleUpdateStart = Stopwatch.GetTimestamp();
                 _particles.SharesFairly = _ultraLite;
+                _particles.CloudShare = _ultraLite ? 0.25f : 1f;
                 _particles.Limit = _ultraLite ? Math.Min(ParticleLimit, UltraLiteParticleLimit) : ParticleLimit;
                 _particles.SetViewer(renderCameraPosition, WorldParticleSimulator.PixelMeterRatio(pixelHeight, Camera?.FieldOfView ?? WorldCamera.DefaultFieldOfView));
                 _particles.Update(particleDelta, Scene?.GetWind() ?? WorldWindField.Default, Scene?.GetRegionWinds());
@@ -8980,6 +9026,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            var cloudChanges = scene.AvatarCloudChanges;
             var version = scene.CaptureVersion();
             var selfAvatarId = scene.CaptureSelfAvatarPresentation().AvatarId;
             var cameraPosition = camera.CapturePose().Eye;
@@ -9015,7 +9062,8 @@ namespace LibFopSLop.Avalonia.Controls
                 // Capture the revision map only when something actually changed; doing it before
                 // these checks allocated a dictionary on every rendered frame.
                 pendingRevisions = scene.CaptureAvatarRevisions();
-                if (RemoteIncludedAvatarsChanged(pendingRevisions, avatarCount) == false)
+                if (cloudChanges == _preparedRemoteAvatarCloudChanges
+                    && RemoteIncludedAvatarsChanged(pendingRevisions, avatarCount) == false)
                 {
                     // The version may have moved only for avatars this overlay does not draw; the cached
                     // fragments would produce an identical mesh, so the merge/pack can be skipped.
@@ -9143,6 +9191,7 @@ namespace LibFopSLop.Avalonia.Controls
 
                     _preparedRemoteIncludedRevisions = includedRevisions;
                     _preparedRemoteAvatarCount = avatarCount;
+                    _preparedRemoteAvatarCloudChanges = cloudChanges;
                     Interlocked.Exchange(ref _pendingRemoteAvatarMesh, result.Mesh);
                     _lastRemoteAvatarBuildCompletedTimestamp = Stopwatch.GetTimestamp();
                     _preparedRemoteAvatarGeometryVersion = version.AvatarGeometryVersion;
@@ -10925,7 +10974,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 // Port of waterFogF.glsl getWaterFogViewNoClip: the part of the eye ray from the water
                 // surface to the fragment picks up the exponential water colour, and the scene colour is
-                // attenuated by 0.98^(length·density). The camera-relative plane gives es (the ray's
+                // attenuated by 0.98^(length*density). The camera-relative plane gives es (the ray's
                 // downward slope), the eye depth under water (e0) and the plane intersection.
                 vec3 applyWaterFog(vec3 color, vec3 position)
                 {
@@ -11426,7 +11475,7 @@ namespace LibFopSLop.Avalonia.Controls
                     }
 
                     // shadowUtil.glsl sampleDirectionalShadow: offset the lookup along the light by
-                    // (1 - N·L) * shadow_offset * 2 to move grazing surfaces away from their own
+                    // (1 - N.L) * shadow_offset * 2 to move grazing surfaces away from their own
                     // shadow texels; RenderShadowOffset defaults to 0.01.
                     vec3 shadowLight = normalize(uSunDirection);
                     float shadowFacing = clamp(max(dot(normal, shadowLight), 0.0), 0.0, 1.0);
@@ -12177,7 +12226,7 @@ namespace LibFopSLop.Avalonia.Controls
                             vec4 second = band < 1.0 ? TEX(uTerrain1, terrainUv) : (band < 2.0 ? TEX(uTerrain2, terrainUv) : TEX(uTerrain3, terrainUv));
                             // terrainF.glsl blends adjacent layers through the IMG_ALPHA_GRAD_2D ramp:
                             // u = composition fraction, v = low-frequency noise (LLSurfacePatch::eval
-                            // rand_val = noise2(global xy * 0.2222 / 34.45) * 0.75 + 0.5). The ramp holds the
+                            // rand_val = valueNoise(global xy * 0.2222 / 34.45) * 0.75 + 0.5). The ramp holds the
                             // weight of the lower layer. Linear without the ramp texture.
                             float layerBlend = fract(band);
                             if (uOcclusionTextureEnabled > 0.5)
@@ -13173,12 +13222,12 @@ namespace LibFopSLop.Avalonia.Controls
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
-                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragment));
                 shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\n#extension GL_OES_standard_derivatives : warn\nprecision mediump float;\n" + compatibilityFragment));
                 return shaderSources;
             }
 
-            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragment));
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\n#extension GL_OES_standard_derivatives : warn\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
@@ -13326,7 +13375,8 @@ namespace LibFopSLop.Avalonia.Controls
                     value += dot(value, value + 45.32);
                     return fract(value.x * value.y);
                 }
-                float noise2(vec2 value)
+                // Not noise2: GLSL has one of its own, and stricter compilers refuse a second
+                float valueNoise(vec2 value)
                 {
                     vec2 cell = floor(value);
                     vec2 local = fract(value);
@@ -13337,9 +13387,9 @@ namespace LibFopSLop.Avalonia.Controls
                 }
                 float cloudNoise(vec2 value)
                 {
-                    float result = noise2(value) * 0.55;
-                    result += noise2(value * 2.03 + vec2(17.1, 9.2)) * 0.3;
-                    result += noise2(value * 4.07 + vec2(-7.3, 31.7)) * 0.15;
+                    float result = valueNoise(value) * 0.55;
+                    result += valueNoise(value * 2.03 + vec2(17.1, 9.2)) * 0.3;
+                    result += valueNoise(value * 4.07 + vec2(-7.3, 31.7)) * 0.15;
                     return result;
                 }
                 vec4 cloudTexel(vec2 value)
@@ -13829,12 +13879,12 @@ namespace LibFopSLop.Avalonia.Controls
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
-                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragmentBody));
                 shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
                 return shaderSources;
             }
 
-            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragmentBody));
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
@@ -14076,12 +14126,12 @@ namespace LibFopSLop.Avalonia.Controls
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
-                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragmentBody));
                 shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
                 return shaderSources;
             }
 
-            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody));
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragmentBody));
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragmentBody));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
@@ -14297,7 +14347,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>
             {
-                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragmentBody),
+                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragmentBody),
                 ("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment),
             };
             if (profileType != GlProfileType.OpenGLES)
@@ -14390,12 +14440,12 @@ namespace LibFopSLop.Avalonia.Controls
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
-                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragment));
                 shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
                 return shaderSources;
             }
 
-            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision mediump float;\n" + modernFragment));
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + modernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + modernFragment));
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + compatibilityVertex, "#version 100\nprecision mediump float;\n" + compatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + modernVertex, "#version 150\n" + modernFragment));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + compatibilityVertex, "#version 120\n" + compatibilityFragment));
@@ -14442,12 +14492,12 @@ namespace LibFopSLop.Avalonia.Controls
             var shaderSources = new List<(string Name, string VertexShader, string FragmentShader)>();
             if (profileType == GlProfileType.OpenGLES)
             {
-                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment));
+                shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + ModernFragment));
                 shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment));
                 return shaderSources;
             }
 
-            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment));
+            shaderSources.Add(("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + ModernFragment));
             shaderSources.Add(("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment));
             shaderSources.Add(("GLSL 1.50", "#version 150\n" + ModernVertex, "#version 150\n" + ModernFragment));
             shaderSources.Add(("GLSL 1.20", "#version 120\n" + CompatibilityVertex, "#version 120\n" + CompatibilityFragment));
@@ -18670,7 +18720,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static uint CompileShader(OpenGlApi api, uint kind, string source)
         {
             var shader = api.CreateShader(kind);
-            api.ShaderSource(shader, 1, [source], [source.Length]);
+            api.ShaderSource(shader, 1, [source], [-1]);
             api.CompileShader(shader);
             api.GetShaderiv(shader, OpenGlApi.CompileStatus, out var compiled);
             if (compiled != 0)

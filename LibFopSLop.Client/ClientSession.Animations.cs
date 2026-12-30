@@ -89,7 +89,7 @@ namespace LibFopSLop.Client
             }
 
             ObserveAttachmentAnimationSources(animations, sources);
-            if (_movement is { } movement && animations.Any(animation => animation.Id == s_standUpAnimation) == true)
+            if (ArrivedAt is { } movement && animations.Any(animation => animation.Id == s_standUpAnimation) == true)
             {
                 _motion.ClearFlying(login, movement);
             }

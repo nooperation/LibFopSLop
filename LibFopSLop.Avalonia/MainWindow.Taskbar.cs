@@ -31,10 +31,10 @@ public partial class MainWindow
             return;
         }
 
-        bool? music = _musicState switch
+        bool? music = _music?.State switch
         {
-            "connecting" or "playing" or "reconnecting" => true,
-            "paused" => false,
+            MusicState.Connecting or MusicState.Playing or MusicState.Reconnecting => true,
+            MusicState.Paused => false,
             _ => null,
         };
         button.Show(new TaskbarState(true, model.UnreadForTaskbar, model.IsConnected, model.MuteAllAudio, model.IsDoNotDisturb, music, model.LongWorkProgress));

@@ -12,6 +12,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public sealed partial class MainViewModel
     {
+        /// <summary>Said when a teleport begins; a small screen shows its progress instead.</summary>
+        public const string TeleportStartedText = "Teleport started.";
+
         private void OnClientEvent(object? sender, ClientEvent clientEvent)
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -316,7 +319,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     HandleGroupNoticePage(noticePage);
                     break;
                 case RequestedGroupNoticeEvent requestedNotice:
-                    GroupNoticeDetailReceived?.Invoke(this, requestedNotice.Notice);
+                    _ = PassNoticeOnAsync(requestedNotice.Notice);
                     break;
                 case GroupInvitationEvent groupInvitation:
                     HandleGroupInvitation(groupInvitation);
@@ -444,8 +447,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                     ShowTeleportStage(DescribeTeleportStage("sending_dest"), startedTeleport.TeleportFlags);
                     // process_teleport_start / teleportCore: UISndTeleportOut as the teleport begins.
                     PlayUiSoundEvent(SoundIds.UiTeleportOut, "teleport");
-                    StatusDetail = "Teleport started.";
-                    Announcer.Announce("Teleport started.", AnnouncementPriority.Polite);
+                    StatusDetail = TeleportStartedText;
+                    Announcer.Announce(TeleportStartedText, AnnouncementPriority.Polite);
                     break;
                 case RemoteTeleportAcceptedEvent acceptedTeleport:
                     HandleRemoteTeleportAccepted(acceptedTeleport);

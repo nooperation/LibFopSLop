@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -47,10 +48,10 @@ public sealed class MusicStationTests
     [Fact]
     public void AStationThatStaysAwayIsGivenUpAfterFiveAttempts()
     {
-        var delays = Enumerable.Range(0, 5).Select(MainWindow.MusicRetryDelay).ToArray();
+        var delays = Enumerable.Range(0, 5).Select(MusicPlayer.RetryDelay).ToArray();
         Assert.All(delays, delay => Assert.NotNull(delay));
         Assert.Equal(delays.Order(), delays);
-        Assert.Null(MainWindow.MusicRetryDelay(5));
+        Assert.Null(MusicPlayer.RetryDelay(5));
     }
 
     [Fact]

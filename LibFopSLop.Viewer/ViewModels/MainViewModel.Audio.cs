@@ -85,7 +85,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var collision = SoundIds.CollisionSounds.Contains(trigger.SoundId);
             string? dropped = null;
-            if (trigger.ObjectId == trigger.OwnerId && trigger.OwnerId != SelfId && _settings.EnableGestureSounds == false)
+            if (IsTextOnly)
+            {
+                dropped = "text-only";
+            }
+            else if (trigger.ObjectId == trigger.OwnerId && trigger.OwnerId != SelfId && _settings.EnableGestureSounds == false)
             {
                 dropped = "gesture-sounds-off";
             }
@@ -149,9 +153,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             var settings = _settings;
             return new AudioLevels(
                 (float)settings.AudioLevelMaster,
-                settings.MuteSounds ? 0f : (float)settings.AudioLevelSfx,
+                settings.MuteSounds || IsTextOnly ? 0f : (float)settings.AudioLevelSfx,
                 settings.MuteUi ? 0f : (float)settings.AudioLevelUi,
-                settings.MuteAmbient ? 0f : (float)settings.AudioLevelAmbient,
+                settings.MuteAmbient || IsTextOnly ? 0f : (float)settings.AudioLevelAmbient,
                 Math.Clamp((float)settings.AudioLevelRolloff, 0f, 10f),
                 Math.Clamp((float)settings.AudioLevelUnderwaterRolloff, 0f, 10f),
                 Math.Clamp((float)settings.AudioLevelDoppler, 0f, 10f),
@@ -199,10 +203,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var underWater = RenderWaterHeight is { } water && pose.Eye.Z < water;
             PreloadUiSounds();
-            UpdateObjectSounds();
+            if (IsTextOnly == false)
+            {
+                UpdateObjectSounds();
+            }
+
             PlayPendingFootsteps(_session.Client);
             var levels = CurrentAudioLevels();
-            UpdateParcelMusicGain(new AudioMuteState(_settings.MuteAudio || (_settings.MuteWhenMinimized && IsWindowActive == false)));
+            UpdateParcelMusicGain(new AudioMuteState(_settings.MuteAudio || (_settings.MuteWhenMinimized && MusicGoesOnBehind == false && IsWindowActive == false)));
             UpdateWindNoise(levels);
             _audio.SoundLevels = QuieterSounds;
             _audio.Update(new AudioListener(position, at, up, velocity, underWater), levels, AudioNow);

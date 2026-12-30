@@ -648,6 +648,11 @@ namespace LibFopSLop.Tests
                         default:
                             Assert.Equal(GridFixture.Seed, request.RequestUri);
                             Interlocked.Increment(ref _seedRequests);
+                            if (IsSeedGone)
+                            {
+                                return new HttpResponseMessage(HttpStatusCode.NotFound);
+                            }
+
                             if (_seedRequests == FailSeedRequestNumber || FailEverySeedRequest)
                             {
                                 return new HttpResponseMessage(HttpStatusCode.InternalServerError);
@@ -811,6 +816,7 @@ namespace LibFopSLop.Tests
             public int Lookups => Volatile.Read(ref _lookupCount);
             public int FailFutureRequests { get; set; }
             public int FailSeedRequestNumber { get; set; }
+            public bool IsSeedGone { get; set; }
             public bool FailEverySeedRequest { get; set; }
 
             /// <summary>The seed request answered without InventoryAPIv3, as a simulator can right after a handover.</summary>

@@ -274,6 +274,13 @@ internal sealed class CopiedPictures : IGlPictures
         if (_lease is { } lease)
         {
             _lease = null;
+            if (OperatingSystem.IsWindows() == false)
+            {
+                // Windows locks a picture until it is finished. Elsewhere the window's thread reads the texture as it is, and
+                // without this showed some before the last things (the HUD) were drawn.
+                _context.GlContext.GlInterface.Finish();
+            }
+
             _textures[_current] = (_textures[_current].Texture, lease.PresentAsync());
         }
     }

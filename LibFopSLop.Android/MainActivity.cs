@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content;
 using Android.Content.PM;
 using Android.OS;
 using Android.Views;
@@ -14,22 +15,46 @@ namespace LibFopSLop.Phone;
     MainLauncher = true,
     Exported = true,
     LaunchMode = LaunchMode.SingleTask,
+    // Avalonia draws on a surface of its own; what lies behind it is empty, and its renderer took 30 MB
+    HardwareAccelerated = false,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.Density)]
 public sealed class MainActivity : AvaloniaMainActivity
 {
+    /// <summary>For what Android wants asked by an activity.</summary>
+    internal static MainActivity? Current { get; private set; }
+
+    /// <summary>The short shake that tells a finger was held long enough. Android leaves it out when the user has switched it off.</summary>
+    internal static void Buzz() => Current?.Window?.DecorView.PerformHapticFeedback(FeedbackConstants.LongPress);
+
     protected override void OnCreate(Bundle? savedInstanceState)
     {
 #if PHONE_TEST
         TakeTestSettings();
 #endif
+        // Android starts the activity anew when the user changes it
+        PhoneStyle.TextScale = Resources?.Configuration?.FontScale ?? 1;
         base.OnCreate(savedInstanceState);
+#if PHONE_TEST
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
+#endif
+        // Made anew or opened from the list of recent apps it gets the old intent again, whose notification was dealt with
+        if (savedInstanceState is null && Intent?.Flags.HasFlag(ActivityFlags.LaunchedFromHistory) != true)
+        {
+            OpenConversation(Intent);
+        }
+    }
+
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        OpenConversation(intent);
     }
 
     protected override void OnResume()
     {
         base.OnResume();
+        Current = this;
         PhoneApp.SetInFront(true);
     }
 
@@ -37,6 +62,46 @@ public sealed class MainActivity : AvaloniaMainActivity
     {
         PhoneApp.SetInFront(false);
         base.OnPause();
+    }
+
+    protected override void OnDestroy()
+    {
+        if (ReferenceEquals(Current, this))
+        {
+            Current = null;
+        }
+
+        // Android can keep a closed activity for long. It would keep its screen, with all that was drawn on it.
+        Content = null;
+        base.OnDestroy();
+    }
+
+    /// <summary>The notification of a message or a notice was tapped.</summary>
+    private static void OpenConversation(Intent? intent)
+    {
+        if (Guid.TryParse(intent?.GetStringExtra(PhoneNotifications.ConversationExtra), out var conversation))
+        {
+            PhoneApp.OpenConversation(conversation);
+        }
+        else if (Guid.TryParse(intent?.GetStringExtra(PhoneNotifications.NoticeExtra), out var notice))
+        {
+            PhoneApp.OpenNotice(notice);
+        }
+    }
+
+    /// <summary>The world is watched without a touch for minutes; for text the phone may sleep as with any other app.</summary>
+    public static void KeepScreenOn(bool isOn)
+    {
+#if !PHONE_TEST
+        if (isOn)
+        {
+            Current?.Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
+        }
+        else
+        {
+            Current?.Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
+        }
+#endif
     }
 
 #if PHONE_TEST

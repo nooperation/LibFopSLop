@@ -206,6 +206,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string OnlineText => Online.Length == 0 ? "Status unknown" : Online;
 
+        /// <summary>Second Life says "not online" of everybody who does not share it, so only of a friend who does is it true (LLPanelProfileSecondLife::updateOnlineStatus).</summary>
+        internal static string OnlineStatusOf(bool? online, bool isShared) => online switch
+        {
+            true => "Online",
+            false when isShared => "Offline",
+            _ => string.Empty,
+        };
+
         public IBrush OnlineBrush => Online switch
         {
             "Online" => OnlineBrushValue,
@@ -679,7 +687,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Notes = document.Notes ?? string.Empty;
                     ApplyMemberSince(ParseMemberSince(document.MemberSince));
                     SetAccountType(document.CustomerType);
-                    Online = document.Online ? "Online" : "Offline";
+                    Online = OnlineStatusOf(document.Online, IsSelf || _owner.FriendSharesOnline(AgentId));
                     HideAge = document.HideAge ?? false;
                     AllowPublish = document.AllowPublish;
                     CanEditHideAge = document.HideAge is not null;
@@ -695,7 +703,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     Notes = legacy.Notes;
                     ApplyMemberSince(legacy.MemberSince);
                     SetAccountType(legacy.CustomerType);
-                    Online = legacy.Online is { } online ? (online ? "Online" : "Offline") : string.Empty;
+                    Online = OnlineStatusOf(legacy.Online, IsSelf || _owner.FriendSharesOnline(AgentId));
                     HideAge = legacy.HideAge ?? false;
                     AllowPublish = legacy.AllowPublish ?? false;
                     CanEditHideAge = legacy.HideAge is not null;
@@ -1076,24 +1084,18 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private async Task JoinGroupAsync()
         {
-            var client = _owner.Client;
-            if (client is null || SelectedGroup is not { } group || _owner.ConfirmAsync is null)
-            {
-                return;
-            }
-
-            var fee = _selectedGroupFee;
-            var confirmed = await _owner.ConfirmAsync(
-                $"Join {group.Name}?",
-                fee > 0 ? $"Joining costs L${fee:N0}." : "Join this group?").ConfigureAwait(true);
-            if (confirmed == false)
+            if (SelectedGroup is not { } group)
             {
                 return;
             }
 
             try
             {
-                await client.Groups.JoinAsync(group.GroupId, fee, _owner.SessionToken).ConfigureAwait(true);
+                if (await _owner.JoinGroupAsync(group.GroupId, group.Name, _selectedGroupFee).ConfigureAwait(true) == false)
+                {
+                    return;
+                }
+
                 GroupStatus = $"Joined {group.Name}.";
                 await LoadSelectedGroupAsync().ConfigureAwait(true);
             }
@@ -1522,27 +1524,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The day in UTC, as the official profile shows it (panel_profile_secondlife.xml:17-21)
             var start = since.Value.UtcDateTime.Date;
             var now = TrueTime.UtcNow.UtcDateTime.Date;
-            var years = now.Year - start.Year;
-            var months = now.Month - start.Month;
-            var days = now.Day - start.Day;
-            if (days < 0)
-            {
-                months--;
-                var previousMonth = new DateTime(now.Year, now.Month, 1).AddMonths(-1);
-                days += DateTime.DaysInMonth(previousMonth.Year, previousMonth.Month);
-            }
-
-            if (months < 0)
-            {
-                years--;
-                months += 12;
-            }
-
             var totalDays = Math.Max(0, (int)(now - start).TotalDays);
-            var age = years > 0
-                ? $"{years} year{(years == 1 ? string.Empty : "s")} {months} month{(months == 1 ? string.Empty : "s")}"
-                : $"{months} month{(months == 1 ? string.Empty : "s")} {days} day{(days == 1 ? string.Empty : "s")}";
-            MemberSince = $"{start:d}\n({age}; {totalDays:N0} days)";
+            MemberSince = $"{start:d}\n({AccountAge.Text(DateOnly.FromDateTime(start), DateOnly.FromDateTime(now))}; {totalDays:N0} days)";
         }
 
         private async Task ResolvePartnerNameAsync(SecondLifeClient client, CancellationToken token)

@@ -8,6 +8,9 @@
     <!-- Android 10. OpenGL ES 3 and 64 bits are needed as well. -->
     <SupportedOSPlatformVersion>29</SupportedOSPlatformVersion>
     <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <!-- ForEmulator=true: for the emulator on a computer. A switch of our own, because RuntimeIdentifiers on the command
+         line would reach the libraries as well and break their builds. -->
+    <RuntimeIdentifiers Condition="'$(ForEmulator)' == 'true'">android-x64</RuntimeIdentifiers>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -17,12 +20,24 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <!-- Settings and caches are read and written by reflection, and bindings name properties: nothing may be cut away
-         before that has been gone through. Costs size only. -->
-    <PublishTrimmed>false</PublishTrimmed>
-    <AndroidLinkMode>None</AndroidLinkMode>
+    <!-- Compiled ahead of time, which Android's tools do only together with trimming. Only what comes with .NET is
+         trimmed: settings and caches are read and written by reflection, and bindings name properties. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- One image for everything would be copied into memory whole: 120 MB. -->
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <!-- The libraries never change without each other here, so code that mixes them is compiled ahead too: the first
+         picture comes after 0.94 s instead of 1.07 s. With compilebubblegenerics it would be 0.73 s, but text only
+         then takes 90 MB more. -->
+    <PublishReadyToRunCrossgen2ExtraArgs>--inputbubble</PublishReadyToRunCrossgen2ExtraArgs>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- As in the desktop viewer; why is in LibFopSLop.Avalonia.csproj. -->
+    <TieredPGO>false</TieredPGO>
+    <AndroidLinkMode>SdkOnly</AndroidLinkMode>
     <!-- PhoneTest=true makes a build that takes LIBFOPSLOP_ settings from whoever starts it, for tests over the cable.
          Any app on the phone could then drive the viewer, so never hand such a build out. -->
+    <EventSourceSupport Condition="'$(PhoneTest)' == 'true'">true</EventSourceSupport>
     <DefineConstants Condition="'$(PhoneTest)' == 'true'">$(DefineConstants);PHONE_TEST</DefineConstants>
   </PropertyGroup>
 
@@ -32,6 +47,46 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Its names, such as Button, are Avalonia's here -->
+    <Using Remove="Android.Widget" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\LibFopSLop.Viewer\LibFopSLop.Viewer.csproj" />
   </ItemGroup>
+
+  <!-- See MappedLibraries.cs. Only what is first needed after our own code has begun: not the base of Avalonia, not what the runtime starts with. -->
+  <ItemGroup>
+    <MappedLibrary Include="LibFopSLop.Viewer;LibFopSLop.Client;LibFopSLop.Protocol;LibFopSLop.Opus;LibFopSLop.Rlv;LibFopSLop.Jpeg2000" />
+    <MappedLibrary Include="LibFopSLop.WebRtc;Avalonia.Themes.Fluent2;Avalonia.Skia;Avalonia.OpenGL;SkiaSharp" />
+    <MappedLibrary Include="System.Linq.Expressions;System.Text.Json;System.Private.Xml;System.Net.Http;System.Text.RegularExpressions" />
+    <MappedLibrary Include="System.Security.Cryptography;System.Net.Security;System.Net.Sockets;System.Net.WebSockets" />
+  </ItemGroup>
+
+  <!-- Because of inputbubble: compiled all or none. With only the changed ones compiled anew the app ends at its start with
+       "MVID mismatch". link.flag is written each time the libraries were trimmed. -->
+  <Target Name="CompileAllAheadTogether" AfterTargets="ILLink" BeforeTargets="_PrepareForReadyToRunCompilation"
+          Inputs="$(IntermediateOutputPath)link.flag" Outputs="$(IntermediateOutputPath)together.flag">
+    <RemoveDir Directories="$(IntermediateOutputPath)R2R" />
+    <Touch Files="$(IntermediateOutputPath)together.flag" AlwaysCreate="true" />
+  </Target>
+
+  <Target Name="PackMappedLibraries" AfterTargets="_PrepareBuildApk">
+    <PropertyGroup>
+      <_MappedDirectory>lib/arm64-v8a/</_MappedDirectory>
+      <_MappedDirectory Condition="'$(ForEmulator)' == 'true'">lib/x86_64/</_MappedDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PackedLibrary Include="@(_ShrunkUserAssemblies);@(_ShrunkFrameworkAssemblies)" />
+      <_PackedLibrary Update="@(_PackedLibrary)" LibraryName="%(Filename)" />
+      <_MappedName Include="@(MappedLibrary)" LibraryName="%(Identity)" />
+      <_StoredLibrary Include="@(_PackedLibrary)" />
+      <_StoredLibrary Remove="@(_MappedName)" MatchOnMetadata="LibraryName" />
+      <_PackedLibrary Remove="@(_StoredLibrary)" />
+      <_ShrunkUserAssemblies Remove="@(_PackedLibrary)" />
+      <_ShrunkFrameworkAssemblies Remove="@(_PackedLibrary)" />
+      <FilesToAddToArchive Include="@(_PackedLibrary)" ArchivePath="$(_MappedDirectory)lib%(LibraryName).dll.so" />
+    </ItemGroup>
+    <Message Importance="high" Text="mapped: @(_PackedLibrary->'%(LibraryName)')" />
+  </Target>
 </Project>

@@ -167,7 +167,7 @@ namespace LibFopSLop.Client
         internal bool IsVoiceMuted(Guid id) => IsMuted(id, null, ObjectMuteFlags.DontMuteVoiceChat, includeTextFilter: false);
 
         /// <summary>
-        /// Matches LLMuteList::isMuted: object ids resolve to their linkset root, a mute whose <paramref name="flags"/>
+        /// Matches LLMuteList::isMuted: a mute of what an object hangs on covers the object, a mute whose <paramref name="flags"/>
         /// channel bit is set does not suppress that channel, and legacy by-name mutes match the supplied name.
         /// </summary>
         private bool IsMuted(Guid id, string? name = null, uint flags = 0, bool includeTextFilter = true)
@@ -177,10 +177,13 @@ namespace LibFopSLop.Client
                 return true;
             }
 
-            var target = id == Guid.Empty ? id : Objects.GetMuteTargetId(id);
-            if (_appliedMutes.TryGetValue(target, out var applied) == true && (flags & applied.Flags) == 0)
+            IReadOnlyList<Guid> targets = id == Guid.Empty ? [] : Objects.GetMuteTargetIds(id);
+            foreach (var target in targets)
             {
-                return true;
+                if (_appliedMutes.TryGetValue(target, out var applied) == true && (flags & applied.Flags) == 0)
+                {
+                    return true;
+                }
             }
 
             if (string.IsNullOrEmpty(name) == false && _appliedNameMutes.TryGetValue(name, out var appliedName) == true
@@ -191,7 +194,7 @@ namespace LibFopSLop.Client
 
             foreach (var mute in _serverMutes)
             {
-                var idMatches = mute.Id != Guid.Empty && mute.Id == target;
+                var idMatches = mute.Id != Guid.Empty && targets.Contains(mute.Id);
                 var nameMatches = mute.Id == Guid.Empty || mute.Type == ObjectMuteType.ByName;
                 if (idMatches == false
                     && (nameMatches == false || string.IsNullOrEmpty(name) == true || string.Equals(mute.Name, name, StringComparison.Ordinal) == false))
@@ -208,6 +211,19 @@ namespace LibFopSLop.Client
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Mutes an object for what its script asks. What an avatar wears has another id after the next sign-in, so it is
+        /// muted by name as well, or the mute would not last.
+        /// </summary>
+        internal async Task MuteAskingObjectAsync(Guid objectId, string objectName, CancellationToken token)
+        {
+            await ApplyMuteAsync(new ObjectMuteEntry(objectId, objectName, ObjectMuteType.Object, 0), token).ConfigureAwait(false);
+            if (Objects.IsWorn(objectId) == true && string.IsNullOrWhiteSpace(objectName) == false)
+            {
+                await ApplyMuteAsync(new ObjectMuteEntry(Guid.Empty, objectName, ObjectMuteType.ByName, 0), token).ConfigureAwait(false);
+            }
         }
 
         public async Task<ObjectMuteEntry> ApplyMuteAsync(ObjectMuteEntry entry, CancellationToken token)

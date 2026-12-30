@@ -140,6 +140,7 @@ namespace LibFopSLop.Client
                     // change). The destination simulator does not resend objects its child agent already received, so
                     // clearing them lost the whole new region until each object changed. Only circuit-scoped tables reset.
                     Objects.ResetCircuitScopedState();
+                    Objects.RetainRegions(handle => RegionGridDistance(handle, destinationHandle) <= 1);
                 }
                 else
                 {
@@ -194,7 +195,7 @@ namespace LibFopSLop.Client
                 _handshakeConfirmed = false;
                 _circuitConfirmed = false;
                 _movementRequest = null;
-                _movement = null;
+                ArrivedAt = null;
                 _movementRequestAcknowledged = false;
                 _movementRequestExpired = false;
                 _regionName = string.Empty;

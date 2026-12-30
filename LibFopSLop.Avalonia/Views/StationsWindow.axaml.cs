@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -65,24 +66,24 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void Play()
         {
-            if (_shell is null || Chosen is not { } station)
+            if (_shell?.Music is not { } music || Chosen is not { } station)
             {
                 return;
             }
 
             StatusText.Text = $"Connecting to {station.Name}…";
-            StatusText.Text = await _shell.PlayStationAsync(station) switch
+            StatusText.Text = await music.PlayStationAsync(station) switch
             {
-                "playing" => $"Playing {station.Name}.",
-                "blocked" => $"{station.Name} is not played: its address is blocked.",
-                "stopped" => string.Empty,
+                MusicState.Playing => $"Playing {station.Name}.",
+                MusicState.Blocked => $"{station.Name} is not played: its address is blocked.",
+                MusicState.Stopped => string.Empty,
                 _ => $"{station.Name} could not be played.",
             };
         }
 
         private void OnStopClick(object? sender, RoutedEventArgs e)
         {
-            _shell?.StopParcelMusic();
+            _shell?.Music?.Stop();
             StatusText.Text = "Stopped.";
         }
 

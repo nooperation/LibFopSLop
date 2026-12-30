@@ -214,6 +214,32 @@ namespace LibFopSLop.Client
             _deletes.Clear();
         }
 
+        /// <summary>
+        /// Forgets the objects of regions that are no longer near, whose circuits are closed. Without it each region walked
+        /// through stayed in memory. What the agent wears stays: it comes along.
+        /// </summary>
+        internal void RetainRegions(Func<ulong, bool> keep)
+        {
+            lock (_gate)
+            {
+                var agent = login().Agent;
+                WorldObjectSnapshot[] dropped = [.. _objects.Values.Where(state => keep(state.RegionHandle) == false && IsWornByAgent(RootOf(state)) == false)];
+                foreach (var state in dropped)
+                {
+                    var key = (state.RegionHandle, state.LocalId);
+                    UnindexChild(state.Id, state);
+                    _objects.Remove(state.Id);
+                    _localIds.Remove(key);
+                    _crcs.Remove(key);
+                    _textureEntries.Remove(state.Id);
+                    _mediaUrls.Remove(state.Id);
+                    _objectRemoved?.Invoke(state.Id);
+                }
+
+                bool IsWornByAgent(WorldObjectSnapshot root) => root.Id == agent || IsOwnRootAttachment(root);
+            }
+        }
+
         /// <summary>One object of a region the agent left, with the CRC that says which version of it this is.</summary>
         internal readonly record struct DepartedObject(WorldObjectSnapshot Snapshot, uint Crc);
 
@@ -3207,25 +3233,40 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>
-        /// Resolves a mute target the way LLMuteList::get_object_to_mute_from_id does: an object id is replaced by its
-        /// linkset root so muting a root also filters messages from its children.
+        /// The object and all it is linked to upwards: a mute of any of them covers the object. The official
+        /// get_object_to_mute_from_id (llmutelist.cpp:70) looks at the parent only, but not at one's own avatar.
         /// </summary>
-        internal Guid GetMuteTargetId(Guid id)
+        internal IReadOnlyList<Guid> GetMuteTargetIds(Guid id)
         {
+            var targets = new List<Guid>(3) { id };
             lock (_gate)
             {
-                var current = id;
-                var visited = new HashSet<Guid>();
-                while (visited.Add(current) == true
-                    && _objects.TryGetValue(current, out var state) == true
-                    && state.ParentLocalId != 0
-                    && _localIds.TryGetValue((state.RegionHandle, state.ParentLocalId), out var parent) == true)
+                while (TryGetParentId(targets[^1], out var parent) == true && targets.Contains(parent) == false)
                 {
-                    current = parent;
+                    targets.Add(parent);
                 }
-
-                return current;
             }
+
+            return targets;
+        }
+
+        /// <summary>True when an avatar wears the object. What is worn gets a new id every time its owner signs in.</summary>
+        internal bool IsWorn(Guid id)
+        {
+            var root = GetMuteTargetIds(id)[^1];
+            lock (_gate)
+            {
+                // Avatars are not among the objects: the root of what is worn has a parent all the same
+                return _objects.TryGetValue(root, out var state) == true && state.ParentLocalId != 0 && state.AttachmentState is not (null or 0);
+            }
+        }
+
+        private bool TryGetParentId(Guid id, out Guid parent)
+        {
+            parent = Guid.Empty;
+            return _objects.TryGetValue(id, out var state) == true
+                && state.ParentLocalId != 0
+                && _localIds.TryGetValue((state.RegionHandle, state.ParentLocalId), out parent) == true;
         }
 
         internal WorldObjectSnapshot? GetByLocalId(ulong regionHandle, uint localId)

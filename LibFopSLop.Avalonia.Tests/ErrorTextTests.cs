@@ -15,6 +15,15 @@ public sealed class ErrorTextTests
         Assert.Equal(expected, ErrorText.Describe(new InvalidOperationException(message)));
     }
 
+    [Theory]
+    [InlineData("GroupJoinRefused", "did not let you in")]
+    [InlineData("GroupMembershipLimitReached", "Leave one first")]
+    [InlineData("GroupJoinInsufficientFunds", "enough L$")]
+    public void WhyAGroupWasNotJoinedIsToldPlainly(string code, string expected)
+    {
+        Assert.Contains(expected, ErrorText.Describe(new GroupException(code)), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void StaleLandmarkReasonExplainsTheMissingRegion()
     {

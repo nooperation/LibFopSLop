@@ -161,6 +161,105 @@ namespace LibFopSLop.Tests
             }
         }
 
+        /// <summary>The region is still heard at the old address, but hears nothing any more.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ARegionThatTalksButDoesNotAnswerEndsTheSessionAfterAChangeOfAddress(bool answersPings)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var failures = client.Subscribe<ConnectionFailureEvent>();
+            using var reading = CancellationTokenSource.CreateLinkedTokenSource(token);
+            await using var reader = failures.ReadAllAsync(reading.Token).GetAsyncEnumerator(reading.Token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var failure = reader.MoveNextAsync().AsTask();
+                client.Diagnostics.ChangeAddress(reopen: false, look: true);
+                uint sequence = 200;
+                for (var second = 0; second < 20 && failure.IsCompleted == false; second++)
+                {
+                    grid.Simulator.Send(MessageId.CoarseLocationUpdate, sequence++, CoarseLocationsBody([(1, 2, 3)], [GridFixture.Agent], you: 0, preyIndex: -1), PacketFlags.None);
+                    if (answersPings)
+                    {
+                        for (var ping = 0; ping < 12; ping++)
+                        {
+                            grid.Simulator.Send(MessageId.CompletePingCheck, sequence++, [(byte)ping], PacketFlags.None);
+                        }
+                    }
+
+                    await Task.Delay(20, token);
+                    grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                    await Task.Delay(20, token);
+                }
+
+                if (answersPings)
+                {
+                    Assert.False(failure.IsCompleted);
+                    Assert.True(client.Diagnostics.GetSessionState().Connected);
+                    await reading.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => failure);
+                }
+                else
+                {
+                    Assert.True(await failure.WaitAsync(token));
+                    Assert.Equal("NetworkAddressChanged", reader.Current.Code);
+                }
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        /// <summary>Silence alone may pass; a region that has let go of the agent has no seed for it any more.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ASilentRegionWithoutTheAgentsSeedEndsTheSessionAtOnce(bool isSeedGone)
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var failures = client.Subscribe<ConnectionFailureEvent>();
+            using var reading = CancellationTokenSource.CreateLinkedTokenSource(token);
+            await using var reader = failures.ReadAllAsync(reading.Token).GetAsyncEnumerator(reading.Token);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var failure = reader.MoveNextAsync().AsTask();
+                var before = grid.SeedRequests;
+                grid.IsSeedGone = isSeedGone;
+                for (var second = 0; second < 30 && failure.IsCompleted == false; second++)
+                {
+                    grid.Clock.Advance(TimeSpan.FromSeconds(1));
+                    await Task.Delay(20, token);
+                }
+
+                Assert.True(grid.SeedRequests > before);
+                if (isSeedGone)
+                {
+                    Assert.True(await failure.WaitAsync(token));
+                    Assert.Equal("AgentForgottenByRegion", reader.Current.Code);
+                }
+                else
+                {
+                    Assert.False(failure.IsCompleted);
+                    Assert.True(client.Diagnostics.GetSessionState().Connected);
+                    await reading.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => failure);
+                }
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         /// <summary>After a change of network a region answers the circuit's announcement, and pings, but has nothing more to say.</summary>
         [Theory]
         [InlineData(false)]

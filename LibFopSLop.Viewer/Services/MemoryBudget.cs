@@ -163,13 +163,36 @@ namespace LibFopSLop.Avalonia.Services
         public TimeSpan QuietInterval { get; init; } = TimeSpan.FromMinutes(10);
 
         /// <summary>
+        /// Compacts whenever the process grew by this much since the last time, at most every
+        /// <see cref="CompactionInterval"/>, and between two touches of the screen unless it grew by twice as much. Zero, for a
+        /// desktop, disables it: there the pause is up to 0.7 s.
+        /// </summary>
+        public long CompactionGrowthBytes { get; init; }
+
+        /// <summary>
+        /// For a phone, where the system closes the largest apps first. Left to itself the heap grew to 1.4 GB with 0.5 GB of it
+        /// in use. The shared array pool also lets go only at full collections. A compaction takes 240 ms there,
+        /// about two in ten minutes of walking around.
+        /// </summary>
+        public static MemoryBudgetOptions Phone { get; } = new()
+        {
+            PhysicalFraction = 0.15,
+            MinimumBytes = 800L * 1024 * 1024,
+            MaximumBytes = 2L * 1024 * 1024 * 1024,
+            CompactionInterval = TimeSpan.FromMinutes(1),
+            RequestedCompactionInterval = TimeSpan.FromMinutes(1),
+            RequestedCompactionFragmentationBytes = 128L * 1024 * 1024,
+            CompactionGrowthBytes = 256L * 1024 * 1024,
+        };
+
+        /// <summary>
         /// Environment overrides: <c>LIBFOPSLOP_MEMORY_BUDGET_MB</c> (absolute budget in MB),
         /// <c>LIBFOPSLOP_MEMORY_BUDGET_PERCENT</c> (percent of physical memory, 10–90), and
         /// <c>LIBFOPSLOP_MEMORY_TRIM=0</c> (monitor only).
         /// </summary>
         public static MemoryBudgetOptions FromEnvironment()
         {
-            var options = new MemoryBudgetOptions();
+            var options = OperatingSystem.IsAndroid() ? MemoryBudgetOptions.Phone : new MemoryBudgetOptions();
             if (long.TryParse(
                     Environment.GetEnvironmentVariable("LIBFOPSLOP_MEMORY_BUDGET_MB"),
                     NumberStyles.Integer,
@@ -309,10 +332,17 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompactionAfterBytes;
         private long _levelChanges;
         private string? _requestedCompactionReason;
+        private (long From, TimeSpan[] Delays, string Reason, bool WaitsForQuiet)? _plannedCompactions;
+        private static readonly TimeSpan s_usedTime = TimeSpan.FromSeconds(20);
+        // Again when the array pools have let go of what was unused for a minute
+        private static readonly TimeSpan[] s_afterUse = [TimeSpan.Zero, TimeSpan.FromSeconds(66), TimeSpan.FromSeconds(72)];
+        private long _smallHeapGrowthBytes;
+        private long _lastCompactionAfterHeap;
         internal const long QuietCompactionWorthwhileBytes = 128L * 1024 * 1024;
         // Much more than the collector needs between two collections (250 MB with a crowd in view), or every round would compact
         internal const long QuietUnusedWorthwhileBytes = 512L * 1024 * 1024;
         private static readonly TimeSpan s_backgroundCollectionTime = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan s_untouchedTime = TimeSpan.FromSeconds(3);
         internal static readonly TimeSpan TidyInterval = TimeSpan.FromSeconds(10);
         private long _lastTidy;
         internal static readonly TimeSpan ReleaseCollectionDelay = TimeSpan.FromSeconds(30);
@@ -327,6 +357,7 @@ namespace LibFopSLop.Avalonia.Services
         private long _quietRounds;
         private long _requestedCompactionWorthwhileBytes;
         private long _requestedCompactions;
+        private readonly long _started;
         private long _lastUserActivity;
         private long _idleCompactionActivity = long.MinValue;
         private long _requestedCompactionsSkipped;
@@ -350,7 +381,8 @@ namespace LibFopSLop.Avalonia.Services
             _options = options;
             _provider = provider;
             _time = time;
-            _lastUserActivity = time.GetTimestamp();
+            _started = time.GetTimestamp();
+            _lastUserActivity = _started;
             _compact = compact ?? CompactHeap;
             _collectInBackground = collectInBackground ?? CollectInBackground;
             _quietInterval = options.QuietInterval;
@@ -510,6 +542,9 @@ namespace LibFopSLop.Avalonia.Services
                 RequestIdleCompaction();
                 CollectReleased();
                 TidyWhileQuiet();
+                RequestCompactionAfterGrowth();
+                PlanAfterUse();
+                RunPlannedCompaction();
                 RunRequestedCompaction();
             }
             catch (Exception exception)
@@ -771,11 +806,100 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>
+        /// One compaction after each of <paramref name="delays"/>, however little it may give back: for a view that was closed, where
+        /// what it held is known to be free. Another call replaces the plan, one without times calls it off.
+        /// </summary>
+        public void CompactAfter(string reason, params TimeSpan[] delays)
+        {
+            lock (_gate)
+            {
+                _plannedCompactions = delays.Length > 0 ? (_time.GetTimestamp(), delays, reason, false) : null;
+            }
+        }
+
+        /// <summary>
+        /// For a small heap, as without the 3D world: by how much it may have grown since the last compaction before it is
+        /// compacted again, once nothing was touched for a while. 0 for never. Everything else here waits for a hundred times
+        /// what looking at one picture leaves behind.
+        /// </summary>
+        public long SmallHeapGrowthBytes
+        {
+            get => Volatile.Read(ref _smallHeapGrowthBytes);
+            set => Volatile.Write(ref _smallHeapGrowthBytes, value);
+        }
+
+        private void PlanAfterUse()
+        {
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                if (SmallHeapGrowthBytes <= 0
+                    || _hasCompacted == false
+                    || _plannedCompactions is not null
+                    || _lastStatus.HeapBytes + _lastStatus.UnusedCommittedBytes - _lastCompactionAfterHeap < SmallHeapGrowthBytes
+                    || _time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) < s_usedTime
+                    || _time.GetElapsedTime(_lastCompactionTimestamp, now) < _options.CompactionInterval)
+                {
+                    return;
+                }
+
+                _plannedCompactions = (now, s_afterUse, "used", true);
+            }
+        }
+
+        private void RunPlannedCompaction()
+        {
+            string reason;
+            MemoryStatus status;
+            long now;
+            lock (_gate)
+            {
+                now = _time.GetTimestamp();
+                if (_plannedCompactions is not { } planned || _time.GetElapsedTime(planned.From, now) < planned.Delays[0]
+                    || (planned.WaitsForQuiet && _time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) < s_untouchedTime))
+                {
+                    return;
+                }
+
+                _plannedCompactions = planned.Delays.Length > 1 ? planned with { Delays = planned.Delays[1..] } : null;
+                // It does what any other request waits for
+                _requestedCompactionReason = null;
+                if (_options.TrimmingEnabled == false)
+                {
+                    return;
+                }
+
+                reason = planned.Reason;
+                status = _lastStatus;
+            }
+
+            RunCompaction(status, now, reason, adjustInterval: false);
+        }
+
+        /// <summary>
         /// Records user input (pointer, key, wheel). Cheap enough for every pointer move; safe from any thread.
         /// </summary>
         public void NotifyUserActivity()
         {
             Volatile.Write(ref _lastUserActivity, _time.GetTimestamp());
+        }
+
+        private void RequestCompactionAfterGrowth()
+        {
+            lock (_gate)
+            {
+                var now = _time.GetTimestamp();
+                var isTouched = _time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) < s_untouchedTime;
+                if (_options.CompactionGrowthBytes <= 0
+                    || _lastStatus.ProcessBytes - _lastCompactionAfterBytes < _options.CompactionGrowthBytes * (isTouched ? 2 : 1)
+                    || _time.GetElapsedTime(_hasCompacted ? _lastCompactionTimestamp : _started, now) < _options.CompactionInterval)
+                {
+                    return;
+                }
+
+                _requestedCompactionReason = "growth";
+                _requestedCompactionWorthwhileBytes = 0;
+            }
         }
 
         private void RequestIdleCompaction()
@@ -921,6 +1045,7 @@ namespace LibFopSLop.Avalonia.Services
                 _lastCompactionMilliseconds = elapsed.TotalMilliseconds;
                 _lastCompactionBeforeBytes = before.ProcessBytes;
                 _lastCompactionAfterBytes = after.ProcessBytes;
+                _lastCompactionAfterHeap = after.HeapBytes + after.UnusedCommittedBytes;
                 _bytesTrimmedSinceGen2 = 0;
                 _gen2AtLastTrim = after.Gen2Collections;
                 _lastCompactionReason = reason;

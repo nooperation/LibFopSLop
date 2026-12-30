@@ -187,6 +187,7 @@ public sealed class NotificationHistoryTests
             GroupName = "G",
         };
         taken.MarkAttachmentTaken();
+        taken.IsUnread = true;
         var rows = new List<NotificationHistoryEntry>
         {
             new(NotificationHistoryTab.System, "UserGiveItem", "Offer", "m", "Bob", time.AddMinutes(4))
@@ -206,6 +207,8 @@ public sealed class NotificationHistoryTests
         Assert.Equal("GroupNotice", restored[0].NotificationName);
         Assert.Equal(notice, restored[0].Notice);
         Assert.False(restored[0].HasAttachment);
+        Assert.True(restored[0].IsUnread);
+        Assert.False(restored[1].IsUnread);
         Assert.Equal("G", restored[0].GroupName);
         Assert.Equal(invitation, restored[1].Invitation);
         Assert.True(restored[1].CanJoin);
@@ -213,6 +216,29 @@ public sealed class NotificationHistoryTests
         Assert.Equal(time.AddMinutes(1), restored[2].ReceivedAt);
         Assert.True(restored[3].IsCaution);
         Assert.Equal(NotificationHistoryTab.System, restored[3].Tab);
+    }
+
+    [Fact]
+    public void NoticesStayUnreadUntilOpened()
+    {
+        var history = new NotificationHistoryViewModel(null!);
+        var changes = 0;
+        var entries = Enumerable.Range(0, 3)
+            .Select(index => new NotificationHistoryEntry(NotificationHistoryTab.GroupNotices, "GroupNotice", $"n{index}", "m", string.Empty, DateTimeOffset.UtcNow) { IsUnread = true })
+            .ToArray();
+        foreach (var entry in entries)
+        {
+            history.Add(entry);
+        }
+
+        history.Changed += (_, _) => changes++;
+        history.MarkNoticesRead(entries[1]);
+        history.MarkNoticesRead(entries[1]);
+        Assert.Equal((2, 1), (history.UnreadNotices, changes));
+        entries[0].IsExpanded = true;
+        Assert.Equal(1, history.UnreadNotices);
+        history.MarkNoticesRead();
+        Assert.Equal((0, 2), (history.UnreadNotices, changes));
     }
 
     [Fact]

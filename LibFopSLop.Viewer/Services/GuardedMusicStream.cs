@@ -61,7 +61,8 @@ namespace LibFopSLop.Avalonia.Services
         /// Connects to <paramref name="address"/>, which the caller has cleared, and to nothing else without
         /// <paramref name="approve"/>. Throws <see cref="MusicStreamBlockedException"/> when a hop is refused.
         /// </summary>
-        public static async Task<GuardedMusicStream> OpenAsync(Uri address, StreamHopApproval approve, CancellationToken cancellationToken)
+        /// <param name="isServed">For a player that wants an address, <see cref="LocalUrl"/>; otherwise <see cref="CopyToAsync"/> gives the audio.</param>
+        public static async Task<GuardedMusicStream> OpenAsync(Uri address, StreamHopApproval approve, CancellationToken cancellationToken, bool isServed = true)
         {
             var stream = new GuardedMusicStream(approve);
             try
@@ -70,7 +71,11 @@ namespace LibFopSLop.Avalonia.Services
                 stream._approvedHosts.Add(LinkSafety.HostOf(address));
                 stream._firstResponse = await stream.ConnectAsync(address, askForHops: true, linked.Token).ConfigureAwait(false);
                 stream.IsFile = stream._firstResponse.Content.Headers.ContentLength is not null;
-                stream.Listen();
+                if (isServed)
+                {
+                    stream.Listen();
+                }
+
                 return stream;
             }
             catch
@@ -85,6 +90,20 @@ namespace LibFopSLop.Avalonia.Services
             _lifetime.Cancel();
             _listener?.Stop();
             Interlocked.Exchange(ref _firstResponse, null)?.Dispose();
+        }
+
+        /// <summary>Hands the audio on to a player in this process, until the station ends it or this is disposed.</summary>
+        public async Task CopyToAsync(Stream output)
+        {
+            using var upstream = Interlocked.Exchange(ref _firstResponse, null) ?? throw new InvalidOperationException("The audio was handed on already.");
+            try
+            {
+                await RelayAsync(upstream, TitlesIn(upstream), output).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (IsEnd(exception))
+            {
+                NoteEnd(exception);
+            }
         }
 
         /// <summary>Diagnostics: ends the connection from the far side, as a server does that goes away.</summary>
@@ -247,44 +266,56 @@ namespace LibFopSLop.Avalonia.Services
                         return;
                     }
 
-                    _playing = upstream;
-                    await using var input = await upstream.Content.ReadAsStreamAsync(_lifetime.Token).ConfigureAwait(false);
-                    var buffer = new byte[16 * 1024];
-                    while (true)
-                    {
-                        // A lost network does not end the connection: without a limit the music would be silent for good.
-                        var read = await input.ReadAsync(buffer, _lifetime.Token).AsTask().WaitAsync(LongestSilence, _lifetime.Token).ConfigureAwait(false);
-                        if (read == 0)
-                        {
-                            break;
-                        }
-
-                        if (titles is not null)
-                        {
-                            read = titles.KeepAudio(buffer.AsSpan(0, read));
-                            if (titles.Title != Title)
-                            {
-                                Title = titles.Title;
-                                TitleChanged?.Invoke();
-                            }
-                        }
-
-                        await output.WriteAsync(buffer.AsMemory(0, read), _lifetime.Token).ConfigureAwait(false);
-                        Interlocked.Add(ref _bytesRelayed, read);
-                    }
+                    await RelayAsync(upstream, titles, output).ConfigureAwait(false);
                 }
             }
-            catch (Exception exception) when (exception is OperationCanceledException or IOException or HttpRequestException
-                or SocketException or ObjectDisposedException or TimeoutException or MusicStreamBlockedException)
+            catch (Exception exception) when (IsEnd(exception))
             {
-                if (_lifetime.IsCancellationRequested == false)
-                {
-                    DiagnosticsHub.Record("parcel-music", "Music connection ended.", new { error = exception.Message });
-                }
+                NoteEnd(exception);
             }
             finally
             {
                 upstream?.Dispose();
+            }
+        }
+
+        private async Task RelayAsync(HttpResponseMessage upstream, IcyTitles? titles, Stream output)
+        {
+            _playing = upstream;
+            await using var input = await upstream.Content.ReadAsStreamAsync(_lifetime.Token).ConfigureAwait(false);
+            var buffer = new byte[16 * 1024];
+            while (true)
+            {
+                // A lost network does not end the connection: without a limit the music would be silent for good.
+                var read = await input.ReadAsync(buffer, _lifetime.Token).AsTask().WaitAsync(LongestSilence, _lifetime.Token).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                if (titles is not null)
+                {
+                    read = titles.KeepAudio(buffer.AsSpan(0, read));
+                    if (titles.Title != Title)
+                    {
+                        Title = titles.Title;
+                        TitleChanged?.Invoke();
+                    }
+                }
+
+                await output.WriteAsync(buffer.AsMemory(0, read), _lifetime.Token).ConfigureAwait(false);
+                Interlocked.Add(ref _bytesRelayed, read);
+            }
+        }
+
+        private static bool IsEnd(Exception exception) => exception is OperationCanceledException or IOException or HttpRequestException
+            or SocketException or ObjectDisposedException or TimeoutException or MusicStreamBlockedException;
+
+        private void NoteEnd(Exception exception)
+        {
+            if (_lifetime.IsCancellationRequested == false)
+            {
+                DiagnosticsHub.Record("parcel-music", "Music connection ended.", new { error = exception.Message });
             }
         }
 

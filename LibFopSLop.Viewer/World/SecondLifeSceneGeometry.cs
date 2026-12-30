@@ -1209,6 +1209,16 @@ namespace LibFopSLop.Avalonia.World
         private static readonly Stack<List<WorldVertex>> s_vertexListPool = new();
         private static readonly Stack<List<uint>> s_indexListPool = new();
 
+        /// <summary>For a view that is closed.</summary>
+        internal static void DropPooledLists()
+        {
+            lock (s_buildPoolGate)
+            {
+                s_vertexListPool.Clear();
+                s_indexListPool.Clear();
+            }
+        }
+
         private static List<WorldVertex> RentVertexList()
         {
             lock (s_buildPoolGate)
@@ -1460,40 +1470,57 @@ namespace LibFopSLop.Avalonia.World
             var lastGeneration = 0L;
             while (true)
             {
-                StaticCellBuildContext? context;
-                long generation;
-                lock (s_cellPoolGate)
-                {
-                    while (s_cellPoolGeneration == lastGeneration)
-                    {
-                        Monitor.Wait(s_cellPoolGate);
-                    }
+                lastGeneration = RunNextStaticCellBatch(lastGeneration);
+            }
+        }
 
-                    generation = s_cellPoolGeneration;
-                    LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
-                    lastGeneration = generation;
-                    context = s_cellPoolContext;
-                }
+        // Not part of the loop: a waiting thread would keep what it built last, and with it the whole scene of that time
+        // (100 MB in Ahern after the 3D world was closed)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static long RunNextStaticCellBatch(long lastGeneration)
+        {
+            WaitForStaticCellBatch(lastGeneration);
+            StaticCellBuildContext? context;
+            long generation;
+            lock (s_cellPoolGate)
+            {
+                generation = s_cellPoolGeneration;
+                context = s_cellPoolContext;
+            }
 
-                // The caller may have built every cell itself and cleared the context before this
-                // helper woke up; that generation is already finished.
-                if (context is null)
-                {
-                    continue;
-                }
+            // The caller may have built every cell itself and cleared the context before this
+            // helper woke up; that generation is already finished.
+            if (context is null)
+            {
+                return generation;
+            }
 
-                try
+            LibFopSLop.Avalonia.Services.FrameThreadPolicy.ApplyToWorkerThread();
+            try
+            {
+                RunStaticCellItems(context, generation, isCaller: false);
+            }
+            catch (Exception exception)
+            {
+                DiagnosticsHub.Record("renderer", "Static cell worker failed.", new
                 {
-                    RunStaticCellItems(context, generation, isCaller: false);
-                }
-                catch (Exception exception)
+                    type = exception.GetType().Name,
+                    message = exception.Message,
+                    stack = exception.StackTrace,
+                });
+            }
+
+            return generation;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void WaitForStaticCellBatch(long lastGeneration)
+        {
+            lock (s_cellPoolGate)
+            {
+                while (s_cellPoolGeneration == lastGeneration)
                 {
-                    DiagnosticsHub.Record("renderer", "Static cell worker failed.", new
-                    {
-                        type = exception.GetType().Name,
-                        message = exception.Message,
-                        stack = exception.StackTrace,
-                    });
+                    Monitor.Wait(s_cellPoolGate);
                 }
             }
         }

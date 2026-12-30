@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A cube, what everything in the world is built from. Drawn for this app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:pathData="M54,32 L73,43 L54,54 L35,43 Z" android:fillColor="#FFFFFFFF" />
+  <path android:pathData="M33.5,46 L52.5,57 L52.5,78 L33.5,67 Z" android:fillColor="#B3FFFFFF" />
+  <path android:pathData="M74.5,46 L55.5,57 L55.5,78 L74.5,67 Z" android:fillColor="#80FFFFFF" />
+</vector>

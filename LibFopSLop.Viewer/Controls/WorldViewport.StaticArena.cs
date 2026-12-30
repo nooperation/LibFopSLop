@@ -198,7 +198,7 @@ namespace LibFopSLop.Avalonia.Controls
                 """;
             var sources = new List<(string Name, string VertexShader, string FragmentShader)>
             {
-                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision mediump float;\n" + ModernFragment),
+                ("GLSL ES 3.00", "#version 300 es\nprecision highp float;\n" + ModernVertex, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + ModernFragment),
                 ("GLSL ES 1.00", "#version 100\nprecision highp float;\n" + CompatibilityVertex, "#version 100\nprecision mediump float;\n" + CompatibilityFragment),
             };
             if (profileType != GlProfileType.OpenGLES)

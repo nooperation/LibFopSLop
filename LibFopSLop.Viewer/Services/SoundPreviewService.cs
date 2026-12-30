@@ -11,7 +11,7 @@ namespace LibFopSLop.Avalonia.Services
     /// Reads Ogg Vorbis metadata and previews sounds through the shared voice device layer. Parcel music streams
     /// still use Media Foundation (MP3/AAC decoding has no in-tree port yet).
     /// </summary>
-    public sealed class SoundPreviewService : IDisposable
+    public sealed class SoundPreviewService : IMusicOutput
     {
         private IVoiceAudioDevice? _device;
         private ClipPlaybackSource? _clip;

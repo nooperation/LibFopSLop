@@ -276,7 +276,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private async Task RemoveAsync()
+        public async Task RemoveAsync()
         {
             var client = _owner.Client;
             if (client is null || SelectedEntry is not { } entry)

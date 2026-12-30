@@ -89,7 +89,6 @@ public partial class MainWindow : Window
     private SnapshotWindow? _snapshotWindow;
     private ViewerPanelsWindow? _viewerPanelsWindow;
     private AboutLandWindow? _aboutLandWindow;
-    private readonly SoundPreviewService _parcelMusic = new();
     private readonly Dictionary<Guid, GroupWindow> _groupWindows = [];
     private readonly Dictionary<Guid, ObjectPropertiesWindow> _objectPropertiesWindows = [];
     private ObjectEditWindow? _objectEditWindow;
@@ -129,8 +128,6 @@ public partial class MainWindow : Window
         TakeWorldViewOutOfItsTab();
         SetOverlayCache(true);
         PropertyChanged += OnWindowStateChanged;
-        _parcelMusic.MusicTitleChanged += OnMusicTitleChanged;
-        _parcelMusic.PlaybackStopped += OnMusicEnded;
         StartForegroundWatch();
         StartLagHistory();
         _hoverTipRefreshTimer = new DispatcherTimer(DispatcherPriority.Default)
@@ -376,7 +373,7 @@ public partial class MainWindow : Window
         viewModel.MapRequested += OnMapRequested;
         viewModel.MapFocusRequested += OnMapFocusRequested;
         viewModel.ChatLinkLabelsChanged += OnChatLinkLabelsChanged;
-        viewModel.UrlRulesChanged += OnUrlRulesChanged;
+        AttachMusic(viewModel);
         LinkText.Host = this;
         viewModel.ZoomToObjectRequested += (_, target) => FrameInWorld(target.ObjectId, target.Position);
         viewModel.CategoryBeaconsRequested += (_, beacons) =>
@@ -396,7 +393,6 @@ public partial class MainWindow : Window
         viewModel.EventReminderDue += OnEventReminderDue;
         viewModel.TimerDue += OnTimerDue;
         viewModel.SleepTimerNear += OnSleepTimerNear;
-        viewModel.SleepTimerDue += (_, _) => StopParcelMusic();
         viewModel.GroupTagPlacesRequested += OnGroupTagPlacesRequested;
         viewModel.AllNoticesRequested += OnAllNoticesRequested;
         viewModel.PlaceSettingsRequested += OnPlaceSettingsRequested;
@@ -405,7 +401,6 @@ public partial class MainWindow : Window
         viewModel.AttentionRequested += OnAttentionRequested;
         viewModel.MessagePopupRequested += OnMessagePopupRequested;
         viewModel.RegionRestartWarned += OnRegionRestartWarned;
-        viewModel.ParcelMusicGainChanged += (_, _) => FadeParcelMusic();
         viewModel.ObjectInspectRequested += OnObjectInspectRequested;
         viewModel.WornListRequested += OnWornListRequested;
         viewModel.SavedChatsOfRequested += (_, account) => ShowSavedChats()?.ShowChatWith(account);
@@ -517,7 +512,7 @@ public partial class MainWindow : Window
 
         if (e.PropertyName == nameof(MainViewModel.SoundOutputId))
         {
-            MoveMusic();
+            _music?.Move();
         }
 
         if (e.PropertyName == nameof(MainViewModel.UsesMediaKeys))
@@ -3006,10 +3001,8 @@ public partial class MainWindow : Window
         }
 
         await StopFilmAsync();
-        ForgetMusicRetries();
         _mediaKeys?.Dispose();
-        _parcelMusic.Stop();
-        _parcelMusic.Dispose();
+        _music?.Dispose();
         RememberMainWindowPlacement(_viewModel.Settings);
         RememberSidePanels(_viewModel.Settings);
         _viewModel.Settings.Save();

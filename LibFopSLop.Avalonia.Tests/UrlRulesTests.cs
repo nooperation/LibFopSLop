@@ -95,7 +95,7 @@ namespace LibFopSLop.Avalonia.Tests
         {
             var address = new Uri("https://a.radio.example.com:8000/stream#x");
             var request = new UrlPermissionRequest(address, UrlUse.Music, LinkSafety.Check(address.AbsoluteUri), "", "", "");
-            UrlPermissionAnswer Answer(UrlPermissionChoice choice, bool stop = false) => UrlPermissionWindow.CreateAnswer(request, choice, stop);
+            UrlPermissionAnswer Answer(UrlPermissionChoice choice, bool stop = false) => UrlPermissionAnswer.Of(request, choice, stop);
 
             Assert.Equal(new UrlPermissionAnswer(true, null, false), Answer(UrlPermissionChoice.Allow));
             Assert.Equal(new UrlPermissionAnswer(false, null, false), Answer(UrlPermissionChoice.Block, stop: true));

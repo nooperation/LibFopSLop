@@ -42,6 +42,7 @@ namespace LibFopSLop.Avalonia.Services
             // while Save keeps writing the camelCase form.
             PropertyNameCaseInsensitive = true,
             Converters = { new JsonStringEnumConverter() },
+            TypeInfoResolver = OwnFileTypes.Resolver,
         };
 
         // Account
@@ -344,6 +345,9 @@ namespace LibFopSLop.Avalonia.Services
         /// meshes, textures and avatar animation are not loaded. Set it before opening the tab on a weak machine.
         /// </summary>
         public bool WorldHudOnly { get; set; }
+
+        /// <summary>The phone opens with the 3D world instead of text only.</summary>
+        public bool StartsInWorld { get; set; }
 
         /// <summary>
         /// Lite mode for weak machines and small screens: a deliberately non-official render path (clustered avatar
@@ -1359,7 +1363,7 @@ namespace LibFopSLop.Avalonia.Services
                 settings._fileText = json;
                 return settings;
             }
-            catch (JsonException exception)
+            catch (Exception exception) when (exception is JsonException or NotSupportedException)
             {
                 Debug.WriteLine($"Could not parse viewer settings: {exception}");
                 UnreadableCopyPath = MoveAside(path, DateTime.Now) ?? UnreadableCopyPath;

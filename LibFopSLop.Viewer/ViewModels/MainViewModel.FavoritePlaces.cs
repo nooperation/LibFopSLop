@@ -4,7 +4,8 @@ using LibFopSLop.Client;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>A landmark in the Favorites folder.</summary>
-    public sealed record FavoritePlace(Guid ItemId, string Name, string Description);
+    /// <param name="LinkId">The link in the folder when the landmark itself lies elsewhere.</param>
+    public sealed record FavoritePlace(Guid ItemId, string Name, string Description, Guid LinkId = default);
 
     /// <summary>
     /// The landmarks of the inventory's Favorites folder, one click away (LLFavoritesBarCtrl::collectFavoriteItems and
@@ -44,6 +45,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 FavoritePlaces = CollectFavoritePlaces(contents);
                 HasReadFavoritePlaces = true;
+                OnPropertyChanged(nameof(FavoritePlaces));
                 _ = RememberStartPlacesAsync(client, FavoritePlaces, _sessionLifetime.Token);
                 return true;
             }
@@ -123,7 +125,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 .Select(static item => new FavoritePlace(item.Id, item.Name, item.Description))
                 .Concat(contents.Links
                     .Where(static link => link.IsFolderLink == false && link.Item?.AssetType == LandmarkAssetType)
-                    .Select(static link => new FavoritePlace(link.TargetId, link.Item!.Name, link.Item.Description)));
+                    .Select(static link => new FavoritePlace(link.TargetId, link.Item!.Name, link.Item.Description, link.Id)));
             return places.DistinctBy(static place => place.ItemId).OrderBy(static place => place.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
         }
 
@@ -137,9 +139,49 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             if (await CreateLandmarkHereAsync(FavoritesFolderId(client)).ConfigureAwait(true) is { } item)
             {
-                Announcer.Announce($"Added {item.Name} to your favourite places.", AnnouncementPriority.Polite);
+                Announcer.Announce($"{item.Name} is saved in your favorites.", AnnouncementPriority.Polite);
                 await RefreshFavoritePlacesAsync().ConfigureAwait(true);
             }
+            else
+            {
+                Announcer.Announce(RlvHidesLocation ? "A restriction hides where you are." : "This place could not be saved.", AnnouncementPriority.Assertive);
+            }
+        }
+
+        /// <summary>Gives the landmark another name.</summary>
+        public Task RenameFavoritePlaceAsync(FavoritePlace place, string name) =>
+            ChangeFavoritePlaceAsync(client => client.Inventory.UpdateItemMetadataAsync(place.ItemId, name, cancellationToken: _sessionLifetime.Token), "Renamed.");
+
+        /// <summary>Puts the landmark into the Trash. One that lies elsewhere stays there: only its link goes.</summary>
+        public Task RemoveFavoritePlaceAsync(FavoritePlace place) =>
+            ChangeFavoritePlaceAsync(
+                client => place.LinkId != Guid.Empty && FavoritesFolderId(client) is { } folder
+                    ? client.Inventory.RemoveItemLinkAsync(folder, place.LinkId, _sessionLifetime.Token)
+                    : client.Inventory.TrashItemAsync(place.ItemId, _sessionLifetime.Token),
+                $"{place.Name} is no longer in your favorites.");
+
+        private async Task ChangeFavoritePlaceAsync(Func<SecondLifeClient, Task> change, string done)
+        {
+            if (Client is not { } client)
+            {
+                return;
+            }
+
+            try
+            {
+                await change(client).ConfigureAwait(true);
+                Announcer.Announce(done, AnnouncementPriority.Polite);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                Announcer.Announce(ErrorText.Describe(exception), AnnouncementPriority.Assertive);
+            }
+
+            await RefreshFavoritePlacesAsync().ConfigureAwait(true);
         }
 
         /// <summary>Teleports by a landmark of the inventory (LLAgent::teleportViaLandmark).</summary>

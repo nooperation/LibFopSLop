@@ -719,11 +719,14 @@ namespace LibFopSLop.Avalonia.Audio.Voice
         }
     }
 
-    /// <summary>Creates the platform voice device: WASAPI on Windows, a silent pull-clock elsewhere until other backends land.</summary>
+    /// <summary>Creates the platform voice device: WASAPI on Windows, what the app of another system brings, or a silent pull-clock.</summary>
     public static class VoiceAudioDevices
     {
+        /// <summary>The device of a system other than Windows, given by the app that runs there; the argument is whether it is for voice.</summary>
+        public static Func<bool, IVoiceAudioDevice>? Factory { get; set; }
+
         /// <param name="isForVoice">Windows can have one default for calls and another for everything else.</param>
         public static IVoiceAudioDevice CreateDefault(bool isForVoice = true) =>
-            OperatingSystem.IsWindows() ? new WasapiVoiceDevice(isForVoice) : new NullVoiceAudioDevice();
+            OperatingSystem.IsWindows() ? new WasapiVoiceDevice(isForVoice) : Factory?.Invoke(isForVoice) ?? new NullVoiceAudioDevice();
     }
 }

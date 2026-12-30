@@ -230,7 +230,7 @@ namespace LibFopSLop.Client
                     return;
                 }
 
-                if (session._ready == false || session._closing == true || session._login is not { } login || session._movement is not { } movement)
+                if (session._ready == false || session._closing == true || session._login is not { } login || session.ArrivedAt is not { } movement)
                 {
                     request.Completion.TrySetException(new InvalidOperationException("Movement requires a ready session."));
                     return;

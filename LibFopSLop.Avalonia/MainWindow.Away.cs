@@ -4,17 +4,13 @@ using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia;
 
-/// <summary>
-/// Away from keyboard (llappviewer.cpp's idle check, LLAgent::setAFK): after the chosen time without any input in any
-/// window, whether or not the viewer is in front, and back with the next key, click or mouse movement.
-/// </summary>
+/// <summary>Looks whether anybody is there (<see cref="AwayWatch"/>), and what the computer does meanwhile.</summary>
 public sealed partial class MainWindow
 {
     private static readonly TimeSpan s_sleepPatience = TimeSpan.FromSeconds(1.5);
 
-    private DispatcherTimer? _awayWatch;
-    private long _wentAway;
-    private long? _awaySince;
+    private DispatcherTimer? _awayTimer;
+    private AwayWatch? _awayWatch;
     private readonly ComputerAwake _computerAwake = new();
 
     private SleepWatch? _sleepWatch;
@@ -23,16 +19,17 @@ public sealed partial class MainWindow
 
     private void StartAwayWatch()
     {
-        _awayWatch = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
-        _awayWatch.Tick += (_, _) => CheckAway();
+        _awayWatch = new AwayWatch(() => _viewModel, RunInBackground);
         _awayWatch.Start();
-        IdleClock.Touched += OnTouched;
+        _awayTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+        _awayTimer.Tick += (_, _) => CheckAway();
+        _awayTimer.Start();
         _sleepWatch = new SleepWatch(this, OnComputerSleeps, OnComputerWakes, OnClockSet);
         _sleepWatch.Start();
         Closed += (_, _) =>
         {
+            _awayTimer.Stop();
             _awayWatch.Stop();
-            IdleClock.Touched -= OnTouched;
             _computerAwake.Keep(false);
             _sleepWatch.Dispose();
         };
@@ -69,12 +66,8 @@ public sealed partial class MainWindow
 
     internal void CheckAway()
     {
-        if (_viewModel is { IsConnected: true, IsAway: false } viewModel && IdleClock.ShouldGoAway(IdleClock.Idle, viewModel.AwayTimeout))
-        {
-            GoAway();
-        }
-
-        SignOutWhenAwayForLong();
+        // Nobody films an empty chair for hours without meaning to
+        _awayWatch?.Check(maySignOut: Film is null);
 
         // A film is waited for, however long it takes
         if (_computerAwake.Keep(Film is not null || _viewModel is { IsConnected: true, Settings.KeepComputerAwake: true }) == false)
@@ -86,41 +79,9 @@ public sealed partial class MainWindow
     /// <summary>Diagnostics: as if the avatar had been away for so long.</summary>
     internal void PretendAwayFor(TimeSpan time)
     {
-        _awaySince = Environment.TickCount64 - (long)time.TotalMilliseconds;
+        _awayWatch?.Pretend(time);
         CheckAway();
     }
 
-    private void SignOutWhenAwayForLong()
-    {
-        // Nobody films an empty chair for hours without meaning to
-        if (_viewModel is not { IsConnected: true, IsAway: true } viewModel || Film is not null)
-        {
-            _awaySince = null;
-            return;
-        }
-
-        _awaySince ??= Environment.TickCount64;
-        var away = TimeSpan.FromMilliseconds(Environment.TickCount64 - _awaySince.Value);
-        if (viewModel.SignOutAfterAway > TimeSpan.Zero && away >= viewModel.SignOutAfterAway)
-        {
-            _awaySince = null;
-            RunInBackground(() => viewModel.SignOutWhileAwayAsync(away));
-        }
-    }
-
-    private void GoAway()
-    {
-        _wentAway = Environment.TickCount64;
-        _ = _viewModel?.SetAwayAsync(true);
-    }
-
-    private void OnTouched()
-    {
-        if (_viewModel is { IsAway: true } viewModel && Environment.TickCount64 - _wentAway > IdleClock.MinimumAway.TotalMilliseconds)
-        {
-            _ = viewModel.SetAwayAsync(false);
-        }
-    }
-
-    private void OnAwayMenuClick(object? sender, RoutedEventArgs e) => GoAway();
+    private void OnAwayMenuClick(object? sender, RoutedEventArgs e) => _awayWatch?.GoAway();
 }

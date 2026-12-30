@@ -140,6 +140,13 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Task WearAsync(OutfitRowViewModel outfit) => RunAsync(async client =>
         {
+            // Replacing with an empty folder would take everything off
+            var contents = await client.Inventory.FetchFolderAsync(outfit.Id, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
+            if (HoldsClothes(contents) == false)
+            {
+                return $"There is nothing to wear in {outfit.Name}.";
+            }
+
             await client.Appearance.ApplyFolderAsync(outfit.Id, OutfitFolderMode.Replace, _owner.SessionToken).ConfigureAwait(true);
             return $"Wearing {outfit.Name}.";
         });
@@ -151,9 +158,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             var left = OutfitList.Arrange(all, _filter).ToList();
             while (OutfitList.Pick(left, all, _wornOutfit, preferFavorites, Random.Shared) is { } outfit)
             {
-                // Replacing with an empty folder would take everything off
                 var contents = await client.Inventory.FetchFolderAsync(outfit.Id, cancellationToken: _owner.SessionToken).ConfigureAwait(true);
-                if (contents.Items.Count > 0 || contents.Links.Any(static link => link.IsFolderLink == false))
+                if (HoldsClothes(contents))
                 {
                     await client.Appearance.ApplyFolderAsync(outfit.Id, OutfitFolderMode.Replace, _owner.SessionToken).ConfigureAwait(true);
                     return $"Wearing {outfit.Name}.";
@@ -164,6 +170,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             return "There is no other outfit to wear.";
         });
+
+        public Task UndoAsync() => RunAsync(async client =>
+            MainViewModel.DescribeOutfitUndo(await client.Appearance.UndoOutfitChangeAsync(_owner.SessionToken).ConfigureAwait(true)));
 
         public Task AddAsync(OutfitRowViewModel outfit) => RunAsync(async client =>
         {
@@ -223,6 +232,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private const int TrashFolderType = 14;
+
+        private static bool HoldsClothes(InventoryContents contents) => contents.Items.Count > 0 || contents.Links.Any(static link => link.IsFolderLink == false);
 
         private void OnInventoryFoldersChanged(IReadOnlyCollection<Guid> folders) => Refresh();
 

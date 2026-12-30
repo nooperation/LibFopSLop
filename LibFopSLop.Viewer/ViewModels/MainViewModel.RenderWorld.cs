@@ -4241,7 +4241,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var distance = EffectiveWorldDrawDistance;
+            var distance = SimulatorDrawDistance;
             try
             {
                 await client.Movement.SetDrawDistanceAsync(distance);
@@ -5088,7 +5088,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             lock (_avatarStateLock)
             {
-                if (_session.Client is not { } client)
+                if (_session.Client is not { } client || IsTextOnly)
                 {
                     return Task.CompletedTask;
                 }
@@ -9878,8 +9878,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            var objects = client.Objects
-                .GetObserved()
+            var observed = IsTextOnly ? [] : client.Objects.GetObserved();
+            var objects = observed
                 .Where(worldObject => worldObject.RegionHandle == location.RegionHandle)
                 .Select(worldObject => ToRenderObject(worldObject, client.Objects.GetMaterialOverride(worldObject.RegionHandle, worldObject.LocalId)))
                 .Where(worldObject => worldObject is not null)
@@ -9943,7 +9943,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RemoveFromRenderScene(changed.Object.Id);
                 return;
             }
-            if (location is null)
+            if (location is null || IsTextOnly)
             {
                 return;
             }
@@ -10019,7 +10019,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var client = _session.Client;
             var location = client?.Avatar.Location;
-            if (client is null || location is null)
+            if (client is null || location is null || IsTextOnly)
             {
                 return;
             }
@@ -12974,6 +12974,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void RefreshTerrainTextures(SecondLifeClient client)
         {
+            if (IsTextOnly)
+            {
+                return;
+            }
+
             foreach (var textureId in RenderScene.TerrainMaterial.LegacyTextureIds)
             {
                 if (textureId != Guid.Empty && RenderScene.ContainsTexture(textureId) == false)

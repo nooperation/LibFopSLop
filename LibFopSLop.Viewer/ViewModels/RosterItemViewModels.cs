@@ -105,7 +105,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var profile = await client.Avatar.GetAgentProfileAsync(AgentId, token).ConfigureAwait(true);
                 if (profile.SlImageId != Guid.Empty)
                 {
-                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token, TextureImageService.RowDimension).ConfigureAwait(true);
                 }
             }
             catch (Exception) when (token.IsCancellationRequested == false)
@@ -535,7 +535,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_owner.SessionToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(20));
-                Insignia = await _owner.Textures.GetTextureAsync(client, InsigniaId, timeout.Token).ConfigureAwait(true);
+                Insignia = await _owner.Textures.GetTextureAsync(client, InsigniaId, timeout.Token, TextureImageService.RowDimension).ConfigureAwait(true);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -660,7 +660,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _owner.NoteAccountDate(profile);
                 if (profile.SlImageId != Guid.Empty)
                 {
-                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token).ConfigureAwait(true);
+                    AvatarImage = await _owner.Textures.GetTextureAsync(client, profile.SlImageId, token, TextureImageService.RowDimension).ConfigureAwait(true);
                 }
             }
             catch (Exception) when (token.IsCancellationRequested == false)

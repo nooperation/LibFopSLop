@@ -33,7 +33,7 @@ public sealed class WorldEtc2EncoderTests
     }
 
     [Fact]
-    public void RandomAndGradientBlocksStayInTheEtc1CompatibleModesWithReasonableError()
+    public void RandomAndGradientBlocksNeverBecomeTheModesThatAreNotWrittenAndStayClose()
     {
         var random = new Random(1234);
         var block = new byte[64];
@@ -60,7 +60,7 @@ public sealed class WorldEtc2EncoderTests
                 }
             }
 
-            // Reference decoding throws for T/H/planar blocks, so every block must be individual or differential.
+            // Reference decoding throws for T and H blocks.
             var decoded = RoundTripColor(block);
             if (gradient)
             {
@@ -76,9 +76,40 @@ public sealed class WorldEtc2EncoderTests
             }
         }
 
-        // Smooth content: ETC1-mode PSNR is typically well above 30 dB.
+        // A slope is what the planar mode is for.
         var psnr = 10 * Math.Log10(255.0 * 255.0 / (gradientError / gradientSamples));
-        Assert.True(psnr > 30, $"gradient PSNR {psnr:F1} dB");
+        Assert.True(psnr > 45, $"gradient PSNR {psnr:F1} dB");
+    }
+
+    [Fact]
+    public void DarkSmoothColoursDoNotFallIntoTiles()
+    {
+        // Dark grass: a slow change of colour. Each 4x4 block is encoded by itself, so what shows is the step between
+        // the last pixel of one block and the first of the next.
+        var worst = 0;
+        var previous = Array.Empty<int>();
+        for (var blockX = 0; blockX < 64; blockX++)
+        {
+            var block = new byte[64];
+            for (var pixel = 0; pixel < 16; pixel++)
+            {
+                var x = (blockX * 4) + (pixel % 4);
+                block[pixel * 4] = (byte)Math.Round(52 + (9 * Math.Sin(x / 17.0)));
+                block[(pixel * 4) + 1] = (byte)Math.Round(58 + (7 * Math.Sin(x / 23.0)));
+                block[(pixel * 4) + 2] = (byte)Math.Round(34 + (6 * Math.Cos(x / 19.0)));
+                block[(pixel * 4) + 3] = 255;
+            }
+
+            var decoded = RoundTripColor(block);
+            for (var channel = 0; channel < 3 && previous.Length > 0; channel++)
+            {
+                worst = Math.Max(worst, Math.Abs(decoded[channel] - previous[9 + channel]));
+            }
+
+            previous = decoded;
+        }
+
+        Assert.InRange(worst, 0, 5);
     }
 
     [Fact]
@@ -270,8 +301,8 @@ public sealed class WorldEtc2EncoderTests
     }
 
     /// <summary>
-    /// Reference ETC2 RGB8 decoder for the individual and differential modes, written from the Khronos data
-    /// format specification. Returns 16 row-major RGB triples. Throws for T, H and planar blocks.
+    /// Reference ETC2 RGB8 decoder for the individual, differential and planar modes, written from the Khronos data
+    /// format specification. Returns 16 row-major RGB triples. Throws for T and H blocks.
     /// </summary>
     private static int[] DecodeColor(ReadOnlySpan<byte> data)
     {
@@ -293,9 +324,14 @@ public sealed class WorldEtc2EncoderTests
                 }
 
                 var second = value + delta;
+                if (second is < 0 or > 31 && channel == 2)
+                {
+                    return DecodePlanar(word);
+                }
+
                 if (second is < 0 or > 31)
                 {
-                    throw new InvalidOperationException($"Channel {channel} overflows: an ETC2 T/H/planar block.");
+                    throw new InvalidOperationException($"Channel {channel} overflows: an ETC2 T or H block.");
                 }
 
                 base1[channel] = (value << 3) | (value >> 2);
@@ -334,6 +370,31 @@ public sealed class WorldEtc2EncoderTests
                 for (var channel = 0; channel < 3; channel++)
                 {
                     output[((y * 4) + x) * 3 + channel] = Math.Clamp(bases[channel] + modifier, 0, 255);
+                }
+            }
+        }
+
+        return output;
+    }
+
+    private static int[] DecodePlanar(ulong word)
+    {
+        int Bits(int high, int low) => (int)((word >> low) & ((1UL << (high - low + 1)) - 1));
+        int[] origin = [Bits(62, 57), (Bits(56, 56) << 6) | Bits(54, 49), (Bits(48, 48) << 5) | (Bits(44, 43) << 3) | Bits(41, 39)];
+        int[] right = [(Bits(38, 34) << 1) | Bits(32, 32), Bits(31, 25), Bits(24, 19)];
+        int[] down = [Bits(18, 13), Bits(12, 6), Bits(5, 0)];
+        static int Expand(int value, int channel) => channel == 1 ? (value << 1) | (value >> 6) : (value << 2) | (value >> 4);
+        var output = new int[48];
+        for (var y = 0; y < 4; y++)
+        {
+            for (var x = 0; x < 4; x++)
+            {
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var o = Expand(origin[channel], channel);
+                    var h = Expand(right[channel], channel);
+                    var v = Expand(down[channel], channel);
+                    output[(((y * 4) + x) * 3) + channel] = Math.Clamp(((x * (h - o)) + (y * (v - o)) + (4 * o) + 2) >> 2, 0, 255);
                 }
             }
         }

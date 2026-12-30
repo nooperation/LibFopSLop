@@ -24,10 +24,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public long UiSoundsPlayed => Interlocked.Read(ref _uiSoundsPlayed);
 
-        /// <summary><c>init_audio</c>'s preload of the UI sounds (llvieweraudio.cpp:360-398), once per session.</summary>
+        /// <summary><c>init_audio</c>'s preload of the UI sounds (llvieweraudio.cpp:360-398), once per session. In text only each is fetched when it is played: together they take 4 MB.</summary>
         private void PreloadUiSounds()
         {
-            if (_uiSoundsPreloaded == true || IsConnected == false || _settings.MuteAudio == true)
+            if (_uiSoundsPreloaded == true || IsConnected == false || IsTextOnly || _settings.MuteAudio == true)
             {
                 return;
             }

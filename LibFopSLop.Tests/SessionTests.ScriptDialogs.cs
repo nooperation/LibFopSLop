@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
@@ -226,6 +227,45 @@ namespace LibFopSLop.Tests
 
                 // Muting sends no ScriptDialogReply; answering afterwards is refused as muted.
                 Assert.Equal("ScriptDialogMuted", (await Assert.ThrowsAsync<ScriptDialogException>(() => client.Scripts.ReplyDialogAsync(request.Id, 0, token))).Code);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task ADialogOfAWornObjectIsMutedForTheNextSignInToo()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var worn = Guid.NewGuid();
+            var wornAgain = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 105, ObjectFull(60, Guid.NewGuid(), new Vector3(120, 130, 25), ObjectFlags.None, pcode: 47));
+                grid.Simulator.Send(MessageId.ObjectUpdate, 106, ObjectFull(61, worn, Vector3.Zero, ObjectFlags.None, parentLocalId: 60, state: 0x20));
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, value => value.Object.Id == worn);
+                grid.Simulator.Send(MessageId.ScriptDialog, 107, ScriptDialogBody(worn, -1234, false));
+                var request = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, _ => true)).Request;
+
+                await client.Scripts.MuteDialogAsync(request.Id, token);
+                Assert.Contains(client.Chat.AppliedServerMutes, entry => entry.Id == worn && entry.Type == ObjectMuteType.Object);
+                Assert.Contains(client.Chat.AppliedServerMutes, entry => entry.Type == ObjectMuteType.ByName && entry.Name == request.ObjectName);
+                Assert.True(client.Chat.IsMuted(worn));
+
+                // The same thing with the id it gets when it is worn again
+                grid.Simulator.Send(MessageId.ScriptDialog, 108, ScriptDialogBody(wornAgain, -1234, false));
+                grid.Simulator.Send(MessageId.ScriptDialog, 109, ScriptDialogBody(wornAgain, -1234, true));
+                await Task.Delay(300, token);
+                Assert.DoesNotContain(client.Scripts.PendingDialogs, pending => pending.ObjectId == wornAgain);
             }
             finally
             {

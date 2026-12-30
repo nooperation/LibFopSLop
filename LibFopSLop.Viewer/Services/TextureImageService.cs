@@ -27,6 +27,9 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         public const int DefaultMaximumDimension = 512;
 
+        /// <summary>For the small picture in front of a row: a sixteenth of the memory, times as many rows as there are groups.</summary>
+        public const int RowDimension = 128;
+
         // Every profile, group, texture preview and pick snapshot is fetched and decoded on demand.
         // Bound both caches: browsing a large inventory or many groups otherwise retains every asset
         // until logout. Bitmaps evicted here are only dropped, never disposed, because a view may

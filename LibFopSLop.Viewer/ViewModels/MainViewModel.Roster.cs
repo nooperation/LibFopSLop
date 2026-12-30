@@ -754,7 +754,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 ExpirePresenceSeeding();
                 var self = client.Avatar.Location;
-                var observed = client.Objects.GetObserved();
+                // Nothing lists the objects around in text only
+                var observed = IsTextOnly ? [] : client.Objects.GetObserved();
                 var currentRegion = client.Regions.Current?.Handle ?? self?.RegionHandle ?? 0;
                 var neighborRegions = _radarNeighborRegions;
                 neighborRegions.Clear();
@@ -1830,6 +1831,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>True when the friend's rights include sharing their map location with this account.</summary>
+        public bool FriendSharesOnline(Guid agentId)
+        {
+            return _friendMap.TryGetValue(agentId, out var friend) && (friend.RightsFrom & 1) != 0;
+        }
+
         public bool FriendSharesMap(Guid agentId)
         {
             return _friendMap.TryGetValue(agentId, out var friend) && (friend.RightsFrom & 2) != 0;
@@ -3658,7 +3664,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             var groupNameKnown = groupName is not null;
             groupName ??= "Group";
             var summary = notice.HasAttachment ? $"{notice.Subject} (with attachment)" : notice.Subject;
-            AddSystemMessage($"Group notice from {groupName}, {notice.SenderName}: {summary}", ChatMessageKind.Notice);
+            if (IsTextOnly == false)
+            {
+                // Without the world the list of chats has a row of its own for the notices
+                AddSystemMessage($"Group notice from {groupName}, {notice.SenderName}: {summary}", ChatMessageKind.Notice);
+            }
+
             var noticeEntry = new NotificationHistoryEntry(
                 NotificationHistoryTab.GroupNotices,
                 "GroupNotice",
@@ -3670,8 +3681,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Notice = notice,
                 GroupId = notice.GroupId,
                 GroupName = groupName,
+                IsUnread = true,
             };
             Notifications.Add(noticeEntry);
+            GroupNoticeReceived?.Invoke(this, noticeEntry);
             if (groupNameKnown == false)
             {
                 _ = RenameNoticeEntryAsync(noticeEntry, notice);

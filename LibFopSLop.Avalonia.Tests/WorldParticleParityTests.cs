@@ -315,6 +315,26 @@ public sealed class WorldParticleParityTests
     }
 
     [Fact]
+    public void ACloudShareThinsTheLoadingCloudAndNothingElse()
+    {
+        int Count(Guid texture)
+        {
+            var simulator = new WorldParticleSimulator { CloudShare = 0.25f };
+            var system = CreateSystem() with { BurstPartCount = 1, BurstRate = 0.05f, TextureId = texture };
+            simulator.SyncEmitters([new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero)], generation: 1);
+            for (var step = 0; step < 400; step++)
+            {
+                simulator.Update(0.02f, Vector3.Zero);
+            }
+
+            return simulator.CaptureBatches(Vector3.Zero, 1000).Sum(batch => batch.VertexCount / 6);
+        }
+
+        var whole = Count(Guid.NewGuid());
+        Assert.InRange(Count(WorldCloudParticleTexture.Id), whole / 5, whole / 3);
+    }
+
+    [Fact]
     public void ALowLimitThinsTheCloudAndLeavesTheSmallEffectWhole()
     {
         var small = CreateSystem() with { BurstPartCount = 1, BurstRate = 0.2f };

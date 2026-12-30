@@ -33,6 +33,22 @@ namespace LibFopSLop.Avalonia.Services
         }
 #endif
 
+        private const string DigestMark = "test-digest:";
+
+        /// <summary>The test account goes into the sign-in form, and somebody presses the button: for keeping passwords.</summary>
+        private static bool IsFormTest => Enabled && Environment.GetEnvironmentVariable("LIBFOPSLOP_VIEWER_TEST_FORM") == "1";
+
+        /// <summary>The credential for what <see cref="IsFormTest"/> put into the form; null for every password a person types.</summary>
+        internal static LoginCredential? FindFormCredential(string password)
+        {
+            if (IsFormTest == false || password.StartsWith(DigestMark, StringComparison.Ordinal) == false)
+            {
+                return null;
+            }
+
+            return LoginCredential.FromDigest(Convert.FromBase64String(password[DigestMark.Length..]));
+        }
+
         /// <summary>
         /// Automation hook for the live GUI smoke test and benchmarks (Debug builds, or any build started with the
         /// diagnostics server enabled; see <see cref="ViewerTestHooks"/>). The digest is already password-equivalent,
@@ -62,6 +78,14 @@ namespace LibFopSLop.Avalonia.Services
 
             if (digest.Length == 0)
             {
+                return;
+            }
+
+            if (IsFormTest)
+            {
+                viewModel.Login.AccountName = user;
+                viewModel.Login.Password = DigestMark + digestText;
+                viewModel.Login.StartLocation = string.IsNullOrWhiteSpace(start) ? "last" : start;
                 return;
             }
 

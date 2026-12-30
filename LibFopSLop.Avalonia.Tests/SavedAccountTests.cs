@@ -1,5 +1,6 @@
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Protocol.Http;
 
 namespace LibFopSLop.Avalonia.Tests;
 
@@ -30,6 +31,38 @@ public sealed class SavedAccountTests
         Assert.Equal(CredentialProtector.IsAvailable ? "made up" : string.Empty, login.Password);
         login.SavedAccountIndex = 0;
         Assert.Equal(("First Last", string.Empty, false), (login.AccountName, login.Password, login.RememberPassword));
+    }
+
+    [Fact]
+    public void TypingAPasswordAgainStartsWithoutTheKeptOne()
+    {
+        var settings = new ViewerSettings { AccountName = "First Last" };
+        settings.SavedAccounts.Add(new SavedAccount("First Last", null));
+        settings.SavedAccounts.Add(new SavedAccount("Other Person", CredentialProtector.Protect("made up")));
+        var login = new LoginViewModel(settings) { SavedAccountIndex = 1 };
+
+        Assert.False(login.HasPasswordOf("First Last"));
+        Assert.Equal(CredentialProtector.IsAvailable, login.HasPasswordOf("other.person"));
+        login.BeginTyping("Other Person");
+
+        Assert.Equal(("Other Person", string.Empty, 1), (login.AccountName, login.Password, login.SavedAccountIndex));
+    }
+
+    [Theory]
+    [InlineData("key", true)]
+    [InlineData("presence", false)]
+    public async Task OnlyARefusedPasswordIsToldApart(string reason, bool expected)
+    {
+        var login = new LoginViewModel(new ViewerSettings()) { AccountName = "First Last", Password = "made up" };
+        login.IsOpenElsewhere = static _ => false;
+        login.ConnectRequested = _ => throw new GridException(GridErrorCode.LoginRejected) { LoginReason = reason, ServerMessage = "No." };
+
+        login.ConnectCommand.Execute(null);
+        await Task.Yield();
+
+        Assert.Equal((true, expected), (login.HasError, login.IsWrongPassword));
+        login.Password = "another";
+        Assert.False(login.IsWrongPassword);
     }
 
     [Fact]

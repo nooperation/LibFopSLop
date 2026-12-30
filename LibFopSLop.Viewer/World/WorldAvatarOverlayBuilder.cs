@@ -562,6 +562,25 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>For a view that is closed: whole builds and the pieces of split avatars too.</summary>
+        internal static void DropAllScratch()
+        {
+            DropUnitScratch();
+            for (var filter = 0; filter < s_overlayBuildPools.Length; filter++)
+            {
+                while (s_overlayBuildPools[filter].TryTake(out _))
+                {
+                    Interlocked.Decrement(ref s_overlayBuildPoolCounts[filter]);
+                }
+            }
+
+            lock (s_chunkFragmentPool)
+            {
+                s_chunkFragmentPool.Clear();
+                s_chunkFragmentPoolBytes = 0;
+            }
+        }
+
         private static OverlayBuild RentPooled(ConcurrentBag<OverlayBuild> pool, ref int count)
         {
             if (pool.TryTake(out var pooled))

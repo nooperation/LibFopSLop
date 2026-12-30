@@ -532,6 +532,129 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void OnAPhoneGrowthIsCompactedWhateverThePressure()
+    {
+        const long MiB = 1024 * 1024;
+        var status = new FixedStatus { Status = Process(500 * MiB) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = new MemoryBudget(MemoryBudgetOptions.Phone, status, time, () => compactions++);
+
+        void Check(double minutes, long megabytes, int expected, bool touched = false)
+        {
+            time.Now = TimeSpan.FromMinutes(minutes);
+            if (touched)
+            {
+                budget.NotifyUserActivity();
+            }
+
+            status.Status = Process(megabytes * MiB);
+            budget.Tick();
+            Assert.Equal(expected, compactions);
+        }
+
+        Check(0.5, 500, 0);
+        Check(1.1, 500, 1);
+
+        // Little growth, then much, then much again too soon
+        Check(5, 700, 1);
+        Check(6, 800, 2);
+        Check(6.5, 1200, 2);
+        Check(7.1, 1200, 3);
+
+        // What it could not give back is in use and does not count again
+        Check(20, 1300, 3);
+
+        // With a finger on the screen it waits, but not for ever
+        Check(22, 1600, 3, touched: true);
+        Check(22.02, 1600, 3);
+        Check(22.1, 1600, 4);
+        Check(30, 2150, 5, touched: true);
+    }
+
+    [Fact]
+    public void AClosedViewIsCompactedOnceHoweverLittleItGivesBack()
+    {
+        const long MiB = 1024 * 1024;
+        var status = new FixedStatus { Status = Process(300 * MiB) };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = new MemoryBudget(MemoryBudgetOptions.Phone, status, time, () => compactions++);
+
+        void Check(double seconds, int expected)
+        {
+            time.Now = TimeSpan.FromSeconds(seconds);
+            budget.Tick();
+            Assert.Equal(expected, compactions);
+        }
+
+        budget.CompactAfter("closed", TimeSpan.FromSeconds(12));
+        Check(11, 0);
+        Check(12, 1);
+        Check(13, 1);
+
+        // So soon after another one too
+        budget.CompactAfter("closed", TimeSpan.FromSeconds(12));
+        Check(26, 2);
+
+        // Opened again before
+        budget.CompactAfter("closed", TimeSpan.FromSeconds(12));
+        budget.CompactAfter("opened");
+        Check(50, 2);
+
+        // More than once, each time counted from now
+        budget.CompactAfter("closed", TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(80));
+        Check(58, 3);
+        Check(129, 3);
+        Check(130, 4);
+        Check(300, 4);
+    }
+
+    [Fact]
+    public void ASmallHeapIsCompactedAfterUseButNotUnderAFinger()
+    {
+        const long MiB = 1024 * 1024;
+        var status = new FixedStatus { Status = Process(300 * MiB) with { HeapBytes = 40 * MiB } };
+        var time = new ManualTime();
+        var compactions = 0;
+        using var budget = new MemoryBudget(MemoryBudgetOptions.Phone, status, time, () => compactions++) { SmallHeapGrowthBytes = 10 * MiB };
+
+        void Check(double seconds, int expected, long heap, bool touched = false)
+        {
+            time.Now = TimeSpan.FromSeconds(seconds);
+            if (touched)
+            {
+                budget.NotifyUserActivity();
+            }
+
+            status.Status = Process(300 * MiB) with { HeapBytes = 30 * MiB, UnusedCommittedBytes = (heap - 30) * MiB };
+            budget.Tick();
+            Assert.Equal(expected, compactions);
+        }
+
+        budget.CompactAfter("signed in", TimeSpan.Zero);
+        Check(1, 1, 40);
+        Check(200, 1, 49);
+        Check(210, 1, 60, touched: true);
+        Check(229, 1, 60);
+        Check(231, 2, 60);
+
+        // What the array pools kept, but not while something is touched
+        Check(296, 2, 60);
+        Check(298, 2, 60, touched: true);
+        Check(302, 3, 45);
+        Check(304, 4, 45);
+
+        // From then on nothing, until it has grown again
+        Check(900, 4, 50);
+        Check(901, 5, 56);
+
+        budget.CompactAfter("the 3D world is shown");
+        budget.SmallHeapGrowthBytes = 0;
+        Check(2000, 5, 90);
+    }
+
+    [Fact]
     public void AViewerLeftAloneTidiesItsHeapAgainAndAgain()
     {
         const long Worthwhile = MemoryBudget.QuietCompactionWorthwhileBytes;

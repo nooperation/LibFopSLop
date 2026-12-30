@@ -47,7 +47,7 @@ namespace LibFopSLop.Client
                 return;
             }
 
-            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(owner => IsMuted(owner)) == true)
+            if (IsDialogMuted(request.ObjectId, request.ObjectName, request.OwnerIds) == true)
             {
                 reopen.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));
                 return;
@@ -69,9 +69,11 @@ namespace LibFopSLop.Client
                 throw new ScriptDialogException("ScriptDialogRequestUnavailable");
             }
 
-            await ApplyMuteAsync(new ObjectMuteEntry(request.ObjectId, request.ObjectName, ObjectMuteType.Object, 0), token)
-                .ConfigureAwait(false);
+            await MuteAskingObjectAsync(request.ObjectId, request.ObjectName, token).ConfigureAwait(false);
         }
+
+        private bool IsDialogMuted(Guid objectId, string objectName, IReadOnlyList<Guid> owners)
+            => IsMuted(objectId, objectName) == true || owners.Any(owner => IsMuted(owner)) == true;
 
         private void ObserveScriptDialog(Packet packet, ulong senderRegionHandle)
         {
@@ -80,7 +82,7 @@ namespace LibFopSLop.Client
                 _events.TryWrite(new ScriptDialogDiagnosticEvent("MalformedScriptDialog"));
                 return;
             }
-            if (IsMuted(dialog.ObjectId) == true || dialog.OwnerIds.Any(owner => IsMuted(owner)) == true)
+            if (IsDialogMuted(dialog.ObjectId, dialog.ObjectName, dialog.OwnerIds) == true)
             {
                 return;
             }
@@ -119,7 +121,7 @@ namespace LibFopSLop.Client
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogRequestUnavailable"));
                 return;
             }
-            if (IsMuted(request.ObjectId) == true || request.OwnerIds.Any(owner => IsMuted(owner)) == true)
+            if (IsDialogMuted(request.ObjectId, request.ObjectName, request.OwnerIds) == true)
             {
                 _scriptDialogs.Close(request.Id, "Muted");
                 answer.Completion.TrySetException(new ScriptDialogException("ScriptDialogMuted"));

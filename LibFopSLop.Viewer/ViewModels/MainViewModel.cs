@@ -105,7 +105,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _parcelName = "No parcel";
         private string _parcelSummary = string.Empty;
         private string _connectionStatus = "Disconnected";
-        private string _statusDetail = "Ready to sign in.";
+        /// <summary>The status before the first sign-in.</summary>
+        public const string ReadyText = "Ready to sign in.";
+
+        private string _statusDetail = ReadyText;
         private int? _balance;
         private bool _isWindowActive = true;
         private bool _isTranscriptFindVisible;
@@ -214,7 +217,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // Avalonia 12's DispatcherTimer defaults to Background, below Input and Render. A
             // streaming region posts thousands of events, so these timers must outrank that work
             // or avatar animation, LOD refresh and texture retry sweeps stop entirely.
-            _audioTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(50) };
+            _audioTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = s_audioPace };
             _audioTimer.Tick += (_, _) =>
             {
                 var audioStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -305,7 +308,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The projected-LOD/texture-demand scan is sliced across this timer; each 100 ms tick
             // spends at most ~4 ms so a busy region's 30–45 ms pass never lands as one world-tick
             // hitch while a complete pass still finishes about once a second.
-            _lodScanTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(100) };
+            _lodScanTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = s_lodScanPace };
             _lodScanTimer.Tick += (_, _) =>
             {
                 var allocatedStart = GC.GetAllocatedBytesForCurrentThread();
@@ -319,7 +322,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // The UI timer is only a lightweight pump: it gates visibility/pause, captures the
             // avatar forest and signals a dedicated worker thread. The heavy per-avatar posing
             // runs off the UI thread so it no longer competes with frame scheduling or input.
-            _avatarAnimationTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = TimeSpan.FromMilliseconds(33) };
+            _avatarAnimationTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = s_animationPace };
             _avatarAnimationTimer.Tick += (_, _) => PumpAvatarAnimationTick();
 
             // Region environment transitions run only while a blend is active; the official viewer
@@ -1117,12 +1120,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// </summary>
         private void BeginWorldSettling()
         {
+            if (IsTextOnly)
+            {
+                return;
+            }
+
             _worldSettlingStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             _worldSettlingStableTimestamp = _worldSettlingStartedTimestamp;
             _worldSettlingObjectCount = -1;
             WorldSettlingText = $"Entering {RegionName}…";
             IsWorldSettling = true;
         }
+
+        /// <summary>How long the cover stays at most when the region keeps sending.</summary>
+        public TimeSpan LongestWorldSettling { get; set; } = TimeSpan.FromSeconds(25);
+
+        /// <summary>The user would rather watch the region come in than wait for it.</summary>
+        public void EndWorldSettling() => IsWorldSettling = false;
 
         private void UpdateWorldSettling()
         {
@@ -1150,7 +1164,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var stable = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStableTimestamp, now).TotalSeconds;
             // Reveal once the object stream has paused, but do not hold the cover indefinitely
             // when a region keeps sending updates.
-            if (elapsed >= 25.0 || (elapsed >= 1.5 && stable >= 1.5))
+            if (elapsed >= LongestWorldSettling.TotalSeconds || (elapsed >= 1.5 && stable >= 1.5))
             {
                 IsWorldSettling = false;
             }
@@ -1166,7 +1180,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             SaveLoginSettings(request);
             var isConnected = await ConnectCoreAsync(
                 request.AccountName,
-                LoginCredential.FromPassword(request.Password),
+                ViewerTestHooks.FindFormCredential(request.Password) ?? LoginCredential.FromPassword(request.Password),
                 request.StartLocation,
                 interactive: true,
                 mayAsk: true).ConfigureAwait(true);
@@ -1216,9 +1230,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             _connectCancellation = new CancellationTokenSource();
             _sessionLifetime = new CancellationTokenSource();
             _signInEvents.Clear();
+            // Not after signing in: the first land has come by then, and it is not sent twice
+            _terrainPatchCache.Clear();
+            _terrainCacheOrder.Clear();
             try
             {
-                var initialDrawDistance = EffectiveWorldDrawDistance;
+                var initialDrawDistance = SimulatorDrawDistance;
                 // The previous account's file must not receive rows from this login.
                 SuspendNotificationStore();
                 startLocation = RlvLoginStartLocation(accountName, startLocation);
@@ -1269,18 +1286,16 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ResetRenderInfoAccountant();
                 ResetScriptedCamera();
                 ResetDoNotDisturb();
-                _terrainPatchCache.Clear();
                 _lastChatterId = Guid.Empty;
                 _lastChatTimestamp = 0;
                 _lookAtFocusActive = false;
                 _localLookAtType = 0;
-                _terrainCacheOrder.Clear();
                 if (_settings.HideGroupTitle)
                 {
                     _ = SendHideGroupTitleAsync();
                 }
 
-                if (initialDrawDistance != EffectiveWorldDrawDistance)
+                if (initialDrawDistance != SimulatorDrawDistance)
                 {
                     _ = UpdateSimulatorDrawDistanceAsync();
                 }
@@ -1300,6 +1315,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     BeginWorldSettling();
                 }
                 UpdateWorldState();
+                CompactTextOnlyMemory();
                 RefreshRenderCamera();
                 RefreshRenderObjects();
                 Announcer.Announce($"Signed in as {SelfName}. You are in {RegionName}.", AnnouncementPriority.Polite);
@@ -1570,6 +1586,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _sessionLifetime.Dispose();
             _sessionLifetime = new CancellationTokenSource();
             KeepChatOpenAfterDisconnect = preserveChat;
+            ConnectionSilenceText = string.Empty;
             State = SessionState.Disconnected;
             ConnectionStatus = "Disconnected";
             StatusDetail = detail;
