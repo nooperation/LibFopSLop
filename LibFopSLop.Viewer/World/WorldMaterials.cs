@@ -199,6 +199,20 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Starts over. Only sharing is lost, and without a scene nothing is left to share with.</summary>
+        public static void Reset()
+        {
+            lock (s_gate)
+            {
+                if (s_table.Count > 0)
+                {
+                    s_table.Clear();
+                    s_table.TrimExcess();
+                    s_resets++;
+                }
+            }
+        }
+
         public static WorldSurfaceMaterial Intern(WorldSurfaceMaterial material)
         {
             ArgumentNullException.ThrowIfNull(material);

@@ -33,6 +33,33 @@ public sealed class TextureImageTests
     }
 
     [Fact]
+    public void WithoutAViewDecodeBuffersAreNotKept()
+    {
+        try
+        {
+            // Starts from an empty pool, whatever other tests left in it. The pool takes back only what it handed out.
+            TextureImageService.KeepsDecodeBuffers = false;
+            TextureImageService.KeepsDecodeBuffers = true;
+            var kept = TextureImageService.RentDecodeBuffer(1 << 14);
+            TextureImageService.ReturnDecodeBuffer(kept);
+            Assert.Same(kept, TextureImageService.RentDecodeBuffer(1 << 14));
+
+            // Text only: what the pool holds goes, and nothing new is put into it
+            TextureImageService.ReturnDecodeBuffer(kept);
+            TextureImageService.KeepsDecodeBuffers = false;
+            Assert.NotSame(kept, TextureImageService.RentDecodeBuffer(1 << 14));
+            TextureImageService.ReturnDecodeBuffer(kept);
+
+            TextureImageService.KeepsDecodeBuffers = true;
+            Assert.NotSame(kept, TextureImageService.RentDecodeBuffer(1 << 14));
+        }
+        finally
+        {
+            TextureImageService.KeepsDecodeBuffers = true;
+        }
+    }
+
+    [Fact]
     public async Task UploadOnlyDecodesMatchPixelDecodesAndReuseTheirBuffers()
     {
         var previous = LibFopSLop.Avalonia.World.WorldTextureCompressionSupport.BcAvailable;

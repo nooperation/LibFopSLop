@@ -232,13 +232,34 @@ namespace LibFopSLop.Avalonia.Services
         // streamed in (~700 MB in 21 s, all on the large-object heap). Power-of-two byte lengths only, so a rented
         // array is exactly the image's size; at most four per size are kept (<= ~32 MB with 1024 px textures).
         private const int MaximumPooledDecodeBytes = 4 * 1024 * 1024;
-        private static readonly System.Buffers.ArrayPool<byte> s_decodePool =
-            System.Buffers.ArrayPool<byte>.Create(MaximumPooledDecodeBytes, maxArraysPerBucket: 4);
+        private static System.Buffers.ArrayPool<byte> s_decodePool = NewDecodePool();
+        private static volatile bool s_keepsDecodeBuffers = true;
         private static readonly Func<int, byte[]> s_rentDecodeBuffer = RentDecodeBuffer;
+
+        /// <summary>
+        /// Whether the buffers are kept for the next decode. This pool never gives back what it holds (24 MB on a phone that
+        /// had shown the 3D world), and without a view there is no stream of textures to decode: off, the pool is let go
+        /// of and a decode gets memory of its own.
+        /// </summary>
+        internal static bool KeepsDecodeBuffers
+        {
+            get => s_keepsDecodeBuffers;
+            set
+            {
+                s_keepsDecodeBuffers = value;
+                if (value == false)
+                {
+                    Volatile.Write(ref s_decodePool, NewDecodePool());
+                }
+            }
+        }
+
+        private static System.Buffers.ArrayPool<byte> NewDecodePool() =>
+            System.Buffers.ArrayPool<byte>.Create(MaximumPooledDecodeBytes, maxArraysPerBucket: 4);
 
         internal static byte[] RentDecodeBuffer(int length)
         {
-            if (IsPoolableDecodeLength(length) == false)
+            if (IsPoolableDecodeLength(length) == false || s_keepsDecodeBuffers == false)
             {
                 return GC.AllocateUninitializedArray<byte>(length);
             }
@@ -247,13 +268,14 @@ namespace LibFopSLop.Avalonia.Services
             // 1 MB request can come back as 2 or 4 MB. The decoder needs the exact length (it rejected those with
             // "The output allocator returned an array of the wrong length": 272 failed decodes, each refetched later,
             // in 150 s of London City), so hand a larger array back to its own bucket and allocate this size.
-            var rented = s_decodePool.Rent(length);
+            var pool = Volatile.Read(ref s_decodePool);
+            var rented = pool.Rent(length);
             if (rented.Length == length)
             {
                 return rented;
             }
 
-            s_decodePool.Return(rented);
+            pool.Return(rented);
             return GC.AllocateUninitializedArray<byte>(length);
         }
 
@@ -268,9 +290,9 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         internal static void ReturnDecodeBuffer(byte[] rgba)
         {
-            if (IsPoolableDecodeLength(rgba.Length) == true)
+            if (IsPoolableDecodeLength(rgba.Length) == true && s_keepsDecodeBuffers == true)
             {
-                s_decodePool.Return(rgba);
+                Volatile.Read(ref s_decodePool).Return(rgba);
             }
         }
 

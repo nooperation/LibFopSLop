@@ -223,7 +223,7 @@ unless it says otherwise.
     (`PhoneScreen.OpenPage`), "Do not open" being the marked choice.
   - Left: music after a call, sound after Android's audio server restarts, the code question at sign-in while the screen is made anew,
     blocking a worn object from its permission question (unit test only).
-- [~] **PH41 Text only after a trip.** Dore to Ahern and back left about 27 MB more managed heap in text only (42 to 69 MB after the
+- [x] **PH41 Text only after a trip.** Dore to Ahern and back left about 27 MB more managed heap in text only (42 to 69 MB after the
   compaction; 414 MB total PSS), and 2-4 MB for each further trip.
   - Most of it was the object cache (2026-12-30, `tools/heapwalk` on the desktop, the same trips): of 47,900 `WorldObjectSnapshot`
     32,600 were held by `ObjectDiskCache`, which keeps every row of a region's file while the region is connected, and gives the
@@ -233,14 +233,26 @@ unless it says otherwise.
     13,500 snapshots instead of 47,000 and no row lost in eight re-reads of a file.
     Pixel 7 Pro: managed heap 33 MB after signing in (42 before) and 56 MB after the trip (69 before); the 3D world opened after it
     showed the buildings and trees of Dore.
-  - Left: the phone still gains 22 MB with the trip (the desktop 14). What the desktop's is: the 7,800 objects of the region left
-    and their byte arrays 6.5 MB, the cache's index 1.7 MB (34,000 rows), animations of the avatars met 3 MB. The region stays
-    connected as a neighbour, so its simulator does not tell its objects again, and the 3D world needs them when it is opened.
-    To try: a heap walk on the phone, and the ideas below.
-  - A cheaper way to try first (2026-12-30, read from the code only): in text only a teleport to an adjacent region could go the way
-    of a far one (`previousStaysChild` false in `ClientSession.PromoteRegionAsync`). The region left then comes back as a new child
-    circuit, which at 32 m is sent little, as after signing in. To check: what the view model keeps of the region left (people
-    nearby), and that the 3D world opened afterwards gets the neighbour's objects once the distance is raised.
+  - The rest of the trip's 22 MB was the region left, which stayed connected as a neighbour with all its objects. Text only now
+    runs without neighbours (`MainViewModel.NeighborRegionLimit`: 0 in text only, the setting with the 3D world; at 32 m no
+    simulator names one after signing in anyway). A teleport next door then goes the way of a far one, and the old region is let
+    go of after its 100 s. `ClientSession.SetMaximumNeighborRegions` forgets the objects of the neighbours it closes and keeps
+    their addresses, and a limit raised from 0 also brings back the region a teleport left (tests). The people nearby are
+    those of the own region in text only.
+    Pixel 7 Pro, Dore to Ahern and back: 34 MB managed heap before, 47 in Ahern, 41 half a minute after coming back, 37 after two
+    minutes (56-60 before this change). Opening the 3D world brought the three regions around Dore, closing it left one region
+    and five objects; opened in Ahern after a trip in text only it had Dore as a neighbour again.
+  - After the 3D world (both regions, then text only): 117 MB of managed heap stayed, where signing in gives 34. A heap dump from
+    the phone named it: the buffers of the texture decoder's own pool, which nothing ever empties (24 MB), the 32 newest meshes
+    of the geometry service (18 MB, own body and clothes), the table of shared surface materials (6 MB), terrain noise, prim
+    templates and two emptied tables that kept their size. All are let go of with the scene now (`DropSceneForTextOnly`,
+    `TextureImageService.KeepsDecodeBuffers`): 69 MB after the same use, 71 after the 3D world a third time, and the view drew
+    as before. What is left over the 34 is spread thin: the region's objects, which the 3D world needs, and what worker threads
+    keep for their next job (decoder state 3.5 MB, vertex lists 2.7 MB).
+- [ ] **PH46 The 3D world's own memory.** With the 3D world open in Dore the managed heap is about 530 MB a minute in (counted as
+  ".so mmap" by `dumpsys meminfo`), graphics 480 MB, total PSS 1.4 GB (2026-12-30); 1.17-1.25 GB was measured for PH22. Not
+  looked into: how much of the heap is live (a heap dump with the view open, `agent-temp/android/heap3.sh` as a start), and
+  whether the collector is let run too rarely there (`MemoryBudget` allows 1.8 GB on this phone).
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7

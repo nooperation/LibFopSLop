@@ -56,6 +56,7 @@ namespace LibFopSLop.Client
 
         internal void SetMaximumNeighborRegions(int limit)
         {
+            var wasOff = _maximumNeighborRegions == 0;
             _maximumNeighborRegions = Math.Clamp(limit, 0, 32);
 
             // Keep the links closest to the agent's region and drop the farthest ones first.
@@ -63,9 +64,22 @@ namespace LibFopSLop.Client
             var ordered = _neighbors.Keys
                 .OrderBy(handle => RegionGridDistance(current, handle))
                 .ToArray();
-            foreach (var handle in ordered.Skip(_maximumNeighborRegions))
+            ulong[] closed = [.. ordered.Skip(_maximumNeighborRegions)];
+            foreach (var handle in closed)
             {
+                if (_neighbors.TryGetValue(handle, out var link) == true)
+                {
+                    // Its simulator announced it once. Raising the limit opens it again from here.
+                    _pendingNeighbors[handle] = new SimulatorEndpoint(handle, link.EndPoint);
+                }
+
                 CloseNeighbor(handle, "NeighborLimitChanged");
+            }
+
+            if (closed.Length > 0)
+            {
+                // Behind what those regions sent and the reader has not come to yet
+                WriteInbox(new NeighborsClosedByLimit(closed));
             }
 
             // Raising the limit reuses simulators that were announced while the limit was lower.
@@ -82,6 +96,24 @@ namespace LibFopSLop.Client
             {
                 _ = OpenNeighborAsync(simulator);
             }
+
+            if (wasOff == true)
+            {
+                // A region left by a teleport to the one next to it is not announced: its simulator still has the agent
+                RestoreKnownNeighbors();
+            }
+        }
+
+        private sealed record NeighborsClosedByLimit(ulong[] Regions) : Input;
+
+        /// <summary>
+        /// Forgets the objects of regions the limit closed. Nothing tells of them any more, and they stayed in memory until the
+        /// next change of region. A region opened again meanwhile keeps what it has sent since.
+        /// </summary>
+        private void ForgetNeighborsClosedByLimit(ulong[] regions)
+        {
+            var current = _login?.RegionHandle ?? 0;
+            Objects.RetainRegions(handle => handle == current || _neighbors.ContainsKey(handle) == true || Array.IndexOf(regions, handle) < 0);
         }
 
         private static int RegionGridDistance(ulong left, ulong right)

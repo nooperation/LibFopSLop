@@ -756,6 +756,9 @@ namespace LibFopSLop.Client
                 case MutesKnown:
                     ReleaseHeldQuestions();
                     break;
+                case NeighborsClosedByLimit closedByLimit:
+                    ForgetNeighborsClosedByLimit(closedByLimit.Regions);
+                    break;
                 case ScriptDialogReopen reopen:
                     HandleScriptDialogReopen(reopen);
                     break;

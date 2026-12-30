@@ -903,6 +903,56 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ANeighborClosedByTheLimitLosesItsObjectsAndIsOpenedAgainWhenTheLimitIsRaised()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false, maximumNeighborRegions: 1);
+            using var objects = client.Subscribe<ObjectChangedEvent>();
+            using var closed = client.Subscribe<NeighborRegionClosedEvent>();
+            await using var objectReader = objects.ReadAllAsync(token).GetAsyncEnumerator(token);
+            await using var closedReader = closed.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var ownRegionObject = Guid.NewGuid();
+            var reopened = new SimulatorFixture();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                grid.Simulator.Send(MessageId.EnableSimulator, 105, EnableSimulatorBody(NeighborHandle, grid.NeighborEndPoint));
+                var useCircuit = await grid.Neighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                grid.Neighbor.Ack(100, useCircuit.Sequence);
+                grid.Neighbor.Send(MessageId.RegionHandshake, 101, HandshakeBody("Neighbor Isle", 0x1000));
+                await grid.Neighbor.ExpectAsync(MessageId.RegionHandshakeReply, token);
+                grid.Neighbor.Send(MessageId.ObjectUpdate, 108, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 109, ObjectFull(51, ownRegionObject, new Vector3(1, 2, 3), ObjectFlags.None), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == ownRegionObject);
+
+                // Text only on the phone: no neighbours, and nothing kept of them
+                client.MaximumNeighborRegions = 0;
+                await ExpectEventAsync<NeighborRegionClosedEvent>(closedReader, item => item.RegionHandle == NeighborHandle);
+                while (client.Objects.FindObserved(s_objectId) is not null)
+                {
+                    await Task.Delay(20, token);
+                }
+
+                Assert.NotNull(client.Objects.FindObserved(ownRegionObject));
+
+                // The 3D world is opened: the simulator does not announce the region a second time
+                grid.NextSimulators.Enqueue(reopened);
+                client.MaximumNeighborRegions = 1;
+                await reopened.ExpectAsync(MessageId.UseCircuitCode, token);
+                Assert.Equal([NeighborHandle], client.Regions.Neighbors);
+            }
+            finally
+            {
+                reopened.ClosePeer();
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         private static byte[] EnableSimulatorBody(ulong handle, IPEndPoint endpoint)
         {
             var body = new byte[14];

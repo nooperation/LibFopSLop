@@ -93,6 +93,16 @@ namespace LibFopSLop.Avalonia.World
         // face-slot indices; instances only transform positions/normals and remap material slots.
         private static readonly Lock s_templateGate = new();
         private static readonly Dictionary<PrimitiveTemplateKey, PrimitiveTemplate> s_templates = [];
+
+        /// <summary>Lets go of the shapes kept for the next prim of the same kind; they are built again when one is needed.</summary>
+        public static void ForgetTemplates()
+        {
+            lock (s_templateGate)
+            {
+                s_templates.Clear();
+                s_templates.TrimExcess();
+            }
+        }
         private static int s_liteFlatFaces;
 
         /// <summary>

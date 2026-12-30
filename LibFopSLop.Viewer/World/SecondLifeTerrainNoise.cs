@@ -331,6 +331,9 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>Lets go of every region's field (half a megabyte each). The next build of a patch fills its own again.</summary>
+        public static void Forget() => s_cache.Clear();
+
         internal float[] Twiddle { get; }
 
         internal float[] Ramp { get; }

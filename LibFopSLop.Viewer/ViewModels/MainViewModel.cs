@@ -1243,7 +1243,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     accountName,
                     credential,
                     startLocation,
-                    _settings.NeighborRegionLimit,
+                    NeighborRegionLimit,
                     _connectCancellation.Token,
                     _settings.NetworkBandwidthKbps,
                     initialDrawDistance,
@@ -2269,7 +2269,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             RefreshNameFormatting();
             if (_session.Client is { } client)
             {
-                client.MaximumNeighborRegions = _settings.NeighborRegionLimit;
+                client.MaximumNeighborRegions = NeighborRegionLimit;
                 OnPropertyChanged(nameof(NearbyRegionsSummary));
                 UpdateMapProjection();
             }

@@ -42,6 +42,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 OnPropertyChanged();
                 SetTimerPace(value);
                 _session.ObjectCacheKeepsIndexOnly = value;
+                TextureImageService.KeepsDecodeBuffers = value == false;
+                if (_session.Client is { } client)
+                {
+                    client.MaximumNeighborRegions = NeighborRegionLimit;
+                }
+
                 MemoryBudget.Shared.SmallHeapGrowthBytes = value ? TextOnlyHeapGrowth : 0;
                 TickWorldRest();
                 if (value)
@@ -60,6 +66,13 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         private float SimulatorDrawDistance => IsTextOnly ? TextOnlyDrawDistance : EffectiveWorldDrawDistance;
+
+        /// <summary>
+        /// Text only has no use for the regions around: their objects, land and connections are for a view. A teleport to the
+        /// region next door then leaves the old one, as a far one does, in place of keeping all it holds. The people nearby are
+        /// those of this region.
+        /// </summary>
+        private int NeighborRegionLimit => IsTextOnly ? 0 : _settings.NeighborRegionLimit;
 
         /// <summary>
         /// How often the timers wake the processor. For the view that is up to 90 times a second, which in text only did nothing
@@ -100,9 +113,16 @@ namespace LibFopSLop.Avalonia.ViewModels
             _cloudParticleTextureApplied = false;
             _worldGeometryAssets.DropWaiting();
             _renderMaterialCache.Clear();
+            _renderMaterialCache.TrimExcess();
             _textureDemandPositions.Clear();
+            _textureDemandPositions.TrimExcess();
             _selfWearables.ReleaseIfIdle(TimeSpan.Zero);
             FreeUnseenWorldMemory(TimeSpan.Zero);
+            // What a view keeps at hand for its next picture, and which nothing else ever gives back
+            _worldGeometryAssets.TrimCompletedTo(0);
+            WorldSurfaceMaterialInterner.Reset();
+            WorldTerrainNoiseField.Forget();
+            WorldVolumeMeshBuilder.ForgetTemplates();
             WorldAvatarOverlayBuilder.DropAllScratch();
             WorldAvatarProxyBuilder.DropPooledLists();
             WorldMeshBuilder.DropPooledLists();
