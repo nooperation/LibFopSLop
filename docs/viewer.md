@@ -1705,7 +1705,8 @@ their value. Main groups:
   `/status.voice` reports what the UI shows: state/channel, status text, Speak label, ptt, mic open/level, visualizer,
   participant, connection, primary-flip and dot-indicator counts, `call` (state, peer, session, channel, end reason,
   status text, pending invitation), devices, saved speaker volumes, lip sync (`lipSyncBuilds` head rebuilds with
-  lip weights, `lipSyncPeak`), the self `gesticulationLevel` (-1..2) and the Nearby rows in voice (speaking, muted);
+  lip weights, `lipSyncPeak`; like blinks they are only built while the camera is not behind the head, so turn the
+  camera to the face before counting them), the self `gesticulationLevel` (-1..2) and the Nearby rows in voice (speaking, muted);
   `/status.renderer` has `voiceDotsDrawn`/`voiceWavesDrawn`. `preferences` accepts `voice` {visualizer,
   noiseSuppression, micVolume, voiceVolume, pttToggle, pttEnabled, agc, earLocation, input, output} before `save:true`
   and records the Voice page (device lists included). Live UI check: viewer in Dore, NopBot talking with

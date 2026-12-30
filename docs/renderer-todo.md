@@ -366,6 +366,13 @@ time per triangle before skinning (4-5 ms) and shading (1-2 ms). Measure with ut
   topology) and repack those bytes, or split the classic body into its own cached unit. Counted 2026-12-26 in 43
   minutes at Ahern (`/memory` `avatarFragmentRefreshRefused`): body 9, against 1601 material refreshes. Mesh bodies
   do not blink this way, so do this only when `body` grows by tens a minute.
+  - Done 2026-12-30: blink and lip steps are not built while the camera is behind the head (`MainViewModel.IsFaceTowards`:
+    more than 120 degrees off the body's facing and off the look-at direction; seated avatars are never ruled out; the
+    blink clock runs on, so coming round shows the current eyelids). One's own avatar, which the camera follows from
+    behind, was the worst case: a system head with a mesh outfit was built again about once a second on the desktop
+    (Dore, alone: 57 `blink` bumps a minute, each a whole self overlay) and 7 to 9 times a minute on a Pixel 7 Pro (18 MB
+    each). Now 0 in two minutes on both; with the camera turned to the face the builds come back. `TopAvatarBumps` in
+    `/status` names the last cause (`blink`, `lipSync`, `expression`, `handPose`, else `bodyGeometry`).
 
 ## Performance audit 2026-12-16 (measured; do these first)
 

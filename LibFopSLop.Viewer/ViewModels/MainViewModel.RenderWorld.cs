@@ -584,6 +584,46 @@ namespace LibFopSLop.Avalonia.ViewModels
         // sub-pixel, so keep the last built morph for distant peers (the self avatar always updates).
         private const float MorphGeometryUpdateDistanceSquared = 16f * 16f;
 
+        /// <summary>The camera is behind a head when it is more than 120 degrees off the way the head faces.</summary>
+        private const float FaceBehindCosine = -0.5f;
+
+        /// <summary>
+        /// Whether the camera can be on the side an avatar's face is on. Eyelids and lips are not seen from behind, and
+        /// every step of their morphs builds the avatar's whole piece of the overlay again: about once a second for one's
+        /// own avatar, which the camera follows from behind.
+        /// <para>
+        /// The head faces the way the body does, or somewhere between that and what the avatar looks at
+        /// (<paramref name="lookDirection"/>, against the avatar's root; LLHeadRotMotion turns it no more than 72 degrees,
+        /// llheadrotmotion.cpp:46). A camera more than 120 degrees off both is more than 120 degrees off the head.
+        /// </para>
+        /// </summary>
+        internal static bool IsFaceTowards(Vector3 avatarPosition, Quaternion avatarRotation, Vector3 cameraPosition, Vector3? lookDirection = null)
+        {
+            var rotation = avatarRotation.LengthSquared() < 0.000001f ? Quaternion.Identity : Quaternion.Normalize(avatarRotation);
+            var local = Vector3.Transform(cameraPosition - avatarPosition, Quaternion.Conjugate(rotation));
+            var toCamera = new Vector2(local.X, local.Y);
+            // From straight above or below, and in mouselook: no side to tell
+            if (toCamera.LengthSquared() < 0.25f)
+            {
+                return true;
+            }
+
+            toCamera = Vector2.Normalize(toCamera);
+            // The avatar faces along its own X
+            if (toCamera.X > FaceBehindCosine)
+            {
+                return true;
+            }
+
+            if (lookDirection is not { } look)
+            {
+                return false;
+            }
+
+            var looking = new Vector2(look.X, look.Y);
+            return looking.LengthSquared() < 0.0001f || Vector2.Dot(toCamera, Vector2.Normalize(looking)) > FaceBehindCosine;
+        }
+
         /// <summary>
         /// An in-progress hand pose cross-fade (LLHandMotion blends morph weights over
         /// HAND_MORPH_BLEND_TIME, 0.2 s). The body is rebuilt at several steps through the fade because
@@ -7175,6 +7215,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var updatesMorphGeometry = showsClassicBody
                     && liteNoMorphs == false
                     && (isSelfForStride || distanceSquared <= MorphGeometryUpdateDistanceSquared);
+                // A seated avatar's rotation is against its seat, so nothing is known about its side
+                var showsFace = updatesMorphGeometry
+                    && (avatar.ParentLocalId != 0
+                        || IsFaceTowards(avatar.Position, avatar.Rotation, cameraPosition)
+                        || (TryResolveLookAtDirection(avatar, out var lookingAt) && IsFaceTowards(avatar.Position, avatar.Rotation, cameraPosition, lookingAt)));
                 if (_avatarLocomotion.ContainsKey(avatar.Id) == true
                     && (_avatarMotionSamples.TryGetValue(avatar.Id, out var motionSample) == false
                         || Stopwatch.GetElapsedTime(motionSample.Timestamp, now).TotalSeconds >= 0.7))
@@ -7348,7 +7393,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         if (handPoseGeometry is not null)
                         {
                             _avatarAppearanceGeometry[avatar.Id] = handPoseGeometry;
-                            RenderScene.SetAvatarGeometry(avatar.Id, handPoseGeometry);
+                            RenderScene.SetAvatarGeometry(avatar.Id, handPoseGeometry, "handPose");
                         }
 
                         handPoseBlend.LastBuild = now;
@@ -7380,9 +7425,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var expression = UpdateExpressionLocked(avatar.Id, now);
                 if (updatesMorphGeometry
                     && (expression is not null
-                        || (blinkChanged
+                        || (showsFace
+                            && blinkChanged
                             && (blinkLeft > 0f || blinkRight > 0f || blinkState.AppliedLeft > 0f || blinkState.AppliedRight > 0f))
-                        || (lipChanged && lipActive))
+                        || (showsFace && lipChanged && lipActive))
                     && _avatarAppearanceParameters.TryGetValue(avatar.Id, out var blinkParameters)
                     && _avatarAppearanceOptions.TryGetValue(avatar.Id, out var blinkOptions))
                 {
@@ -7415,7 +7461,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         if (blinkGeometry is not null)
                         {
                             _avatarAppearanceGeometry[avatar.Id] = blinkGeometry;
-                            RenderScene.SetAvatarGeometry(avatar.Id, blinkGeometry);
+                            RenderScene.SetAvatarGeometry(avatar.Id, blinkGeometry, expression is not null ? "expression" : lipChanged && lipActive ? "lipSync" : "blink");
                         }
 
                         blinkState.AppliedLeft = blinkLeft;

@@ -3452,7 +3452,7 @@ namespace LibFopSLop.Avalonia.World
         /// Replaces one avatar's skinned geometry without advancing the object revision. The viewport builds
         /// avatars into a separate overlay mesh, so animation frames never rebuild the region's static mesh.
         /// </summary>
-        public void SetAvatarGeometry(Guid avatarId, WorldAvatarGeometry geometry)
+        public void SetAvatarGeometry(Guid avatarId, WorldAvatarGeometry geometry, string cause = "bodyGeometry")
         {
             ArgumentNullException.ThrowIfNull(geometry);
             if (avatarId == Guid.Empty)
@@ -3468,7 +3468,7 @@ namespace LibFopSLop.Avalonia.World
                 }
 
                 _avatarGeometry[avatarId] = geometry;
-                BumpAvatarGeometryLocked(avatarId, AvatarGeometryBumpCause.Geometry, "bodyGeometry", avatarId);
+                BumpAvatarGeometryLocked(avatarId, AvatarGeometryBumpCause.Geometry, cause, avatarId);
             }
         }
 

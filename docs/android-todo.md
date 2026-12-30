@@ -284,7 +284,12 @@ unless it says otherwise.
     1.39 GB total PSS (439 MB and 1.46 GB before; the difference is more than these buffers, so partly chance).
   - These numbers are with Graphics "Full" and a view distance of 64 m, as the phone was set. The rebuilds of the own avatar come
     about every 30 s with `lastAvatarReason` "structure": the avatar's revision changes, probably a scripted attachment.
-  - To look into: why the own avatar is built again while it stands still (each build also keeps the scratch); whether the
+  - Done: the rebuilds of the own avatar were its eyelids. A blink swaps the system head's geometry, and with it the whole
+    piece of the overlay, attachments included; from behind, where the camera follows, no eyelid is seen. They are skipped
+    there now (`MainViewModel.IsFaceTowards`, docs/renderer-todo.md AR9; other avatars seen from behind gain the same). Pixel 7
+    Pro in Dore, two minutes standing: 0 builds (7 to 9 a minute before); four minutes in, 343 MB of managed heap and 1.20 GB
+    total PSS, graphics 499 MB.
+  - To look into: whether the
     unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the 240 MB
     of graphics memory that are not our textures or buffers (see PH22).
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
