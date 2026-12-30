@@ -233,7 +233,7 @@ internal sealed class SignInPanel : ScrollViewer
                     Type(name);
                 }
             });
-            var picture = PersonMenu.Picture(name[..1].ToUpperInvariant(), PhoneStyle.Own, null);
+            var picture = PersonMenu.Picture(name[..1].ToUpperInvariant(), PhoneStyle.Accent, null);
             DockPanel.SetDock(picture, Dock.Left);
             ((DockPanel)row.Content!).Children.Insert(0, picture);
             var more = PhoneStyle.IconButton(PhoneIcons.More, $"More for {name}", () => ShowMore(name));

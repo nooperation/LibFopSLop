@@ -12,7 +12,7 @@ namespace LibFopSLop.Phone;
 internal sealed class MoveStick : Control
 {
     private const double Radius = 60;
-    private static readonly IPen s_edge = new Pen(PhoneStyle.Quiet, 1.5).ToImmutable();
+    private static readonly IPen s_edge = new Pen(PhoneStyle.Dark.Quiet, 1.5).ToImmutable();
 
     private IPointer? _finger;
     private Vector _push;
@@ -34,7 +34,7 @@ internal sealed class MoveStick : Control
     {
         var centre = new Point(Radius, Radius);
         context.DrawEllipse(PhoneStyle.OverWorld, s_edge, centre, Radius - 1, Radius - 1);
-        context.DrawEllipse(PhoneStyle.Quiet, null, centre + (_push * Radius * 0.6), 22, 22);
+        context.DrawEllipse(PhoneStyle.Dark.Quiet, null, centre + (_push * Radius * 0.6), 22, 22);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

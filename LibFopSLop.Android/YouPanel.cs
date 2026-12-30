@@ -50,7 +50,7 @@ internal sealed class YouPanel : Decorator
     {
         _list.Children.Clear();
         var name = _viewModel.SelfName;
-        var picture = PersonMenu.Picture(name.Length > 0 ? name[..1].ToUpperInvariant() : "?", PhoneStyle.Own, _viewModel.SelfPicture, size: 64);
+        var picture = PersonMenu.Picture(name.Length > 0 ? name[..1].ToUpperInvariant() : "?", PhoneStyle.Accent, _viewModel.SelfPicture, size: 64);
         DockPanel.SetDock(picture, Dock.Left);
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(PhoneStyle.Text(name, size: 18, isBold: true));

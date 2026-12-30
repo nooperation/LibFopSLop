@@ -14,6 +14,12 @@ using Avalonia.Styling;
 
 namespace LibFopSLop.Phone;
 
+/// <summary>
+/// The colours of the pages, light or dark. <see cref="Own"/> is the ground of what is one's own or chosen, and carries the
+/// same writing as a page does.
+/// </summary>
+internal sealed record PhoneLook(bool IsLight, IBrush Page, IBrush Card, IBrush Raised, IBrush Ink, IBrush Quiet, IBrush Name, IBrush Trouble, IBrush Own);
+
 /// <summary>The few looks the phone's screens are made of. Everything to be touched is at least 48 high and wide.</summary>
 internal static class PhoneStyle
 {
@@ -23,17 +29,56 @@ internal static class PhoneStyle
     /// <summary>The buttons over the world, which are pressed without looking.</summary>
     public const double WorldButton = 56;
 
-    public static readonly IBrush Page = new ImmutableSolidColorBrush(Color.Parse("#1F2933"));
-    public static readonly IBrush Card = new ImmutableSolidColorBrush(Color.Parse("#2B3743"));
-    public static readonly IBrush Raised = new ImmutableSolidColorBrush(Color.Parse("#3A4855"));
-    public static readonly IBrush OverWorld = new ImmutableSolidColorBrush(Color.Parse("#B31F2933"));
-    public static readonly IBrush Strip = new ImmutableSolidColorBrush(Color.Parse("#E62B3743"));
-    public static readonly IBrush Shade = new ImmutableSolidColorBrush(Color.Parse("#99000000"));
-    public static readonly IBrush Quiet = new ImmutableSolidColorBrush(Color.Parse("#B6C2CD"));
-    public static readonly IBrush Name = new ImmutableSolidColorBrush(Color.Parse("#8CC8FF"));
-    public static readonly IBrush Trouble = new ImmutableSolidColorBrush(Color.Parse("#FFB4A8"));
-    public static readonly IBrush Own = new ImmutableSolidColorBrush(Color.Parse("#1F5F8B"));
-    public static readonly IBrush Badge = new ImmutableSolidColorBrush(Color.Parse("#C62828"));
+    /// <summary>The dark look. What lies over the 3D world is always drawn with it: the world is not a page.</summary>
+    public static readonly PhoneLook Dark = new(false, Solid("#1F2933"), Solid("#2B3743"), Solid("#3A4855"), Brushes.White,
+        Solid("#B6C2CD"), Solid("#8CC8FF"), Solid("#FFB4A8"), Solid("#1F5F8B"));
+
+    /// <summary>The light look. Each writing colour stands out from each ground by 5 to 1 or more.</summary>
+    public static readonly PhoneLook Light = new(true, Solid("#F4F6F8"), Solid("#FFFFFF"), Solid("#E4E9EE"), Solid("#17202A"),
+        Solid("#52606D"), Solid("#1F5F8B"), Solid("#B3261E"), Solid("#D2E7F8"));
+
+    /// <summary>The look in use. Set before a screen is made: what is made keeps the colours it was made with.</summary>
+    public static PhoneLook Look { get; set; } = Dark;
+
+    public static IBrush Page => Look.Page;
+
+    public static IBrush Card => Look.Card;
+
+    public static IBrush Raised => Look.Raised;
+
+    /// <summary>What is written and drawn, where nothing else is said.</summary>
+    public static IBrush Ink => Look.Ink;
+
+    public static IBrush Quiet => Look.Quiet;
+
+    public static IBrush Name => Look.Name;
+
+    public static IBrush Trouble => Look.Trouble;
+
+    public static IBrush Own => Look.Own;
+
+    /// <summary>The app's blue as a ground, in both looks. What stands on it is <see cref="OnAccent"/>.</summary>
+    public static readonly IBrush Accent = Solid("#1F5F8B");
+    public static readonly IBrush OnAccent = Brushes.White;
+    public static readonly IBrush OverWorld = Solid("#B31F2933");
+    public static readonly IBrush Strip = Solid("#E62B3743");
+    public static readonly IBrush Shade = Solid("#99000000");
+    public static readonly IBrush Badge = Solid("#C62828");
+
+    private static ImmutableSolidColorBrush Solid(string colour) => new(Color.Parse(colour));
+
+    /// <summary>What can be read on a ground of any colour: white on the darker ones, the quiet colour of the light look on the others.</summary>
+    public static IBrush On(IBrush ground)
+    {
+        if (ground is not ISolidColorBrush { Color: var colour })
+        {
+            return OnAccent;
+        }
+
+        // Rec. 709 weights on the stored values: near enough to tell a pale ground from a strong one
+        var light = ((0.2126 * colour.R) + (0.7152 * colour.G) + (0.0722 * colour.B)) / 255;
+        return light > 0.7 ? Light.Quiet : OnAccent;
+    }
 
     /// <summary>How large the user wants text on the whole phone.</summary>
     public static double TextScale { get; set => field = Math.Clamp(value, 0.85, 1.6); } = 1;
@@ -43,7 +88,7 @@ internal static class PhoneStyle
     public static TextBlock Text(string text = "", IBrush? brush = null, double size = 16, bool isBold = false) => new()
     {
         Text = text,
-        Foreground = brush ?? Brushes.White,
+        Foreground = brush ?? Ink,
         FontSize = Size(size),
         FontWeight = isBold ? FontWeight.SemiBold : FontWeight.Normal,
         TextWrapping = TextWrapping.Wrap,
@@ -91,11 +136,11 @@ internal static class PhoneStyle
     }
 
     /// <summary>A picture to tap, without a frame; its name is for those who hear it.</summary>
-    public static Button IconButton(Geometry icon, string name, Action pressed)
+    public static Button IconButton(Geometry icon, string name, Action pressed, IBrush? brush = null)
     {
         var button = new Button
         {
-            Content = PhoneIcons.Draw(icon),
+            Content = PhoneIcons.Draw(icon, brush: brush),
             Width = TouchHeight,
             Height = TouchHeight,
             Padding = default,
@@ -234,7 +279,7 @@ internal static class PhoneStyle
     /// <summary>A round button over the world. It can be seen through, and holding it is told apart from tapping it.</summary>
     public static Button RoundButton(Geometry icon, string name, Action? pressed = null, Action<bool>? held = null)
     {
-        var button = IconButton(icon, name, () => pressed?.Invoke());
+        var button = IconButton(icon, name, () => pressed?.Invoke(), Dark.Ink);
         button.Width = button.Height = WorldButton;
         button.CornerRadius = new CornerRadius(WorldButton / 2);
         button.Background = OverWorld;

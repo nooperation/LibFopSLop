@@ -32,7 +32,7 @@ internal sealed class ChatList : Decorator
         _open = open;
         _openNotices = openNotices;
         var add = PhoneStyle.RoundButton(PhoneIcons.Plus, "New message", choosePerson);
-        add.Background = PhoneStyle.Own;
+        add.Background = PhoneStyle.Accent;
         add.HorizontalAlignment = HorizontalAlignment.Right;
         add.VerticalAlignment = VerticalAlignment.Bottom;
         add.Margin = new Thickness(16);
@@ -260,7 +260,7 @@ internal sealed class ChatList : Decorator
 
     public static Border Badge(int count)
     {
-        var number = PhoneStyle.Text(count > 99 ? "99+" : count.ToString(), size: 12, isBold: true);
+        var number = PhoneStyle.Text(count > 99 ? "99+" : count.ToString(), PhoneStyle.OnAccent, size: 12, isBold: true);
         number.HorizontalAlignment = HorizontalAlignment.Center;
         return new Border
         {

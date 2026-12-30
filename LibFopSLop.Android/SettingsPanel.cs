@@ -35,6 +35,10 @@ internal sealed class SettingsPanel : Decorator
         var settings = _viewModel.Settings;
         _list.Children.Clear();
 
+        _list.Children.Add(PhoneStyle.Heading("Look"));
+        Choice("Light or dark", LookText(settings.PhoneLook),
+            [.. Enumerable.Range(0, 3).Select(look => (LookText(look), settings.PhoneLook == look, (Action)(() => SetLook(look))))]);
+
         _list.Children.Add(PhoneStyle.Heading("Chat"));
         _list.Children.Add(PhoneStyle.Row(null, "Notifications", "Which ones, in the settings of Android", OpenNotificationSettings, PhoneIcons.Draw(PhoneIcons.Next, brush: PhoneStyle.Quiet)));
 
@@ -68,6 +72,21 @@ internal sealed class SettingsPanel : Decorator
         var about = PhoneStyle.Text($"FopSLop Viewer {SupportInfo.ViewerVersion}", PhoneStyle.Quiet, 14);
         about.Margin = new Thickness(16, 24, 16, 0);
         _list.Children.Add(about);
+    }
+
+    private static string LookText(int look) => look switch
+    {
+        1 => "Light",
+        2 => "Dark",
+        _ => "As the phone is set",
+    };
+
+    private void SetLook(int look)
+    {
+        _viewModel.Settings.PhoneLook = look;
+        _viewModel.Settings.Save();
+        // The screen is made again in the other colours, with these settings open. Not from inside the tap that chose it.
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(static () => PhoneApp.FollowLook(isFromSettings: true));
     }
 
     private void SetLight()

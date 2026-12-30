@@ -34,7 +34,7 @@ internal sealed class StatusStrips : StackPanel
             content.Children.Add(button);
         }
 
-        var line = PhoneStyle.Text(size: 14);
+        var line = PhoneStyle.Text(brush: PhoneStyle.Dark.Ink, size: 14);
         line.Bind(TextBlock.TextProperty, new Binding(text));
         AutomationProperties.SetLiveSetting(line, AutomationLiveSetting.Polite);
         content.Children.Add(line);

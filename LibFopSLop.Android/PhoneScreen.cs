@@ -5,6 +5,7 @@ using Avalonia.Controls.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
@@ -93,7 +94,8 @@ internal sealed class PhoneScreen : Panel
             }
         };
         _safe.Children.Add(_home);
-        _safe.Children.Add(_controls);
+        // Over the world everything is dark, also what the theme draws: the box to write in, a button while it is pressed
+        _safe.Children.Add(new ThemeVariantScope { RequestedThemeVariant = ThemeVariant.Dark, Child = _controls });
         _pageStrips = new StatusStrips(viewModel) { Margin = new Thickness(12, 0) };
         DockPanel.SetDock(_pageStrips, Dock.Top);
         _pageFrame.Children.Add(_pageStrips);
@@ -457,6 +459,29 @@ internal sealed class PhoneScreen : Panel
 
         _viewModel.IsWorldViewVisible = isSeen;
         MainActivity.KeepScreenOn(isSeen);
+        ShowBars();
+    }
+
+    /// <summary>
+    /// Android's clock and battery: dark on a light page, light over the world and on a dark page. Avalonia sets them by
+    /// the app's theme alone and keeps its manager to itself, so its property is set by name.
+    /// </summary>
+    private void ShowBars()
+    {
+        if (_topLevel?.InsetsManager is not { } insets)
+        {
+            return;
+        }
+
+        var isOnLight = PhoneStyle.Look.IsLight && _over.Background is not null;
+        try
+        {
+            insets.GetType().GetProperty("SystemBarTheme")?.SetValue(insets, isOnLight ? SystemBarTheme.Light : SystemBarTheme.Dark);
+        }
+        catch (Exception exception) when (exception is ArgumentException or System.Reflection.TargetException or System.Reflection.TargetInvocationException or MethodAccessException)
+        {
+            // A later Avalonia may name it otherwise: the bars then follow the theme, which is right everywhere but over the world
+        }
     }
 
     private void ShowPage(Control page)
@@ -592,6 +617,29 @@ internal sealed class PhoneScreen : Panel
         ShowPage(new ChatPanel(_viewModel, _cards, _chatMenus, ClosePage, _personPages, _placePages, _itemPages));
     }
 
+    /// <summary>Where the user is: the tab and, when one is open, the chat. For a screen that is made again in other colours.</summary>
+    internal (HomeTab Tab, Guid? Chat) Place =>
+        (_home.Shown ?? HomeTab.Chats, _page.Child is ChatPanel ? _viewModel.SelectedConversation?.TargetId : null);
+
+    /// <summary>Puts a new screen where the old one was.</summary>
+    internal void Return((HomeTab Tab, Guid? Chat) place)
+    {
+        if (_signIn.IsVisible)
+        {
+            return;
+        }
+
+        if (_worldLayer is null)
+        {
+            _home.Show(place.Tab);
+        }
+
+        if (place.Chat is { } chat)
+        {
+            OpenConversation(chat);
+        }
+    }
+
     /// <summary>From a notification.</summary>
     public void OpenConversation(Guid target)
     {
@@ -713,7 +761,7 @@ internal sealed class PhoneScreen : Panel
 
     private void OpenThings() => ShowPage(new ThingsPanel(_viewModel, _itemPages, ClosePage));
 
-    private void OpenSettings() => ShowPage(new SettingsPanel(_viewModel, _cards, ClosePage, OpenBlocked));
+    internal void OpenSettings() => ShowPage(new SettingsPanel(_viewModel, _cards, ClosePage, OpenBlocked));
 
     private void OpenBlocked() => ShowPage(new BlockedPanel(_viewModel, _cards, ClosePage));
 

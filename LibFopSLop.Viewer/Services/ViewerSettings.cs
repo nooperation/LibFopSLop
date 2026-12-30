@@ -349,6 +349,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The phone opens with the 3D world instead of text only.</summary>
         public bool StartsInWorld { get; set; }
 
+        /// <summary>The phone app's pages: 0 as the phone is set, 1 light, 2 dark.</summary>
+        public int PhoneLook { get; set; }
+
         /// <summary>
         /// Lite mode for weak machines and small screens: a deliberately non-official render path (clustered avatar
         /// attachments, avatar triangle/draw budgets with depth impostor cards, a coarser small-object cull) plus the

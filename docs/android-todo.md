@@ -212,6 +212,21 @@ unless it says otherwise.
     what is blocked. The library holds such questions back until then (protocol-notes.md, "Mute list"). Seen: the question of the
     blocked tail at the first sign-in of the day, none at the two after the change. "Ignore" on a question whose object was blocked
     meanwhile said "The operation failed: script dialog muted."; it closes without a word now (`DropScriptDialogAsync`).
+- [x] **PH47 Light and dark with the phone.** The app was dark only. It now follows the phone's own setting, with a choice in Settings
+  ("Light or dark": as the phone is set, light, dark; `ViewerSettings.PhoneLook`). Seen on the Pixel 7 Pro on 2026-12-30 with the choice in
+  Settings, and on the emulator with the system's own switch (`adb shell cmd uimode night yes`; not to be used on a person's phone).
+  - `PhoneStyle.Look` holds the colours of the pages (`PhoneLook`: page, card, raised, ink, quiet, name, trouble, own). Everything that is
+    made keeps the colours it was made with, so a change makes the screen again (`PhoneApp.FollowLook`), as PH42 does; the tab, an open
+    chat with what was being written, and the 3D world come back, another open page does not. From Settings the settings open again.
+  - What lies over the 3D world is dark in both looks (`PhoneStyle.Dark`, and a `ThemeVariantScope` for what the theme draws): the
+    world is not a page. Sheets and questions over it follow the look.
+  - Android's clock and battery are dark on a light page and light over the world. Avalonia sets them by the app's theme alone and
+    keeps its insets manager internal, so `PhoneScreen.ShowBars` sets its `SystemBarTheme` by name.
+  - The window before the first frame takes the phone's setting (`values/colors.xml`, `values-night/colors.xml`), not the choice in
+    Settings: a short flash of the other ground when the two differ.
+  - A circle with an initial takes its letter's colour from its ground (`PhoneStyle.On`). Light contrasts on the page: ink 15:1, quiet 6:1, names
+    and links 6.3:1, trouble 6:1; none under 5:1 on any of the four grounds.
+  - Not seen in light: a toast over the 3D world (a light pill among dark buttons), the map of a busy region, the code question at sign-in.
 - [x] **PH42 The screen made anew.** Android makes the activity again when the size of the text or the language changes; the view model lives on.
   To cause it without touching the phone's settings: `adb shell cmd locale set-app-locales org.libfopslop.viewer --locales de-DE`, and
   `--locales ""` back. Seen on the phone, signed in: a question or offer that was open comes back or counts as unanswered, the 3D world
@@ -267,6 +282,8 @@ unless it says otherwise.
   - Done: the decode buffers (22 MB when settled) are dropped after 15 s without a decode, as the sample pool is
     (`TextureImageService.TrimDecodeBuffersIfIdle`). One run with it, four minutes in Dore: 330 MB of managed heap and
     1.39 GB total PSS (439 MB and 1.46 GB before; the difference is more than these buffers, so partly chance).
+  - These numbers are with Graphics "Full" and a view distance of 64 m, as the phone was set. The rebuilds of the own avatar come
+    about every 30 s with `lastAvatarReason` "structure": the avatar's revision changes, probably a scripted attachment.
   - To look into: why the own avatar is built again while it stands still (each build also keeps the scratch); whether the
     unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the 240 MB
     of graphics memory that are not our textures or buffers (see PH22).

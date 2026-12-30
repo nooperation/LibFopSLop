@@ -94,7 +94,7 @@ internal sealed class GroupPanel : Decorator
         var mine = Mine;
         // The small one of the list until the page's own is there, which has the id to open it
         var picture = _picture is null
-            ? PersonMenu.Picture(_name.Length > 0 ? _name[..1].ToUpperInvariant() : "?", PhoneStyle.Own, mine?.Insignia, PersonMenu.HeadSize)
+            ? PersonMenu.Picture(_name.Length > 0 ? _name[..1].ToUpperInvariant() : "?", PhoneStyle.Accent, mine?.Insignia, PersonMenu.HeadSize)
             : PersonMenu.HeadPicture(_name, _picture, () => _pages.OpenPicture(_profile?.Settings.InsigniaId ?? Guid.Empty, _name));
         DockPanel.SetDock(picture, Dock.Left);
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };

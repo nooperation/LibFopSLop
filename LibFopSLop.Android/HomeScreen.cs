@@ -37,6 +37,9 @@ internal sealed class HomeScreen : DockPanel
     private readonly Decorator _unread = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private HomeTab? _shown;
 
+    /// <summary>The tab that is shown, if any.</summary>
+    public HomeTab? Shown => _shown;
+
     public HomeScreen(MainViewModel viewModel, Func<HomeTab, Control> contentOf, Action openWorld)
     {
         _viewModel = viewModel;
@@ -138,7 +141,7 @@ internal sealed class HomeScreen : DockPanel
         {
             var isShown = key == tab;
             mark.Background = isShown ? PhoneStyle.Own : Brushes.Transparent;
-            label.Foreground = isShown ? Brushes.White : PhoneStyle.Quiet;
+            label.Foreground = isShown ? PhoneStyle.Ink : PhoneStyle.Quiet;
             label.FontWeight = isShown ? FontWeight.SemiBold : FontWeight.Normal;
             Announce(key, button);
         }

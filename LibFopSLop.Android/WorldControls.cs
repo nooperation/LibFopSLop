@@ -46,7 +46,7 @@ internal sealed class WorldControls : Panel
         DataContext = viewModel;
         Margin = new Thickness(12);
 
-        var place = PhoneStyle.Line(size: 14);
+        var place = PhoneStyle.Line(brush: PhoneStyle.Dark.Ink, size: 14);
         place.Bind(TextBlock.TextProperty, new Binding(nameof(MainViewModel.RegionSummary)));
         var head = new DockPanel { VerticalAlignment = VerticalAlignment.Top, HorizontalSpacing = 8 };
         var menu = PhoneStyle.RoundButton(PhoneIcons.Menu, "Menu", openMenu);
@@ -129,7 +129,7 @@ internal sealed class WorldControls : Panel
                 Say();
             }
         };
-        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", Say);
+        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", Say, PhoneStyle.OnAccent);
         send.Classes.Add("accent");
         send.ClearValue(BackgroundProperty);
         send.VerticalAlignment = VerticalAlignment.Bottom;
@@ -140,7 +140,7 @@ internal sealed class WorldControls : Panel
         {
             StopWriting();
             openChat();
-        });
+        }, PhoneStyle.Dark.Ink);
         _chats.Background = PhoneStyle.OverWorld;
         _chats.Focusable = false;
         var chats = new Panel { VerticalAlignment = VerticalAlignment.Bottom };
@@ -152,7 +152,7 @@ internal sealed class WorldControls : Panel
         _writing.Children.Add(chats);
         _writing.Children.Add(send);
         // The box lets what is behind it shine through, which on a page is the page
-        _writing.Children.Add(new Border { Background = PhoneStyle.Page, CornerRadius = _say.CornerRadius, VerticalAlignment = VerticalAlignment.Bottom, Child = _say });
+        _writing.Children.Add(new Border { Background = PhoneStyle.Dark.Page, CornerRadius = _say.CornerRadius, VerticalAlignment = VerticalAlignment.Bottom, Child = _say });
         Children.Add(_writing);
         Refresh();
         AttachedToVisualTree += (_, _) =>
@@ -239,7 +239,7 @@ internal sealed class WorldControls : Panel
             return new Panel();
         }
 
-        var text = PhoneStyle.Text(line.ToString(), line.IsProblem ? PhoneStyle.Trouble : null, size: 14);
+        var text = PhoneStyle.Text(line.ToString(), line.IsProblem ? PhoneStyle.Dark.Trouble : PhoneStyle.Dark.Ink, size: 14);
         text.MaxLines = 4;
         text.TextTrimming = TextTrimming.CharacterEllipsis;
         var border = new Border

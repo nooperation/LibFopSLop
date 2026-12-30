@@ -124,7 +124,7 @@ internal sealed class ChatPanel : Decorator
                 Send();
             }
         };
-        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", static () => { });
+        var send = PhoneStyle.IconButton(PhoneIcons.Send, "Send", static () => { }, PhoneStyle.OnAccent);
         send.Classes.Add("accent");
         send.ClearValue(TemplatedControl.BackgroundProperty);
         send.VerticalAlignment = VerticalAlignment.Bottom;

@@ -54,7 +54,7 @@ internal static class PersonMenu
     /// <summary>The large picture of a page, which opens to be looked at when there is one.</summary>
     public static Control HeadPicture(string name, Bitmap? picture, Action open)
     {
-        var round = Picture(name.Length > 0 ? name[..1].ToUpperInvariant() : "?", PhoneStyle.Own, picture, HeadSize);
+        var round = Picture(name.Length > 0 ? name[..1].ToUpperInvariant() : "?", PhoneStyle.Accent, picture, HeadSize);
         if (picture is null)
         {
             return round;
@@ -77,7 +77,7 @@ internal static class PersonMenu
     /// <summary>The round picture of a person or a chat, or the first letter of the name while there is none.</summary>
     public static Border Picture(string initial, IBrush brush, Bitmap? picture, double size = 40)
     {
-        var letter = PhoneStyle.Text(initial, size: size * 0.45 / PhoneStyle.TextScale, isBold: true);
+        var letter = PhoneStyle.Text(initial, PhoneStyle.On(brush), size * 0.45 / PhoneStyle.TextScale, isBold: true);
         letter.HorizontalAlignment = HorizontalAlignment.Center;
         return new Border
         {

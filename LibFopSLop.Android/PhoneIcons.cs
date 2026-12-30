@@ -64,7 +64,7 @@ internal static class PhoneIcons
         Height = size,
         Stretch = Stretch.None,
         RenderTransform = size == 24 ? null : new ScaleTransform(size / 24, size / 24),
-        Stroke = brush ?? Brushes.White,
+        Stroke = brush ?? PhoneStyle.Ink,
         StrokeThickness = 2,
         StrokeLineCap = PenLineCap.Round,
         StrokeJoin = PenLineJoin.Round,

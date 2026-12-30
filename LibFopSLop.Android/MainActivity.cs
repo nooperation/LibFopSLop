@@ -24,6 +24,12 @@ public sealed class MainActivity : AvaloniaMainActivity
     /// <summary>For what Android wants asked by an activity.</summary>
     internal static MainActivity? Current { get; private set; }
 
+    /// <summary>Whether the phone is set to dark. Dark until it is known, as the app was before it had two looks.</summary>
+    internal static bool IsNight { get; private set; } = true;
+
+    private static bool IsNightIn(Android.Content.Res.Configuration? configuration) =>
+        configuration is null || (configuration.UiMode & Android.Content.Res.UiMode.NightMask) != Android.Content.Res.UiMode.NightNo;
+
     /// <summary>The short shake that tells a finger was held long enough. Android leaves it out when the user has switched it off.</summary>
     internal static void Buzz() => Current?.Window?.DecorView.PerformHapticFeedback(FeedbackConstants.LongPress);
 
@@ -34,6 +40,7 @@ public sealed class MainActivity : AvaloniaMainActivity
 #endif
         // Android starts the activity anew when the user changes it
         PhoneStyle.TextScale = Resources?.Configuration?.FontScale ?? 1;
+        IsNight = IsNightIn(Resources?.Configuration);
         base.OnCreate(savedInstanceState);
 #if PHONE_TEST
         Window?.AddFlags(WindowManagerFlags.KeepScreenOn);
@@ -42,6 +49,18 @@ public sealed class MainActivity : AvaloniaMainActivity
         if (savedInstanceState is null && Intent?.Flags.HasFlag(ActivityFlags.LaunchedFromHistory) != true)
         {
             OpenConversation(Intent);
+        }
+    }
+
+    /// <summary>Light and dark change without a new activity; the app makes its screen again by itself.</summary>
+    public override void OnConfigurationChanged(Android.Content.Res.Configuration newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        var isNight = IsNightIn(newConfig);
+        if (isNight != IsNight)
+        {
+            IsNight = isNight;
+            PhoneApp.FollowLook();
         }
     }
 

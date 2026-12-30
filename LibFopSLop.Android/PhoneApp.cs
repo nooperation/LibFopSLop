@@ -40,8 +40,52 @@ public sealed class PhoneApp : Application
 
         Styles.Add(new Fluent2Theme());
         Styles.Add(PhoneStyle.RestingRows());
-        // Android's clock and battery are drawn light over it
+        // Until the settings are read. Android's clock and battery are drawn to be seen over it.
         RequestedThemeVariant = ThemeVariant.Dark;
+    }
+
+    /// <summary>Light or dark: what was chosen in Settings, else what the phone is set to.</summary>
+    private static PhoneLook WantedLook(ViewerSettings settings) => settings.PhoneLook switch
+    {
+        1 => PhoneStyle.Light,
+        2 => PhoneStyle.Dark,
+        _ => MainActivity.IsNight ? PhoneStyle.Dark : PhoneStyle.Light,
+    };
+
+    private static void UseLook(PhoneLook look)
+    {
+        PhoneStyle.Look = look;
+        if (Current is { } app)
+        {
+            // What the theme draws by itself: boxes to write in, switches, buttons
+            app.RequestedThemeVariant = look.IsLight ? ThemeVariant.Light : ThemeVariant.Dark;
+        }
+    }
+
+    /// <summary>
+    /// The phone went from light to dark, or the choice in Settings changed. Everything on the screen keeps the colours it
+    /// was made with, so the screen is made again; the view model lives on.
+    /// </summary>
+    internal static void FollowLook(bool isFromSettings = false)
+    {
+        if (s_viewModel is not { } viewModel || MainActivity.Current is not { } activity || ReferenceEquals(WantedLook(viewModel.Settings), PhoneStyle.Look))
+        {
+            return;
+        }
+
+        var place = s_screen?.Place;
+        activity.Content = CreateScreen();
+        if (place is not { } was)
+        {
+            return;
+        }
+
+        // The new screen begins where the old one was: the tab, and the chat that was read or these settings
+        s_screen?.Return(isFromSettings ? (was.Tab, null) : was);
+        if (isFromSettings)
+        {
+            s_screen?.OpenSettings();
+        }
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -111,6 +155,7 @@ public sealed class PhoneApp : Application
     private static Control CreateScreen()
     {
         var viewModel = s_viewModel ??= Start();
+        UseLook(WantedLook(viewModel.Settings));
         // Before the next one is made: letting go also takes back what a 3D view has told the view model
         s_screen?.Release();
         return s_screen = new PhoneScreen(viewModel, s_music!);
