@@ -180,9 +180,11 @@ unless it says otherwise.
     unread ones, is the button left of the line.
   - Seen: the line and keyboard, a line sent (the viewer's own `/pos`, which says nothing to anybody) shown above the line and
     the box emptied, Back, a message from NopBot counted on "All chats", the list opened from there and Back to the world.
+    On its side the same: the line sits on the keyboard, which does not take the whole screen, the sent line stands above
+    it, and one Back gives the stick back.
   - "Leave the 3D world" in the world's menu had the picture of the chat button; it has the arrow of the button that does it.
   - Not seen: a real line said nearby from this line (no chatting near people), the keyboard's own key to put it away as a
-    step of its own, a screen on its side, and the button while the connection is away: it then opens the list of chats as
+    step of its own, and the button while the connection is away: it then opens the list of chats as
     before, as nothing can be said (found in review; without it the button did nothing until the connection was back).
 - [x] **PH43 Messages told as phone apps tell them.** Seen on the Pixel 7 Pro on 2026-12-30, the other test account writing.
   - Behind other apps a chat's notification has its last lines with who said them (`Notification.MessagingStyle`, six at most), "Reply"
@@ -249,10 +251,25 @@ unless it says otherwise.
     `TextureImageService.KeepsDecodeBuffers`): 69 MB after the same use, 71 after the 3D world a third time, and the view drew
     as before. What is left over the 34 is spread thin: the region's objects, which the 3D world needs, and what worker threads
     keep for their next job (decoder state 3.5 MB, vertex lists 2.7 MB).
-- [ ] **PH46 The 3D world's own memory.** With the 3D world open in Dore the managed heap is about 530 MB a minute in (counted as
-  ".so mmap" by `dumpsys meminfo`), graphics 480 MB, total PSS 1.4 GB (2026-12-30); 1.17-1.25 GB was measured for PH22. Not
-  looked into: how much of the heap is live (a heap dump with the view open, `agent-temp/android/heap3.sh` as a start), and
-  whether the collector is let run too rarely there (`MemoryBudget` allows 1.8 GB on this phone).
+- [ ] **PH46 The 3D world's own memory.** With the 3D world open in Dore, alone, total PSS is 1.46 GB after four minutes
+  (2026-12-30, Pixel 7 Pro, diagnostics build): graphics 516 MB, managed heap 439 MB (`dumpsys meminfo` counts it as ".so mmap"),
+  native heap 127 MB. 1.17-1.25 GB was measured for PH22. Two heap dumps from the phone with the view open
+  (`agent-temp/android/heap4.sh`, read with `gcread`):
+  - 70 s in, still loading: 582 MB live. 76 MB of it the decoder's sample pool, 47 MB the pool of split-avatar pieces (36 rents,
+    no hit yet), 43 MB work-unit scratch, 46 MB in `ArrayPool<byte>.Shared`, 21 MB decoded built-in avatar pictures
+    (`SecondLifeTgaImage`), 20 MB decode buffers. The pools that have an idle trim were empty in the second dump.
+  - 240 s in, settled: 417 MB live. The own avatar (a mesh body) is most of it: its vertices twice in `WorldMesh` (parts 43 MB,
+    packed 22 MB, tags and groups 9 MB), the avatar overlay twice (`WorldMesh` and `WorldAvatarOverlayBuffers`, 30 MB each
+    with indices and skin), and 60 MB of build scratch (`OverlayBuild` in the unit pool, 4 sets, and the per-filter pools): the
+    own avatar is built again about twice a minute while nothing moves (`avatarBuilds` 7 to 9 in a minute, 18 MB allocated
+    each), which keeps the scratch's 30 s demand window open. Further 32 MB are two 16 MB upload buffers of `PrepareMesh`
+    parked in `ArrayPool<byte>.Shared`, which lets go only in a full collection a minute after their last use.
+  - Done: the decode buffers (22 MB when settled) are dropped after 15 s without a decode, as the sample pool is
+    (`TextureImageService.TrimDecodeBuffersIfIdle`). One run with it, four minutes in Dore: 330 MB of managed heap and
+    1.39 GB total PSS (439 MB and 1.46 GB before; the difference is more than these buffers, so partly chance).
+  - To look into: why the own avatar is built again while it stands still (each build also keeps the scratch); whether the
+    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the 240 MB
+    of graphics memory that are not our textures or buffers (see PH22).
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7

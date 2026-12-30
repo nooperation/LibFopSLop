@@ -60,6 +60,22 @@ public sealed class TextureImageTests
     }
 
     [Fact]
+    public void DecodeBuffersGoWhenDecodingHasStopped()
+    {
+        var kept = TextureImageService.RentDecodeBuffer(1 << 14);
+        TextureImageService.ReturnDecodeBuffer(kept);
+
+        // Still decoding: nothing is given up
+        Assert.False(TextureImageService.TrimDecodeBuffersIfIdle(60_000));
+        Assert.True(TextureImageService.TrimDecodeBuffersIfIdle(0));
+        Assert.NotSame(kept, TextureImageService.RentDecodeBuffer(1 << 14));
+
+        // An empty pool is not replaced again
+        Assert.True(TextureImageService.TrimDecodeBuffersIfIdle(0));
+        Assert.False(TextureImageService.TrimDecodeBuffersIfIdle(0));
+    }
+
+    [Fact]
     public async Task UploadOnlyDecodesMatchPixelDecodesAndReuseTheirBuffers()
     {
         var previous = LibFopSLop.Avalonia.World.WorldTextureCompressionSupport.BcAvailable;

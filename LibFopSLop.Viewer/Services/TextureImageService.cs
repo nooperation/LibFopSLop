@@ -257,6 +257,27 @@ namespace LibFopSLop.Avalonia.Services
         private static System.Buffers.ArrayPool<byte> NewDecodePool() =>
             System.Buffers.ArrayPool<byte>.Create(MaximumPooledDecodeBytes, maxArraysPerBucket: 4);
 
+        private static long s_lastDecodeRentTicks;
+        private static long s_decodeRentsSinceTrim;
+
+        /// <summary>
+        /// Lets go of the pooled buffers when no decode has taken one for <paramref name="idleMilliseconds"/>: a region
+        /// that has finished loading kept 22 MB of them on a phone for as long as the view stayed open. Returns true when
+        /// it did.
+        /// </summary>
+        internal static bool TrimDecodeBuffersIfIdle(long idleMilliseconds)
+        {
+            if (Interlocked.Read(ref s_decodeRentsSinceTrim) == 0
+                || Environment.TickCount64 - Interlocked.Read(ref s_lastDecodeRentTicks) < idleMilliseconds)
+            {
+                return false;
+            }
+
+            Interlocked.Exchange(ref s_decodeRentsSinceTrim, 0);
+            Volatile.Write(ref s_decodePool, NewDecodePool());
+            return true;
+        }
+
         internal static byte[] RentDecodeBuffer(int length)
         {
             if (IsPoolableDecodeLength(length) == false || s_keepsDecodeBuffers == false)
@@ -269,6 +290,8 @@ namespace LibFopSLop.Avalonia.Services
             // "The output allocator returned an array of the wrong length": 272 failed decodes, each refetched later,
             // in 150 s of London City), so hand a larger array back to its own bucket and allocate this size.
             var pool = Volatile.Read(ref s_decodePool);
+            Interlocked.Exchange(ref s_lastDecodeRentTicks, Environment.TickCount64);
+            Interlocked.Exchange(ref s_decodeRentsSinceTrim, 1);
             var rented = pool.Rent(length);
             if (rented.Length == length)
             {
