@@ -25,6 +25,7 @@ namespace LibFopSLop.Avalonia.Services
             budget.Register(viewModel.WorldGeometryAssets);
             budget.Register(viewModel.RenderScene);
             budget.Register(DecoderBufferTrim.Instance);
+            budget.Register(MeshUploadBuffers.Instance);
             budget.Register(viewModel.SelfWearables);
             budget.Register(viewModel.Audio);
             budget.Start();

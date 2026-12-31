@@ -2283,11 +2283,11 @@ namespace LibFopSLop.Avalonia.Controls
 
         // A crowded remote-avatar overlay packs to ~30 MB of skinned vertices; pooling those arrays
         // removes a large-object-heap allocation per overlay rebuild.
-        private const int MaximumPooledMeshBytes = 64 * 1024 * 1024;
+        private const int MaximumPooledMeshBytes = MeshUploadBuffers.MaximumPooledBytes;
 
         /// <summary>
-        /// Packed mesh data prepared on a build worker. The packed bytes are rented from the shared
-        /// ArrayPool when small enough and returned to it after the GPU upload, which keeps frequent
+        /// Packed mesh data prepared on a build worker. The packed bytes are rented from
+        /// <see cref="MeshUploadBuffers"/> when small enough and returned to it after the GPU upload, which keeps frequent
         /// avatar/overlay rebuilds from allocating large-object-heap arrays every frame.
         /// </summary>
         internal sealed record PreparedMesh(WorldMesh Mesh, byte[] VertexData, int VertexDataLength, bool Pooled)
@@ -2320,7 +2320,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _released = true;
-                ArrayPool<byte>.Shared.Return(VertexData);
+                MeshUploadBuffers.Instance.Return(VertexData);
             }
         }
 
@@ -2350,7 +2350,7 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _released = true;
-                ArrayPool<byte>.Shared.Return(VertexData);
+                MeshUploadBuffers.Instance.Return(VertexData);
             }
         }
 
@@ -18866,7 +18866,7 @@ namespace LibFopSLop.Avalonia.Controls
             var pooled = byteCount > 0 && byteCount <= MaximumPooledMeshBytes;
             // Every byte is written below; skip the zero-fill of a multi-megabyte buffer on each rebuild.
             var vertexData = pooled
-                ? ArrayPool<byte>.Shared.Rent(byteCount)
+                ? MeshUploadBuffers.Instance.Rent(byteCount)
                 : GC.AllocateUninitializedArray<byte>(byteCount);
             var destination = vertexData.AsSpan();
             var vertices = mesh.Vertices;
@@ -18932,7 +18932,7 @@ namespace LibFopSLop.Avalonia.Controls
                 var byteCount = checked(layout.Vertices.Length * VertexStride);
                 var pooled = byteCount > 0 && byteCount <= MaximumPooledMeshBytes;
                 var vertexData = pooled
-                    ? ArrayPool<byte>.Shared.Rent(byteCount)
+                    ? MeshUploadBuffers.Instance.Rent(byteCount)
                     : GC.AllocateUninitializedArray<byte>(byteCount);
                 var destination = vertexData.AsSpan();
                 for (var index = 0; index < layout.Vertices.Length; index++)

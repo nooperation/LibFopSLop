@@ -96,6 +96,25 @@ public sealed class WorldTextureArrayTests
     }
 
     [Fact]
+    public void SmallPagesGrowByHalfOfWhatThereIs()
+    {
+        var allocator = new WorldTextureArrayAllocator { SmallPages = true, PageByteLimit = WorldTextureArrayAllocator.LitePageBytes };
+        var common = new WorldTextureArrayClass(Bc1, 256, 256, 7);
+        var capacities = new List<int>();
+        for (var index = 0; index < 10; index++)
+        {
+            capacities.Add(allocator.AddPage(common, 65_536).Capacity);
+        }
+
+        Assert.Equal([16, 16, 16, 24, 36, 54, 81, 121, 182, 256], capacities);
+
+        // A few textures of a rare shape, and two of the largest
+        Assert.Equal(8, allocator.AddPage(new WorldTextureArrayClass(Bc1, 16, 16, 3), 700).Capacity);
+        Assert.Equal(2, allocator.AddPage(new WorldTextureArrayClass(Bc1, 1024, 1024, 9), 1_400_000).Capacity);
+        Assert.Equal(2, allocator.AddPage(new WorldTextureArrayClass(Bc1, 1024, 512, 9), 700_000).Capacity);
+    }
+
+    [Fact]
     public void FreedLayersAreReusedOldestFirstAndAnEmptyPageIsReported()
     {
         var allocator = new WorldTextureArrayAllocator();

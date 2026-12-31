@@ -22,7 +22,7 @@ namespace LibFopSLop.Avalonia.Controls
         private static bool SourceSupportsBaseArray(string fragmentSource) =>
             fragmentSource.Contains("#define WORLD_BASE_ARRAY", StringComparison.Ordinal);
 
-        private readonly WorldTextureArrayAllocator _textureArrays = new();
+        private readonly WorldTextureArrayAllocator _textureArrays = new() { SmallPages = OperatingSystem.IsAndroid() };
 
         // LIBFOPSLOP_PLAIN_DRAW_CENSUS=1: material draws whose base texture was a plain 2D texture, by texture id, so
         // plainCensus can weight its reasons by draws (2D and array bases use different programs).

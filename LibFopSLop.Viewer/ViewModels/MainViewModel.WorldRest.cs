@@ -132,6 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ((ITrimmableCache)_worldGeometryAssets).Trim(MemoryPressure.Critical);
             // Otherwise the renderer sees to it, which does not run now
             DecoderBufferTrim.Instance.Trim(MemoryPressure.Critical);
+            MeshUploadBuffers.Instance.Trim(MemoryPressure.Critical);
             WorldAvatarOverlayBuilder.DropUnitScratch();
             _worldBytesFreed += bytes;
             MemoryBudget.Shared.CollectSoon("world-view-out-of-sight");

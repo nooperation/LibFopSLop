@@ -414,7 +414,7 @@ namespace LibFopSLop.Avalonia.Controls
             var vertexData = residualLength == 0
                 ? Array.Empty<byte>()
                 : pooled
-                    ? ArrayPool<byte>.Shared.Rent(residualLength)
+                    ? Services.MeshUploadBuffers.Instance.Rent(residualLength)
                     : owner is not null
                         ? owner.Rent(residualLength)
                         : GC.AllocateUninitializedArray<byte>(residualLength);

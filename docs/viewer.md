@@ -2348,7 +2348,8 @@ their value. Main groups:
   the distinct base-colour textures of the last main pass grouped by upload shape (format, width × height).
 - Base-colour textures that upload compressed with power-of-two sides of 4–1024 texels live in
   `GL_TEXTURE_2D_ARRAY` pages (one shape per page: format, width, height, mip count). Square 128–1024 shapes start
-  with a 4 MB page doubling to 64 MB (16 MB in the lite modes); other shapes start at 1 MB / 32 layers and double; layers are capped by
+  with a 4 MB page doubling to 64 MB (16 MB in the lite modes); other shapes start at 1 MB / 32 layers and double; on phones all start at a quarter and a further page is half as large as
+  those there are (`SmallPages`); layers are capped by
   `GL_MAX_ARRAY_TEXTURE_LAYERS` (2048 on D3D11). The world and
   shadow programs sample them on unit 5 through `sampleBaseTexture`; `uMaterialFlags.x` (shadow `uTextureFlags.x`)
   is 0 untextured, 1 plain 2D, 2 + layer arrayed, and the shader variants fold that test into a constant (key bit

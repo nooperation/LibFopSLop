@@ -337,12 +337,21 @@ unless it says otherwise.
   - "Lightest" takes more than "Light": our own 232-256 MB against 114, as it draws at full resolution (targets of 10 instead of 2.5 MB,
     53 MB of layers of the still world, larger textures).
   - To look into: whether the
-    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; what the driver keeps its 200 MB for (not the number of
+    unpacked parts are needed once the packed vertices exist; what the driver keeps its 200 MB for (not the number of
     programs, about 20; nor the size of the shader: the same with the variants of PH58).
   - Done: the maps of sun and lamp shadows and of mirrors (25 MB, 94 on Ultra) take their memory when they are first drawn and
     give it back without effects (`WorldViewport.TargetStorage.cs`, `/status` `renderer.qualityResources.storage`). "Light"
     draws none of them. Pixel 7 Pro, Dore, 2-3 minutes in, "GL mtrack" of `dumpsys meminfo`: 299 and 298 MB before, 256 and 258
     with it; our own count 113 and 87.5 MB. The offline scene still matches its reference pictures.
+  - Done: texture pages on phones start at a quarter of the size and grow by half of what there is instead of doubling
+    (`WorldTextureArrayAllocator.SmallPages`): 137 textures in 28 pages of 22 MB (6.5 empty) instead of 19 of 39 MB (23 empty).
+    Two alternating rounds in Dore, "Light": "GL mtrack" 230-232 against 256 MB, 9 to 10 instead of 6 page bindings a frame,
+    3.4 and 3.5 against 3.3 ms of render thread a frame (within the spread of the earlier rounds).
+  - Done: packed vertices go through a pool of their own that is dropped 30 s after the last build (`MeshUploadBuffers`) instead of
+    staying in `ArrayPool<byte>.Shared`. With both, total PSS after 150 s is 845 and 848 MB against 882 (one round; 907 in an
+    earlier one).
+  - Seen: going to "Full" and back to "Light" leaves the driver with 395-415 MB, while our own textures and buffers are back to 142.
+    It keeps what it once took until the view closes.
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
 - [x] **PH58 Shader variants on the phone.** Every pixel ran the whole world shader, as the variants needed ANGLE's

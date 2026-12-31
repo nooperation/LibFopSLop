@@ -314,6 +314,13 @@ namespace LibFopSLop.Avalonia.Controls
 
         internal const long LitePageBytes = 16L * 1024 * 1024;
 
+        /// <summary>
+        /// Every shape starts at a quarter of the usual size, and a further page is half as large as those there are together
+        /// instead of doubling, so that no more than about a third of what was opened for it is empty. A phone shows some 140 textures in 16 shapes, which filled less than
+        /// half of their pages (19 of 34 MB empty). It costs a few more bindings, which are only dear on ANGLE.
+        /// </summary>
+        public bool SmallPages { get; init; }
+
         private readonly Dictionary<WorldTextureArrayClass, List<WorldTextureArrayPage>> _pages = [];
 
         public int PageCount { get; private set; }
@@ -407,11 +414,27 @@ namespace LibFopSLop.Avalonia.Controls
             return best;
         }
 
-        /// <summary>Layers of the next page for this shape (doubling page size up to the maximum).</summary>
+        private const int SmallPageMinimumLayers = 2;
+
+        /// <summary>Layers of the next page for this shape (doubling page size up to the maximum, or <see cref="SmallPages"/>).</summary>
         public int NextPageCapacity(WorldTextureArrayClass shape, long layerBytes)
         {
             var existing = _pages.TryGetValue(shape, out var pages) ? pages.Count : 0;
             var common = IsCommonShape(shape.Width, shape.Height);
+            if (SmallPages == true)
+            {
+                var together = 0;
+                for (var index = 0; index < existing; index++)
+                {
+                    together += pages![index].Capacity;
+                }
+
+                var first = layerBytes <= 0 ? MaximumLayers : (common ? FirstPageBytes : RareFirstPageBytes) / 4 / layerBytes;
+                first = Math.Clamp(first, SmallPageMinimumLayers, common ? MaximumLayers : RareFirstPageLayers / 4);
+                var most = layerBytes <= 0 ? MaximumLayers : Math.Clamp(PageByteLimit / layerBytes, SmallPageMinimumLayers, MaximumLayers);
+                return (int)Math.Min(Math.Max(first, together / 2), most);
+            }
+
             var targetBytes = (common ? FirstPageBytes : RareFirstPageBytes) << Math.Min(existing, 6);
             targetBytes = Math.Min(targetBytes, PageByteLimit);
             var layers = layerBytes <= 0 ? MaximumLayers : targetBytes / layerBytes;
