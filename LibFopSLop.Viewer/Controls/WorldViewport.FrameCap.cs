@@ -20,6 +20,9 @@ namespace LibFopSLop.Avalonia.Controls
         // When the next capped frame begins, 0 without one. Read from other threads
         private long _cappedFrameDue;
         private long _framesLeftOut;
+        // The frame was asked for after a wait. Then it takes longer to come than one asked for right after another, as the window has
+        // stopped drawing meanwhile; with the mean of both every other frame was late (22 and 45 ms at a cap of 30)
+        private bool _isRequestedAfterWait;
         private readonly FramePacer _framePacer = new();
 
         // Read from other threads
@@ -87,6 +90,7 @@ namespace LibFopSLop.Avalonia.Controls
                     // Not after the cap was lifted, nor for a later frame
                     if (Interlocked.CompareExchange(ref _cappedFrameDue, 0, due) == due)
                     {
+                        _isRequestedAfterWait = true;
                         ScheduleAnimationFrame();
                     }
                 },

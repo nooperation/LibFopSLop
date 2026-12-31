@@ -6,21 +6,25 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class FramePacer
     {
-        // A frame this early is on time; waiting would cost a whole refresh of the display
+        // A frame this early is on time; waiting would cost a whole refresh of the display. The refreshes themselves come a
+        // little unevenly to us, and the times of later frames stay as they are
         private const double Tolerance = 0.001;
+        private const double IntervalTolerance = 0.1;
+        private const double MostTolerance = 0.004;
 
         private double _due = double.NegativeInfinity;
 
         /// <summary>Seconds until a frame is due at <paramref name="now"/>, or 0 when it is, and then the next one is set.</summary>
         public double Begin(double now, double interval)
         {
+            var tolerance = Math.Clamp(interval * IntervalTolerance, Tolerance, MostTolerance);
             // The clock or the cap changed
-            if (_due > now + interval)
+            if (_due > now + interval + tolerance)
             {
                 _due = now;
             }
 
-            if (now + Tolerance < _due)
+            if (now + tolerance < _due)
             {
                 return _due - now;
             }

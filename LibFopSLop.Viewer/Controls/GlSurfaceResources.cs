@@ -12,6 +12,9 @@ internal interface IGlPictures : IAsyncDisposable
 
     CompositionVisual Visual { get; }
 
+    /// <summary>The window could not draw from these pictures; they have to come another way.</summary>
+    bool HasFailed => false;
+
     /// <summary>A texture to draw into. The caller ends with <see cref="Show"/> or <see cref="Drop"/>.</summary>
     (int Texture, int Target) Begin(PixelSize size);
 
@@ -68,7 +71,7 @@ internal sealed class GlSurfaceResources : IAsyncDisposable
     /// <summary>True when the pictures now come another way, with a visual of their own.</summary>
     public bool SelectPictures(bool lend)
     {
-        if (_pictures is LentPictures { HasFailed: true })
+        if (_pictures is { HasFailed: true })
         {
             _cannotLend = true;
         }
@@ -81,7 +84,7 @@ internal sealed class GlSurfaceResources : IAsyncDisposable
 
         _lends = lend;
         var old = _pictures;
-        _pictures = lend ? LentPictures.TryCreate(_context) : null;
+        _pictures = lend ? (IGlPictures?)LentPictures.TryCreate(_context) ?? SharedPictures.TryCreate(_context) : null;
         if (_pictures is null)
         {
             _cannotLend |= lend;

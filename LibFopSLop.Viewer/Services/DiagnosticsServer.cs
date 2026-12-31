@@ -469,6 +469,7 @@ namespace LibFopSLop.Avalonia.Services
                     showHiddenSelection = viewport?.ShowHiddenSelection,
                     highlightTransparent = viewport?.HighlightTransparent,
                     transparentHighlightBatches = viewport?.TransparentHighlightBatchCount,
+                    pictureRoute = viewport?.PictureRoute,
                     cloudsPaused = viewport?.CloudsPaused,
                     cloudScrollDelta = viewport is null ? null : new[] { viewport.CloudScrollDelta.X, viewport.CloudScrollDelta.Y },
                     wireframe = viewport?.Wireframe,
@@ -8636,6 +8637,12 @@ namespace LibFopSLop.Avalonia.Services
                         var directionalShadowsEnabled = root.TryGetProperty("enabled", out var directionalProperty) == true
                             && directionalProperty.ValueKind == JsonValueKind.True;
                         RequireViewport().SetDirectionalShadowsEnabled(directionalShadowsEnabled);
+                        break;
+                    case "pictures":
+                        // How the world's pictures get to the window: `lend` false copies them (the framework's way), `fail`
+                        // lets the next lent one fail. renderer.pictureRoute tells which way it is.
+                        LentPictures.FailNext = ReadOptionalFlag(root, "fail") ?? false;
+                        GlSurfaceControl.LendsPictures = ReadOptionalFlag(root, "lend") ?? true;
                         break;
                     case "shadowDebug":
                         // White = lit by the sun, black = shadowed by the directional cascades.

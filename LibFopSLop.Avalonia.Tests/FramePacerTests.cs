@@ -27,6 +27,26 @@ public sealed class FramePacerTests
         Assert.InRange(frames / 10.0, expected - 0.5, expected + 0.5);
     }
 
+    [Theory]
+    [InlineData(120, 30, 4)]
+    [InlineData(90, 30, 3)]
+    [InlineData(120, 60, 2)]
+    [InlineData(60, 60, 1)]
+    public void FramesStayEvenWhenTheRefreshesComeALittleUnevenly(int refreshes, int cap, int expected)
+    {
+        var pacer = new FramePacer();
+        double[] jitter = [0, 0.0012, -0.0009, 0.0004, -0.0013, 0.0007, 0.0001];
+        var last = -1;
+        for (var refresh = 0; refresh < 1000; refresh++)
+        {
+            if (pacer.Begin(10 + ((double)refresh / refreshes) + jitter[refresh % jitter.Length], 1.0 / cap) == 0)
+            {
+                Assert.True(last < 0 || refresh - last == expected, $"{refresh - last} refreshes at {refresh}");
+                last = refresh;
+            }
+        }
+    }
+
     [Fact]
     public void ALateFrameIsMadeUpForButAPauseIsNot()
     {

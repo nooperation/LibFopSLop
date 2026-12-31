@@ -176,6 +176,21 @@ internal sealed class LentPictures : IGlPictures
         }
     }
 
+    /// <summary>Draws a picture over the whole control, on the window's thread.</summary>
+    internal static void DrawImage(ISkiaSharpApiLease lease, SKImage image, PixelSize pictureSize, Vector size)
+    {
+        var canvas = lease.SkCanvas;
+        var target = canvas.TotalMatrix.MapRect(new SKRect(0, 0, (float)size.X, (float)size.Y));
+        var isExact = MathF.Abs(target.Width - pictureSize.Width) < 1f && MathF.Abs(target.Height - pictureSize.Height) < 1f;
+        using var paint = new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(Math.Clamp(lease.CurrentOpacity, 0, 1) * 255)) };
+        canvas.DrawImage(
+            image,
+            new SKRect(0, 0, pictureSize.Width, pictureSize.Height),
+            new SKRect(0, 0, (float)size.X, (float)size.Y),
+            new SKSamplingOptions(isExact ? SKFilterMode.Nearest : SKFilterMode.Linear),
+            paint);
+    }
+
     /// <summary>The part on the thread that draws the window.</summary>
     private sealed class Handler : CompositionCustomVisualHandler
     {
@@ -271,19 +286,9 @@ internal sealed class LentPictures : IGlPictures
             opened.Texture.AcquireKeyedMutex(0);
             try
             {
-                var canvas = lease.SkCanvas;
-                var size = EffectiveSize;
-                var target = canvas.TotalMatrix.MapRect(new SKRect(0, 0, (float)size.X, (float)size.Y));
-                var isExact = MathF.Abs(target.Width - picture.Size.Width) < 1f && MathF.Abs(target.Height - picture.Size.Height) < 1f;
-                using var paint = new SKPaint { Color = SKColors.White.WithAlpha((byte)Math.Round(Math.Clamp(lease.CurrentOpacity, 0, 1) * 255)) };
-                canvas.DrawImage(
-                    opened.Image,
-                    new SKRect(0, 0, picture.Size.Width, picture.Size.Height),
-                    new SKRect(0, 0, (float)size.X, (float)size.Y),
-                    new SKSamplingOptions(isExact ? SKFilterMode.Nearest : SKFilterMode.Linear),
-                    paint);
+                DrawImage(lease, opened.Image, picture.Size, EffectiveSize);
                 // The commands must be out before the texture is given up
-                canvas.Flush();
+                lease.SkCanvas.Flush();
                 graphics.Flush();
             }
             finally

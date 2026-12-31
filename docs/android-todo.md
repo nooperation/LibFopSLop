@@ -356,6 +356,16 @@ unless it says otherwise.
   the app: `GlProgramBuilder` makes them one by one on a thread with a shared context. Longest gap between two frames after a first
   opening, without and with it: "Light" 300-370 and 210 ms, "Full" 750-790 and 190-320 ms. Tried on this one phone only; a
   driver that cannot do either goes the old way.
+- [x] **PH59 The world's picture without a copy, and even frames.** The framework copied each finished picture (1080x2340) into a new texture,
+  and the UI thread waited for the graphics chip on every frame (`glFinish`), as nothing else kept half a picture off the window.
+  `SharedPictures`: the window's context shares its objects with ours and draws our textures themselves; fences keep the two apart, and
+  at most one picture is under way while the next is prepared. Pixel 7 Pro in Dore, without a frame limit, copied and shared: "Light" 21 and 11 ms
+  a frame (the GPU then at 600 instead of 215 MHz), "Full" 39 and 29 ms. At the default limit of 30: "Full" 26 and 30 frames a second, "Light" and
+  "Lightest" the same GPU clock and processor time within what two runs differ. Memory as before. Tried: turning (24 times, nothing leaks), Home and
+  back, leaving and opening, the fall-back (`pictures fail=true`). `renderer.pictureRoute` is "shared", "copied" or "lent" (Windows).
+  - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
+    another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
+    interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
   Pro in Dore), and 200 s later it was still there: decoding leaves 25 MB in the array pools, and every tidying of `MemoryBudget`
   waits for the hundreds of MB of the 3D world. `SmallHeapGrowthBytes` (10 MB, set by `IsTextOnly`; test): 20 s after the last touch

@@ -8590,7 +8590,9 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _lastAnimationFrameCallbackTimestamp = callbackTimestamp;
-                if (_lastAnimationFrameRequestTimestamp != 0)
+                var isAfterWait = _isRequestedAfterWait;
+                _isRequestedAfterWait = false;
+                if (_lastAnimationFrameRequestTimestamp != 0 && (isAfterWait || EffectiveMaximumFrameRate == 0))
                 {
                     // Track the invalidate-to-callback latency so the frame-rate cap can schedule the next
                     // invalidation just early enough that the following callback lands on the target interval.

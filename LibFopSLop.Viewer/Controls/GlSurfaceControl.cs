@@ -10,7 +10,7 @@ namespace LibFopSLop.Avalonia.Controls;
 /// <summary>
 /// A control drawn with OpenGL. The same to its heirs as the framework's OpenGlControlBase, whose life cycle it follows, but the finished
 /// picture need not be copied on its way to the window: the framework takes a snapshot of it in a new texture every frame,
-/// while here the window is drawn from the picture itself (<see cref="LentPictures"/>). Where that cannot be done it goes the framework's way
+/// while here the window is drawn from the picture itself (<see cref="LentPictures"/>, <see cref="SharedPictures"/>). Where that cannot be done it goes the framework's way
 /// (<see cref="CopiedPictures"/>).
 /// </summary>
 public abstract class GlSurfaceControl : Control
