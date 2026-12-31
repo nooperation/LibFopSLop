@@ -22,6 +22,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private IVoiceAudioDevice? _voiceDevice;
         private Task _voiceStopping = Task.CompletedTask;
         private readonly Dictionary<Guid, bool> _voiceSpeaking = [];
+        private readonly Dictionary<Guid, string> _voiceNames = [];
         private long _voiceSeenVersion = -1;
         private VoiceConnectionState _voiceSeenState;
         private bool _voicePttState;
@@ -37,8 +38,23 @@ namespace LibFopSLop.Avalonia.ViewModels
         private int _voiceGesticulationLevel = -1;
         private long _voiceActivityRaisedAt;
 
+        /// <summary>
+        /// Whether people nearby are to be heard while voice is on; calls come and go without. The phone leaves nearby voice
+        /// where nobody asked for it.
+        /// </summary>
+        public bool IsNearbyVoiceWanted { get; set; } = true;
+
+        /// <summary>Voice is heard with the window behind others, whatever "mute when minimized" says: on a phone a call goes on.</summary>
+        public bool VoiceGoesOnBehind { get; set; }
+
+        /// <summary>Whether the system lets the app use the microphone; null where it is not asked.</summary>
+        public Func<bool>? MayUseMicrophone { get; set; }
+
         /// <summary>Raised (at most once a second) while you speak: the away timer restarts, like gAwayTimer.reset().</summary>
         public event EventHandler? VoiceActivity;
+
+        /// <summary>Somebody joined, left, began or stopped talking, or the connection changed.</summary>
+        public event EventHandler? VoicePeopleChanged;
 
         /// <summary>The avatars in voice for the viewport's voice dots (one instance; its contents follow the session).</summary>
         public WorldVoiceIndicators VoiceIndicators { get; } = new();
@@ -115,6 +131,45 @@ namespace LibFopSLop.Avalonia.ViewModels
             DiagnosticsHub.Record("voice", "Speaker volume set.", new { agentId, volume });
         }
 
+        /// <summary>
+        /// The name of somebody in voice. In a call they may be anywhere on the grid: until it has told the name it is
+        /// <paramref name="fallback"/>, and <see cref="VoicePeopleChanged"/> tells when it has.
+        /// </summary>
+        public string VoiceNameOf(Guid agentId, string fallback = "Someone")
+        {
+            var isAsked = _voiceNames.TryGetValue(agentId, out var known);
+            var name = DisplayNameFor(agentId, known ?? string.Empty);
+            if (name.Length > 0)
+            {
+                return name;
+            }
+
+            if (isAsked == false && _session.Client is { } client)
+            {
+                _voiceNames[agentId] = string.Empty;
+                _ = LearnVoiceNameAsync(client, agentId);
+            }
+
+            return fallback;
+        }
+
+        private async Task LearnVoiceNameAsync(SecondLifeClient client, Guid agentId)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                _voiceNames[agentId] = (await client.Names.ResolveAgentNameAsync(agentId, timeout.Token).ConfigureAwait(true)).FullName;
+                VoicePeopleChanged?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception exception)
+            {
+                // Asked again when they are named the next time
+                _voiceNames.Remove(agentId);
+                DiagnosticsHub.Record("voice", "A name in voice was not learned.", new { agentId, exception.Message });
+            }
+        }
+
         /// <summary>LLAvatarActions::isVoiceMuted.</summary>
         public bool IsVoiceSpeakerMuted(Guid agentId)
         {
@@ -172,7 +227,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>setUserPTTState (voice_follow_key holds it while the button is down).</summary>
         public void SetVoicePttState(bool on)
         {
-            if (_voicePttState == on)
+            if (_voicePttState == on || (on && _voiceTestFeed is null && MayUseMicrophone?.Invoke() == false))
             {
                 return;
             }
@@ -181,6 +236,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(VoicePttState));
             OnPropertyChanged(nameof(VoiceSpeakLabel));
             DiagnosticsHub.Record("voice", "Speak state changed.", new { ptt = on });
+            if (_voice is { } voice)
+            {
+                // Not at the next tick, which in text only is a quarter of a second away: the first word would be cut
+                UpdateVoiceMicrophone(voice, _settings);
+            }
         }
 
         /// <summary>
@@ -256,6 +316,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 DiagnosticsHub.Record("voice", "Voice output device changed.", new { device = _voiceOutputInUse });
             }
 
+            _voice.IsNearbyWanted = IsNearbyVoiceWanted;
             RecordVoiceTransitions(_voice);
             UpdateVoiceCall(_voice);
             UpdateVoiceIndicators(_voice);
@@ -268,6 +329,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 VoiceConnectionState.Provisioning or VoiceConnectionState.Connecting => "Connecting to voice…",
                 VoiceConnectionState.Retrying => "Voice reconnecting…",
                 VoiceConnectionState.Unavailable => "Voice is not available here",
+                VoiceConnectionState.Idle => "Not in nearby voice",
                 _ => "Voice off",
             };
             var micLevel = Math.Round(_voice.Microphone.Level, 2);
@@ -275,7 +337,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 VoiceMicLevel = micLevel;
             }
-            var audioMuted = settings.MuteAudio || (settings.MuteWhenMinimized && IsWindowActive == false);
+            var audioMuted = settings.MuteAudio || (settings.MuteWhenMinimized && VoiceGoesOnBehind == false && IsWindowActive == false);
             _voice.Playback.Volume = settings.MuteVoice || audioMuted
                 ? 0f
                 : (float)(Math.Clamp(settings.AudioLevelMaster, 0d, 1d) * Math.Clamp(settings.AudioLevelVoice, 0d, 1d));
@@ -304,7 +366,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 left.X, left.Y, left.Z, 0,
                 up.X, up.Y, up.Z, 0,
                 0, 0, 0, 1)));
-            _voice.Listener = settings.VoiceEarLocation switch
+            // Without a view the camera stands where it was last
+            _voice.Listener = IsTextOnly ? null : settings.VoiceEarLocation switch
             {
                 1 => null, // earLocAvatar: the session uses the avatar head pose
                 2 => new VoicePose(location.GlobalX, location.GlobalY, location.GlobalZ + 1, cameraRotation),
@@ -344,6 +407,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             UpdateNearbyVoiceStates(voice, participants);
+            VoicePeopleChanged?.Invoke(this, EventArgs.Empty);
 
             if (_voiceSpeaking.Count > participants.Count)
             {
@@ -363,9 +427,10 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             var microphone = voice.Microphone;
             microphone.Gain = (float)Math.Clamp(settings.AudioLevelMic, 0d, 2d);
-            microphone.Processor.NoiseSuppressionLevel = settings.VoiceNoiseSuppressionLevel;
+            // Not twice: what the device does itself is left out here, as WebRTC does on phones
+            microphone.Processor.NoiseSuppressionLevel = _voiceDevice is { SuppressesNoise: true } ? 0 : settings.VoiceNoiseSuppressionLevel;
             microphone.Processor.AutomaticGainControl = settings.VoiceAutomaticGainControl;
-            microphone.Processor.EchoCanceller.Enabled = settings.VoiceEchoCancellation;
+            microphone.Processor.EchoCanceller.Enabled = settings.VoiceEchoCancellation && _voiceDevice is not { CancelsEcho: true };
             if (_voiceTestFeed is { Completed: true })
             {
                 _voiceTestFeed = null;
@@ -604,6 +669,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _voiceRadarMarked.Clear();
             VoiceIndicators.Clear();
             _voiceCallPeer = string.Empty;
+            _voiceCallPeerId = Guid.Empty;
             _voiceCallSession = Guid.Empty;
             _voiceCallSeenState = VoiceCallState.None;
             VoiceCallText = string.Empty;

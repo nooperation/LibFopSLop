@@ -1,9 +1,40 @@
 using LibFopSLop.Client;
+using LibFopSLop.Client.Voice;
 
 namespace LibFopSLop.Tests
 {
     public sealed partial class SessionTests
     {
+        [Fact]
+        public async Task WhoDoesNotWantToHearThoseNearbyIsInNoVoiceUntilTheyDo()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                await using var session = new VoiceSession(client);
+                session.IsNearbyWanted = false;
+                session.Start();
+                while (session.State != VoiceConnectionState.Idle)
+                {
+                    await Task.Delay(20, token);
+                }
+
+                session.IsNearbyWanted = true;
+                while (session.State == VoiceConnectionState.Idle)
+                {
+                    await Task.Delay(20, token);
+                }
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         [Fact]
         public async Task VoiceCallInvitationsCarryTheChannelAndCallPostsReturnCredentials()
         {

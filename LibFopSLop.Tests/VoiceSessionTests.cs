@@ -9,6 +9,14 @@ namespace LibFopSLop.Tests
         private static readonly Guid Alice = Guid.Parse("11111111-2222-3333-4444-555555555555");
         private static readonly Guid Bob = Guid.Parse("66666666-7777-8888-9999-000000000000");
 
+        [Theory]
+        [InlineData(true, 30000, null)]
+        [InlineData(true, 46000, "NoAnswer")]
+        [InlineData(false, 5000, null)]
+        [InlineData(false, 9000, "PeerLeft")]
+        public void ACallNobodyComesToEnds(bool isOwnCall, long aloneMs, string? reason) =>
+            Assert.Equal(reason, VoiceSession.EndOfLonelyCall(isOwnCall, aloneMs));
+
         [Fact]
         public async Task PrimaryJoinAddsParticipantAndUpdatesApply()
         {

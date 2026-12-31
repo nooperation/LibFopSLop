@@ -349,6 +349,9 @@ namespace LibFopSLop.Avalonia.Services
         /// <summary>The phone opens with the 3D world instead of text only.</summary>
         public bool StartsInWorld { get; set; }
 
+        /// <summary>On the phone people nearby are heard as soon as the 3D world is open.</summary>
+        public bool JoinsVoiceInWorld { get; set; } = true;
+
         /// <summary>The phone app's pages: 0 as the phone is set, 1 light, 2 dark.</summary>
         public int PhoneLook { get; set; }
 
@@ -1166,6 +1169,8 @@ namespace LibFopSLop.Avalonia.Services
         // Voice (settings.xml EnableVoiceChat 1, AudioLevelVoice 0.5, MuteVoice 0, VoiceEarLocation 0)
         public bool EnableVoiceChat { get; set; } = true;
         public double AudioLevelVoice { get; set; } = 0.5;
+        /// <summary>The phone app has set the level above to full once, as the keys of the phone set how loud voices are.</summary>
+        public bool HasPhoneVoiceLevel { get; set; }
         public bool MuteVoice { get; set; }
 
         /// <summary>VoiceEarLocation: 0 camera (default), 1 avatar, 2 avatar position with camera rotation.</summary>

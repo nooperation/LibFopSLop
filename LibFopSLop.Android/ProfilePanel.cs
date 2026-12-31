@@ -9,8 +9,11 @@ using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Phone;
 
-/// <summary>Where a resident's name leads to: the chat with them, and who they are.</summary>
-internal sealed record PersonPages(Action<Guid, string> OpenChat, Action<Guid, string> OpenProfile, Action<Guid, string> OpenGroup, Action<Guid, string> Give, Action<Guid, string> OpenPicture);
+/// <summary>Where a resident's name leads to: the chat with them, their voice, and who they are.</summary>
+/// <param name="OpenVoice">The page of the voice the user is in.</param>
+/// <param name="OpenVoiceOf">How loud one of those in it is heard.</param>
+internal sealed record PersonPages(Action<Guid, string> OpenChat, Action<Guid, string> OpenProfile, Action<Guid, string> OpenGroup, Action<Guid, string> Give, Action<Guid, string> OpenPicture,
+    PhoneVoice Voice, Action OpenVoice, Action<Guid, string> OpenVoiceOf);
 
 /// <summary>Who somebody is, as they tell it themselves. To read; it is written on the desktop.</summary>
 internal sealed class ProfilePanel : Decorator, IReleasable

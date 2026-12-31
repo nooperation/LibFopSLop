@@ -31,6 +31,9 @@ internal sealed class PhoneClock
         _reports = new DispatcherTimer(CameraReporter.Interval, DispatcherPriority.Background, (_, _) => ReportCamera());
     }
 
+    /// <summary>Every two seconds.</summary>
+    public event Action? Checked;
+
     public void Start()
     {
         IdleClock.Install();
@@ -56,6 +59,7 @@ internal sealed class PhoneClock
     {
         _viewModel.CheckConnectionSilence();
         _away.Check();
+        Checked?.Invoke();
     }
 
     private void ReportCamera()

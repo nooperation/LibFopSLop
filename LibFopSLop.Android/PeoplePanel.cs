@@ -88,6 +88,14 @@ internal sealed class PeoplePanel : Decorator, IGoesBack
         return true;
     }
 
+    private void OfferVoice()
+    {
+        if (_pages.Voice.IsOn)
+        {
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Headset, "Voice nearby", "Listen and talk", _pages.OpenVoice, PhoneIcons.Draw(PhoneIcons.Next, brush: PhoneStyle.Quiet)));
+        }
+    }
+
     private void Fill()
     {
         var wanted = Wanted;
@@ -97,7 +105,7 @@ internal sealed class PeoplePanel : Decorator, IGoesBack
             .Take(MostNearby)
             .ToArray();
         LoadPictures(nearby);
-        var entries = nearby.Select(static person => new Entry("Nearby", person.AgentId, person.DisplayName, Join(person.DistanceText, person.IsFriend ? "friend" : string.Empty), person.Initial, person.AvatarImage))
+        var entries = nearby.Select(static person => new Entry("Nearby", person.AgentId, person.DisplayName, Join(person.DistanceText, person.IsFriend ? "friend" : string.Empty, person.IsVoiceMuted ? "voice muted" : person.InVoice ? "in voice" : string.Empty), person.Initial, person.AvatarImage))
             .Concat(_viewModel.Friends.Where(friend => friend.Online || wanted.Length > 0 || _showsAllFriends).OrderByDescending(static friend => friend.Online).Select(friend => new Entry(wanted.Length > 0 ? "Friends" : friend.Online ? "Friends online" : OfflineFriends, friend.AgentId, friend.FormattedName, friend.StatusText, friend.Initial, friend.AvatarImage)))
             .Concat(_viewModel.Groups.Select(group => new Entry("Groups", group.GroupId, group.Name, Join(group.IsActive ? "Active group" : string.Empty, _viewModel.IsGroupQuiet(group.GroupId) ? "Quiet" : string.Empty), group.Initial, group.Insignia)))
             .Where(entry => entry.Name.Contains(wanted, StringComparison.CurrentCultureIgnoreCase))
@@ -109,7 +117,7 @@ internal sealed class PeoplePanel : Decorator, IGoesBack
 
         var offline = _showsAllFriends || wanted.Length > 0 ? 0 : _viewModel.Friends.Count(static friend => friend.Online == false);
         // What stands between and under the people
-        var state = $"{wanted}|{_foundFor == wanted}|{_foundText}|{offline}|{_opened.Count}";
+        var state = $"{wanted}|{_foundFor == wanted}|{_foundText}|{offline}|{_opened.Count}|{_pages.Voice.IsOn}";
         // Rows must not be changed for others under a finger
         if ((_list.Children.Count > 0 && state == _state && entries.SequenceEqual(_shown)) || _list.Children.OfType<Button>().Any(static row => row.IsPressed))
         {
@@ -122,6 +130,7 @@ internal sealed class PeoplePanel : Decorator, IGoesBack
         if (wanted.Length == 0 && nearby.Length == 0)
         {
             _list.Children.Add(PhoneStyle.Heading("Nearby"));
+            OfferVoice();
             _list.Children.Add(Nothing("Nobody else is here."));
         }
 
@@ -134,6 +143,11 @@ internal sealed class PeoplePanel : Decorator, IGoesBack
             }
 
             _list.Children.Add(PhoneStyle.Heading($"{section.Key} ({section.Count()})"));
+            if (section.Key == "Nearby" && wanted.Length == 0)
+            {
+                OfferVoice();
+            }
+
             var isShort = section.Key is Everyone or OtherGroups && _opened.Contains(section.Key) == false && section.Count() > MostAtFirst + 1;
             foreach (var entry in isShort ? section.Take(MostAtFirst) : section)
             {

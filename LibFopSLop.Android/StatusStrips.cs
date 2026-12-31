@@ -10,7 +10,8 @@ namespace LibFopSLop.Phone;
 /// <summary>Lines at the top that are there only while they have something to say: a teleport on its way, a silent simulator, signing in again.</summary>
 internal sealed class StatusStrips : StackPanel
 {
-    public StatusStrips(MainViewModel viewModel)
+    /// <param name="voice">The bar of the voice the user is in.</param>
+    public StatusStrips(MainViewModel viewModel, VoiceBar voice)
     {
         DataContext = viewModel;
         Spacing = 6;
@@ -20,6 +21,7 @@ internal sealed class StatusStrips : StackPanel
         Children.Add(Strip(nameof(MainViewModel.TeleportRetryText), nameof(MainViewModel.IsTeleportRetryShown), "Dismiss", nameof(MainViewModel.IsTeleportRetryShown), viewModel.StopTeleportRetry));
         Children.Add(Strip(nameof(MainViewModel.ReconnectText), nameof(MainViewModel.IsReconnecting), "Stop", nameof(MainViewModel.IsReconnecting), viewModel.StopReconnecting));
         Children.Add(Strip(nameof(MainViewModel.ConnectionSilenceText), nameof(MainViewModel.IsConnectionSilent)));
+        Children.Add(voice);
     }
 
     private static Border Strip(string text, string isShown, string action = "", string canAct = "", Action? act = null)

@@ -50,6 +50,28 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>AudioLevelVoice as 0-100, applied at once.</summary>
+        public double VoiceVolumePercent
+        {
+            get => _settings.AudioLevelVoice * 100;
+            set
+            {
+                _settings.AudioLevelVoice = Math.Clamp(value / 100, 0, 1);
+                OnPropertyChanged();
+            }
+        }
+
+        /// <summary>EnableVoiceChat, taking hold at once: off leaves voice and any call.</summary>
+        public bool IsVoiceEnabled
+        {
+            get => _settings.EnableVoiceChat;
+            set
+            {
+                _settings.EnableVoiceChat = value;
+                NotifyVoicePreferences();
+            }
+        }
+
         /// <summary>AudioLevelMusic as 0-100, applied at once (the parcel music volume next to the stream controls).</summary>
         public double MusicVolumePercent
         {

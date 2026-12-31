@@ -39,6 +39,7 @@ internal sealed class ChatPanel : Decorator
     private readonly ItemPages _items;
     private ConversationViewModel? _shown;
     private bool _isAtEnd = true;
+    private bool _hasVoiceButton;
 
     /// <summary>The chat to select again when the page that covers this one is closed: what is typed goes to the selected one.</summary>
     public ConversationViewModel? Covered { get; set; }
@@ -153,6 +154,7 @@ internal sealed class ChatPanel : Decorator
         {
             viewModel.PropertyChanged += OnChanged;
             menus.QuietChanged += ShowTitle;
+            pages.Voice.Changed += OnVoiceChanged;
             viewModel.ChatLinkLabelsChanged += OnLinkLabelsChanged;
             Follow(viewModel.SelectedConversation);
         };
@@ -160,6 +162,7 @@ internal sealed class ChatPanel : Decorator
         {
             viewModel.PropertyChanged -= OnChanged;
             menus.QuietChanged -= ShowTitle;
+            pages.Voice.Changed -= OnVoiceChanged;
             viewModel.ChatLinkLabelsChanged -= OnLinkLabelsChanged;
             Follow(null);
         };
@@ -378,6 +381,42 @@ internal sealed class ChatPanel : Decorator
         return button;
     }
 
+    /// <summary>The way into voice at the end of the title: a call, or the voice of those nearby.</summary>
+    private Control WithVoice(ConversationViewModel chat, Control title)
+    {
+        var voice = _pages.Voice;
+        _hasVoiceButton = CanJoin(chat);
+        if (_hasVoiceButton == false)
+        {
+            return title;
+        }
+
+        var button = chat.Kind == ConversationKind.Nearby
+            ? PhoneStyle.IconButton(PhoneIcons.Headset, "Join voice nearby", voice.JoinNearby)
+            : PhoneStyle.IconButton(PhoneIcons.Phone, chat.Kind == ConversationKind.Direct ? "Call" : "Join the voice call", () => _ = CallAsync(chat));
+        button.VerticalAlignment = VerticalAlignment.Center;
+        button.Focusable = false;
+        DockPanel.SetDock(button, Dock.Right);
+        var line = new DockPanel { HorizontalSpacing = 8 };
+        line.Children.Add(button);
+        line.Children.Add(title);
+        return line;
+    }
+
+    private async Task CallAsync(ConversationViewModel chat) =>
+        await _pages.Voice.CallAsync(() => _viewModel.StartConversationVoiceCallAsync(chat), chat.ShownTitle).ConfigureAwait(true);
+
+    private void OnVoiceChanged()
+    {
+        if (_shown is { } chat && _hasVoiceButton != CanJoin(chat))
+        {
+            ShowTitle();
+        }
+    }
+
+    /// <summary>A call can be made out of nearby voice, which comes back after it.</summary>
+    private bool CanJoin(ConversationViewModel chat) => _pages.Voice is { IsOn: true, IsInCall: false } voice && (chat.Kind != ConversationKind.Nearby || voice.IsJoined == false);
+
     /// <summary>How many hear what is written here, and whether the chat is quiet.</summary>
     private string StateOf(ConversationViewModel chat)
     {
@@ -394,7 +433,7 @@ internal sealed class ChatPanel : Decorator
     {
         if (_shown is { } chat)
         {
-            _title.Child = TitleOf(chat);
+            _title.Child = WithVoice(chat, TitleOf(chat));
         }
     }
 

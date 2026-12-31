@@ -2,6 +2,7 @@ using Android;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Media;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -15,8 +16,12 @@ internal static class PhoneNotifications
     public const string SessionChannel = "session";
     public const string ConversationExtra = "conversation";
     public const string NoticeExtra = "notice";
+    public const string AnswerExtra = "answer";
     private const string MessageChannel = "messages";
     private const string RequestChannel = "requests";
+    private const string CallChannel = "calls";
+    private const string CallTag = "message-call";
+    private const string DeclineAction = "org.libfopslop.viewer.DECLINE";
     private const string NoticeChannel = "group-notices";
     private const string MessageTag = "message";
     private const string ReplyAction = "org.libfopslop.viewer.REPLY";
@@ -58,6 +63,12 @@ internal static class PhoneNotifications
         Manager?.CreateNotificationChannel(new NotificationChannel(SessionChannel, "Signed in", NotificationImportance.Low));
         Manager?.CreateNotificationChannel(new NotificationChannel(MessageChannel, "Messages", NotificationImportance.High));
         Manager?.CreateNotificationChannel(new NotificationChannel(RequestChannel, "Requests and offers", NotificationImportance.High));
+        var calls = new NotificationChannel(CallChannel, "Voice calls", NotificationImportance.High);
+        // As the telephone rings
+        calls.SetSound(RingtoneManager.GetDefaultUri(RingtoneType.Ringtone),
+            new AudioAttributes.Builder().SetUsage(AudioUsageKind.NotificationRingtone)!.SetContentType(AudioContentType.Sonification)!.Build());
+        calls.EnableVibration(true);
+        Manager?.CreateNotificationChannel(calls);
         // Without a sound, as some groups announce something every hour. Of low importance Android would put them
         // under "Signed in" in one bundle, where a tap opens the app and not the notice.
         var notices = new NotificationChannel(NoticeChannel, "Notices of your groups", NotificationImportance.Default);
@@ -83,6 +94,15 @@ internal static class PhoneNotifications
                 TellRequest(viewModel, offer.SenderId, $"{offer.SenderName} offers you an item", offer.Text);
             }
         };
+        viewModel.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(MainViewModel.HasIncomingVoiceCall))
+            {
+                TellCall(viewModel);
+            }
+        };
+        viewModel.VoiceCallMissed += (_, call) =>
+            Tell(OpenApp(Application.Context, call.CallerId), "Missed voice call", $"{viewModel.VoiceNameOf(call.CallerId, call.CallerName)} called you in Second Life.", MessageChannel, $"{MessageTag}-{call.CallerId}");
         viewModel.MessagePopupRequested += static (_, request) => TellMessage(request.Conversation, request.Message);
         viewModel.PropertyChanged += static (_, change) =>
         {
@@ -159,9 +179,62 @@ internal static class PhoneNotifications
         }
     }
 
-    /// <summary>"Reply", "Mark as read" or swiping away, in the notification of a chat.</summary>
+    /// <summary>Rings until it is answered, declined or missed. With the app on the screen there is a card instead.</summary>
+    private static void TellCall(MainViewModel viewModel)
+    {
+        if (viewModel.IncomingVoiceCall is not { } call)
+        {
+            Manager?.Cancel(CallTag, 0);
+            return;
+        }
+
+        if (s_isInFront)
+        {
+            return;
+        }
+
+        if (call.P2P == false)
+        {
+            // Somebody began to talk in a group: nothing to ring about
+            if (viewModel.IsGroupQuiet(call.SessionId) == false)
+            {
+                Post(OpenApp(Application.Context, null), "Voice call", viewModel.IncomingVoiceCallText, RequestChannel, CallTag);
+            }
+
+            return;
+        }
+
+        var context = Application.Context;
+        var open = new Intent(context, typeof(MainActivity)).SetFlags(ActivityFlags.SingleTop | ActivityFlags.NewTask).PutExtra(AnswerExtra, true)!;
+        // The microphone may be used only by an app that is on the screen, so answering brings it there
+        var answer = PendingIntent.GetActivity(context, AnswerExtra.GetHashCode(), open, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+        var decline = PendingIntent.GetBroadcast(context, 0, new Intent(context, typeof(NotificationAnswers)).SetAction(DeclineAction), PendingIntentFlags.Immutable);
+        var notification = new Notification.Builder(context, CallChannel)
+            .SetSmallIcon(StatusIcon)!
+            .SetContentTitle(viewModel.VoiceNameOf(call.CallerId, call.CallerName))!
+            .SetContentText("Voice call in Second Life")!
+            .SetCategory(Notification.CategoryCall)!
+            .SetContentIntent(OpenApp(context, null))!
+            .SetOngoing(true)!
+            .SetTimeoutAfter((long)MainViewModel.CallRings.TotalMilliseconds)!
+            .AddAction(new Notification.Action.Builder(null, "Decline", decline).Build())!
+            .AddAction(new Notification.Action.Builder(null, "Answer", answer).Build())!
+            .Build()!;
+        // The ringtone goes on until something is done
+        notification.Flags |= NotificationFlags.Insistent;
+        Manager?.Notify(CallTag, 0, notification);
+        DiagnosticsHub.Record("phone-notification", "Told through Android.", new { tag = CallTag, channel = CallChannel });
+    }
+
+    /// <summary>"Reply", "Mark as read" or swiping away, in the notification of a chat, and "Decline" in that of a call.</summary>
     internal static void Answer(Intent? intent)
     {
+        if (intent?.Action == DeclineAction)
+        {
+            _ = s_viewModel?.DeclineVoiceCallAsync();
+            return;
+        }
+
         if (Guid.TryParse(intent?.GetStringExtra(ConversationExtra), out var id) == false)
         {
             return;

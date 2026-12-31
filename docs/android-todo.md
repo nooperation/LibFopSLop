@@ -491,9 +491,8 @@ unless it says otherwise.
 ## Step 4: phone services
 
 - [~] **PH12 Sound.** `AndroidAudioDevice` through `VoiceAudioDevices.Factory`: the message sound opened a stream and it paused
-  itself after 3 s of silence. Nobody has listened to it, and voice heard through it is untested. World sounds stop behind
-  other apps (`MuteWhenMinimized`, on at the first start). Left: microphone, with its permission (the choice of the
-  speaker is then ours, see PH5). Parcel music is PH36.
+  itself after 3 s of silence. Nobody has listened to it. World sounds stop behind
+  other apps (`MuteWhenMinimized`, on at the first start). Parcel music is PH36, voice Step 5.
 - [x] **PH13 Saved passwords.** `CredentialProtector.Vault` with an AES-GCM key in the Android key store
   (`KeyStoreCredentials`). A text was read back after a restart and a damaged one refused. Kept through the form, the app
   stopped and started, and signed in with it by one tap (emulator; kept on the Pixel too). The smoke accounts are known by digest
@@ -527,6 +526,36 @@ unless it says otherwise.
   `CameraReporter`, which the desktop uses too. Seen on the phone: warning and camera report. On the desktop:
   camera report and going away and back. Going away on the phone is untried.
 
+## Step 5: voice
+
+What is shared with the desktop (`VoiceSession`, the talk path, calls) is in `docs/voice-todo.md`; here is what a phone adds.
+`PhoneVoice` decides, `NearbyVoicePresence` says when to take part, `VoiceRoute` talks to Android's sound system.
+
+- [x] **PH51 Hearing.** Voice through `AndroidAudioDevice`; underruns of the stream count as `renderStarvations`. Heard from the
+  avatar in text only, where the camera stands still. Pixel 7 Pro in Dore, the other test account talking, text only: 7 underruns
+  and no late packet in 5,612 packets, also behind the home screen; 3% was lost on the way. In the 3D world 1 underrun in a minute.
+  Text only took 350-396 MB with voice, 368 MB without.
+- [~] **PH52 Microphone.** `AudioRecord` (source `VoiceCommunication`) with Android's own echo and noise removal, and ours left out where
+  Android has it. Android's question comes at the first tap on the microphone or the first call; refused, one can still listen;
+  refused for good, a card leads to the settings. A microphone that does not open is switched off and says why. Held down the
+  button talks for as long; losing the finger or the app closes it. Allowed, refused and captured on the emulator; on the Pixel
+  only test tones were sent (330 and 660 Hz arrived, the second from behind the home screen). Left: a real microphone, by ear.
+- [~] **PH53 Route.** Only who talks or calls takes Android's mode for calls (`VoiceRoute`); who only listens leaves other apps' sound alone.
+  Loudspeaker first, a headset as soon as there is one, the earpiece by choice, which darkens the screen at the ear. A telephone call
+  silences both ways and it goes on after (emulator, `gsm call`). Earpiece chosen in a call on the Pixel: Android's route and the
+  proximity lock followed, and both were gone after the call. Left: headsets by wire and Bluetooth, and a real telephone call.
+- [x] **PH54 When to be in voice.** By itself in the 3D world (a setting), until 30 s after the app is left; by a tap in text only, or by
+  talking, and then until "Leave voice", behind other apps too. Calls need no nearby voice (`VoiceSession.IsNearbyWanted`).
+- [~] **PH55 Controls.** Voice bar on every page while in voice, microphone among the buttons of the world (only where there is
+  voice), Voice page (who is in it, level, where it is heard), "Call" in chats and in the menu of a person, each voice's volume and
+  mute, settings. Both looks, large text, upright and sideways on the emulator. Left: the slider and mute of one voice were shown, not used;
+  a group's call from the phone.
+- [x] **PH56 Behind other apps.** The service takes the type `microphone` while in voice; its notification has the microphone, "Hang up" or
+  "Leave voice". A call rings as a notification with Answer and Decline (Answer opens the app: Android gives the microphone only
+  to one that is seen), and counts as missed after 30 s. One's own call ends after 45 s without an answer.
+- [~] **PH57 Checks.** Calls both ways, declined, missed and unanswered with the other test account (emulator); a call taken on the Pixel.
+  Left: the battery, and everything that needs ears.
+
 ## Testing on a phone
 
 - `tools/start-phone.ps1` for the one at the cable, `-SignIn`, `-Setting NAME=VALUE` for `LIBFOPSLOP_*` settings. It stops the
@@ -542,10 +571,14 @@ unless it says otherwise.
 - Two quick taps: `adb shell "cmd input tap X Y; cmd input tap X Y"`; two adb calls are too slow.
 - The on-screen keyboard hides while the computer's works: `adb shell settings put secure show_ime_with_hard_keyboard 1`.
 - Behind other apps and without the service the app is frozen, and a request to its diagnostics port hangs: use `curl -m`.
-- Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`, `phone-banner`.
+- Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`, `phone-banner`, `phone-voice`
+  (the answer about the microphone), `voice-route` (where voices are heard, telephone calls).
 - The notification shade: `adb shell cmd statusbar expand-notifications` (`collapse`), then `uiautomator dump` for where "Reply" is.
   A build for the phone and one for the emulator do not share `obj/Release`: delete it in between.
 - Large text: `adb shell settings put system font_scale 1.3` (1.0 puts it back); the activity starts anew. A narrow screen:
   `adb shell wm density 540` (320 dp wide; `wm density reset` puts it back). Emulator only.
 - `tools/start-phone.ps1 -Emulator` without `-SignIn` opens the test scene, which counts as signed in: Back on a tab puts the app
   behind the others, so a script that presses Back once too often loses its pictures.
+- Voice: the other account with the live checks `gui-peer-voice`, `gui-peer-voice-hear` and `gui-peer-voice-call` (`docs/viewer.md`) in Dore.
+  A telephone call: `adb emu gsm call 5551234`, `gsm accept`, `gsm cancel`. On somebody's own phone talk with `voice talk=`, a test tone, and
+  leave Android's question about the microphone to them.

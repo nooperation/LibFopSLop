@@ -120,7 +120,7 @@ Keep these unless the user changes them.
     avatar keeps the highest LOD while the camera is within 24 m, then follows the same curve), and a worn unrigged prim that
     scripts change four times within 10 s (colour, glow, cut, particles, light) draws from the dynamic prim mesh
     for the rest of its life (`VolatileAttachment`) instead of the owner's baked overlay.
-- **Known limits:** voice has no echo cancellation yet (`voice-todo.md` V13); lip sync moves only the classic head
+- **Known limits:** echo cancellation was never heard with a real microphone (`voice-todo.md` V13c); lip sync moves only the classic head
   (as in the official, mesh heads animate through their own scripts);
   the MFA and terms questions at sign-in are not proven live (LG1). Profile pictures are resized to ≤256 px
   power-of-two and encoded losslessly in-tree. File > Upload multiple files / folder also encodes PNG, JPEG, BMP
@@ -1464,7 +1464,7 @@ their value. Main groups:
 - **What only the app around the viewer can do:** `app` (`name`, `value`) calls `DiagnosticsServer.AppAction`. The phone app has
   `notificationLines` (what the notification of a chat shows), `notificationReply` and `notificationRead`, with `value` = the chat's
   id and, after a space, the text: they give the app the intent Android sends when a notification is answered. Events
-  `phone-notification`, `phone-banner`.
+  `phone-notification`, `phone-banner`, `phone-voice`, `voice-route`.
 - **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
   Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.
 - **Region alerts and ratings:** `regionAlert` (`message`, `name`, `parameters`, `modal`) makes up an alert on this computer. `contentRating` reads the

@@ -50,6 +50,12 @@ namespace LibFopSLop.Client.Voice
         /// <summary>How often the render stream went along to another default endpoint.</summary>
         int RenderMoves => 0;
 
+        /// <summary>Whether the microphone comes with everything the device plays already taken out of it, as phones do.</summary>
+        bool CancelsEcho => false;
+
+        /// <summary>Whether the microphone comes with steady noise already taken out of it.</summary>
+        bool SuppressesNoise => false;
+
         /// <summary>Audio kept queued in the output device, in milliseconds (0 when the backend does not say).</summary>
         int RenderQueueMs => 0;
 

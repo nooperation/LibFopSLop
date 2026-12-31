@@ -28,6 +28,9 @@ mute-list voice mute, the over-head voice dot, Preferences Voice tab with device
 logout break. V12 p2p and group calls (both directions, decline, hang-up, the muted-caller auto-decline). V13a
 in-world sounds and sound previews on the voice device layer. V11b crossing flips observed (Dore/Miramare). V13b
 echo cancellation and key-click transient suppression (offline measured; live with a real microphone pending, V13c).
+Android backend (`AudioTrack`/`AudioRecord`, `LibFopSLop.Android/AndroidAudioDevice.cs`; `docs/android-todo.md`, Step 5). A device that
+cancels echo or noise itself says so (`IVoiceAudioDevice.CancelsEcho`, `SuppressesNoise`) and ours is left out. A p2p call that nobody
+answers ends by itself (45 s for the caller, 8 s for whoever answered too late), and the microphone closes when any call ends.
 
 ## Open
 
@@ -41,13 +44,13 @@ echo cancellation and key-click transient suppression (offline measured; live wi
   endpoint (`ListInputs()` empty, default endpoint "Element not found"). On a machine with a microphone: open the mic
   (`voice ptt=true`), check `microphone.samplesCaptured` grows at 48k/s, `level` follows the voice and a peer hears it
   (`gui-peer-voice-hear` reports the talker's pitch). The rest of the talk path is verified with `voice talk=`.
-  Core Audio, AAudio and PulseAudio backends are later work (V13).
+  Core Audio and PulseAudio backends are later work.
 - **V13c Hand test of echo cancellation and key clicks.** Needs a microphone and speakers (no headset): with someone
   talking, check they do not hear themselves; `voice` shows `microphone.echoCancellation.adapted` true and `erleDb`
   rising (15-30 dB is good), `divergences` 0. Type while talking: `transientsSuppressed` grows and the peer hears fewer
   clicks. Toggle Preferences > Voice > Echo cancellation to compare. If echo leaks right after each push-to-talk
   press, look at `resyncs` (each is a re-alignment the filter must re-learn). A real-input FFT would halve the
   0.2 ms/block cost (Release, far end active) if mobile needs it.
-- **V13 Later.** Mobile audio backends. NAudio is left only for Ogg Vorbis decoding (`AudioClip.Decode`,
+- **V13 Later.** NAudio is left only for Ogg Vorbis decoding (`AudioClip.Decode`,
   `SoundPreviewService.ReadInfo`) and Windows Media Foundation parcel music streams (MP3/AAC); dropping it needs
   in-tree Vorbis and MP3/AAC decoder ports.

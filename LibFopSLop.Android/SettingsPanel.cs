@@ -50,6 +50,11 @@ internal sealed class SettingsPanel : Decorator
         Volume("Music", _viewModel.MusicVolumePercent, value => _viewModel.MusicVolumePercent = value);
         Switch("Quiet behind other apps", "Message sounds and music go on", () => settings.MuteWhenMinimized, isOn => settings.MuteWhenMinimized = isOn);
 
+        _list.Children.Add(PhoneStyle.Heading("Voice"));
+        Switch("Voice", "Talk with people nearby and in calls", () => _viewModel.IsVoiceEnabled, isOn => _viewModel.IsVoiceEnabled = isOn);
+        Switch("Hear people in the 3D world", "By itself, as soon as it is open", () => settings.JoinsVoiceInWorld, isOn => settings.JoinsVoiceInWorld = isOn);
+        Volume("Voices", _viewModel.VoiceVolumePercent, value => _viewModel.VoiceVolumePercent = value);
+
         _list.Children.Add(PhoneStyle.Heading("3D world"));
         Switch("Open the app in the 3D world", "Off: in text only, which needs far less memory", () => settings.StartsInWorld, isOn => settings.StartsInWorld = isOn);
         Choice("Graphics", QualityText(),

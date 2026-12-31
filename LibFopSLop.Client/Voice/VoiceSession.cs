@@ -11,6 +11,8 @@ namespace LibFopSLop.Client.Voice
     public enum VoiceConnectionState
     {
         Stopped,
+        /// <summary>Nobody wants to hear those nearby (<see cref="VoiceSession.IsNearbyWanted"/>) and there is no call.</summary>
+        Idle,
         /// <summary>The region or parcel disallows voice, or capabilities are not there yet.</summary>
         Unavailable,
         Provisioning,
@@ -82,6 +84,11 @@ namespace LibFopSLop.Client.Voice
         /// </summary>
         private const long UnwantedGraceMs = 5000;
 
+        /// <summary>The server names who is in a call within a second of joining it.</summary>
+        private const long CallerExpectedMs = 8000;
+        // The other side counts a call as missed after 30 s, which nothing tells
+        private const long AnswerExpectedMs = 45000;
+
         private readonly SecondLifeClient _client;
         private readonly object _gate = new();
         private readonly Dictionary<Guid, Participant> _participants = [];
@@ -97,6 +104,8 @@ namespace LibFopSLop.Client.Voice
         private string? _sessionKey;
         private volatile CallRequest? _call;
         private bool _callPeerSeen;
+        private long _callAloneSince;
+        private volatile bool _isNearbyWanted = true;
         private VoicePose? _listenerRequested;
         private VoicePose _avatarPose;
         private VoicePose _listenerPose;
@@ -148,6 +157,13 @@ namespace LibFopSLop.Client.Voice
         public int BreaksSent { get; private set; }
 
         public int LastBreakStatus { get; private set; }
+
+        /// <summary>Whether people nearby are to be heard. Off, the session still takes calls, and holds no connection without one.</summary>
+        public bool IsNearbyWanted
+        {
+            get => _isNearbyWanted;
+            set => _isNearbyWanted = value;
+        }
 
         /// <summary>The call in progress (or just ended), or null in spatial voice.</summary>
         public VoiceCallChannel? Call => _call?.Channel;
@@ -526,9 +542,10 @@ namespace LibFopSLop.Client.Voice
             var channel = _client.Voice.SpatialChannel;
             ChannelKind = call is not null ? (call.HangUpWhenAlone ? "p2p" : "ad-hoc") : channel.Kind;
             var active = location.RegionHandle;
+            var isNearbyWanted = IsNearbyWanted;
             var key = call is not null
                 ? "call:" + call.Channel.ChannelUri
-                : !channel.Enabled
+                : isNearbyWanted == false || channel.Enabled == false
                     ? null
                     : channel.ParcelLocalId is { } parcel
                         ? "parcel:" + active.ToString(CultureInfo.InvariantCulture) + ":" + parcel.ToString(CultureInfo.InvariantCulture)
@@ -540,11 +557,12 @@ namespace LibFopSLop.Client.Voice
                 await CloseAllAsync(sendBreak: true).ConfigureAwait(false);
                 _sessionKey = key;
                 _callPeerSeen = false;
+                _callAloneSince = 0;
             }
 
             if (key is null)
             {
-                SetState(VoiceConnectionState.Unavailable);
+                SetState(isNearbyWanted ? VoiceConnectionState.Unavailable : VoiceConnectionState.Idle);
                 return;
             }
 
@@ -1288,8 +1306,28 @@ namespace LibFopSLop.Client.Voice
                 return;
             }
 
+            if (call.HangUpWhenAlone && _callPeerSeen == false)
+            {
+                var now = Environment.TickCount64;
+                if (_callAloneSince == 0)
+                {
+                    _callAloneSince = now;
+                }
+
+                if (EndOfLonelyCall(call.WaitForPeer, now - _callAloneSince) is { } reason)
+                {
+                    EndCall(reason);
+                    return;
+                }
+            }
+
             SetCallState(call.WaitForPeer && !_callPeerSeen ? VoiceCallState.Ringing : VoiceCallState.Connected);
         }
+
+        /// <summary>Called and not answered, or answered after the caller hung up, which nothing tells: nobody will come.</summary>
+        internal static string? EndOfLonelyCall(bool isOwnCall, long aloneMs) => aloneMs > (isOwnCall ? AnswerExpectedMs : CallerExpectedMs)
+            ? isOwnCall ? "NoAnswer" : "PeerLeft"
+            : null;
 
         private void EndCall(string reason)
         {

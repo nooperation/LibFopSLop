@@ -14,14 +14,20 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// </summary>
     public sealed partial class MainViewModel
     {
+        /// <summary>How long a resident's call waits for an answer (floater_incoming_call.xml, "lifetime").</summary>
+        internal static readonly TimeSpan CallRings = TimeSpan.FromSeconds(30);
+
         private VoiceCallInvitationEvent? _incomingCall;
+        private long _incomingCallSince;
         private string _voiceCallPeer = string.Empty;
+        // Empty in the call of a group or conference
+        private Guid _voiceCallPeerId;
         private Guid _voiceCallSession;
         private VoiceCallState _voiceCallSeenState;
         private string _voiceCallText = string.Empty;
 
         /// <summary>Whom the current call is with (resident or session name), empty when not in a call.</summary>
-        public string VoiceCallPeer => _voiceCallPeer;
+        public string VoiceCallPeer => _voiceCallPeerId == Guid.Empty ? _voiceCallPeer : DisplayNameFor(_voiceCallPeerId, _voiceCallPeer);
 
         /// <summary>True while a call is connecting, ringing or connected (shows Hang up).</summary>
         public bool InVoiceCall => _voice?.CallState is VoiceCallState.Connecting or VoiceCallState.Ringing or VoiceCallState.Connected;
@@ -38,12 +44,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasIncomingVoiceCall => _incomingCall is not null;
 
+        /// <summary>The call that waits for an answer.</summary>
+        public VoiceCallInvitationEvent? IncomingVoiceCall => _incomingCall;
+
+        /// <summary>A resident called and got no answer in time.</summary>
+        public event EventHandler<VoiceCallInvitationEvent>? VoiceCallMissed;
+
+        /// <summary>A call ended without the user hanging up; what to say about it.</summary>
+        public event EventHandler<string>? VoiceCallEnded;
+
         /// <summary>The incoming-call bar text (LLIncomingCallDialog's VoiceInviteP2P / VoiceInviteGroup lines).</summary>
         public string IncomingVoiceCallText => _incomingCall switch
         {
             null => string.Empty,
-            { P2P: true } call => $"{call.CallerName} is calling you.",
-            { } call => $"{call.CallerName} has joined a voice call in {(call.SessionName.Length > 0 ? call.SessionName : "a conference")}.",
+            { P2P: true } call => $"{DisplayNameFor(call.CallerId, call.CallerName)} is calling you.",
+            { } call => $"{DisplayNameFor(call.CallerId, call.CallerName)} has joined a voice call in {(call.SessionName.Length > 0 ? call.SessionName : "a conference")}.",
         };
 
         /// <summary>Places a p2p call (the avatar menu's Call). Leaves spatial voice until the call ends.</summary>
@@ -58,7 +73,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 var sessionId = await client.Chat.StartP2PVoiceAsync(agentId).ConfigureAwait(true);
                 var channel = await client.Chat.RequestVoiceCallAsync(sessionId).ConfigureAwait(true);
-                BeginCall(voice, sessionId, name, channel, outgoingP2P: true, p2p: true);
+                BeginCall(voice, sessionId, name, channel, outgoingP2P: true, peerId: agentId);
                 DiagnosticsHub.Record("voice", "Voice call started.", new { agentId, sessionId, channel.ChannelUri });
                 return "Calling.";
             }
@@ -117,7 +132,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 var channel = await client.Chat.RequestVoiceCallAsync(sessionId).ConfigureAwait(true);
-                BeginCall(voice, sessionId, name, channel, outgoingP2P: false, p2p: false);
+                BeginCall(voice, sessionId, name, channel, outgoingP2P: false, peerId: Guid.Empty);
                 DiagnosticsHub.Record("voice", "Session voice call started.", new { sessionId, name, channel.ChannelUri });
                 return "Joined.";
             }
@@ -148,7 +163,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
                 var channel = call.Channel ?? await client.Chat.RequestVoiceCallAsync(call.SessionId).ConfigureAwait(true);
                 BeginCall(voice, call.SessionId, call.P2P ? call.CallerName : (call.SessionName.Length > 0 ? call.SessionName : call.CallerName),
-                    channel, outgoingP2P: false, p2p: call.P2P);
+                    channel, outgoingP2P: false, peerId: call.P2P ? call.CallerId : Guid.Empty);
                 DiagnosticsHub.Record("voice", "Voice call answered.", new { call.SessionId, call.CallerId, call.P2P, channelInInvite = call.Channel is not null });
                 return "Answered.";
             }
@@ -188,10 +203,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 voice.LeaveCall();
                 DiagnosticsHub.Record("voice", "Voice call hung up.", new { sessionId = _voiceCallSession });
+                SetVoicePttState(false);
                 Announcer.Announce("Call ended.", AnnouncementPriority.Polite);
             }
 
             _voiceCallPeer = string.Empty;
+            _voiceCallPeerId = Guid.Empty;
             _voiceCallSession = Guid.Empty;
             NotifyVoiceCall();
         }
@@ -266,13 +283,20 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        private void BeginCall(VoiceSession voice, Guid sessionId, string peer, VoiceCallChannel channel, bool outgoingP2P, bool p2p)
+        private void BeginCall(VoiceSession voice, Guid sessionId, string peer, VoiceCallChannel channel, bool outgoingP2P, Guid peerId)
         {
+            var p2p = peerId != Guid.Empty;
             _voiceCallSession = sessionId;
             _voiceCallPeer = peer;
+            _voiceCallPeerId = peerId;
             voice.JoinCall(channel, waitForPeer: outgoingP2P, hangUpWhenAlone: p2p);
-            // The mic starts on for p2p calls when the speak control toggles (LLVoiceChannelP2P::activate).
-            if (p2p && _settings.PushToTalkToggle && !_voicePttState)
+            // The mic starts on for p2p calls when the speak control toggles (LLVoiceChannelP2P::activate), and off for a
+            // group's (LLVoiceChannelGroup::handleStatusChange): nobody means to talk to a whole group with what was open nearby
+            if (p2p == false)
+            {
+                SetVoicePttState(false);
+            }
+            else if (_settings.PushToTalkToggle)
             {
                 SetVoicePttState(true);
             }
@@ -283,6 +307,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void SetIncomingCall(VoiceCallInvitationEvent? call)
         {
             _incomingCall = call;
+            _incomingCallSince = Environment.TickCount64;
             OnPropertyChanged(nameof(HasIncomingVoiceCall));
             OnPropertyChanged(nameof(IncomingVoiceCallText));
         }
@@ -290,6 +315,11 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Per voice tick: follows the call state, announces the end and returns to spatial voice.</summary>
         private void UpdateVoiceCall(VoiceSession voice)
         {
+            if (_incomingCall is { P2P: true } waiting && Environment.TickCount64 - _incomingCallSince > CallRings.TotalMilliseconds)
+            {
+                MissCall(waiting);
+            }
+
             var state = voice.CallState;
             if (state != _voiceCallSeenState)
             {
@@ -297,13 +327,24 @@ namespace LibFopSLop.Avalonia.ViewModels
                 DiagnosticsHub.Record("voice", "Voice call state.", new { state = state.ToString(), peer = _voiceCallPeer, reason = voice.CallEndReason });
                 if (state == VoiceCallState.Connected)
                 {
-                    Announcer.Announce($"Connected to {_voiceCallPeer}.", AnnouncementPriority.Polite);
+                    Announcer.Announce($"Connected to {VoiceCallPeer}.", AnnouncementPriority.Polite);
                 }
                 else if (state == VoiceCallState.Ended)
                 {
-                    AddSystemMessage(voice.CallEndReason == "PeerLeft" ? $"{_voiceCallPeer} left the call." : $"The call ended ({voice.CallEndReason}).", ChatMessageKind.System);
+                    var ending = voice.CallEndReason switch
+                    {
+                        "PeerLeft" => $"{VoiceCallPeer} left the call.",
+                        "NoAnswer" => $"{VoiceCallPeer} did not answer.",
+                        var reason => $"The call ended ({reason}).",
+                    };
+                    AddSystemMessage(ending, ChatMessageKind.System);
+                    Announcer.Announce(ending, AnnouncementPriority.Polite);
+                    VoiceCallEnded?.Invoke(this, ending);
                     voice.LeaveCall();
+                    // Else everyone nearby would hear what is said next (LLVoiceChannel::deactivate, llvoicechannel.cpp:221-227)
+                    SetVoicePttState(false);
                     _voiceCallPeer = string.Empty;
+                    _voiceCallPeerId = Guid.Empty;
                     _voiceCallSession = Guid.Empty;
                 }
 
@@ -312,11 +353,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             VoiceCallText = voice.CallState switch
             {
-                VoiceCallState.Connecting => $"Connecting to {_voiceCallPeer}…",
-                VoiceCallState.Ringing => $"Calling {_voiceCallPeer}…",
-                VoiceCallState.Connected => $"In a call with {_voiceCallPeer}",
+                VoiceCallState.Connecting => $"Connecting to {VoiceCallPeer}…",
+                VoiceCallState.Ringing => $"Calling {VoiceCallPeer}…",
+                VoiceCallState.Connected => $"In a call with {VoiceCallPeer}",
                 _ => string.Empty,
             };
+        }
+
+        /// <summary>LLIncomingCallDialog::onLifetimeExpired: declined, and noted in the chat with the caller.</summary>
+        private void MissCall(VoiceCallInvitationEvent call)
+        {
+            _ = DeclineVoiceCallAsync();
+            var conversation = GetOrCreateDirectConversation(call.CallerId, call.CallerName, select: false);
+            AddMessageTo(conversation, "System", Guid.Empty, "You missed a voice call.", ChatMessageKind.System, markUnread: true, isOwn: false);
+            DiagnosticsHub.Record("voice", "Voice call missed.", new { call.SessionId, call.CallerId });
+            VoiceCallMissed?.Invoke(this, call);
         }
 
         private void NotifyVoiceCall()

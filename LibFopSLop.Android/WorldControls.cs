@@ -35,14 +35,17 @@ internal sealed class WorldControls : Panel
     private readonly Decorator _unread = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private readonly Button _chat;
     private readonly Button _down;
+    private readonly PhoneVoice _voice;
+    private readonly MicrophoneButton _microphone;
     private readonly Button _jump;
     private readonly Border _place;
     private readonly Button _stand;
     private DispatcherTimer? _takeOff;
 
-    public WorldControls(MainViewModel viewModel, Action openMenu, Action openChat, Action leave)
+    public WorldControls(MainViewModel viewModel, PhoneVoice voice, Action openVoice, Action openMenu, Action openChat, Action leave)
     {
         _viewModel = viewModel;
+        _voice = voice;
         DataContext = viewModel;
         Margin = new Thickness(12);
 
@@ -68,7 +71,7 @@ internal sealed class WorldControls : Panel
         head.Children.Add(_place);
         Children.Add(head);
 
-        var strips = new StatusStrips(viewModel) { Margin = new Thickness(0, 64, 0, 0) };
+        var strips = new StatusStrips(viewModel, new VoiceBar(voice, openVoice, isOverWorld: true)) { Margin = new Thickness(0, 64, 0, 0) };
         Children.Add(strips);
 
         _stick.Pressed += viewModel.BeginMovementHold;
@@ -91,6 +94,8 @@ internal sealed class WorldControls : Panel
         _down = PhoneStyle.RoundButton(PhoneIcons.Down, "Down", held: isDown => Hold(MovementControls.Down, isDown));
         _jump = PhoneStyle.RoundButton(PhoneIcons.Up, "Jump, hold to fly", held: Jump);
         var buttons = _buttons = new StackPanel { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
+        _microphone = new MicrophoneButton(voice, PhoneStyle.WorldButton, PhoneStyle.OverWorld, PhoneStyle.Dark.Ink);
+        buttons.Children.Add(_microphone);
         var chat = new Panel();
         chat.Children.Add(_chat);
         chat.Children.Add(_unread);
@@ -158,6 +163,7 @@ internal sealed class WorldControls : Panel
         AttachedToVisualTree += (_, _) =>
         {
             viewModel.PropertyChanged += OnChanged;
+            voice.Changed += ShowMicrophone;
             viewModel.Conversations.CollectionChanged += OnConversationsChanged;
             viewModel.Notifications.Changed += OnConversationsChanged;
             Refresh();
@@ -165,6 +171,7 @@ internal sealed class WorldControls : Panel
         DetachedFromVisualTree += (_, _) =>
         {
             viewModel.PropertyChanged -= OnChanged;
+            voice.Changed -= ShowMicrophone;
             viewModel.Conversations.CollectionChanged -= OnConversationsChanged;
             viewModel.Notifications.Changed -= OnConversationsChanged;
         };
@@ -311,8 +318,12 @@ internal sealed class WorldControls : Panel
         }
     }
 
+    /// <summary>Only where talking is possible: much of the land has no voice.</summary>
+    private void ShowMicrophone() => _microphone.IsVisible = _voice.IsConnected || _voice.IsInCall || _voice.IsMicrophoneOn;
+
     private void Refresh()
     {
+        ShowMicrophone();
         // Nobody walks while the connection comes back; the chat can be read
         var canMove = _viewModel.IsReconnecting == false;
         var isWriting = IsWriting;

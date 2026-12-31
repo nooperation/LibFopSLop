@@ -64,6 +64,8 @@ internal static class PhoneStyle
     public static readonly IBrush Strip = Solid("#E62B3743");
     public static readonly IBrush Shade = Solid("#99000000");
     public static readonly IBrush Badge = Solid("#C62828");
+    /// <summary>The microphone is open. White on it can be read, and it is not the blue that stands for "chosen".</summary>
+    public static readonly IBrush Talking = Solid("#1E7B3C");
 
     private static ImmutableSolidColorBrush Solid(string colour) => new(Color.Parse(colour));
 

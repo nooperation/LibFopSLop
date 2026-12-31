@@ -40,7 +40,7 @@ internal sealed class HomeScreen : DockPanel
     /// <summary>The tab that is shown, if any.</summary>
     public HomeTab? Shown => _shown;
 
-    public HomeScreen(MainViewModel viewModel, Func<HomeTab, Control> contentOf, Action openWorld)
+    public HomeScreen(MainViewModel viewModel, VoiceBar voice, Func<HomeTab, Control> contentOf, Action openWorld)
     {
         _viewModel = viewModel;
         _contentOf = contentOf;
@@ -53,7 +53,7 @@ internal sealed class HomeScreen : DockPanel
         AddTab(HomeTab.You, PhoneIcons.Person, "You");
         _barFrame = new Border { BorderBrush = PhoneStyle.Card, Child = _bar };
         Children.Add(_barFrame);
-        var strips = new StatusStrips(viewModel) { Margin = new Thickness(12, 0) };
+        var strips = new StatusStrips(viewModel, voice) { Margin = new Thickness(12, 0) };
         SetDock(strips, Dock.Top);
         Children.Add(strips);
         Children.Add(_content);

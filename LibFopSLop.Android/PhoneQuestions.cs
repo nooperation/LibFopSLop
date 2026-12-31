@@ -10,7 +10,7 @@ using LibFopSLop.Protocol.Wire;
 namespace LibFopSLop.Phone;
 
 /// <summary>Puts to the user, as cards, what the grid, other residents and scripts ask. The desktop has a window for each.</summary>
-internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, ItemPages items, Action<Guid, string> openProfile, Action showSelectedChat)
+internal sealed class PhoneQuestions(MainViewModel viewModel, PhoneVoice voice, CardStack cards, ItemPages items, Action<Guid, string> openProfile, Action showSelectedChat)
 {
     private const int LongestAnswer = 250;
     private static readonly TimeSpan s_pageSpacing = TimeSpan.FromSeconds(10);
@@ -40,6 +40,8 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, I
         viewModel.DisconnectedNoticeRequested += OnDisconnected;
         viewModel.LoadUrlReceived += OnLoadUrl;
         viewModel.UrlFloaterReceived += OnUrlFloater;
+        viewModel.PropertyChanged += OnViewModelChanged;
+        AskAboutCall();
         // What was asked while there was no screen
         foreach (var dialog in viewModel.PendingScriptDialogs.ToArray())
         {
@@ -133,6 +135,7 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, I
         viewModel.DisconnectedNoticeRequested -= OnDisconnected;
         viewModel.LoadUrlReceived -= OnLoadUrl;
         viewModel.UrlFloaterReceived -= OnUrlFloater;
+        viewModel.PropertyChanged -= OnViewModelChanged;
         // Nobody can answer them any more, and signing in would wait for ever
         foreach (var giveUp in _open.ToArray())
         {
@@ -397,6 +400,36 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, I
         Show(new PhoneCard(request.Id, isSimple ? $"\"{request.ObjectName}\" wants to: {asked[0].Label.ToLowerInvariant()}" : $"\"{request.ObjectName}\" asks for permissions", text, choices, Deny, checks));
 
         void Deny() => _ = viewModel.AnswerScriptPermissionsAsync(request, ScriptPermissions.None);
+    }
+
+    private void OnViewModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.HasIncomingVoiceCall))
+        {
+            Post(AskAboutCall);
+        }
+    }
+
+    /// <summary>There is one at a time. Left with Back it goes on until it counts as missed.</summary>
+    private void AskAboutCall()
+    {
+        if (viewModel.IncomingVoiceCall is not { } call)
+        {
+            cards.Remove(nameof(AskAboutCall));
+            return;
+        }
+
+        if (call.P2P == false && viewModel.IsGroupQuiet(call.SessionId))
+        {
+            return;
+        }
+
+        var hint = voice.IsInCall ? "The call you are in ends when you answer." : string.Empty;
+        cards.Show(new PhoneCard(nameof(AskAboutCall), viewModel.IncomingVoiceCallText, hint,
+        [
+            new CardChoice(call.P2P ? "Answer" : "Join", () => _ = voice.AnswerAsync(), isMain: true),
+            new CardChoice(call.P2P ? "Decline" : "Not now", () => _ = viewModel.DeclineVoiceCallAsync()),
+        ]));
     }
 
     private void OnScriptClosed(object? sender, Guid requestId) => Post(() => cards.Remove(requestId));

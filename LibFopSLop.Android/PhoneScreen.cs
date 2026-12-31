@@ -49,6 +49,7 @@ internal sealed class PhoneScreen : Panel
     private readonly ItemPages _itemPages;
     private readonly NoticePages _noticePages;
     private readonly PhoneMusic _music;
+    private readonly PhoneVoice _voice;
     private WorldLayer? _worldLayer;
     private ChatList? _homeChats;
     private bool _isTyping;
@@ -57,23 +58,25 @@ internal sealed class PhoneScreen : Panel
     private bool _isInFront = true;
     private Size _room;
 
-    public PhoneScreen(MainViewModel viewModel, PhoneMusic music)
+    public PhoneScreen(MainViewModel viewModel, PhoneMusic music, PhoneVoice voice)
     {
         _viewModel = viewModel;
         _music = music;
+        _voice = voice;
         _cards = new CardStack { HoldsBack = () => viewModel.IsDoNotDisturb };
-        _personPages = new PersonPages(OpenChatWith, OpenProfile, OpenGroup, Give, (id, name) => ShowPage(new PicturePanel(viewModel, id, name, ClosePage)));
+        _personPages = new PersonPages(OpenChatWith, OpenProfile, OpenGroup, Give, (id, name) => ShowPage(new PicturePanel(viewModel, id, name, ClosePage)), voice, OpenVoice,
+            (id, name) => _cards.Show(VoicePanel.VoiceOf(viewModel, id, name)));
         _placePages = new PlacePages(GoTo, place => ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace, place)), CopyLink, OpenPage);
         _itemPages = new ItemPages(viewModel, _cards, _placePages, _personPages, ShowPage, ClosePage, LeaveForPlace, _toast.Tell);
         _noticePages = new NoticePages(viewModel, _placePages, OpenGroup, ShowPage, ClosePage);
         _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup);
-        _questions = new PhoneQuestions(viewModel, _cards, _itemPages, OpenProfile, ShowSelectedChat);
+        _questions = new PhoneQuestions(viewModel, voice, _cards, _itemPages, OpenProfile, ShowSelectedChat);
         Background = PhoneStyle.Page;
         // The world goes behind the bars of the system, what is read and tapped does not
         TopLevel.SetAutoSafeAreaPadding(this, false);
 
-        _controls = new WorldControls(viewModel, ShowMenu, OpenChats, CloseWorld);
-        _home = new HomeScreen(viewModel, ContentOf, OpenWorld);
+        _controls = new WorldControls(viewModel, voice, OpenVoice, ShowMenu, OpenChats, CloseWorld);
+        _home = new HomeScreen(viewModel, new VoiceBar(voice, OpenVoice), ContentOf, OpenWorld);
         _signIn = new SignInPanel(viewModel, _cards);
         _cards.Chosen += _toast.Expect;
         _cards.AsideChanged += () =>
@@ -96,7 +99,7 @@ internal sealed class PhoneScreen : Panel
         _safe.Children.Add(_home);
         // Over the world everything is dark, also what the theme draws: the box to write in, a button while it is pressed
         _safe.Children.Add(new ThemeVariantScope { RequestedThemeVariant = ThemeVariant.Dark, Child = _controls });
-        _pageStrips = new StatusStrips(viewModel) { Margin = new Thickness(12, 0) };
+        _pageStrips = new StatusStrips(viewModel, new VoiceBar(voice, OpenVoice)) { Margin = new Thickness(12, 0) };
         DockPanel.SetDock(_pageStrips, Dock.Top);
         _pageFrame.Children.Add(_pageStrips);
         _pageFrame.Children.Add(_page);
@@ -124,6 +127,10 @@ internal sealed class PhoneScreen : Panel
 
     /// <summary>The 3D view while there is one.</summary>
     public WorldView? World => _worldLayer?.World;
+
+    public void Tell(string text) => _toast.Tell(text);
+
+    public void Ask(PhoneCard card) => _cards.Show(card);
 
     public Task<bool> AskForMusicAsync(UrlPermissionRequest request) => _questions.AskForMusicAsync(request);
 
@@ -383,6 +390,7 @@ internal sealed class PhoneScreen : Panel
         _worldLayer = new WorldLayer(_viewModel, _cards, _personPages);
         Children.Insert(0, _worldLayer);
         _viewModel.IsTextOnly = false;
+        _voice.SetWorldOpen(true);
         ShowControls();
     }
 
@@ -397,6 +405,7 @@ internal sealed class PhoneScreen : Panel
         _controls.StopWriting();
         ReleaseWorld();
         _viewModel.IsTextOnly = true;
+        _voice.SetWorldOpen(false);
         ShowControls();
     }
 
@@ -714,6 +723,14 @@ internal sealed class PhoneScreen : Panel
 
     private void OpenChatPeople(ConversationViewModel chat) => ShowPage(new ChatPeoplePanel(_viewModel, _cards, chat, _personPages, ClosePage));
 
+    private void OpenVoice()
+    {
+        if (_page.Child is not VoicePanel)
+        {
+            ShowPage(new VoicePanel(_viewModel, _voice, _cards, _personPages, ClosePage));
+        }
+    }
+
     private void OpenPlaces() => ShowPage(new PlacesPanel(_viewModel, _cards, ClosePage, _placePages, LeaveForPlace, OpenMap, _music));
 
     private void OpenMap() => ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace));
@@ -795,6 +812,7 @@ internal sealed class PhoneScreen : Panel
             new CardChoice(_viewModel.IsRunning ? "Walk" : "Run", () => _viewModel.RunCommand.Execute(null)) { Icon = _viewModel.IsRunning ? PhoneIcons.Walk : PhoneIcons.Run },
             new CardChoice(_viewModel.IsSeated ? "Stand up" : "Sit on the ground", () => _viewModel.SitStandCommand.Execute(null)) { Icon = _viewModel.IsSeated ? PhoneIcons.Stand : PhoneIcons.Sit },
             new CardChoice("Camera behind me", () => _viewModel.RenderCamera.ResetView()) { Icon = PhoneIcons.Camera },
+            .. _voice.IsOn ? [new CardChoice("Voice", OpenVoice) { Icon = PhoneIcons.Headset }] : Array.Empty<CardChoice>(),
             .. MusicMenu.For(_music).Select(static entry => new CardChoice(entry.Title, entry.Act) { Icon = entry.Icon }),
             new CardChoice("Outfits", OpenOutfits) { Icon = PhoneIcons.Hanger },
             new CardChoice("Your things", OpenThings) { Icon = PhoneIcons.Folder },

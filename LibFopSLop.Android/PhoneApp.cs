@@ -31,6 +31,8 @@ public sealed class PhoneApp : Application
     private static PhoneClock? s_clock;
     private static PhoneMusic? s_music;
 
+    internal static PhoneVoice? Voice { get; private set; }
+
     public override void Initialize()
     {
         // The app's own blue, not the colour of the wallpaper: it stands next to the chosen tab and the headings
@@ -124,6 +126,7 @@ public sealed class PhoneApp : Application
 
         s_screen?.SetInFront(isInFront);
         s_clock?.SetInFront(isInFront);
+        Voice?.SetInFront(isInFront);
         PhoneNotifications.SetInFront(isInFront);
         s_freeing ??= new DispatcherTimer(s_worldKept, DispatcherPriority.Background, static (timer, _) =>
         {
@@ -149,6 +152,9 @@ public sealed class PhoneApp : Application
 
     internal static void OpenConversation(Guid target) => Dispatcher.UIThread.Post(() => s_screen?.OpenConversation(target));
 
+    /// <summary>"Answer" was tapped in the notification of a call.</summary>
+    internal static void AnswerCall() => Dispatcher.UIThread.Post(static () => _ = Voice?.AnswerAsync());
+
     internal static void OpenNotice(Guid id) => Dispatcher.UIThread.Post(() => s_screen?.OpenNotice(id));
 
     /// <summary>For tests: "world" or "chat".</summary>
@@ -170,7 +176,7 @@ public sealed class PhoneApp : Application
         UseLook(WantedLook(viewModel.Settings));
         // Before the next one is made: letting go also takes back what a 3D view has told the view model
         s_screen?.Release();
-        return s_screen = new PhoneScreen(viewModel, s_music!);
+        return s_screen = new PhoneScreen(viewModel, s_music!, Voice!);
     }
 
     /// <summary>Has TalkBack say it, when it is on.</summary>
@@ -246,10 +252,20 @@ public sealed class PhoneApp : Application
             settings.Save();
         }
 
+        if (settings.HasPhoneVoiceLevel == false)
+        {
+            // Not only at the first start: the app was there before it had voice
+            settings.HasPhoneVoiceLevel = true;
+            settings.AudioLevelVoice = 1;
+            settings.Save();
+        }
+
         PhoneNotifications.Follow(viewModel);
         SessionService.Follow(viewModel);
         s_music = new PhoneMusic(viewModel, static request => s_screen?.AskForMusicAsync(request) ?? Task.FromResult(false));
+        Voice = new PhoneVoice(viewModel, static text => s_screen?.Tell(text), static card => s_screen?.Ask(card));
         s_clock = new PhoneClock(viewModel, static () => s_screen?.World);
+        s_clock.Checked += Voice.Update;
         s_clock.Start();
 
         ViewerCaches.Register(viewModel);

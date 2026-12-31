@@ -7,6 +7,16 @@ using Avalonia.Android;
 
 namespace LibFopSLop.Phone;
 
+/// <summary>What the user answered when Android asked them for something.</summary>
+internal enum PermissionAnswer
+{
+    Allowed,
+    Refused,
+
+    /// <summary>Android does not even ask any more.</summary>
+    RefusedForGood,
+}
+
 /// <summary>The one screen. Turning the phone resizes it instead of starting it anew.</summary>
 [Activity(
     Name = "org.libfopslop.viewer.MainActivity",
@@ -29,6 +39,13 @@ public sealed class MainActivity : AvaloniaMainActivity
 
     private static bool IsNightIn(Android.Content.Res.Configuration? configuration) =>
         configuration is null || (configuration.UiMode & Android.Content.Res.UiMode.NightMask) != Android.Content.Res.UiMode.NightNo;
+
+    private const int MicrophoneRequest = 2;
+
+    private TaskCompletionSource<PermissionAnswer>? _microphoneAnswer;
+
+    internal static bool MayUseMicrophone =>
+        Application.Context.CheckSelfPermission(Android.Manifest.Permission.RecordAudio) == Permission.Granted;
 
     /// <summary>The short shake that tells a finger was held long enough. Android leaves it out when the user has switched it off.</summary>
     internal static void Buzz() => Current?.Window?.DecorView.PerformHapticFeedback(FeedbackConstants.LongPress);
@@ -64,6 +81,44 @@ public sealed class MainActivity : AvaloniaMainActivity
         }
     }
 
+    /// <summary>Android asks; the app waits behind its question.</summary>
+    internal Task<PermissionAnswer> AskForMicrophoneAsync()
+    {
+        if (_microphoneAnswer is { Task.IsCompleted: false } open)
+        {
+            return open.Task;
+        }
+
+        _microphoneAnswer = new TaskCompletionSource<PermissionAnswer>();
+        RequestPermissions([Android.Manifest.Permission.RecordAudio], MicrophoneRequest);
+        return _microphoneAnswer.Task;
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == MicrophoneRequest)
+        {
+            // Without any result the question was broken off, for example by turning to another app
+            _microphoneAnswer?.TrySetResult(grantResults is [Permission.Granted, ..] ? PermissionAnswer.Allowed
+                : grantResults.Length == 0 || ShouldShowRequestPermissionRationale(Android.Manifest.Permission.RecordAudio) ? PermissionAnswer.Refused
+                : PermissionAnswer.RefusedForGood);
+        }
+    }
+
+    /// <summary>The page of this app in the settings of Android.</summary>
+    internal void OpenAppSettings() =>
+        StartActivity(new Intent(Android.Provider.Settings.ActionApplicationDetailsSettings, Android.Net.Uri.FromParts("package", PackageName, null)));
+
+    /// <summary>The keys at the side set how loud calls are, also while nobody talks in one.</summary>
+    internal static void UseCallVolume(bool isOn)
+    {
+        if (Current is { } activity)
+        {
+            activity.VolumeControlStream = isOn ? Android.Media.Stream.VoiceCall : (Android.Media.Stream)Android.Media.AudioManager.UseDefaultStreamType;
+        }
+    }
+
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
@@ -90,6 +145,9 @@ public sealed class MainActivity : AvaloniaMainActivity
             Current = null;
         }
 
+        // Nobody is left to answer
+        _microphoneAnswer?.TrySetResult(PermissionAnswer.Refused);
+
         // Android can keep a closed activity for long. It would keep its screen, with all that was drawn on it.
         Content = null;
         base.OnDestroy();
@@ -98,7 +156,13 @@ public sealed class MainActivity : AvaloniaMainActivity
     /// <summary>The notification of a message or a notice was tapped.</summary>
     private static void OpenConversation(Intent? intent)
     {
-        if (Guid.TryParse(intent?.GetStringExtra(PhoneNotifications.ConversationExtra), out var conversation))
+        if (intent?.GetBooleanExtra(PhoneNotifications.AnswerExtra, false) == true)
+        {
+            // Only once: the same intent comes again when the activity is made anew
+            intent.RemoveExtra(PhoneNotifications.AnswerExtra);
+            PhoneApp.AnswerCall();
+        }
+        else if (Guid.TryParse(intent?.GetStringExtra(PhoneNotifications.ConversationExtra), out var conversation))
         {
             PhoneApp.OpenConversation(conversation);
         }

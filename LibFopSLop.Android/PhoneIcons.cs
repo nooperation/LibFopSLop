@@ -57,6 +57,15 @@ internal static class PhoneIcons
     public static readonly Geometry Stop = Of("M6,6 H18 V18 H6 Z");
     public static readonly Geometry Open = Of("M14,4 H20 V10 M20,4 L11,13 M18,14 V20 H4 V6 H10");
 
+    public static readonly Geometry Microphone = Of(MicrophoneLines);
+    public static readonly Geometry MicrophoneOff = Of(MicrophoneLines + " M4,3 L20,21");
+    public static readonly Geometry Headset = Of("M4,14 V12 A8,8 0 0 1 20,12 V14 M4,13.5 H7 V19.5 H5.5 A1.5,1.5 0 0 1 4,18 Z M20,13.5 H17 V19.5 H18.5 A1.5,1.5 0 0 0 20,18 Z");
+    public static readonly Geometry Loud = Of("M4,9.5 V14.5 H7.5 L12.5,19 V5 L7.5,9.5 Z M15.5,9 A4.5,4.5 0 0 1 15.5,15 M18,6.5 A8,8 0 0 1 18,17.5");
+    public static readonly Geometry Phone = Of("M6.5,3.5 H9.5 L11,8 L8.8,9.8 C9.9,12 12,14.1 14.2,15.2 L16,13 L20.5,14.5 V17.5 C20.5,19.2 19.2,20.5 17.5,20.5 C10,20.5 3.5,14 3.5,6.5 C3.5,4.8 4.8,3.5 6.5,3.5 Z");
+    public static readonly Geometry HangUp = Of("M3,14 C3,9 21,9 21,14 V16 C21,16.6 20.6,17 20,17 L16.5,16.2 C16,16 15.7,15.6 15.7,15 V13 C13.5,12.2 10.5,12.2 8.3,13 V15 C8.3,15.6 8,16 7.5,16.2 L4,17 C3.4,17 3,16.6 3,16 Z");
+
+    private const string MicrophoneLines = "M12,3 A3,3 0 0 1 15,6 V11 A3,3 0 0 1 9,11 V6 A3,3 0 0 1 12,3 Z M5.5,11 A6.5,6.5 0 0 0 18.5,11 M12,17.5 V21 M8.5,21 H15.5";
+
     public static global::Avalonia.Controls.Shapes.Path Draw(Geometry icon, double size = 24, IBrush? brush = null) => new()
     {
         Data = icon,

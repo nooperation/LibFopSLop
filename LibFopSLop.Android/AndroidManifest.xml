@@ -5,8 +5,13 @@
   <!-- To stay signed in behind other apps and with the screen off. -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <!-- To talk, also behind other apps while in a call. Asked for at the first tap on the microphone. -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-feature android:name="android.hardware.microphone" android:required="false" />
   <uses-feature android:glEsVersion="0x00030000" android:required="true" />
   <!-- No backup: chats, settings and sign-in data stay on the phone. -->
   <application android:allowBackup="false" android:label="FopSLop Viewer" android:icon="@mipmap/ic_launcher" android:supportsRtl="true" />

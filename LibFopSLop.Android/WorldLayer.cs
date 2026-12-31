@@ -15,7 +15,14 @@ internal sealed class WorldLayer : Panel
 {
     public WorldLayer(MainViewModel viewModel, CardStack cards, PersonPages pages)
     {
-        World = new WorldView { DataContext = viewModel, UsesTouchGestures = true };
+        World = new WorldView
+        {
+            DataContext = viewModel,
+            UsesTouchGestures = true,
+            // The mark over the heads of those in voice, which moves while they talk
+            VoiceIndicators = viewModel.VoiceIndicators,
+            ShowVoiceDots = viewModel.VoiceVisualizerEnabled,
+        };
         Children.Add(World);
         var failure = PhoneStyle.Text();
         failure.HorizontalAlignment = HorizontalAlignment.Center;

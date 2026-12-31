@@ -36,11 +36,31 @@ internal static class PersonMenu
             rows.Insert(0, ProfileOf(id, name, pages));
         }
 
+        // Four fit in a row
+        var canCall = pages.Voice is { IsOn: true, IsInCall: false };
+        if (canCall)
+        {
+            tiles.Add(new CardChoice("Call", () => _ = pages.Voice.CallAsync(id, name)) { Icon = PhoneIcons.Phone });
+        }
+
+        if (pages.Voice.Others.Any(person => person.AgentId == id))
+        {
+            rows.Insert(0, new CardChoice("Their voice", () => pages.OpenVoiceOf(id, name)) { Icon = PhoneIcons.Loud });
+        }
+
         tiles.Add(new CardChoice("Offer a teleport", () => _ = viewModel.OfferTeleportToAsync(id, name)) { Icon = PhoneIcons.Place });
         tiles.Add(new CardChoice("Ask to join them", () => _ = viewModel.RequestTeleportFromAsync(id, name)) { Icon = PhoneIcons.Walk });
         if (viewModel.IsFriend(id) == false)
         {
-            tiles.Add(new CardChoice("Add friend", () => _ = viewModel.OfferFriendshipAsync(id, name)) { Icon = PhoneIcons.AddPerson });
+            var add = new CardChoice("Add friend", () => _ = viewModel.OfferFriendshipAsync(id, name)) { Icon = PhoneIcons.AddPerson };
+            if (tiles.Count < 4)
+            {
+                tiles.Add(add);
+            }
+            else
+            {
+                rows.Add(add);
+            }
         }
 
         rows.Add(new CardChoice("Give something", () => pages.Give(id, name)) { Icon = PhoneIcons.Gift });
