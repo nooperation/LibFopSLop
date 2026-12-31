@@ -110,6 +110,71 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>A pick of the user was made or changed; without a name it is gone.</summary>
+        internal event Action<Guid, string?>? OwnPickChanged;
+
+        /// <summary>Whether the account may have one more (LLAgentPicksInfo::isPickLimitReached, llagentpicksinfo.cpp:119).</summary>
+        internal bool HasRoomForPick(int picks) =>
+            State == SessionState.Connected && Client is { } client && (client.Uploads.Benefits?.PicksLimit is not { } limit || picks < limit);
+
+        /// <summary>Makes a pick, or changes the one of the id. Returns what went wrong; nothing when it is saved.</summary>
+        internal async Task<string> SaveOwnPickAsync(AvatarPickDraft draft, Guid? id = null)
+        {
+            if (Client is not { } client)
+            {
+                return "You are not signed in.";
+            }
+
+            try
+            {
+                var pick = await client.Avatar.SavePickAsync(draft, id, _sessionLifetime.Token).ConfigureAwait(true);
+                DiagnosticsHub.Record("pick", id is null ? "Pick created." : "Pick changed.", new { pick.PickId, pick.Name, pick.SimName, pick.PositionX, pick.PositionY, pick.PositionZ, pick.ParcelId, pick.SnapshotId });
+                if (pick.Name != draft.Name)
+                {
+                    return "It was not saved. Try again later.";
+                }
+
+                OwnPickChanged?.Invoke(pick.PickId, pick.Name);
+                return string.Empty;
+            }
+            catch (OperationCanceledException)
+            {
+                return "It was not saved: you were signed out.";
+            }
+            catch (Exception exception)
+            {
+                return $"It was not saved: {ErrorText.Describe(exception)}";
+            }
+        }
+
+        /// <summary>
+        /// Gone from the lists at once: the grid tells nothing about a pick that is deleted, so being sure takes until the
+        /// question for it runs out. It comes back when it is still there.
+        /// </summary>
+        internal async Task DeleteOwnPickAsync(Guid id, string name)
+        {
+            if (Client is not { } client)
+            {
+                return;
+            }
+
+            OwnPickChanged?.Invoke(id, null);
+            try
+            {
+                await client.Avatar.DeletePickAsync(id, _sessionLifetime.Token).ConfigureAwait(true);
+                DiagnosticsHub.Record("pick", "Pick deleted.", new { PickId = id, Name = name });
+            }
+            catch (OperationCanceledException)
+            {
+                // Signed out
+            }
+            catch (Exception)
+            {
+                OwnPickChanged?.Invoke(id, name);
+                Announcer.Announce($"{name} could not be deleted.", AnnouncementPriority.Assertive);
+            }
+        }
+
         private void AnnouncePick(string text)
         {
             StatusDetail = text;

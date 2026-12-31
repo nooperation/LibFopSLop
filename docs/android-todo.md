@@ -398,7 +398,12 @@ unless it says otherwise.
   one opens a page with its picture, text, "Teleport", "Show on the map" and "Copy a link" (`PickPanel`). Picks are kept for years:
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
-  show their pictures. "In Second Life since" has the month and the age. Not there: making and changing picks.
+  show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH67 Own picks, and a place in a message.** Seen on the Pixel on 2026-12-31. The own profile has "Recommend this place", which starts with
+  the name and text of the land; an own pick can be edited, moved to where one is and deleted (`PickWriter`, `PickPanel`). Tried with two
+  picks in Dore, both deleted again. The plus beside the message box ("Share") puts a link to where one is into the box, or gives a
+  thing; nearby chat has none, as everybody there knows the place. "User not online - message will be stored" was shown as said by the
+  person, counted as unread and could be answered by the automatic answer; it is a line of Second Life now, also on the desktop.
 - [x] **PH66 Second Life links from other apps.** `secondlife://` and `x-grid-location-info://` links open the app (intent filters of
   `MainActivity`, `PhoneScreen.OpenLink`, `LinkTarget` with tests). As on the desktop the link is not trusted: a place is shown with
   "Teleport", a person or a group by their page, whatever else the link asks for. Signed out, a place becomes "Start at" for once, a

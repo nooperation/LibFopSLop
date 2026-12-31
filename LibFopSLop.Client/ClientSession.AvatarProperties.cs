@@ -135,14 +135,14 @@ namespace LibFopSLop.Client
                     draft.Enabled),
                 token).ConfigureAwait(false);
 
-            // The dataserver stores the row after the update leaves the simulator, so retry the readback until the new name appears.
+            // The dataserver stores the row after the update leaves the simulator, so retry the readback until what was sent appears.
             var deadline = TimeSpan.FromSeconds(6);
             var elapsed = TimeSpan.Zero;
             var interval = TimeSpan.FromMilliseconds(500);
             while (true)
             {
                 var read = await SendPickInfoRequestAsync(login.Agent, targetPickId, token).ConfigureAwait(false);
-                if (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description))
+                if (read.Name == draft.Name && read.SnapshotId == draft.SnapshotId && SameText(read.Description, draft.Description) && IsSamePlace(read, draft))
                 {
                     return read;
                 }
@@ -233,6 +233,11 @@ namespace LibFopSLop.Client
         }
 
         // The grid stores line ends as one character
+        private static bool IsSamePlace(AvatarPick stored, AvatarPickDraft sent) =>
+            Math.Abs(stored.PositionX - sent.PositionX) < 1.0
+            && Math.Abs(stored.PositionY - sent.PositionY) < 1.0
+            && Math.Abs(stored.PositionZ - sent.PositionZ) < 1.0;
+
         private static bool SameText(string stored, string sent) => stored.TrimEnd() == sent.ReplaceLineEndings("\n").TrimEnd();
 
         /// <summary>Sends ClassifiedDelete; the dataserver has no direct reply, so completion means queued.</summary>

@@ -729,7 +729,7 @@ internal sealed class PhoneScreen : Panel
     private void OpenPick(Guid owner, Guid id, string name)
     {
         _toast.Forget();
-        ShowPage(new PickPanel(_viewModel, _personPages, _placePages, owner, id, name, ClosePage));
+        ShowPage(new PickPanel(_viewModel, _cards, _personPages, _placePages, owner, id, name, ClosePage));
     }
 
     /// <summary>

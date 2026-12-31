@@ -44,6 +44,7 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     private readonly Dictionary<Guid, Bitmap?> _groupPictures = [];
     private readonly List<(Guid Picture, Border Round)> _groupRounds = [];
     private readonly CancellationTokenSource _closed;
+    private readonly PickWriter _writer;
     private bool _isLoadingPictures;
 
     public ProfilePanel(MainViewModel viewModel, CardStack cards, Guid id, string name, PersonPages pages, PlacePages places, Action close)
@@ -52,12 +53,14 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         _cards = cards;
         _pages = pages;
         _places = places;
+        _writer = new PickWriter(viewModel, cards);
         _closed = CancellationTokenSource.CreateLinkedTokenSource(viewModel.SessionToken);
         _profile = new ProfileViewModel(viewModel, id, name);
         Child = PhoneStyle.PageOf("Profile", close, new PageScroller { Content = _list });
         _profile.PropertyChanged += OnChanged;
         _profile.ProfileGroups.CollectionChanged += OnListChanged;
         _profile.ProfilePicks.CollectionChanged += OnListChanged;
+        viewModel.OwnPickChanged += OnPickChanged;
         Fill();
         _ = _profile.LoadAsync();
     }
@@ -68,6 +71,7 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         _profile.PropertyChanged -= OnChanged;
         _profile.ProfileGroups.CollectionChanged -= OnListChanged;
         _profile.ProfilePicks.CollectionChanged -= OnListChanged;
+        _viewModel.OwnPickChanged -= OnPickChanged;
         _closed.Cancel();
         _closed.Dispose();
         _profile.Detach();
@@ -76,6 +80,32 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     private void OnChanged(object? sender, PropertyChangedEventArgs e) => FillSoon();
 
     private void OnListChanged(object? sender, NotifyCollectionChangedEventArgs e) => FillSoon();
+
+    private void OnPickChanged(Guid id, string? name)
+    {
+        if (_profile.IsSelf == false)
+        {
+            return;
+        }
+
+        var known = _profile.ProfilePicks.FirstOrDefault(pick => pick.PickId == id);
+        if (name is null)
+        {
+            if (known is not null)
+            {
+                _profile.ProfilePicks.Remove(known);
+            }
+        }
+        else if (known is null)
+        {
+            _profile.ProfilePicks.Add(new ProfilePickItemViewModel(id, name));
+        }
+        else
+        {
+            known.ApplyName(name);
+            FillSoon();
+        }
+    }
 
     /// <summary>Once for all that comes together.</summary>
     private void FillSoon()
@@ -167,8 +197,38 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         }
 
         Rows("Picks", _profile.ProfilePicks, pick => PhoneStyle.Row(PhoneIcons.Place, pick.Name, string.Empty, () => _pages.OpenPick(_profile.AgentId, pick.PickId, pick.Name)));
+        AddPickRow();
         Rows("Groups", _profile.ProfileGroups, GroupRow);
         _ = LoadGroupPicturesAsync();
+    }
+
+    /// <summary>The own picks begin with the place one is at, as nearly everybody makes them.</summary>
+    private void AddPickRow()
+    {
+        if (_profile.IsSelf == false || _viewModel.PickPlaceHere() is not { } here)
+        {
+            return;
+        }
+
+        if (_profile.ProfilePicks.Count == 0)
+        {
+            _list.Children.Add(PhoneStyle.Heading("Picks"));
+        }
+
+        if (_viewModel.HasRoomForPick(_profile.ProfilePicks.Count) == false)
+        {
+            Add(PhoneStyle.Text("You have as many picks as your account may have.", PhoneStyle.Quiet, 14));
+            return;
+        }
+
+        _list.Children.Add(PhoneStyle.Row(PhoneIcons.Plus, "Recommend this place", here.Name, () =>
+        {
+            // One may have gone on since the page was opened
+            if (_viewModel.PickPlaceHere() is { } place)
+            {
+                _writer.New(place);
+            }
+        }));
     }
 
     /// <summary>The first few; all of them can be more than the rest of the page.</summary>

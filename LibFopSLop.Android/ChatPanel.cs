@@ -31,6 +31,7 @@ internal sealed class ChatPanel : Decorator
 
     private readonly ListBox _lines;
     private readonly TextBox _input;
+    private readonly Button _add;
     private readonly Button _newest;
     private readonly Button _older;
     private readonly Decorator _title = new();
@@ -134,7 +135,12 @@ internal sealed class ChatPanel : Decorator
         send.Focusable = false;
         var writing = new DockPanel { Margin = new Thickness(8), HorizontalSpacing = 8 };
         DockPanel.SetDock(send, Dock.Right);
+        _add = PhoneStyle.IconButton(PhoneIcons.Plus, "Share", ShowShare, PhoneStyle.Quiet);
+        _add.VerticalAlignment = VerticalAlignment.Bottom;
+        _add.Focusable = false;
+        DockPanel.SetDock(_add, Dock.Left);
         writing.Children.Add(send);
+        writing.Children.Add(_add);
         writing.Children.Add(input);
 
         var content = new DockPanel();
@@ -166,6 +172,38 @@ internal sealed class ChatPanel : Decorator
             viewModel.ChatLinkLabelsChanged -= OnLinkLabelsChanged;
             Follow(null);
         };
+    }
+
+    /// <summary>What can be given besides words. A place only comes into the box: it is sent when the user sends it.</summary>
+    private void ShowShare()
+    {
+        if (_shown is not { } chat)
+        {
+            return;
+        }
+
+        var choices = new List<CardChoice>();
+        if (_viewModel.PlaceHere is { } here)
+        {
+            choices.Add(new CardChoice($"Where you are: {here.Text}", () => Put(here.Url)) { Icon = PhoneIcons.Here });
+        }
+
+        if (chat.Kind == ConversationKind.Direct)
+        {
+            choices.Add(new CardChoice("Something from your things", () => _pages.Give(chat.TargetId, chat.Title)) { Icon = PhoneIcons.Gift });
+        }
+
+        _cards.Show(new PhoneCard(nameof(ShowShare), "Share", choices.Count == 0 ? "Where you are is not known, or hidden by a restriction." : string.Empty, choices) { IsMenu = true });
+    }
+
+    private void Put(string words)
+    {
+        var before = _viewModel.InputText;
+        var gap = before.Length == 0 || char.IsWhiteSpace(before[^1]) ? string.Empty : " ";
+        // What is typed next must not become a part of the address
+        _viewModel.InputText = $"{before}{gap}{words} ";
+        _input.Focus();
+        _input.CaretIndex = _input.Text?.Length ?? 0;
     }
 
     private static void TextInputOptionsFor(TextBox box)
@@ -439,6 +477,8 @@ internal sealed class ChatPanel : Decorator
 
     private void ShowHint()
     {
+        // Who is nearby knows the place
+        _add.IsVisible = _shown is { Kind: not ConversationKind.Nearby, IsSilenced: false };
         // Nobody should take nearby chat for a private message
         _input.PlaceholderText = _shown switch
         {

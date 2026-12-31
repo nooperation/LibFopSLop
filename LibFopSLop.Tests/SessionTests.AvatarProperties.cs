@@ -115,7 +115,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var draft = new AvatarPickDraft("Saved pick", "Saved description", Guid.Empty, 10.5, 20.5, 30.5);
+                var draft = new AvatarPickDraft("Saved pick", "Saved description", Guid.Empty, 128.5, 64.25, 22.75);
                 var saving = client.Avatar.SavePickAsync(draft, cancellationToken: token);
                 var update = await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
                 Assert.True((update.Flags & PacketFlags.Reliable) != 0);
@@ -288,7 +288,7 @@ namespace LibFopSLop.Tests
             try
             {
                 await grid.ConnectAsync(client, token);
-                var draft = new AvatarPickDraft("Edited pick", "Edited description", Guid.Empty, 1, 2, 3);
+                var draft = new AvatarPickDraft("Edited pick", "Edited description", Guid.Empty, 128.5, 64.25, 22.75);
                 var saving = client.Avatar.SavePickAsync(draft, pickId, token);
 
                 // Edit first reads the stored pick so its parcel id can be sent back unchanged.
@@ -303,6 +303,39 @@ namespace LibFopSLop.Tests
                 Assert.Equal("pickinforequest", ReadGenericMessage(readback.Body).Method);
                 grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
                 Assert.Equal(parcelId, (await saving).ParcelId);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
+        public async Task MovingAPickWaitsUntilTheNewPlaceIsStored()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            var parcelId = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                var draft = new AvatarPickDraft("Moved pick", "Same text", Guid.Empty, 90, 64.25, 22.75, ParcelId: parcelId);
+                var saving = client.Avatar.SavePickAsync(draft, s_pickId, token);
+                await grid.Simulator.ExpectAsync(MessageId.PickInfoUpdate, token);
+                await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                grid.Simulator.Send(MessageId.PickInfoReply, 105, PickInfoBody(s_pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                var interval = TimeSpan.FromMilliseconds(500);
+                while (grid.Clock.HasOneShotTimer(interval) == false)
+                {
+                    await Task.Delay(5, token);
+                }
+
+                grid.Clock.Advance(interval);
+                await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
+                grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(s_pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId, x: 90));
+                Assert.Equal(90, (await saving).PositionX);
             }
             finally
             {
@@ -345,7 +378,7 @@ namespace LibFopSLop.Tests
 
                 await grid.Simulator.ExpectAsync(MessageId.GenericMessage, token);
                 var pickId = new Guid(update.Body.AsSpan(32, 16), bigEndian: true);
-                grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId));
+                grid.Simulator.Send(MessageId.PickInfoReply, 106, PickInfoBody(pickId, GridFixture.Agent, draft.Name, draft.Description, parcelId, x: draft.PositionX, y: draft.PositionY, z: draft.PositionZ));
                 Assert.Equal(parcelId, (await saving).ParcelId);
             }
             finally
@@ -354,7 +387,7 @@ namespace LibFopSLop.Tests
             }
         }
 
-        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description, Guid? parcelId = null)
+        private static byte[] PickInfoBody(Guid pickId, Guid creatorId, string name, string description, Guid? parcelId = null, double x = 128.5, double y = 64.25, double z = 22.75)
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
@@ -369,9 +402,9 @@ namespace LibFopSLop.Tests
             WriteString8(writer, "Resident");
             WriteString8(writer, "Original Resident");
             WriteString8(writer, "Fixture Sim");
-            writer.Write(128.5);
-            writer.Write(64.25);
-            writer.Write(22.75);
+            writer.Write(x);
+            writer.Write(y);
+            writer.Write(z);
             writer.Write(3);
             writer.Write((byte)1);
             return stream.ToArray();

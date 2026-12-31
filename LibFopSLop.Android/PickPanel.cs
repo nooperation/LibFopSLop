@@ -22,7 +22,10 @@ internal sealed class PickPanel : Decorator, IReleasable
     private readonly PlacePages _places;
     private readonly Guid _owner;
     private readonly Guid _id;
-    private readonly string _name;
+    private readonly CardStack _cards;
+    private readonly PickWriter _writer;
+    private readonly Action _close;
+    private string _name;
     private readonly StackPanel _list = new() { Margin = new Thickness(0, 0, 0, 24) };
     private readonly CancellationTokenSource _closed;
     private AvatarPick? _pick;
@@ -30,9 +33,12 @@ internal sealed class PickPanel : Decorator, IReleasable
     private string _trouble = string.Empty;
     private bool _isGone;
 
-    public PickPanel(MainViewModel viewModel, PersonPages people, PlacePages places, Guid owner, Guid id, string name, Action close)
+    public PickPanel(MainViewModel viewModel, CardStack cards, PersonPages people, PlacePages places, Guid owner, Guid id, string name, Action close)
     {
         _viewModel = viewModel;
+        _cards = cards;
+        _writer = new PickWriter(viewModel, cards);
+        _close = close;
         _people = people;
         _places = places;
         _owner = owner;
@@ -40,13 +46,25 @@ internal sealed class PickPanel : Decorator, IReleasable
         _name = name;
         _closed = CancellationTokenSource.CreateLinkedTokenSource(viewModel.SessionToken);
         Child = PhoneStyle.PageOf("Pick", close, new PageScroller { Content = _list });
+        viewModel.OwnPickChanged += OnPickChanged;
         _ = LoadAsync();
     }
 
     public void Release()
     {
+        _viewModel.OwnPickChanged -= OnPickChanged;
         _closed.Cancel();
         _closed.Dispose();
+    }
+
+    private void OnPickChanged(Guid id, string? name)
+    {
+        if (id == _id && name is not null)
+        {
+            _name = name;
+            _isGone = false;
+            _ = LoadAsync();
+        }
     }
 
     private async Task LoadAsync()
@@ -185,7 +203,62 @@ internal sealed class PickPanel : Decorator, IReleasable
             _list.Children.Add(PhoneStyle.Heading("About it"));
             LinkedText.AddTo(_list, about, _viewModel, _places);
         }
+
+        if (_owner == _viewModel.SelfId)
+        {
+            _list.Children.Add(PhoneStyle.Heading("Your pick"));
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Edit, "Edit the name and the text", string.Empty, () => _writer.Edit(pick)));
+            if (_viewModel.PickPlaceHere() is not null)
+            {
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Here, "Move it to where you are", string.Empty, () => AskMove(pick)));
+            }
+
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Close, "Delete", string.Empty, AskDelete, brush: PhoneStyle.Trouble));
+        }
     }
+
+    private void AskMove(AvatarPick pick)
+    {
+        if (_viewModel.PickPlaceHere() is not { } here)
+        {
+            return;
+        }
+
+        _cards.Show(new PhoneCard(nameof(AskMove), $"Move it to {here.Name}?", "The name, the text and the picture stay as they are.",
+        [
+            new CardChoice("Move it here", () => _ = MoveAsync(pick, here), isMain: true),
+            new CardChoice("Cancel", static () => { }),
+        ]));
+    }
+
+    private async Task MoveAsync(AvatarPick pick, PickPlace here)
+    {
+        // Without the parcel here it would keep the one it had
+        Guid parcel;
+        try
+        {
+            parcel = await _viewModel.ParcelIdHereAsync().ConfigureAwait(true);
+        }
+        catch (Exception)
+        {
+            parcel = Guid.Empty;
+        }
+
+        var problem = parcel == Guid.Empty
+            ? "It was not moved: the land here is not known."
+            : await _viewModel.SaveOwnPickAsync(new AvatarPickDraft(pick.Name, pick.Description, pick.SnapshotId, here.GlobalX, here.GlobalY, here.GlobalZ, pick.Enabled, parcel), pick.PickId).ConfigureAwait(true);
+        _viewModel.Announcer.Announce(problem.Length > 0 ? problem : "It is here now.", problem.Length > 0 ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
+    }
+
+    private void AskDelete() => _cards.Show(new PhoneCard(nameof(AskDelete), $"Delete {_name}?", "Nobody sees it in your profile any more.",
+    [
+        new CardChoice("Delete", () =>
+        {
+            _close();
+            _ = _viewModel.DeleteOwnPickAsync(_id, _name);
+        }, isMain: true),
+        new CardChoice("Cancel", static () => { }),
+    ]));
 
     private void Add(Control control)
     {

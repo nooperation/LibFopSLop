@@ -1391,10 +1391,30 @@ namespace LibFopSLop.Avalonia.ViewModels
             Announcer.Announce(message.AccessibleText, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite, message.TextToHear(_settings));
         }
 
+        /// <summary>
+        /// Second Life answers under the id of the person that was written to, "User not online" for example; only the name tells
+        /// (llimprocessing.cpp:490).
+        /// </summary>
+        internal static bool IsFromSecondLife(InstantMessageReceivedEvent message) => message.SenderName.Trim() == SecondLifeName;
+
+        private const string SecondLifeName = "Second Life";
+
         private void HandleInstantMessage(InstantMessageReceivedEvent message)
         {
             if (message.SenderId == _selfId || IsRlvInstantMessageQuery(message) == true)
             {
+                return;
+            }
+
+            if (IsFromSecondLife(message) && message.SenderId != Guid.Empty)
+            {
+                // Not the person's words: nothing to answer by itself, and nothing unread
+                AddMessageTo(GetOrCreateDirectConversation(message.SenderId, ResidentNameFor(message.SenderId, string.Empty), select: false), SecondLifeName, Guid.Empty, message.Text, ChatMessageKind.System, markUnread: false, isOwn: false);
+                if (_settings.AnnounceInstantMessages && (_settings.AnnounceOnlyWhenUnfocused == false || IsWindowActive == false))
+                {
+                    Announcer.Announce(message.Text, AnnouncementPriority.Polite, message.Text);
+                }
+
                 return;
             }
 
@@ -1415,7 +1435,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (message.NoticeId is not null)
             {
                 // The grid put it there under the sender's name, as it does for scripted agents (llimprocessing.cpp:622-627)
-                AddMessageTo(conversation, "Second Life", Guid.Empty, message.Text, ChatMessageKind.System, markUnread: false, isOwn: false);
+                AddMessageTo(conversation, SecondLifeName, Guid.Empty, message.Text, ChatMessageKind.System, markUnread: false, isOwn: false);
                 return;
             }
 
