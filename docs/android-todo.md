@@ -399,6 +399,12 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH68 Taking pictures.** "Take a picture" is the first row of the menu in the 3D world. The view is drawn once more, as many dots as the
+  screen has, without names, HUD and buttons (`WorldViewport.CaptureSnapshotAsync`), and shown on a page (`PhotoPanel`) with "Save" and
+  "Share"; left without either, it is gone. Saved ones go to `Pictures/FopSLop Viewer` through `MediaStore`, shared ones through a
+  `FileProvider` that reaches one folder of the cache (`SharedFiles`); neither needs a permission. Taken on the Pixel in Dore, upright, 1080x2340,
+  and looked at turned sideways; saving and Android's share sheet were tried in the emulator only, to keep test pictures out of a real gallery.
+  Not there: uploading it to Second Life, which costs L$.
 - [x] **PH67 Own picks, and a place in a message.** Seen on the Pixel on 2026-12-31. The own profile has "Recommend this place", which starts with
   the name and text of the land; an own pick can be edited, moved to where one is and deleted (`PickWriter`, `PickPanel`). Tried with two
   picks in Dore, both deleted again. The plus beside the message box ("Share") puts a link to where one is into the box, or gives a

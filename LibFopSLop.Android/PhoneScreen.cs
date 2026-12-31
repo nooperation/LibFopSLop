@@ -7,6 +7,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Audio;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -54,6 +55,7 @@ internal sealed class PhoneScreen : Panel
     private WorldLayer? _worldLayer;
     private ChatList? _homeChats;
     private bool _isTyping;
+    private bool _isTakingPicture;
     private string _toldRegion = string.Empty;
     private TopLevel? _topLevel;
     private bool _isInFront = true;
@@ -891,10 +893,11 @@ internal sealed class PhoneScreen : Panel
         _controls.StopWriting();
         _cards.Show(new PhoneCard(nameof(ShowMenu), _viewModel.SelfName, _viewModel.ParcelSummaryText,
         [
+            new CardChoice("Take a picture", () => _ = TakePictureAsync()) { Icon = PhoneIcons.Camera },
             new CardChoice(_viewModel.IsFlying ? "Stop flying" : "Fly", () => _viewModel.FlyCommand.Execute(null)) { Icon = _viewModel.IsFlying ? PhoneIcons.Land : PhoneIcons.Fly },
             new CardChoice(_viewModel.IsRunning ? "Walk" : "Run", () => _viewModel.RunCommand.Execute(null)) { Icon = _viewModel.IsRunning ? PhoneIcons.Walk : PhoneIcons.Run },
             new CardChoice(_viewModel.IsSeated ? "Stand up" : "Sit on the ground", () => _viewModel.SitStandCommand.Execute(null)) { Icon = _viewModel.IsSeated ? PhoneIcons.Stand : PhoneIcons.Sit },
-            new CardChoice("Camera behind me", () => _viewModel.RenderCamera.ResetView()) { Icon = PhoneIcons.Camera },
+            new CardChoice("Camera behind me", () => _viewModel.RenderCamera.ResetView()) { Icon = PhoneIcons.Undo },
             .. _voice.IsOn ? [new CardChoice("Voice", OpenVoice) { Icon = PhoneIcons.Headset }] : Array.Empty<CardChoice>(),
             .. MusicMenu.For(_music).Select(static entry => new CardChoice(entry.Title, entry.Act) { Icon = entry.Icon }),
             new CardChoice("Outfits", OpenOutfits) { Icon = PhoneIcons.Hanger },
@@ -912,6 +915,56 @@ internal sealed class PhoneScreen : Panel
                 new CardChoice("Settings", OpenSettings) { Icon = PhoneIcons.Settings },
             ],
         });
+    }
+
+    /// <summary>What the world shows, as many dots as the screen has, without the names and buttons over it.</summary>
+    private async Task TakePictureAsync()
+    {
+        if (_isTakingPicture || _worldLayer is not { } layer)
+        {
+            return;
+        }
+
+        _isTakingPicture = true;
+        try
+        {
+            var world = layer.World;
+            var scale = _topLevel?.RenderScaling ?? 1;
+            var limit = world.MaximumSnapshotSize;
+            var options = new WorldSnapshotOptions(
+                Math.Clamp((int)Math.Round(world.Bounds.Width * scale), 16, limit),
+                Math.Clamp((int)Math.Round(world.Bounds.Height * scale), 16, limit));
+            var jpeg = await world.CaptureSnapshotAsync(options, TimeSpan.FromSeconds(10), _viewModel.SessionToken).ConfigureAwait(true) is { } capture
+                ? await Task.Run(() => SnapshotEncoder.Encode(capture, SnapshotFormat.Jpeg, jpegQuality: 92)).ConfigureAwait(true)
+                : null;
+            if (_worldLayer != layer)
+            {
+                return;
+            }
+
+            if (jpeg is null)
+            {
+                _toast.Tell("The picture could not be taken. Try again.");
+                return;
+            }
+
+            _viewModel.PlayUiSound(SoundIds.UiSnapshot);
+            DiagnosticsHub.Record("snapshot", "Snapshot taken on the phone.", new { options.Width, options.Height, bytes = jpeg.Length });
+            ShowPage(new PhotoPanel(jpeg, ClosePage, _toast.Tell));
+        }
+        catch (OperationCanceledException)
+        {
+            // Signed out
+        }
+        catch (Exception exception)
+        {
+            _toast.Tell("The picture could not be taken.");
+            DiagnosticsHub.Record("snapshot", "Snapshot not taken.", new { error = exception.Message });
+        }
+        finally
+        {
+            _isTakingPicture = false;
+        }
     }
 
     private void AskSignOut() => _cards.Show(new PhoneCard(nameof(AskSignOut), "Sign out?", "You leave the world and get no more messages here.",
