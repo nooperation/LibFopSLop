@@ -394,6 +394,17 @@ unless it says otherwise.
 - [x] **PH64 Places visited and names on the map.** "Visited last" said the region twice where the parcel is called like it, and began with
   the place one is at. Now the parcel, and under it region and day (`PlaceText.ParcelOf`, tests), without the place one is at. On the map a
   name pushed back from the edge lay on the dot it names (`MapTileView`, on the desktop too); it goes to the other side now.
+- [x] **PH65 Picks and links in profiles.** Seen on the Pixel 7 Pro on 2026-12-31. A profile lists the picks (the first five, then "Show all");
+  one opens a page with its picture, text, "Teleport", "Show on the map" and "Copy a link" (`PickPanel`). Picks are kept for years:
+  when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
+  "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
+  show their pictures. "In Second Life since" has the month and the age. Not there: making and changing picks.
+- [x] **PH66 Second Life links from other apps.** `secondlife://` and `x-grid-location-info://` links open the app (intent filters of
+  `MainActivity`, `PhoneScreen.OpenLink`, `LinkTarget` with tests). As on the desktop the link is not trusted: a place is shown with
+  "Teleport", a person or a group by their page, whatever else the link asks for. Signed out, a place becomes "Start at" for once, a
+  person or a group is shown after signing in. Tried with `am start` signed in, signed out and with the app closed.
+  Links to `maps.secondlife.com` are declared too, but from Android 12 on the browser keeps them unless the user allows the app under
+  "Open by default" in Android's settings, as the site does not name this app; the web page itself has a `secondlife://` button.
 - [x] **PH60 No finer than the eye sees.** The world is drawn with at most two pixels for each point of the layout
   (`WorldViewport.MaximumPixelsPerPoint`, Android only): 823x1783 instead of 1080x2340 on a Pixel 7 Pro; names, HUD and buttons keep all pixels, a
   snapshot too. Side by side at true size hardly a difference, also in "Light" without edge smoothing. Milliwatts of the phone's own meters,

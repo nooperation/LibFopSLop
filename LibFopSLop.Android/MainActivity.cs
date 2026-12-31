@@ -30,6 +30,9 @@ internal enum PermissionAnswer
     HardwareAccelerated = false,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode | ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.Density)]
+// Links to places, people and groups, as web pages and other apps have them
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable], DataSchemes = ["secondlife", "x-grid-location-info"])]
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable], DataSchemes = ["https", "http"], DataHosts = ["maps.secondlife.com", "slurl.com"], DataPathPrefix = "/secondlife/")]
 public sealed class MainActivity : AvaloniaMainActivity
 {
     /// <summary>For what Android wants asked by an activity.</summary>
@@ -66,7 +69,7 @@ public sealed class MainActivity : AvaloniaMainActivity
         // Made anew or opened from the list of recent apps it gets the old intent again, whose notification was dealt with
         if (savedInstanceState is null && Intent?.Flags.HasFlag(ActivityFlags.LaunchedFromHistory) != true)
         {
-            OpenConversation(Intent);
+            OpenIntent(Intent);
         }
     }
 
@@ -123,7 +126,7 @@ public sealed class MainActivity : AvaloniaMainActivity
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
-        OpenConversation(intent);
+        OpenIntent(intent);
     }
 
     protected override void OnResume()
@@ -154,10 +157,14 @@ public sealed class MainActivity : AvaloniaMainActivity
         base.OnDestroy();
     }
 
-    /// <summary>The notification of a message or a notice was tapped.</summary>
-    private static void OpenConversation(Intent? intent)
+    /// <summary>The notification of a message or a notice was tapped, or a link in another app.</summary>
+    private static void OpenIntent(Intent? intent)
     {
-        if (intent?.GetBooleanExtra(PhoneNotifications.AnswerExtra, false) == true)
+        if (intent?.Action == Intent.ActionView && intent.DataString is { Length: > 0 } link)
+        {
+            PhoneApp.OpenLink(link);
+        }
+        else if (intent?.GetBooleanExtra(PhoneNotifications.AnswerExtra, false) == true)
         {
             // Only once: the same intent comes again when the activity is made anew
             intent.RemoveExtra(PhoneNotifications.AnswerExtra);

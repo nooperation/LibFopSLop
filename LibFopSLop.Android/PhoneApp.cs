@@ -155,6 +155,9 @@ public sealed class PhoneApp : Application
     /// <summary>"Answer" was tapped in the notification of a call.</summary>
     internal static void AnswerCall() => Dispatcher.UIThread.Post(static () => _ = Voice?.AnswerAsync());
 
+    /// <summary>A Second Life link was tapped in another app.</summary>
+    internal static void OpenLink(string link) => Dispatcher.UIThread.Post(() => s_screen?.OpenLink(link));
+
     internal static void OpenNotice(Guid id) => Dispatcher.UIThread.Post(() => s_screen?.OpenNotice(id));
 
     /// <summary>For tests: "world" or "chat".</summary>

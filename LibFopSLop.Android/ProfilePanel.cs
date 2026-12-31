@@ -1,28 +1,32 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input.TextInput;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
+using LibFopSLop.Protocol;
 
 namespace LibFopSLop.Phone;
 
 /// <summary>Where a resident's name leads to: the chat with them, their voice, and who they are.</summary>
+/// <param name="OpenPick">One of the places in somebody's profile: whose, which, and what it is called.</param>
 /// <param name="OpenVoice">The page of the voice the user is in.</param>
 /// <param name="OpenVoiceOf">How loud one of those in it is heard.</param>
-internal sealed record PersonPages(Action<Guid, string> OpenChat, Action<Guid, string> OpenProfile, Action<Guid, string> OpenGroup, Action<Guid, string> Give, Action<Guid, string> OpenPicture,
+internal sealed record PersonPages(Action<Guid, string> OpenChat, Action<Guid, string> OpenProfile, Action<Guid, string> OpenGroup, Action<Guid, string> Give, Action<Guid, string> OpenPicture, Action<Guid, Guid, string> OpenPick,
     PhoneVoice Voice, Action OpenVoice, Action<Guid, string> OpenVoiceOf);
 
 /// <summary>Who somebody is, as they tell it themselves. The own texts can be written here, and notes about others.</summary>
 internal sealed class ProfilePanel : Decorator, IReleasable
 {
-    private const int GroupsAtFirst = 5;
+    private const int RowsAtFirst = 5;
 
     // panel_profile_secondlife.xml:541
     private const int LongestText = 65000;
@@ -30,22 +34,30 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     private readonly MainViewModel _viewModel;
     private readonly CardStack _cards;
     private readonly PersonPages _pages;
+    private readonly PlacePages _places;
     private readonly ProfileViewModel _profile;
     private readonly StackPanel _list = new() { Margin = new Thickness(0, 0, 0, 24) };
     // Left without saving, by Back for example: it is there again the next time
     private readonly Dictionary<ResidentProfileField, string> _drafts = [];
     private bool _isWaiting;
-    private bool _showsAllGroups;
+    private readonly HashSet<string> _openSections = [];
+    private readonly Dictionary<Guid, Bitmap?> _groupPictures = [];
+    private readonly List<(Guid Picture, Border Round)> _groupRounds = [];
+    private readonly CancellationTokenSource _closed;
+    private bool _isLoadingPictures;
 
-    public ProfilePanel(MainViewModel viewModel, CardStack cards, Guid id, string name, PersonPages pages, Action close)
+    public ProfilePanel(MainViewModel viewModel, CardStack cards, Guid id, string name, PersonPages pages, PlacePages places, Action close)
     {
         _viewModel = viewModel;
         _cards = cards;
         _pages = pages;
+        _places = places;
+        _closed = CancellationTokenSource.CreateLinkedTokenSource(viewModel.SessionToken);
         _profile = new ProfileViewModel(viewModel, id, name);
         Child = PhoneStyle.PageOf("Profile", close, new PageScroller { Content = _list });
         _profile.PropertyChanged += OnChanged;
-        _profile.ProfileGroups.CollectionChanged += OnGroupsChanged;
+        _profile.ProfileGroups.CollectionChanged += OnListChanged;
+        _profile.ProfilePicks.CollectionChanged += OnListChanged;
         Fill();
         _ = _profile.LoadAsync();
     }
@@ -54,13 +66,16 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     public void Release()
     {
         _profile.PropertyChanged -= OnChanged;
-        _profile.ProfileGroups.CollectionChanged -= OnGroupsChanged;
+        _profile.ProfileGroups.CollectionChanged -= OnListChanged;
+        _profile.ProfilePicks.CollectionChanged -= OnListChanged;
+        _closed.Cancel();
+        _closed.Dispose();
         _profile.Detach();
     }
 
     private void OnChanged(object? sender, PropertyChangedEventArgs e) => FillSoon();
 
-    private void OnGroupsChanged(object? sender, NotifyCollectionChangedEventArgs e) => FillSoon();
+    private void OnListChanged(object? sender, NotifyCollectionChangedEventArgs e) => FillSoon();
 
     /// <summary>Once for all that comes together.</summary>
     private void FillSoon()
@@ -81,6 +96,7 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     private void Fill()
     {
         _list.Children.Clear();
+        _groupRounds.Clear();
         var name = _profile.DisplayName;
         var picture = PersonMenu.HeadPicture(name, _profile.AvatarImage, () => _pages.OpenPicture(_profile.AvatarImageAssetId, name));
         DockPanel.SetDock(picture, Dock.Left);
@@ -130,7 +146,10 @@ internal sealed class ProfilePanel : Decorator, IReleasable
             Section("About", _profile.About.Trim() is { Length: > 0 } about ? about : "They have written nothing about themselves.");
         }
 
-        Section("In Second Life since", _profile.MemberSince);
+        // The month is enough to tell a newcomer from an old hand; the day would be read the wrong way round by half the world
+        Section("In Second Life since", _profile.MemberSinceDay is { } day
+            ? $"{day.ToString("Y", CultureInfo.CurrentCulture)}, {AccountAge.Text(day, DateOnly.FromDateTime(TrueTime.UtcNow.UtcDateTime))}"
+            : _profile.MemberSince);
         if (_profile.HasPartner)
         {
             _list.Children.Add(PhoneStyle.Heading("Partner"));
@@ -147,24 +166,84 @@ internal sealed class ProfilePanel : Decorator, IReleasable
             Written("Your notes", _profile.Notes, "Nothing yet. Only you see what you write here.", ResidentProfileField.Notes);
         }
 
-        var groups = _profile.ProfileGroups;
-        if (groups.Count > 0)
-        {
-            _list.Children.Add(PhoneStyle.Heading($"Groups ({groups.Count})"));
-            var isShort = _showsAllGroups == false && groups.Count > GroupsAtFirst + 1;
-            foreach (var group in isShort ? groups.Take(GroupsAtFirst) : groups)
-            {
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.People, group.Name, string.Empty, () => _pages.OpenGroup(group.GroupId, group.Name)));
-            }
+        Rows("Picks", _profile.ProfilePicks, pick => PhoneStyle.Row(PhoneIcons.Place, pick.Name, string.Empty, () => _pages.OpenPick(_profile.AgentId, pick.PickId, pick.Name)));
+        Rows("Groups", _profile.ProfileGroups, GroupRow);
+        _ = LoadGroupPicturesAsync();
+    }
 
-            if (isShort)
+    /// <summary>The first few; all of them can be more than the rest of the page.</summary>
+    private void Rows<T>(string heading, IReadOnlyList<T> all, Func<T, Button> rowOf)
+    {
+        if (all.Count == 0)
+        {
+            return;
+        }
+
+        _list.Children.Add(PhoneStyle.Heading($"{heading} ({all.Count})"));
+        var isShort = _openSections.Contains(heading) == false && all.Count > RowsAtFirst + 1;
+        foreach (var one in isShort ? all.Take(RowsAtFirst) : all)
+        {
+            _list.Children.Add(rowOf(one));
+        }
+
+        if (isShort)
+        {
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Down, $"Show all {all.Count}", string.Empty, () =>
             {
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Down, $"Show all {groups.Count}", string.Empty, () =>
+                _openSections.Add(heading);
+                Fill();
+            }));
+        }
+    }
+
+    private Button GroupRow(ProfileGroupItemViewModel group)
+    {
+        var row = PhoneStyle.Row(null, group.Name, string.Empty, () => _pages.OpenGroup(group.GroupId, group.Name));
+        var round = PersonMenu.Picture(group.Name.Length > 0 ? group.Name[..1].ToUpperInvariant() : "?", PhoneStyle.Raised, _groupPictures.GetValueOrDefault(group.InsigniaId));
+        DockPanel.SetDock(round, Dock.Left);
+        ((DockPanel)row.Content!).Children.Insert(0, round);
+        _groupRounds.Add((group.InsigniaId, round));
+        return row;
+    }
+
+    /// <summary>One after the other, and only of the rows that are there: nobody waits for them.</summary>
+    private async Task LoadGroupPicturesAsync()
+    {
+        if (_isLoadingPictures || _viewModel.Client is not { } client)
+        {
+            return;
+        }
+
+        _isLoadingPictures = true;
+        try
+        {
+            while (_closed.IsCancellationRequested == false
+                && _groupRounds.FirstOrDefault(row => row.Picture != Guid.Empty && _groupPictures.ContainsKey(row.Picture) == false) is { Round: not null } next)
+            {
+                // Asked for once, also when it does not come
+                _groupPictures[next.Picture] = null;
+                try
                 {
-                    _showsAllGroups = true;
-                    Fill();
-                }));
+                    _groupPictures[next.Picture] = await _viewModel.Textures.GetTextureAsync(client, next.Picture, _closed.Token, TextureImageService.RowDimension).ConfigureAwait(true);
+                }
+                catch (Exception)
+                {
+                    // The letter stays
+                }
+
+                if (_groupPictures[next.Picture] is { } picture)
+                {
+                    // The rows may have been made again meanwhile
+                    foreach (var (_, round) in _groupRounds.Where(row => row.Picture == next.Picture))
+                    {
+                        PersonMenu.Fill(round, picture);
+                    }
+                }
             }
+        }
+        finally
+        {
+            _isLoadingPictures = false;
         }
     }
 
@@ -173,7 +252,7 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         if (text.Length > 0)
         {
             _list.Children.Add(PhoneStyle.Heading(heading));
-            Add(PhoneStyle.Text(text));
+            LinkedText.AddPart(_list, text, _viewModel, _places);
         }
     }
 

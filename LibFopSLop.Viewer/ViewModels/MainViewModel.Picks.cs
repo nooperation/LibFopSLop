@@ -90,6 +90,26 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>A pick of a profile. One without the name of its region gets the one of its parcel.</summary>
+        internal static async Task<AvatarPick> LoadPickAsync(SecondLifeClient client, Guid owner, Guid id, CancellationToken token)
+        {
+            var pick = await client.Avatar.GetPickAsync(owner, id, token).ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(pick.SimName) == false || pick.ParcelId == Guid.Empty)
+            {
+                return pick;
+            }
+
+            try
+            {
+                var parcel = await client.Parcels.RequestParcelInfoAsync(pick.ParcelId, token).ConfigureAwait(true);
+                return string.IsNullOrWhiteSpace(parcel.SimName) ? pick : pick with { SimName = parcel.SimName };
+            }
+            catch (Exception) when (token.IsCancellationRequested == false)
+            {
+                return pick;
+            }
+        }
+
         private void AnnouncePick(string text)
         {
             StatusDetail = text;

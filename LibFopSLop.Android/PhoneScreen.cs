@@ -39,6 +39,7 @@ internal sealed class PhoneScreen : Panel
     private bool _wasIn;
     private readonly Stack<Control> _pagesBelow = [];
     private readonly PhoneToast _toast = new();
+    private LinkTarget? _linkAfterSignIn;
     private readonly MessageBanner _banner;
     private readonly SignInPanel _signIn;
     private readonly CardStack _cards;
@@ -64,7 +65,7 @@ internal sealed class PhoneScreen : Panel
         _music = music;
         _voice = voice;
         _cards = new CardStack { HoldsBack = () => viewModel.IsDoNotDisturb };
-        _personPages = new PersonPages(OpenChatWith, OpenProfile, OpenGroup, Give, (id, name) => ShowPage(new PicturePanel(viewModel, id, name, ClosePage)), voice, OpenVoice,
+        _personPages = new PersonPages(OpenChatWith, OpenProfile, OpenGroup, Give, (id, name) => ShowPage(new PicturePanel(viewModel, id, name, ClosePage)), OpenPick, voice, OpenVoice,
             (id, name) => _cards.Show(VoicePanel.VoiceOf(viewModel, id, name)));
         _placePages = new PlacePages(GoTo, place => ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace, place)), CopyLink, OpenPage);
         _itemPages = new ItemPages(viewModel, _cards, _placePages, _personPages, ShowPage, ClosePage, LeaveForPlace, _toast.Tell);
@@ -355,6 +356,11 @@ internal sealed class PhoneScreen : Panel
         else
         {
             _home.ShowFirst();
+            if (_viewModel.State == SessionState.Connected && _linkAfterSignIn is { } link)
+            {
+                _linkAfterSignIn = null;
+                _ = ShowLinkAsync(link);
+            }
         }
 
         // Signing out ends it, a lost connection that comes back by itself does not
@@ -717,13 +723,85 @@ internal sealed class PhoneScreen : Panel
     {
         // It is told by the page itself
         _toast.Forget();
-        ShowPage(new ProfilePanel(_viewModel, _cards, id, name, _personPages, ClosePage));
+        ShowPage(new ProfilePanel(_viewModel, _cards, id, name, _personPages, _placePages, ClosePage));
+    }
+
+    private void OpenPick(Guid owner, Guid id, string name)
+    {
+        _toast.Forget();
+        ShowPage(new PickPanel(_viewModel, _personPages, _placePages, owner, id, name, ClosePage));
+    }
+
+    /// <summary>
+    /// A Second Life link was tapped in another app. Whoever wrote it chose it, so it only shows where it leads. Signed out, a
+    /// place becomes the one to start at, once; a person or a group is shown after signing in.
+    /// </summary>
+    public void OpenLink(string link)
+    {
+        if (LinkTarget.Of(link) is not { } target)
+        {
+            _toast.Tell("This link cannot be opened here.");
+            return;
+        }
+
+        if (_signIn.IsVisible == false)
+        {
+            _ = ShowLinkAsync(target);
+        }
+        else if (target.Place is { } place && _viewModel.State == SessionState.Disconnected)
+        {
+            _linkAfterSignIn = null;
+            _viewModel.Login.StartOnceAt(SlUrl.FormatLocation(place.Region, place.Position));
+            _toast.Tell($"You will start in {place.Region}.");
+        }
+        else
+        {
+            _linkAfterSignIn = target;
+            _toast.Tell("It opens when you are signed in.");
+        }
+    }
+
+    private async Task ShowLinkAsync(LinkTarget target)
+    {
+        if (target.Place is { } place)
+        {
+            _cards.Show(new PhoneCard(nameof(OpenLink), $"Go to {place.Region}?", $"The link leads to {place.Text}.",
+                [new CardChoice("Teleport", () => _placePages.Go(place), isMain: true) { Icon = PhoneIcons.Place }, .. _placePages.LookAt(place)]) { IsMenu = true });
+            return;
+        }
+
+        if (_viewModel.Client is not { } client)
+        {
+            return;
+        }
+
+        string name;
+        try
+        {
+            name = target.IsGroup
+                ? (await client.Names.ResolveGroupNameAsync(target.Id, _viewModel.SessionToken).ConfigureAwait(true)).Name
+                : (await client.Names.ResolveAgentNameAsync(target.Id, _viewModel.SessionToken).ConfigureAwait(true)).FullName;
+        }
+        catch (Exception)
+        {
+            _toast.Tell(target.IsGroup ? "The group of this link was not found." : "The person of this link was not found.");
+            return;
+        }
+
+        if (target.IsGroup)
+        {
+            OpenGroup(target.Id, name);
+        }
+        else
+        {
+            OpenProfile(target.Id, name);
+        }
     }
 
     private void OpenGroup(Guid id, string name)
     {
         _toast.Forget();
-        ShowPage(new GroupPanel(_viewModel, id, name, _personPages, OpenGroupChat, _noticePages.OpenOlder, ClosePage));
+        ShowPage(new GroupPanel(_viewModel, id, name, _personPages, _placePages, OpenGroupChat, _noticePages.OpenOlder, ClosePage));
     }
 
     private void OpenChatPeople(ConversationViewModel chat) => ShowPage(new ChatPeoplePanel(_viewModel, _cards, chat, _personPages, ClosePage));

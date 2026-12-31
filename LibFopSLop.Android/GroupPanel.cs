@@ -13,6 +13,7 @@ internal sealed class GroupPanel : Decorator
 {
     private readonly MainViewModel _viewModel;
     private readonly PersonPages _pages;
+    private readonly PlacePages _places;
     private readonly Action<GroupViewModel> _openChat;
     private readonly Action<Guid, string> _openNotices;
     private readonly Guid _id;
@@ -24,12 +25,13 @@ internal sealed class GroupPanel : Decorator
     private string _trouble = string.Empty;
     private bool _isBusy;
 
-    public GroupPanel(MainViewModel viewModel, Guid id, string name, PersonPages pages, Action<GroupViewModel> openChat, Action<Guid, string> openNotices, Action close)
+    public GroupPanel(MainViewModel viewModel, Guid id, string name, PersonPages pages, PlacePages places, Action<GroupViewModel> openChat, Action<Guid, string> openNotices, Action close)
     {
         _viewModel = viewModel;
         _id = id;
         _name = name;
         _pages = pages;
+        _places = places;
         _openChat = openChat;
         _openNotices = openNotices;
         Child = PhoneStyle.PageOf("Group", close, new PageScroller { Content = _list });
@@ -144,7 +146,7 @@ internal sealed class GroupPanel : Decorator
         }
 
         _list.Children.Add(PhoneStyle.Heading("About"));
-        Add(PhoneStyle.Text(_profile.Settings.Charter.Trim() is { Length: > 0 } charter ? charter : "The group has written nothing about itself."));
+        LinkedText.AddPart(_list, _profile.Settings.Charter.Trim() is { Length: > 0 } charter ? charter : "The group has written nothing about itself.", _viewModel, _places);
         if (_founder.Length > 0)
         {
             _list.Children.Add(PhoneStyle.Heading("Founded by"));

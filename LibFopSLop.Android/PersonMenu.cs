@@ -99,14 +99,27 @@ internal static class PersonMenu
     {
         var letter = PhoneStyle.Text(initial, PhoneStyle.On(brush), size * 0.45 / PhoneStyle.TextScale, isBold: true);
         letter.HorizontalAlignment = HorizontalAlignment.Center;
-        return new Border
+        var round = new Border
         {
             Width = size,
             Height = size,
             CornerRadius = new CornerRadius(size / 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Background = picture is null ? brush : new ImageBrush(picture) { Stretch = Stretch.UniformToFill },
-            Child = picture is null ? letter : null,
+            Background = brush,
+            Child = letter,
         };
+        if (picture is not null)
+        {
+            Fill(round, picture);
+        }
+
+        return round;
+    }
+
+    /// <summary>For a picture that comes after its row.</summary>
+    public static void Fill(Border round, Bitmap picture)
+    {
+        round.Background = new ImageBrush(picture) { Stretch = Stretch.UniformToFill };
+        round.Child = null;
     }
 }

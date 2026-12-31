@@ -334,6 +334,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _notes, value);
         }
 
+        /// <summary>In UTC; null when it is hidden or not known.</summary>
+        public DateOnly? MemberSinceDay => _memberSinceDate is { } since && (HideAge == false || IsSelf) ? DateOnly.FromDateTime(since.UtcDateTime) : null;
+
         public string MemberSince
         {
             get => _memberSince;
@@ -973,23 +976,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var token = cancellation.Token;
             try
             {
-                var pick = await client.Avatar.GetPickAsync(AgentId, pickItem.PickId, token).ConfigureAwait(true);
-                if (string.IsNullOrWhiteSpace(pick.SimName) && pick.ParcelId != Guid.Empty)
-                {
-                    try
-                    {
-                        var parcel = await client.Parcels.RequestParcelInfoAsync(pick.ParcelId, token).ConfigureAwait(true);
-                        if (string.IsNullOrWhiteSpace(parcel.SimName) == false)
-                        {
-                            pick = pick with { SimName = parcel.SimName };
-                        }
-                    }
-                    catch (Exception) when (token.IsCancellationRequested == false)
-                    {
-                        // The pick's own region name remains the fallback when the parcel lookup fails.
-                    }
-                }
-
+                var pick = await MainViewModel.LoadPickAsync(client, AgentId, pickItem.PickId, token).ConfigureAwait(true);
                 _selectedPickData = pick;
                 PickDescription = pick.Description;
                 var spot = $"({Math.Floor(PickPlace.InRegion(pick.PositionX)):0}, {Math.Floor(PickPlace.InRegion(pick.PositionY)):0}, {pick.PositionZ:0})";

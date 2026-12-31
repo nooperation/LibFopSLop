@@ -14,6 +14,13 @@ internal static class LinkedText
 
     public static void AddTo(StackPanel list, string body, MainViewModel viewModel, PlacePages places)
     {
+        AddPart(list, body, viewModel, places, "Places in the text");
+        list.Children.Add(PhoneStyle.Row(PhoneIcons.Copy, "Copy the text", string.Empty, () => _ = TopLevel.GetTopLevel(list)?.Clipboard?.SetTextAsync(body)));
+    }
+
+    /// <summary>One text among others on a page.</summary>
+    public static void AddPart(StackPanel list, string body, MainViewModel viewModel, PlacePages places, string heading = "")
+    {
         var links = SlUrlMatcher.FindAll(body);
         var text = PhoneStyle.Text(MessageParts.Text(body, links, viewModel.ChatLinkNames));
         text.Margin = new Thickness(16, 8);
@@ -21,7 +28,11 @@ internal static class LinkedText
         var linked = links.Select(static link => LinkedPlace.Of(link.Url)).OfType<LinkedPlace>().Distinct().Take(MostLinks).ToArray();
         if (linked.Length > 0)
         {
-            list.Children.Add(PhoneStyle.Heading("Places in the text"));
+            if (heading.Length > 0)
+            {
+                list.Children.Add(PhoneStyle.Heading(heading));
+            }
+
             foreach (var place in linked)
             {
                 list.Children.Add(PhoneStyle.Row(PhoneIcons.Map, place.Text, string.Empty, () => places.ShowOnMap(place)));
@@ -35,7 +46,5 @@ internal static class LinkedText
                 list.Children.Add(PhoneStyle.Row(PhoneIcons.Open, LinkSafety.TrueAddress(address), "Opens in the browser", () => places.OpenPage(address)));
             }
         }
-
-        list.Children.Add(PhoneStyle.Row(PhoneIcons.Copy, "Copy the text", string.Empty, () => _ = TopLevel.GetTopLevel(list)?.Clipboard?.SetTextAsync(body)));
     }
 }
