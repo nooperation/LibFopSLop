@@ -419,6 +419,8 @@ internal sealed class PhoneScreen : Panel
         Children.Remove(layer);
         layer.World.Release();
         layer.Children.Clear();
+        PhoneStyle.ForgetGone(layer);
+        PhoneStyle.ForgetGone(this);
     }
 
     private void ShowControls()
@@ -522,6 +524,7 @@ internal sealed class PhoneScreen : Panel
         }
 
         _page.Child = below;
+        PhoneStyle.ForgetGone(_page);
         // Not before: who waits for its answer looks whether it is still open
         (closed as IReleasable)?.Release();
         // Takes the keyboard away with the box that was typed in
@@ -542,6 +545,7 @@ internal sealed class PhoneScreen : Panel
         IReleasable[] closed = [.. _pagesBelow.Append(_page.Child).OfType<IReleasable>()];
         _pagesBelow.Clear();
         _page.Child = null;
+        PhoneStyle.ForgetGone(_page);
         foreach (var page in closed)
         {
             page.Release();

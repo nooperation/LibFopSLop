@@ -6,6 +6,7 @@ using Avalonia.Styling;
 using Avalonia.Media;
 using Avalonia.Themes.Fluent2;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Audio.Voice;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
@@ -75,6 +76,15 @@ public sealed class PhoneApp : Application
 
         var place = s_screen?.Place;
         activity.Content = CreateScreen();
+        // Once the new screen stands where the old one stood, nothing may still list the old one
+        var screen = s_screen;
+        Dispatcher.UIThread.Post(() =>
+        {
+            for (var above = screen?.GetVisualParent(); above is not null; above = above.GetVisualParent())
+            {
+                PhoneStyle.ForgetGone(above as Control);
+            }
+        }, DispatcherPriority.Background);
         if (place is not { } was)
         {
             return;

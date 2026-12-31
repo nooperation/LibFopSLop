@@ -212,6 +212,7 @@ internal sealed class CardStack : Panel
         }
 
         Children.Clear();
+        PhoneStyle.ForgetGone(this);
         _sheet = null;
         _shown = next;
         IsVisible = next is not null;

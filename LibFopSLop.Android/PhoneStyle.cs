@@ -80,6 +80,20 @@ internal static class PhoneStyle
         return light > 0.7 ? Light.Quiet : OnAccent;
     }
 
+    /// <summary>
+    /// To be called after something was taken out of <paramref name="parent"/>. Once anything has asked what is on the
+    /// screen (TalkBack, a helper app, a test), every control has an automation peer, and a peer keeps the list of its
+    /// children until it is asked for it again: what was taken off the screen stays in memory with all it holds. For the
+    /// 3D world that was 300 MB. Asking for the list makes it anew; without a peer there is nothing to do.
+    /// </summary>
+    public static void ForgetGone(Control? parent)
+    {
+        if (parent is not null && ControlAutomationPeer.FromElement(parent) is { } peer)
+        {
+            _ = peer.GetChildren();
+        }
+    }
+
     /// <summary>How large the user wants text on the whole phone.</summary>
     public static double TextScale { get; set => field = Math.Clamp(value, 0.85, 1.6); } = 1;
 

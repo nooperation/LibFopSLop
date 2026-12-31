@@ -212,6 +212,24 @@ unless it says otherwise.
     what is blocked. The library holds such questions back until then (protocol-notes.md, "Mute list"). Seen: the question of the
     blocked tail at the first sign-in of the day, none at the two after the change. "Ignore" on a question whose object was blocked
     meanwhile said "The operation failed: script dialog muted."; it closes without a word now (`DropScriptDialogAsync`).
+- [x] **PH49 Text only after the 3D world in a busy place.** In Ahern with many people around (Pixel 7 Pro, Graphics "Full", 64 m,
+  2026-12-30): text only 370-380 MB total PSS, the 3D world for 90 s 2.2-2.5 GB (see PH46), and 150 s after leaving it text only
+  stayed at 757 MB with 310 MB of managed heap. Heap dumps from the phone (`agent-temp/android/heap6.sh`):
+  - The closed 3D view was still there with 300 MB: `PhoneScreen`'s automation peer listed the peer of the `WorldLayer`. A peer
+    keeps the list of its children until it is asked for it again, and nobody asks about a parent whose child just went. Peers exist
+    once anything has read the screen: TalkBack, another accessibility service, or the test tools here (`c`, `names`); without one
+    nothing was kept. `PhoneStyle.ForgetGone` asks again wherever the app takes something off the screen (the 3D world, pages,
+    tabs, sheets, the screen remade for light or dark). After: 83 MB of managed heap, 593 MB total PSS.
+  - Of the heap that was left, 84 MB were empty: four font tables (130-260 KB each) of a font first needed while the 3D world was
+    open. Avalonia pins a table for the text shaper for as long as the font lives, the pinned array lies wherever the large-object
+    heap had room at that moment, and the collector keeps the whole block before it. No collection moves them (three forced
+    compacting ones: 115 to 108 MB). `DOTNET_GCRegionSize=100000` (`Environment.txt`, 1 MB blocks, 8 MB for large arrays) bounds
+    what one such array can hold: the large-object heap after the same run is 38 MB with 7 empty, the collector has 98 MB instead
+    of 179, total PSS 530 MB. With the 3D world open the collector's stops were no longer (1.7 % of the time against 1.8 %, as
+    many collections); one run each.
+  - Not done: what else stays after the 3D world, about 40 MB of live heap against text only that never opened it (materials by
+    face content 4 MB, animations 4 MB, unfinished picture decodes 3 MB, a 4 MB scratch array of the avatar overlay), 33 MB of
+    native heap and 24 MB of graphics memory.
 - [x] **PH48 Narrow screens and large text.** Tried in the emulator at 320 dp wide with text at 1.3 times
   (`adb shell wm density 540`, `settings put system font_scale 1.3`; `wm density reset` and 1.0 put it back; 360 dp is density 480),
   signed in: sign-in, the five tabs, a chat, You, Settings, Outfits, Your things, the 3D world with its menu and writing line.

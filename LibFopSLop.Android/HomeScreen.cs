@@ -137,6 +137,7 @@ internal sealed class HomeScreen : DockPanel
 
         _shown = tab;
         _content.Child = _contentOf(tab);
+        PhoneStyle.ForgetGone(_content);
         foreach (var (key, (button, mark, label)) in _tabs)
         {
             var isShown = key == tab;
@@ -152,6 +153,7 @@ internal sealed class HomeScreen : DockPanel
     {
         _shown = null;
         _content.Child = null;
+        PhoneStyle.ForgetGone(_content);
     }
 
     private void AddTab(HomeTab tab, Geometry icon, string name)

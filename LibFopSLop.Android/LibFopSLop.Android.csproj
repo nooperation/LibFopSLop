@@ -55,6 +55,15 @@
     <ProjectReference Include="..\LibFopSLop.Viewer\LibFopSLop.Viewer.csproj" />
   </ItemGroup>
 
+  <!-- Settings of the runtime that have no name in a project file; the numbers are hexadecimal.
+       DOTNET_GCRegionSize=100000: the collector's blocks are 1 MB (8 MB for large arrays) instead of 4 and 32. A block that
+       holds one array which may not move, such as a font table handed to the text shaper, stays whole. Four such tables
+       loaded while the 3D world was open kept 84 MB of emptied heap after it was closed; with small blocks 7 MB. The
+       collector's stops with the 3D world open in busy Ahern were the same (docs/android-todo.md PH49). -->
+  <ItemGroup>
+    <AndroidEnvironment Include="Environment.txt" />
+  </ItemGroup>
+
   <!-- See MappedLibraries.cs. Only what is first needed after our own code has begun: not the base of Avalonia, not what the runtime starts with. -->
   <ItemGroup>
     <MappedLibrary Include="LibFopSLop.Viewer;LibFopSLop.Client;LibFopSLop.Protocol;LibFopSLop.Opus;LibFopSLop.Rlv;LibFopSLop.Jpeg2000" />
