@@ -212,6 +212,12 @@ unless it says otherwise.
     what is blocked. The library holds such questions back until then (protocol-notes.md, "Mute list"). Seen: the question of the
     blocked tail at the first sign-in of the day, none at the two after the change. "Ignore" on a question whose object was blocked
     meanwhile said "The operation failed: script dialog muted."; it closes without a word now (`DropScriptDialogAsync`).
+- [x] **PH50 The regions next door after text only and back.** Leaving the 3D world closes the neighbours and forgets their objects
+  (`MainViewModel.NeighborRegionLimit`). Opened again soon after, the neighbours stayed empty with no water height, and Dore stayed
+  empty also for an avatar that went there meanwhile: 22 objects in the emulator, its own attachments, where the desktop viewer saw
+  5,755. Their simulators take it that the client still has everything. Fixed in the library (docs/protocol-notes.md, "The same holds
+  for a neighbour's circuit"). Live check `neighbours-reopened`: Dore 6,177 objects, the other neighbours 400-1,100 after 25 s and 2,100-2,900
+  after 50 s, still rising; before 2 to 230 and staying there. Checked with the library only, not again on a phone.
 - [x] **PH49 Text only after the 3D world in a busy place.** In Ahern with many people around (Pixel 7 Pro, Graphics "Full", 64 m,
   2026-12-30): text only 370-380 MB total PSS, the 3D world for 90 s 2.2-2.5 GB (see PH46), and 150 s after leaving it text only
   stayed at 757 MB with 310 MB of managed heap. Heap dumps from the phone (`agent-temp/android/heap6.sh`):

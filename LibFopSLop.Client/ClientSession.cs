@@ -757,7 +757,7 @@ namespace LibFopSLop.Client
                     ReleaseHeldQuestions();
                     break;
                 case NeighborsClosedByLimit closedByLimit:
-                    ForgetNeighborsClosedByLimit(closedByLimit.Regions);
+                    ForgetNeighborsClosedByLimit(closedByLimit.Closed);
                     break;
                 case NeighborsWantedAgain:
                     ReopenNeighbors();
@@ -1666,6 +1666,7 @@ namespace LibFopSLop.Client
 
             _circuit.Tick(now);
             TickDepartedRegions(now);
+            TickForgottenRegions(now);
             if (_circuitHealthPublishedAt is not { } publishedAt || now - publishedAt >= s_circuitHealthInterval)
             {
                 // Published as one immutable snapshot (4 Hz) so callers on other threads never read torn values.

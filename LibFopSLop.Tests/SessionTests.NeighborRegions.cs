@@ -951,8 +951,26 @@ namespace LibFopSLop.Tests
                 // The 3D world is opened: the simulator does not announce the region a second time
                 grid.NextSimulators.Enqueue(reopened);
                 client.MaximumNeighborRegions = 1;
-                await reopened.ExpectAsync(MessageId.UseCircuitCode, token);
+                useCircuit = await reopened.ExpectAsync(MessageId.UseCircuitCode, token);
                 Assert.Equal([NeighborHandle], client.Regions.Neighbors);
+
+                // The simulator still counts the agent as present: neither its handshake nor the object comes by itself
+                using var ready = client.Subscribe<NeighborRegionReadyEvent>();
+                await using var readyReader = ready.ReadAllAsync(token).GetAsyncEnumerator(token);
+                reopened.Ack(1, useCircuit.Sequence);
+                var asked = reopened.ExpectAsync(MessageId.RequestMultipleObjects, token);
+                while (asked.IsCompleted == false)
+                {
+                    grid.Clock.Advance(TimeSpan.FromMilliseconds(250));
+                    await Task.Delay(10, token);
+                }
+
+                var request = await asked;
+                Assert.Equal("Neighbor Isle", (await ExpectEventAsync<NeighborRegionReadyEvent>(readyReader, item => item.RegionHandle == NeighborHandle)).RegionName);
+                Assert.Equal(1, request.Body[32]);
+                Assert.Equal(50u, BinaryPrimitives.ReadUInt32LittleEndian(request.Body.AsSpan(34)));
+                reopened.Send(MessageId.ObjectUpdate, 3, ObjectFull(50, s_objectId, new Vector3(10, 20, 30), ObjectFlags.None, regionHandle: NeighborHandle), PacketFlags.Reliable);
+                await ExpectEventAsync<ObjectChangedEvent>(objectReader, item => item.Object.Id == s_objectId);
             }
             finally
             {

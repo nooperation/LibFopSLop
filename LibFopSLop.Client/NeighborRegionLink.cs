@@ -61,6 +61,7 @@ namespace LibFopSLop.Client
         private readonly Action<Packet> _forward;
         private readonly Action<ulong, string> _closed;
         private readonly uint _useCircuit;
+        private bool _hasRepliedToHandshake;
         private readonly Func<ulong, Guid, bool>? _hasObjectCache;
         private Task? _receive;
         private Task? _send;
@@ -112,7 +113,10 @@ namespace LibFopSLop.Client
         public Guid SimOwner { get; private set; }
         /// <summary>True when the handshake reported this agent as an estate manager.</summary>
         public bool IsEstateManager { get; private set; }
+        /// <summary>The region is known: by its handshake, or by the one it sent on an earlier circuit (<see cref="ResumeAfter"/>).</summary>
         public bool HandshakeReceived { get; private set; }
+        /// <summary>The simulator has sent something on this circuit.</summary>
+        public bool IsAnswered { get; private set; }
         /// <summary>True when the handshake reply offered stored objects, so the simulator will not describe those twice.</summary>
         public bool OfferedObjectCache { get; private set; }
 
@@ -309,6 +313,7 @@ namespace LibFopSLop.Client
                         }
                     }
 
+                    IsAnswered = true;
                     Handle(packet);
                     Drain();
                 }
@@ -327,23 +332,16 @@ namespace LibFopSLop.Client
             switch (packet.Message)
             {
                 // StartPingCheck is answered by ReliableCircuit itself; the link must not send a second reply.
-                case MessageId.RegionHandshake when HandshakeReceived == false:
+                case MessageId.RegionHandshake when _hasRepliedToHandshake == false:
                     if (SimMessages.TryReadHandshake(packet.Body, out SimRegionHandshake handshake) == false)
                     {
                         return;
                     }
 
-                    HandshakeReceived = true;
-                    RegionName = handshake.SimName;
-                    RegionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
-                    SimAccess = handshake.SimAccess;
-                    SimOwner = handshake.SimOwner;
-                    IsEstateManager = handshake.IsEstateManager;
-                    WaterHeight = handshake.WaterHeight;
-                    RegionHandshake = handshake;
-                    OfferedObjectCache = _hasObjectCache?.Invoke(RegionHandle, handshake.CacheId) == true;
-                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, OfferedObjectCache), true, true);
-                    _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
+                    _hasRepliedToHandshake = true;
+                    var offersObjectCache = _hasObjectCache?.Invoke(RegionHandle, handshake.CacheId) == true;
+                    Enqueue(MessageId.RegionHandshakeReply, SimMessages.HandshakeReply(_agent, _session, offersObjectCache), true, true);
+                    Apply(handshake, offersObjectCache);
                     if (ClientTraceSwitches.Packets)
                     {
                         Console.Error.WriteLine($"[neighbor ready] {RegionHandle:x} {RegionName} {EndPoint}");
@@ -448,6 +446,32 @@ namespace LibFopSLop.Client
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
+        }
+
+        /// <summary>
+        /// The simulator still counts the agent as present from the circuit before this one, and does not send its handshake
+        /// again: what it said then holds. Does nothing when it did send one.
+        /// </summary>
+        public void ResumeAfter(SimRegionHandshake handshake, bool hadOfferedObjectCache)
+        {
+            if (HandshakeReceived == false)
+            {
+                Apply(handshake, hadOfferedObjectCache);
+            }
+        }
+
+        private void Apply(SimRegionHandshake handshake, bool offeredObjectCache)
+        {
+            RegionName = handshake.SimName;
+            RegionFlags = handshake.RegionFlagsExtended ?? handshake.RegionFlags;
+            SimAccess = handshake.SimAccess;
+            SimOwner = handshake.SimOwner;
+            IsEstateManager = handshake.IsEstateManager;
+            WaterHeight = handshake.WaterHeight;
+            RegionHandshake = handshake;
+            OfferedObjectCache = offeredObjectCache;
+            HandshakeReceived = true;
+            _publish(new NeighborRegionReadyEvent(RegionHandle, RegionName, RegionFlags) { WaterHeight = handshake.WaterHeight });
         }
 
         /// <summary>Queues one message on this neighbour circuit; used for the viewer's multi-region self-reports.</summary>

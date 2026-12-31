@@ -217,9 +217,9 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Forgets the objects of regions that are no longer near, whose circuits are closed. Without it each region walked
         /// through stayed in memory. What the agent wears stays: it comes along. The packet numbers go too: a circuit opened
-        /// to the region later starts over, and its updates would pass for older ones.
+        /// to the region later starts over, and its updates would pass for older ones. Returns what was forgotten.
         /// </summary>
-        internal void RetainRegions(Func<ulong, bool> keep)
+        internal (ulong Region, uint LocalId)[] RetainRegions(Func<ulong, bool> keep)
         {
             lock (_gate)
             {
@@ -245,7 +245,25 @@ namespace LibFopSLop.Client
                     _cachedRequests.Remove(key);
                 }
 
+                return [.. dropped.Select(static state => (state.RegionHandle, state.LocalId))];
+
                 bool IsWornByAgent(WorldObjectSnapshot root) => root.Id == agent || IsOwnRootAttachment(root);
+            }
+        }
+
+        /// <summary>Asks the region for those of these objects that it has not told of. One that is gone gets no answer.</summary>
+        internal void RequestUnknown(ulong region, IEnumerable<uint> localIds)
+        {
+            (uint LocalId, byte CacheMissType)[] unknown;
+            lock (_gate)
+            {
+                unknown = [.. localIds.Where(localId => _localIds.ContainsKey((region, localId)) == false && _cachedRequests.ContainsKey((region, localId)) == false)
+                    .Select(static localId => (localId, (byte)0))];
+            }
+
+            if (unknown.Length > 0)
+            {
+                _ = RequestCachedObjectsAsync(region, unknown);
             }
         }
 

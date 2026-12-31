@@ -189,6 +189,7 @@ namespace LibFopSLop.LiveTests
                 ["--feature", "model-quote"] => (2, "model-quote"),
                 ["--feature", "parcel-after-far-teleport"] => (1, "parcel-after-far-teleport"),
                 ["--feature", "neighbours-after-far-teleport"] => (1, "neighbours-after-far-teleport"),
+                ["--feature", "neighbours-reopened"] => (1, "neighbours-reopened"),
                 ["--feature", "camera-constraint"] or ["--bots", "2", "--feature", "camera-constraint"] => (2, "camera-constraint"),
                 ["--feature", "capability-audit"] or ["--bots", "2", "--feature", "capability-audit"] => (2, "capability-audit"),
                 ["--feature", "capability-extras"] or ["--bots", "2", "--feature", "capability-extras"] => (2, "capability-extras"),
@@ -348,7 +349,7 @@ namespace LibFopSLop.LiveTests
             var clients = profiles.Select(_ => new SecondLifeClient(
                 receiveNearbyChat: receiveChat, enableDisplayNames: false,
                 // A simulator treats a client with a stored scene differently on a second visit, so the far route needs one.
-                objectCacheOptions: feature is "parcel-after-far-teleport" or "neighbours-after-far-teleport"
+                objectCacheOptions: feature is "parcel-after-far-teleport" or "neighbours-after-far-teleport" or "neighbours-reopened"
                     ? new ObjectCacheOptions { Directory = Path.Combine(Path.GetTempPath(), "libfopslop-live-object-cache") }
                     : null)).ToArray();
             if (mutedId is { } muted)
@@ -529,6 +530,10 @@ namespace LibFopSLop.LiveTests
                 else if (feature == "neighbours-after-far-teleport")
                 {
                     await ParcelAfterTeleportChecks.RunAsync(clients[0], ParcelAfterTeleportChecks.FarAndBackRoute, token);
+                }
+                else if (feature == "neighbours-reopened")
+                {
+                    await NeighboursReopenedChecks.RunAsync(clients[0], token);
                 }
                 else if (feature == "parcel-after-far-teleport")
                 {

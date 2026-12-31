@@ -666,6 +666,12 @@ General rules the library follows:
   does the same out of sight: old circuits stay open (limit 100 s), changes are collected, and a return puts the
   objects and neighbour links back. Live: 13,499 objects of Ahern and three neighbours, back on arrival. Events:
   `DepartedRegionClosedEvent`; live checks `parcel-after-far-teleport`, `neighbours-after-far-teleport`.
+- The same holds for a neighbour's circuit that the client closes and opens again (phone, text only and back): while the simulator
+  counts the agent as present it acknowledges `UseCircuitCode` on the new circuit but repeats neither `RegionHandshake` nor, once
+  it was offered the object cache, the objects (Ahern/Dore, 2026-12-30: 2 to 230 of 2,700-6,000 rows after 25 s; the same for an
+  agent that teleports there). `RequestMultipleObjects` is answered, at about 100 objects a second and region.
+  `ClientSession.ForgottenObjects.cs` keeps the handshake and the local ids of what the limit closed, and 4 s after the region
+  answers takes the handshake for repeated and asks for the ids it was not told of. Live check `neighbours-reopened`.
 - A teleport the simulator refuses while another is under way, or announces and never finishes, must not leave the
   session believing it is moving: the gate clears on refusal, on the caller's cancel and after 45 s
   (`ClientSession.RemoteTeleport.cs`, `ExpireAnnouncedTeleport`).
