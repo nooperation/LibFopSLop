@@ -202,7 +202,11 @@ internal static class PhoneStyle
         texts.Children.Add(Line(title, brush));
         if (detail.Length > 0)
         {
-            texts.Children.Add(Line(detail, Quiet, 14));
+            // What a row is for must not be cut off where the screen is narrow or the text is set large
+            var about = Text(detail, Quiet, 14);
+            about.MaxLines = TextScale >= 1.3 ? 3 : 2;
+            about.TextTrimming = TextTrimming.CharacterEllipsis;
+            texts.Children.Add(about);
         }
 
         var content = new DockPanel { HorizontalSpacing = 16 };
@@ -250,6 +254,22 @@ internal static class PhoneStyle
             Setters = { new Setter(ContentPresenter.BackgroundProperty, Brushes.Transparent) },
         },
     ];
+
+    /// <summary>The second line of a row made with something to say about it, for what changes while the row stays.</summary>
+    public static TextBlock? AboutOf(this Button row) =>
+        row.Content is DockPanel content ? content.Children.OfType<StackPanel>().LastOrDefault()?.Children.ElementAtOrDefault(1) as TextBlock : null;
+
+    /// <summary>For a second line that is a glimpse of something longer, such as the last message of a chat.</summary>
+    public static Button OnOneLine(this Button row)
+    {
+        if (row.AboutOf() is { } about)
+        {
+            about.TextWrapping = TextWrapping.NoWrap;
+            about.MaxLines = 1;
+        }
+
+        return row;
+    }
 
     /// <summary>For lists of long names that begin alike, where the end tells them apart.</summary>
     public static Button InTwoLines(this Button row)

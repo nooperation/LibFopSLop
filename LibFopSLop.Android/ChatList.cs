@@ -173,7 +173,7 @@ internal sealed class ChatList : Decorator
         }
 
         var preview = $"{newest.GroupName}: {newest.Title}".ReplaceLineEndings(" ");
-        var row = PhoneStyle.Row(null, "Notices", preview, _openNotices, end);
+        var row = PhoneStyle.Row(null, "Notices", preview, _openNotices, end).OnOneLine();
         var picture = RoundPicture(PhoneIcons.Notice);
         DockPanel.SetDock(picture, Dock.Left);
         ((DockPanel)row.Content!).Children.Insert(0, picture);
@@ -221,7 +221,7 @@ internal sealed class ChatList : Decorator
             {
                 _open(chat);
             }
-        }, end);
+        }, end).OnOneLine();
         row.PointerCaptureLost += (_, _) => wasHeld = false;
         if (chat == _shown)
         {

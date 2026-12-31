@@ -291,11 +291,14 @@ internal sealed class SignInPanel : ScrollViewer
         _cards.Show(new PhoneCard(nameof(SignInPanel), name, string.Empty, choices) { IsMenu = true });
     }
 
-    /// <summary>Where to start: seldom changed, so it is one line that opens what there is to choose from.</summary>
+    /// <summary>
+    /// Where to start: seldom changed, so it is one row that opens what there is to choose from. The place stands under
+    /// the title: beside it, a long name on a narrow screen left "Star..." of the title.
+    /// </summary>
     private static Button StartRow(LoginViewModel login, CardStack cards)
     {
-        var now = PhoneStyle.Line(size: 14, brush: PhoneStyle.Quiet);
-        var row = PhoneStyle.Row(PhoneIcons.Place, "Start at", string.Empty, Choose, now);
+        var row = PhoneStyle.Row(PhoneIcons.Place, "Start at", NameOf(login.StartLocation), Choose);
+        var now = row.AboutOf()!;
         row.Padding = new Thickness(0, 6);
         row.AttachedToVisualTree += (_, _) =>
         {

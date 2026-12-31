@@ -151,7 +151,7 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
             _list.Children.Add(PhoneStyle.Heading("Favorites"));
             foreach (var place in favorites)
             {
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Star, place.Name, PlaceText.OfLandmark(place.Description)?.Text ?? place.Description, () => AskFavorite(place)));
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Star, place.Name, PlaceText.OfLandmark(place.Description)?.Text ?? place.Description, () => AskFavorite(place)).InTwoLines());
             }
         }
 
@@ -162,7 +162,8 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
             foreach (var place in recent)
             {
                 var linked = new LinkedPlace(place.RegionName, place.LocalPosition);
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Clock, place.Title, string.Empty, () => ShowPlace(place.Title, linked.Text, linked)));
+                // A place is "parcel, region": cut off on a narrow screen, the region is what goes
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Clock, place.Title, string.Empty, () => ShowPlace(place.Title, linked.Text, linked)).InTwoLines());
             }
         }
 
@@ -182,7 +183,7 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
             _list.Children.Add(PhoneStyle.Heading("In all of Second Life"));
             foreach (var place in _found)
             {
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Place, place.Name, place.Detail, () => _ = ChooseAsync(place)));
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Place, place.Name, place.Detail, () => _ = ChooseAsync(place)).InTwoLines());
             }
         }
 

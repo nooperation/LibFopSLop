@@ -212,6 +212,18 @@ unless it says otherwise.
     what is blocked. The library holds such questions back until then (protocol-notes.md, "Mute list"). Seen: the question of the
     blocked tail at the first sign-in of the day, none at the two after the change. "Ignore" on a question whose object was blocked
     meanwhile said "The operation failed: script dialog muted."; it closes without a word now (`DropScriptDialogAsync`).
+- [x] **PH48 Narrow screens and large text.** Tried in the emulator at 320 dp wide with text at 1.3 times
+  (`adb shell wm density 540`, `settings put system font_scale 1.3`; `wm density reset` and 1.0 put it back; 360 dp is density 480),
+  signed in: sign-in, the five tabs, a chat, You, Settings, Outfits, Your things, the 3D world with its menu and writing line.
+  The tabs, the chat and the world's controls fit as they were. Changed:
+  - What a row says about itself was cut off there ("Which ones, in the settings o..."): it now runs to two lines, three with large
+    text (`PhoneStyle.Row`).
+  - "Start at" on the sign-in screen had its place beside the title, and a long one left "Star..." of the title: the place
+    stands under it (`PhoneStyle.AboutOf`).
+  - Names of places (favourites, visited last, search results) and the choices of a sheet run to two lines; cut off, a place lost
+    its region.
+  - On the Pixel 7 Pro (411 dp, text at 1.0) these screens look as before, but for "Start at".
+  - Left as it is: names in the list of chats are one line. Not tried: 320 dp sideways.
 - [x] **PH47 Light and dark with the phone.** The app was dark only. It now follows the phone's own setting, with a choice in Settings
   ("Light or dark": as the phone is set, light, dark; `ViewerSettings.PhoneLook`). Seen on the Pixel 7 Pro on 2026-12-30 with the choice in
   Settings, and on the emulator with the system's own switch (`adb shell cmd uimode night yes`; not to be used on a person's phone).
@@ -509,4 +521,7 @@ unless it says otherwise.
 - Diagnostics events of the app: `phone-card` (sheet shown, choices), `phone-toast`, `phone-notification`, `phone-banner`.
 - The notification shade: `adb shell cmd statusbar expand-notifications` (`collapse`), then `uiautomator dump` for where "Reply" is.
   A build for the phone and one for the emulator do not share `obj/Release`: delete it in between.
-- Large text: `adb shell settings put system font_scale 1.3` (1.0 puts it back); the activity starts anew.
+- Large text: `adb shell settings put system font_scale 1.3` (1.0 puts it back); the activity starts anew. A narrow screen:
+  `adb shell wm density 540` (320 dp wide; `wm density reset` puts it back). Emulator only.
+- `tools/start-phone.ps1 -Emulator` without `-SignIn` opens the test scene, which counts as signed in: Back on a tab puts the app
+  behind the others, so a script that presses Back once too often loses its pictures.

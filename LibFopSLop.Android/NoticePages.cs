@@ -69,7 +69,7 @@ internal sealed class NoticePages(MainViewModel viewModel, PlacePages places, Ac
         }
 
         var about = hasItem ? $"{detail} · with an item" : detail;
-        var row = PhoneStyle.Row(PhoneIcons.Notice, subject, about, pressed, end).InTwoLines();
+        var row = PhoneStyle.Row(PhoneIcons.Notice, subject, about, pressed, end).OnOneLine().InTwoLines();
         AutomationProperties.SetName(row, $"{subject}{(isUnread ? ", not read" : string.Empty)}, {about}, {when}");
         return row;
     }

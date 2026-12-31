@@ -299,7 +299,7 @@ internal sealed class CardStack : Panel
                     list.Children.Add(new Border { Height = 1, Background = PhoneStyle.Raised, Margin = new Thickness(20, 8, 20, 4) });
                 }
 
-                var row = PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null);
+                var row = PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null).InTwoLines();
                 row.Padding = new Thickness(20, 6);
                 list.Children.Add(row);
                 continue;
@@ -307,7 +307,8 @@ internal sealed class CardStack : Panel
 
             if (card.IsMenu)
             {
-                list.Children.Add(PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null));
+                // A choice may be a place or a thing with a long name; what is chosen must be readable to its end
+                list.Children.Add(PhoneStyle.Row(choice.Icon, choice.Label, string.Empty, () => Choose(card, choice), brush: choice.IsGrave ? PhoneStyle.Trouble : null).InTwoLines());
                 continue;
             }
 
