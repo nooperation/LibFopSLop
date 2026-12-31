@@ -1,4 +1,5 @@
 using System.Numerics;
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.Audio.Voice;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
@@ -31,6 +32,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private VoiceTestFeed? _voiceTestFeed;
         private bool _voiceSeenMicOpen;
 
+        private DispatcherTimer? _speakerVolumeTimer;
         private readonly HashSet<Guid> _voiceRadarMarked = [];
         private readonly HashSet<Guid> _voiceRadarSeen = [];
         private readonly Dictionary<Guid, WorldVoiceIndicator> _voiceIndicatorFrame = [];
@@ -126,9 +128,28 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _settings.VoiceSpeakerVolumes[agentId] = volume;
             }
 
-            _settings.Save();
             _voice?.SetUserVolume(agentId, (float)volume);
-            DiagnosticsHub.Record("voice", "Speaker volume set.", new { agentId, volume });
+            if (_speakerVolumeTimer is null)
+            {
+                _speakerVolumeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                _speakerVolumeTimer.Tick += (_, _) => KeepSpeakerVolumes();
+            }
+
+            // Once the slider rests: saving writes the whole file, and a finger moves it sixty times a second
+            _speakerVolumeTimer.Stop();
+            _speakerVolumeTimer.Start();
+        }
+
+        private void KeepSpeakerVolumes()
+        {
+            if (_speakerVolumeTimer is not { IsEnabled: true } timer)
+            {
+                return;
+            }
+
+            timer.Stop();
+            _settings.Save();
+            DiagnosticsHub.Record("voice", "Speaker volumes kept.", new { count = _settings.VoiceSpeakerVolumes.Count });
         }
 
         /// <summary>
@@ -656,6 +677,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var voice = _voice;
             _voice = null;
             _voiceClient = null;
+            KeepSpeakerVolumes();
             StopVoiceCapture();
             _voiceSeenMicOpen = false;
             foreach (var agentId in _voiceRadarMarked)

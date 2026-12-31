@@ -13,8 +13,9 @@ namespace LibFopSLop.WebRtc
     {
         public const int AuthTagLength = 10;
 
-        private readonly Aes _rtpCipher;
-        private readonly Aes _rtcpCipher;
+        // Kept from packet to packet: EncryptEcb makes a cipher for each call, which on Android costs more than all the rest
+        private readonly ICryptoTransform _rtpCipher;
+        private readonly ICryptoTransform _rtcpCipher;
         private readonly byte[] _rtpSalt;
         private readonly byte[] _rtcpSalt;
         private readonly IncrementalHash _rtpAuth;
@@ -45,14 +46,21 @@ namespace LibFopSLop.WebRtc
 
             using var master = Aes.Create();
             master.Key = masterKey.ToArray();
-            _rtpCipher = Aes.Create();
-            _rtpCipher.Key = Derive(master, masterSalt, 0, 16);
+            _rtpCipher = CreateBlockCipher(Derive(master, masterSalt, 0, 16));
             _rtpAuth = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA1, Derive(master, masterSalt, 1, 20));
             _rtpSalt = Derive(master, masterSalt, 2, 14);
-            _rtcpCipher = Aes.Create();
-            _rtcpCipher.Key = Derive(master, masterSalt, 3, 16);
+            _rtcpCipher = CreateBlockCipher(Derive(master, masterSalt, 3, 16));
             _rtcpAuth = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA1, Derive(master, masterSalt, 4, 20));
             _rtcpSalt = Derive(master, masterSalt, 5, 14);
+        }
+
+        /// <summary>AES on whole blocks, one independent of the other: each call goes on where the last one ended.</summary>
+        internal static ICryptoTransform CreateBlockCipher(byte[] key)
+        {
+            using var aes = Aes.Create();
+            aes.Mode = CipherMode.ECB;
+            aes.Padding = PaddingMode.None;
+            return aes.CreateEncryptor(key, null);
         }
 
         /// <summary>RFC 3711 4.3.1 with kdr 0: x = master_salt XOR (label at byte 7), keystream from IV x||0000.</summary>
@@ -74,7 +82,7 @@ namespace LibFopSLop.WebRtc
         public static bool IsRtcp(ReadOnlySpan<byte> packet) => packet.Length >= 2 && packet[1] is >= 192 and <= 223;
 
         /// <summary>AES-CM keystream XOR: IV = salt XOR (ssrc at bytes 4..8) XOR (index at bytes 8..14).</summary>
-        private void ApplyKeystream(Aes cipher, byte[] salt, uint ssrc, ulong index, Span<byte> data)
+        private void ApplyKeystream(ICryptoTransform cipher, byte[] salt, uint ssrc, ulong index, Span<byte> data)
         {
             var blocks = (data.Length + 15) / 16;
             if (_counters.Length < blocks * 16)
@@ -104,7 +112,11 @@ namespace LibFopSLop.WebRtc
             }
 
             var length = blocks * 16;
-            cipher.EncryptEcb(_counters.AsSpan(0, length), _keystream.AsSpan(0, length), PaddingMode.None);
+            if (length > 0)
+            {
+                cipher.TransformBlock(_counters, 0, length, _keystream, 0);
+            }
+
             for (var index2 = 0; index2 < data.Length; index2++)
             {
                 data[index2] ^= _keystream[index2];

@@ -546,15 +546,21 @@ What is shared with the desktop (`VoiceSession`, the talk path, calls) is in `do
   proximity lock followed, and both were gone after the call. Left: headsets by wire and Bluetooth, and a real telephone call.
 - [x] **PH54 When to be in voice.** By itself in the 3D world (a setting), until 30 s after the app is left; by a tap in text only, or by
   talking, and then until "Leave voice", behind other apps too. Calls need no nearby voice (`VoiceSession.IsNearbyWanted`).
-- [~] **PH55 Controls.** Voice bar on every page while in voice, microphone among the buttons of the world (only where there is
+- [x] **PH55 Controls.** Voice bar on every page while in voice, microphone among the buttons of the world (only where there is
   voice), Voice page (who is in it, level, where it is heard), "Call" in chats and in the menu of a person, each voice's volume and
-  mute, settings. Both looks, large text, upright and sideways on the emulator. Left: the slider and mute of one voice were shown, not used;
-  a group's call from the phone.
+  mute, settings. Both looks, large text, upright and sideways on the emulator. One voice's slider and mute on the Pixel: silent at the
+  left end, twice as loud at the right, normal in the middle, and mute and back. One pull of the slider wrote the settings 85 times; now
+  once, when it rests. A group's call with the other test account on the Pixel, tones heard both ways.
 - [x] **PH56 Behind other apps.** The service takes the type `microphone` while in voice; its notification has the microphone, "Hang up" or
   "Leave voice". A call rings as a notification with Answer and Decline (Answer opens the app: Android gives the microphone only
   to one that is seen), and counts as missed after 30 s. One's own call ends after 45 s without an answer.
 - [~] **PH57 Checks.** Calls both ways, declined, missed and unanswered with the other test account (emulator); a call taken on the Pixel.
-  Left: the battery, and everything that needs ears.
+  Processor on the Pixel, text only, percent of one (small) core: 6-11 not in voice or in voice while nobody talks, 22-25 while
+  somebody talks, in front and behind. 7-8 of it is the Opus decoder (1.5 ms for 20 ms of voice on a small core, 0.11 ms on a big one),
+  spread evenly over its functions. Unpacking a packet took 35 us, 31 of them for a new cipher each time; kept, it takes 5. In a profile
+  of the decoder half the samples land on `Memmove`: that is where the profiler can stop a thread, not where the time goes. The runtime's
+  own profiler cannot be switched on from the start of the phone app (`DOTNET_EnableEventPipe`): coreclr crashes.
+  Left: the battery itself, over an hour away from the cable, and everything that needs ears.
 
 ## Testing on a phone
 
