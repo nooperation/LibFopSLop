@@ -366,6 +366,14 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH61 The screen refreshes no more often than the world needs.** At a limit of 30 the Pixel's screen went on at 120 Hz. With the
+  world in view the window now asks for the lowest rate the phone has that is a whole multiple of the limit (`FramePacer.LowestRefreshRate`,
+  tests; `MainActivity.LimitRefreshRate`); without a limit, on pages and in text only Android decides as before. Milliwatts of the
+  phone's own meters, Pixel 7 Pro in Dore, "Light", limit 30, three alternating rounds within 3% of each other: display 298 at 120 Hz and
+  239 at 60, the rest (mostly `S6M_LLDO1`) 387 and 335; frames as even as before (33.4 ms). All meters together, two readings each, 2026-12-31:
+  about 920 at a limit of 30, 1,140 at 60, 1,700-2,000 without a limit, so the setting says what each costs. Not tried: a phone with 90 Hz.
+- [x] **PH62 Time of day.** Night in the world is hard to see on a phone. Settings, 3D world, "Time of day" has what the desktop has under
+  World, Environment (`ChooseEnvironment`): as it is there, sunrise, midday, sunset, midnight. Midday seen in Dore at its night.
 - [x] **PH60 No finer than the eye sees.** The world is drawn with at most two pixels for each point of the layout
   (`WorldViewport.MaximumPixelsPerPoint`, Android only): 823x1783 instead of 1080x2340 on a Pixel 7 Pro; names, HUD and buttons keep all pixels, a
   snapshot too. Side by side at true size hardly a difference, also in "Light" without edge smoothing. Milliwatts of the phone's own meters,

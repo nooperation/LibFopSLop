@@ -57,6 +57,8 @@ internal sealed class SettingsPanel : Decorator
 
         _list.Children.Add(PhoneStyle.Heading("3D world"));
         Switch("Open the app in the 3D world", "Off: in text only, which needs far less memory", () => settings.StartsInWorld, isOn => settings.StartsInWorld = isOn);
+        Choice("Time of day", TimeText(_viewModel.WorldEnvironmentTime) + (_viewModel.WorldEnvironmentTime == 0 ? string.Empty : ", only for you"),
+            [.. Enumerable.Range(0, 5).Select(time => (TimeText(time), _viewModel.WorldEnvironmentTime == time, (Action)(() => _viewModel.ChooseEnvironment(time))))]);
         Choice("Graphics", QualityText(),
             ("Lightest", _viewModel.WorldUltraLite, () => _viewModel.WorldUltraLite = true),
             ("Light", _viewModel is { WorldLiteMode: true, WorldUltraLite: false }, SetLight),
@@ -102,7 +104,22 @@ internal sealed class SettingsPanel : Decorator
 
     private string QualityText() => _viewModel.WorldUltraLite ? "Lightest" : _viewModel.WorldLiteMode ? "Light" : "Full";
 
-    private static string RateText(int rate) => rate == 0 ? "As fast as the phone can" : $"At most {rate} a second";
+    private static string TimeText(int time) => time switch
+    {
+        1 => "Sunrise",
+        2 => "Midday",
+        3 => "Sunset",
+        4 => "Midnight",
+        _ => "As it is there",
+    };
+
+    // Without a limit the phone takes about twice the power of 30 a second
+    private static string RateText(int rate) => rate switch
+    {
+        0 => "No limit, uses the most battery",
+        <= 30 => $"{rate} a second, saves battery",
+        _ => $"{rate} a second, smoother",
+    };
 
     private static string TapText(int action) => action switch
     {

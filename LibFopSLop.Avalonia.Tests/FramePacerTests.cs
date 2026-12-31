@@ -70,4 +70,19 @@ public sealed class FramePacerTests
         pacer.Reset();
         Assert.Equal(0, pacer.Begin(1.02, 1 / 60.0));
     }
+
+    [Theory]
+    [InlineData(30, 60)]
+    [InlineData(60, 60)]
+    [InlineData(40, 120)]
+    [InlineData(120, 120)]
+    [InlineData(45, 0)] // Not evenly on either
+    [InlineData(144, 0)]
+    [InlineData(0, 0)] // As fast as it goes
+    public void TheDisplayRefreshesNoMoreOftenThanTheFramesNeed(int framesPerSecond, int expected) =>
+        Assert.Equal(expected, FramePacer.LowestRefreshRate(framesPerSecond, [120.00001f, 59.94f]), 0.1);
+
+    [Fact]
+    public void ADisplayWithNinetyRefreshesShowsFortyFiveFramesEvenly() =>
+        Assert.Equal(90, FramePacer.LowestRefreshRate(45, [60, 90, 120]));
 }

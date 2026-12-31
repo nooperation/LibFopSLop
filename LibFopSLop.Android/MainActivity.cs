@@ -4,6 +4,7 @@ using Android.Content.PM;
 using Android.OS;
 using Android.Views;
 using Avalonia.Android;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Phone;
 
@@ -185,6 +186,33 @@ public sealed class MainActivity : AvaloniaMainActivity
             Current?.Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
         }
 #endif
+    }
+
+    /// <summary>
+    /// How often the screen shows a new picture while the world is drawn <paramref name="framesPerSecond"/> times a second.
+    /// More often than needed costs power and shows nothing more. 0 leaves it to Android.
+    /// </summary>
+    internal static void LimitRefreshRate(int framesPerSecond)
+    {
+        if (Current?.Window is not { Attributes: { } attributes } window)
+        {
+            return;
+        }
+
+        var wanted = 0f;
+        if (framesPerSecond > 0 && window.DecorView.Display is { } display && display.GetMode() is { } current)
+        {
+            // Another resolution would make the app's screen anew
+            wanted = FramePacer.LowestRefreshRate(framesPerSecond, (display.GetSupportedModes() ?? [])
+                .Where(mode => mode.PhysicalWidth == current.PhysicalWidth && mode.PhysicalHeight == current.PhysicalHeight)
+                .Select(mode => mode.RefreshRate));
+        }
+
+        if (attributes.PreferredRefreshRate != wanted)
+        {
+            attributes.PreferredRefreshRate = wanted;
+            window.Attributes = attributes;
+        }
     }
 
 #if PHONE_TEST

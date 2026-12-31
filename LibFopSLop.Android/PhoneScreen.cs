@@ -308,6 +308,10 @@ internal sealed class PhoneScreen : Panel
         {
             TellArrival();
         }
+        else if (e.PropertyName == nameof(MainViewModel.CurrentWorldFrameRateCap) && _viewModel.IsWorldViewVisible)
+        {
+            MainActivity.LimitRefreshRate(_viewModel.CurrentWorldFrameRateCap);
+        }
     }
 
     /// <summary>Without the 3D world nothing else shows that a teleport is over.</summary>
@@ -470,6 +474,7 @@ internal sealed class PhoneScreen : Panel
 
         _viewModel.IsWorldViewVisible = isSeen;
         MainActivity.KeepScreenOn(isSeen);
+        MainActivity.LimitRefreshRate(isSeen ? _viewModel.CurrentWorldFrameRateCap : 0);
         ShowBars();
     }
 

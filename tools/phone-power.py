@@ -1,6 +1,6 @@
 """Milliwatts of a Pixel's processor, graphics chip and memory from its own energy meters, over the cable.
 
-usage: phone-power.py [--serial S] [--seconds N] [--title T]
+usage: phone-power.py [--serial S] [--seconds N] [--title T] [--rails]
 
 Reads Android's power rails through perfetto (a Pixel 6 or later has them), with any build of the app. Two runs of the same
 view differ by about 2%; clock rates and processor time hide what this shows. Alternate two settings and compare medians.
@@ -77,6 +77,7 @@ def main():
     parser.add_argument("--serial")
     parser.add_argument("--seconds", type=int, default=12)
     parser.add_argument("--title", default="")
+    parser.add_argument("--rails", action="store_true", help="also list every rail above 2 mW")
     options = parser.parse_args()
     adb = [ADB] + (["-s", options.serial] if options.serial else [])
     subprocess.run(adb + ["shell", f"perfetto --txt -c - -o {TRACE}"], input=CONFIG.format(options.seconds * 1000).encode(),
@@ -84,16 +85,19 @@ def main():
     trace = subprocess.run(adb + ["exec-out", "cat", TRACE], check=True, capture_output=True).stdout
     subprocess.run(adb + ["shell", "rm", "-f", TRACE], check=False, capture_output=True)
     names, readings = read_rails(trace)
-    power = collections.Counter()
+    power, rails = collections.Counter(), {}
     for index, samples in readings.items():
         samples.sort()
         (start, first), (end, last) = samples[0], samples[-1]
         if end > start:
+            rails[names.get(index, str(index))] = (last - first) / (end - start)
             power[GROUPS.get(names.get(index), "other")] += (last - first) / (end - start)
     if not power:
         raise SystemExit("The phone gave no readings: it has no power rails, or perfetto may not read them.")
     order = ["big cores", "middle cores", "little cores", "graphics", "memory", "display", "other"]
     print(options.title, ", ".join(f"{name} {power[name]:.0f}" for name in order), "mW")
+    if options.rails:
+        print("   ", ", ".join(f"{name} {value:.0f}" for name, value in sorted(rails.items(), key=lambda rail: -rail[1]) if value > 2))
 
 
 if __name__ == "__main__":
