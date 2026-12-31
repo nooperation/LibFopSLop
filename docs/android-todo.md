@@ -337,9 +337,12 @@ unless it says otherwise.
   - "Lightest" takes more than "Light": our own 232-256 MB against 114, as it draws at full resolution (targets of 10 instead of 2.5 MB,
     53 MB of layers of the still world, larger textures).
   - To look into: whether the
-    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the shadow maps
-    and other targets (about 27 MB) that are there in modes that do not draw them; what the driver keeps its 200 MB for (not the number of
+    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; what the driver keeps its 200 MB for (not the number of
     programs, about 20; nor the size of the shader: the same with the variants of PH58).
+  - Done: the maps of sun and lamp shadows and of mirrors (25 MB, 94 on Ultra) take their memory when they are first drawn and
+    give it back without effects (`WorldViewport.TargetStorage.cs`, `/status` `renderer.qualityResources.storage`). "Light"
+    draws none of them. Pixel 7 Pro, Dore, 2-3 minutes in, "GL mtrack" of `dumpsys meminfo`: 299 and 298 MB before, 256 and 258
+    with it; our own count 113 and 87.5 MB. The offline scene still matches its reference pictures.
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
 - [x] **PH58 Shader variants on the phone.** Every pixel ran the whole world shader, as the variants needed ANGLE's

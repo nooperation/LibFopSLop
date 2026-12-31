@@ -4100,6 +4100,7 @@ namespace LibFopSLop.Avalonia.Controls
             spotShadowSize = _spotShadowMapSize,
             pointShadowFaceSize = _pointShadowFaceSize,
             probeCaptureSize = _probeCaptureSize,
+            storage = TargetStorageDiagnostics,
             shadowsReady = _shadowReady,
             spotShadowsReady = _spotShadowFramebuffer != 0,
             probesReady = _probeFramebuffer != 0,
@@ -6953,6 +6954,7 @@ namespace LibFopSLop.Avalonia.Controls
             ApplyPendingParticleEmitterResync();
             SelectFrameLights(renderCameraPosition, frustum, drawDistance, frameDelta + _betweenSkippedSeconds);
             _frameSetupMilliseconds = ElapsedStageMilliseconds(setupStart);
+            ReleaseUnusedTargetStorage(api);
             if (_activeMesh is not null && effectsEnabled)
             {
                 stageStart = Stopwatch.GetTimestamp();
@@ -15854,7 +15856,9 @@ namespace LibFopSLop.Avalonia.Controls
             // so it needs LINEAR filtering and COMPARE_REF_TO_TEXTURE. No colour attachment: the
             // caster program writes depth only (a depth-only framebuffer is complete in ES 3.0), which
             // also drops the RGBA8 atlas the old layout carried.
-            var atlasSize = _shadowMapSize * 2;
+            // Its memory comes with the first capture (SizeShadowStorage).
+            const int atlasSize = NoStorage;
+            _shadowStorage = NoStorage;
             api.GenTextures(1, out _shadowDepthTexture);
             api.BindTexture(OpenGlApi.Texture2D, _shadowDepthTexture);
             api.TexImage2D(
@@ -15911,14 +15915,7 @@ namespace LibFopSLop.Avalonia.Controls
                 api.DeleteTextures(1, ref _shadowDepthTexture);
             }
             DeleteShadowStaticCache(api);
-            Array.Clear(_shadowCascadeCaptured);
-            Array.Fill(_shadowCascadeDirty, true);
-            _shadowActiveCascadeCount = 0;
-            _shadowNextCascade = 0;
-            _shadowNeedsCapture = true;
-            _shadowCapturedCenter = new Vector3(float.NaN);
-            _shadowCapturedRevision = -1;
-            _shadowCapturedLightDirection = new Vector3(float.NaN);
+            ForgetShadowCaptures();
             if (_shadowProgram != 0)
             {
                 api.DeleteProgram(_shadowProgram);
@@ -15952,6 +15949,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            SizeShadowStorage(api, _shadowMapSize * 2);
             // Shadows only depend on static casters, the light direction and the shadow centre. While the
             // player stands still and the static mesh has not rebuilt, recapturing the cascades every few frames
             // is wasted GPU work; mark them dirty on movement, a scene rebuild or an environment-time change.
@@ -16313,9 +16311,10 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 _pointShadowMatrixLocations[index] = api.GetUniformLocation(_program, $"uPointShadowMatrix{index}");
             }
+            _spotShadowStorage = NoStorage;
             api.GenTextures(1, out _spotShadowColorTexture);
             api.BindTexture(OpenGlApi.Texture2D, _spotShadowColorTexture);
-            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, _spotShadowMapSize * 2, _spotShadowMapSize * 2, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, NoStorage, NoStorage, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Nearest);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Nearest);
             api.GenTextures(1, out _spotShadowDepthTexture);
@@ -16324,8 +16323,8 @@ namespace LibFopSLop.Avalonia.Controls
                 OpenGlApi.Texture2D,
                 0,
                 (int)OpenGlApi.DepthComponent16,
-                _spotShadowMapSize * 2,
-                _spotShadowMapSize * 2,
+                NoStorage,
+                NoStorage,
                 0,
                 OpenGlApi.DepthComponent,
                 OpenGlApi.UnsignedShort,
@@ -16383,9 +16382,10 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            _mirrorStorage = NoStorage;
             api.GenTextures(1, out _mirrorColorTexture);
             api.BindTexture(OpenGlApi.Texture2D, _mirrorColorTexture);
-            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, MirrorMapSize, MirrorMapSize, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
+            api.TexImage2D(OpenGlApi.Texture2D, 0, OpenGlApi.Rgba, NoStorage, NoStorage, 0, OpenGlApi.Rgba, OpenGlApi.UnsignedByte, IntPtr.Zero);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMinFilter, OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureMagFilter, OpenGlApi.Linear);
             api.TexParameteri(OpenGlApi.Texture2D, OpenGlApi.TextureWrapS, (int)OpenGlApi.ClampToEdge);
@@ -16396,8 +16396,8 @@ namespace LibFopSLop.Avalonia.Controls
                 OpenGlApi.Texture2D,
                 0,
                 (int)OpenGlApi.DepthComponent24,
-                MirrorMapSize,
-                MirrorMapSize,
+                NoStorage,
+                NoStorage,
                 0,
                 OpenGlApi.DepthComponent,
                 OpenGlApi.UnsignedInt,
@@ -16505,6 +16505,7 @@ namespace LibFopSLop.Avalonia.Controls
                 return;
             }
 
+            SizeSpotShadowStorage(api, _spotShadowMapSize * 2);
             api.BindFramebuffer(OpenGlApi.Framebuffer, _spotShadowFramebuffer);
             api.DepthMask(true);
             api.ClearColor(1, 1, 1, 1);
@@ -18188,6 +18189,7 @@ namespace LibFopSLop.Avalonia.Controls
                 drawDistance + 64f);
             var viewProjection = view * projection;
 
+            SizeMirrorStorage(api, MirrorMapSize);
             api.BindFramebuffer(OpenGlApi.Framebuffer, _mirrorFramebuffer);
             api.Viewport(0, 0, MirrorMapSize, MirrorMapSize);
             api.ClearColor(0.42f, 0.62f, 0.82f, 1f);
