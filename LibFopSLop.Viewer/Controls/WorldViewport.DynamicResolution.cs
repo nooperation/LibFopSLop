@@ -54,6 +54,20 @@ namespace LibFopSLop.Avalonia.Controls
         private double _dynamicResolutionTargetFps;
         private string _dynamicGpuSource = "none";
 
+        // Below this nothing makes the picture coarser, except who asks for less
+        private const double LeastDensityScale = 0.5;
+
+        /// <summary>
+        /// A phone's pixels are too small to tell apart: the world is drawn with at most two for each point of the layout, names and
+        /// buttons with all there are. On a Pixel 7 Pro that is 58% of the pixels.
+        /// </summary>
+        internal static double MaximumPixelsPerPoint { get; set; } = OperatingSystem.IsAndroid() ? 2 : double.PositiveInfinity;
+
+        internal static double LimitPixelsPerPoint(double scale, double pixelsPerPoint, double maximum)
+        {
+            return pixelsPerPoint <= maximum ? scale : Math.Max(scale * maximum / pixelsPerPoint, Math.Min(scale, LeastDensityScale));
+        }
+
         /// <summary>Dynamic resolution is on: the diagnostics override if set, otherwise the persisted setting.</summary>
         internal bool IsDynamicResolutionActive => _dynamicResolutionOverride ?? DynamicRenderResolution;
 

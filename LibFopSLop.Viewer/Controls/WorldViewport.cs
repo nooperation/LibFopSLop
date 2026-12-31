@@ -4366,6 +4366,8 @@ namespace LibFopSLop.Avalonia.Controls
             renderPumpIntervalMs = _renderPumpTimer.Interval.TotalMilliseconds,
             renderResolutionScale = IsDynamicResolutionActive == true ? _dynamicRenderScale : RenderResolutionScale,
             renderResolutionDivisor = RenderResolutionDivisor,
+            maximumPixelsPerPoint = double.IsFinite(MaximumPixelsPerPoint) ? MaximumPixelsPerPoint : (double?)null,
+            sceneTarget = $"{_sceneWidth}x{_sceneHeight}",
             dynamicRenderResolution = IsDynamicResolutionActive,
             dynamicRenderStageMilliseconds = Math.Round(_dynamicStageMilliseconds, 2),
             dynamicRenderScaleAdjustments = Interlocked.Read(ref _dynamicScaleAdjustments),
@@ -6588,6 +6590,11 @@ namespace LibFopSLop.Avalonia.Controls
             if (_snapshotFrame == false && divisor > 1 && divisor < outputWidth && divisor < outputHeight)
             {
                 resolutionScale /= divisor;
+            }
+
+            if (_snapshotFrame == false)
+            {
+                resolutionScale = LimitPixelsPerPoint(resolutionScale, renderScaling, MaximumPixelsPerPoint);
             }
 
             var pixelWidth = Math.Max(1, checked((int)Math.Round(outputWidth * resolutionScale)));

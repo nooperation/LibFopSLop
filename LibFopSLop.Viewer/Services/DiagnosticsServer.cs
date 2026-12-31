@@ -6747,7 +6747,9 @@ namespace LibFopSLop.Avalonia.Services
             {
                 // Perf A/B: 0.5-1.0 scene-target scale. If FPS scales with the pixel count the frame is
                 // GPU-bound; if it does not, the cost is CPU/mesh-build/upload side.
-                var scale = (double)Math.Clamp(ReadNumber(root, "scale"), 0.5, 1.0);
+                // `pixelsPerPoint`: how fine it gets on a dense screen (WorldViewport.MaximumPixelsPerPoint), 0 for no limit.
+                var scale = TryReadNumber(root, "scale", out var wantedScale) ? Math.Clamp(wantedScale, 0.5, 1.0) : (double?)null;
+                var hasDensity = TryReadNumber(root, "pixelsPerPoint", out var pixelsPerPoint);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     var viewport = _viewportAccessor();
@@ -6756,7 +6758,17 @@ namespace LibFopSLop.Avalonia.Services
                         throw new HttpRequestException(503, "The 3D viewport is not available.");
                     }
 
-                    viewport.RenderResolutionScale = scale;
+                    if (scale is { } newScale)
+                    {
+                        viewport.RenderResolutionScale = newScale;
+                    }
+
+                    if (hasDensity)
+                    {
+                        WorldViewport.MaximumPixelsPerPoint = pixelsPerPoint > 0 ? pixelsPerPoint : double.PositiveInfinity;
+                    }
+
+                    viewport.RequestNextFrameRendering();
                 });
                 return JsonResponse(200, new { ok = true, action = "renderScale", scale });
             }

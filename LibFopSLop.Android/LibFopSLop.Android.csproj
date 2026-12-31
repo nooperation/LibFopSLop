@@ -46,6 +46,10 @@
     <PackageReference Include="Avalonia.Themes.Fluent2" Version="12.2.1" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(PhoneTest)' == 'true'">
+    <AndroidManifestOverlay Include="AndroidManifest.PhoneTest.xml" />
+  </ItemGroup>
+
   <ItemGroup>
     <!-- Its names, such as Button, are Avalonia's here -->
     <Using Remove="Android.Widget" />

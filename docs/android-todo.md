@@ -366,6 +366,24 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH60 No finer than the eye sees.** The world is drawn with at most two pixels for each point of the layout
+  (`WorldViewport.MaximumPixelsPerPoint`, Android only): 823x1783 instead of 1080x2340 on a Pixel 7 Pro; names, HUD and buttons keep all pixels, a
+  snapshot too. Side by side at true size hardly a difference, also in "Light" without edge smoothing. Milliwatts of the phone's own meters,
+  30 frames a second, Dore, medians of 4 alternating rounds:
+
+  | view | graphics | memory |
+  |---|---|---|
+  | "Full", standing | 1,083 > 643 | 345 > 270 |
+  | "Light", standing | 192 > 142 | 186 > 168 |
+  | "Light", turning | 209 > 164 | 189 > 192 |
+
+  "Full" without a frame limit: 32 > 25 ms a frame.
+  - Where the power goes in "Light" at 30: processor 110 mW, graphics and memory about 190 each, screen 290. So work saved on the processor saves
+    little battery. Its profile (`simpleperf`, below) is flat besides: 32% of a core for the interface thread, 22% for the one that composes the window.
+  - In "Full" at all pixels: ambient occlusion 135 mW of graphics and 30 of memory, bloom 65, tone mapping 25. In "Light", drawn whole each frame:
+    drawing the sky last saves 35, refraction in water costs 12 and 10.
+  - Tried without a gain, do not repeat: `glInvalidateFramebuffer` before every full-screen pass, copy and at the end of the frame (graphics the same,
+    memory at most 2% less), and `BitmapCache` on the buttons over the world, which helps on the desktop.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
   Pro in Dore), and 200 s later it was still there: decoding leaves 25 MB in the array pools, and every tidying of `MemoryBudget`
   waits for the hundreds of MB of the 3D world. `SmallHeapGrowthBytes` (10 MB, set by `IsTextOnly`; test): 20 s after the last touch
@@ -599,6 +617,11 @@ What is shared with the desktop (`VoiceSession`, the talk path, calls) is in `do
   app first: Android reopens an app after an update without them.
 - On somebody's own phone: only this app, and a screenshot only while it is in front. Afterwards sign out, stop it, and
   install the normal build over the test build.
+- What it costs the battery: `python tools/phone-power.py --serial S` reads the energy meters of a Pixel. Alternate two settings several times: just after
+  a change other things run for a while.
+- Processor time by thread and library, also native: `adb shell simpleperf record --app org.libfopslop.viewer -e cpu-clock:u --duration 15 -o
+  /data/local/tmp/fop.data`, then `simpleperf report -i ... --sort comm,dso`. Only PhoneTest builds allow it (`AndroidManifest.PhoneTest.xml`). The runtime's
+  own sampler (`dotnet-trace`) counts waiting threads as busy.
 - `adb shell` may not write to the touch screen, so two fingers need a person: pinch, two-finger turn, and the haptics.
 
 ## Testing on the emulator
