@@ -374,6 +374,14 @@ unless it says otherwise.
   about 920 at a limit of 30, 1,140 at 60, 1,700-2,000 without a limit, so the setting says what each costs. Not tried: a phone with 90 Hz.
 - [x] **PH62 Time of day.** Night in the world is hard to see on a phone. Settings, 3D world, "Time of day" has what the desktop has under
   World, Environment (`ChooseEnvironment`): as it is there, sunrise, midday, sunset, midnight. Midday seen in Dore at its night.
+- [x] **PH63 Your own profile, and notes about others.** Both could only be read on the phone. "About" and "Real life" of the own profile and
+  "Your notes" on others' have a pen; the sheet says who can read it, stays until the grid has the text (`ProfileViewModel.SaveTextAsync`
+  reads it back) and tells there what went wrong; left by Back it keeps what was typed until the page is closed. Seen on the Pixel 7 Pro,
+  2026-12-31: a draft after Back, two lines saved, a note on the other test account there again after closing the page, and emptied. Not
+  seen: a refused text.
+- [x] **PH64 Places visited and names on the map.** "Visited last" said the region twice where the parcel is called like it, and began with
+  the place one is at. Now the parcel, and under it region and day (`PlaceText.ParcelOf`, tests), without the place one is at. On the map a
+  name pushed back from the edge lay on the dot it names (`MapTileView`, on the desktop too); it goes to the other side now.
 - [x] **PH60 No finer than the eye sees.** The world is drawn with at most two pixels for each point of the layout
   (`WorldViewport.MaximumPixelsPerPoint`, Android only): 823x1783 instead of 1080x2340 on a Pixel 7 Pro; names, HUD and buttons keep all pixels, a
   snapshot too. Side by side at true size hardly a difference, also in "Light" without edge smoothing. Milliwatts of the phone's own meters,

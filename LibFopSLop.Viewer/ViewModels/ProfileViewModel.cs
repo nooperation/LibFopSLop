@@ -1417,6 +1417,43 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>
+        /// Saves one of the texts and shows it once the grid has it. Nothing here changes before that, so what was typed is
+        /// still where it was typed. Returns what went wrong, or an empty text.
+        /// </summary>
+        public async Task<string> SaveTextAsync(ResidentProfileField field, string text)
+        {
+            if (_owner.Client is not { } client)
+            {
+                return "You are not signed in.";
+            }
+
+            try
+            {
+                switch (field)
+                {
+                    case ResidentProfileField.SecondLifeDescription when IsSelf:
+                        About = (await client.Avatar.SetAboutAsync(text, _owner.SessionToken).ConfigureAwait(true)).About ?? text;
+                        break;
+                    case ResidentProfileField.FirstLifeDescription when IsSelf:
+                        FirstLifeAbout = (await client.Avatar.SetFirstLifeAboutAsync(text, _owner.SessionToken).ConfigureAwait(true)).FirstLifeAbout ?? text;
+                        break;
+                    case ResidentProfileField.Notes:
+                        Notes = (await client.Avatar.SetNotesAsync(AgentId, text, _owner.SessionToken).ConfigureAwait(true)).Notes;
+                        _owner.ForgetPersonCard(AgentId);
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(field));
+                }
+
+                return string.Empty;
+            }
+            catch (Exception exception) when (exception is not ArgumentOutOfRangeException)
+            {
+                return ErrorText.Describe(exception);
+            }
+        }
+
         private async Task SaveAboutAsync()
         {
             var client = _owner.Client;

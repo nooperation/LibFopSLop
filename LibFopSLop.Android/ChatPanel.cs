@@ -321,7 +321,7 @@ internal sealed class ChatPanel : Decorator
         return null;
     }
 
-    private static string DayOf(DateTimeOffset time)
+    internal static string DayOf(DateTimeOffset time)
     {
         var day = time.ToLocalTime().Date;
         var today = DateTime.Now.Date;

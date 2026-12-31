@@ -37,4 +37,17 @@ public sealed class PlaceTextTests
         Assert.False(PlaceText.IsSame(place, new LinkedPlace("Ahern", new(128, 128, 42))));
         Assert.False(PlaceText.IsSame(place, null));
     }
+
+    [Theory]
+    [InlineData("Protected Land, Dore", "Dore", "Protected Land")]
+    [InlineData("Shoes, hats, and more, Sandbox Island", "Sandbox Island", "Shoes, hats, and more")]
+    [InlineData("Voice Echo Canyon, Voice Echo Canyon", "Voice Echo Canyon", "Voice Echo Canyon")]
+    [InlineData("Dore", "Dore", "Dore")]
+    [InlineData(", Dore", "Dore", "Dore")]
+    [InlineData("Renamed since, Dora", "Dore", "Renamed since, Dora")]
+    [InlineData("Shoes, hats", "", "Shoes, hats")]
+    public void VisitedPlaceIsNamedByItsParcel(string title, string region, string expected)
+    {
+        Assert.Equal(expected, PlaceText.ParcelOf(title, region));
+    }
 }

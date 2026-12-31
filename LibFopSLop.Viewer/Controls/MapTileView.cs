@@ -807,13 +807,15 @@ namespace LibFopSLop.Avalonia.Controls
                 new Point(dotX - text.Width / 2, dotY - radius - 4 - text.Height),
                 new Point(dotX - text.Width / 2, dotY + radius + 4),
             };
+            var dot = new Rect(dotX - radius, dotY - radius, radius * 2, radius * 2);
             foreach (var candidate in candidates)
             {
                 var labelX = Math.Clamp(candidate.X, 2, Math.Max(2, Bounds.Width - text.Width - 8));
                 var labelY = Math.Clamp(candidate.Y, 2, Math.Max(2, Bounds.Height - text.Height - 4));
                 var background = new Rect(labelX - 3, labelY - 1, text.Width + 6, text.Height + 2);
                 var padded = new Rect(background.X - 2, background.Y - 2, background.Width + 4, background.Height + 4);
-                if (occupied.Any(rect => rect.Intersects(padded)))
+                // Pushed back from the edge of the map it may come to lie on the dot it names
+                if (background.Intersects(dot) || occupied.Any(rect => rect.Intersects(padded)))
                 {
                     continue;
                 }

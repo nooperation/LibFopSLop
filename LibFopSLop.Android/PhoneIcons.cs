@@ -47,6 +47,7 @@ internal static class PhoneIcons
     public static readonly Geometry More = Of(Circle(12, 5, 0.6) + Circle(12, 12, 0.6) + Circle(12, 19, 0.6));
     public static readonly Geometry Copy = Of("M9,9 H20 V20 H9 Z M15,9 V4 H4 V15 H9");
     public static readonly Geometry Note = Of("M6,3 H14 L19,8 V21 H6 Z M14,3 V8 H19 M9,12.5 H16 M9,16.5 H16");
+    public static readonly Geometry Edit = Of("M4,20 L5,15.5 L16,4.5 L19.5,8 L8.5,19 Z M13.5,7 L17,10.5");
     public static readonly Geometry Notice = Of("M4,10 V14 H7 L16,19 V5 L7,10 Z M8,14 L9.5,20 H12 M19,9.5 V14.5");
     public static readonly Geometry Hanger = Of("M9.5,7 A2.5,2.5 0 1 1 12,9.5 V11 L21,17 C22,18 21.5,19 20.5,19 H3.5 C2.5,19 2,18 3,17 L12,11");
     public static readonly Geometry Undo = Of("M8,5 L4,9 L8,13 M4,9 H14.5 A5,5 0 0 1 14.5,19 H8");

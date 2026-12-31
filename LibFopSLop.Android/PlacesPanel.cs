@@ -125,11 +125,12 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
     private void Fill()
     {
         var wanted = Wanted;
+        var region = _viewModel.RegionSummary;
+        var parcel = region;
         _list.Children.Clear();
         if (wanted.Length == 0)
         {
-            var region = _viewModel.RegionSummary;
-            var parcel = _viewModel.RlvHidesLocation || string.IsNullOrWhiteSpace(_viewModel.CurrentParcel?.Name) ? region : _viewModel.CurrentParcel.Name;
+            parcel = _viewModel.RlvHidesLocation || string.IsNullOrWhiteSpace(_viewModel.CurrentParcel?.Name) ? region : _viewModel.CurrentParcel.Name;
             _list.Children.Add(PhoneStyle.Row(PhoneIcons.Here, parcel, parcel == region ? "You are here" : $"You are here, in {region}", () => AskHere(parcel)));
             foreach (var entry in MusicMenu.For(_music))
             {
@@ -155,15 +156,19 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
             }
         }
 
-        var recent = _viewModel.TeleportHistory.Snapshot().Where(place => place.RegionName.Length > 0 && IsWanted(place.Title)).DistinctBy(static place => place.Title).Take(MostRecent).ToArray();
+        // The first row is where one is already
+        var recent = _viewModel.TeleportHistory.Snapshot()
+            .Where(place => place.RegionName.Length > 0 && IsWanted(place.Title) && (wanted.Length > 0 || place.RegionName != region || PlaceText.ParcelOf(place.Title, region) != parcel))
+            .DistinctBy(static place => place.Title).Take(MostRecent).ToArray();
         if (recent.Length > 0)
         {
             _list.Children.Add(PhoneStyle.Heading("Visited last"));
             foreach (var place in recent)
             {
                 var linked = new LinkedPlace(place.RegionName, place.LocalPosition);
-                // A place is "parcel, region": cut off on a narrow screen, the region is what goes
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Clock, place.Title, string.Empty, () => ShowPlace(place.Title, linked.Text, linked)).InTwoLines());
+                var name = PlaceText.ParcelOf(place.Title, place.RegionName);
+                var day = ChatPanel.DayOf(place.Date);
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Clock, name, name == place.RegionName ? day : $"{place.RegionName} · {day}", () => ShowPlace(name, linked.Text, linked)).InTwoLines());
             }
         }
 

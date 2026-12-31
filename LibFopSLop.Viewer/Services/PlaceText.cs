@@ -34,6 +34,15 @@ namespace LibFopSLop.Avalonia.Services
             float Number(int group) => int.Parse(match.Groups[group].Value, CultureInfo.InvariantCulture);
         }
 
+        /// <summary>The parcel of a visited place, which is kept as "Parcel, Region"; the region for a parcel without a name.</summary>
+        public static string ParcelOf(string title, string region)
+        {
+            ArgumentNullException.ThrowIfNull(title);
+            ArgumentNullException.ThrowIfNull(region);
+            var parcel = region.Length > 0 && title.EndsWith($", {region}", StringComparison.OrdinalIgnoreCase) ? title[..^(region.Length + 2)].Trim() : title;
+            return parcel.Length > 0 ? parcel : region;
+        }
+
         /// <summary>Whether two places are one and the same to a person.</summary>
         public static bool IsSame(LinkedPlace? one, LinkedPlace? other) =>
             one is not null && other is not null && string.Equals(one.Region, other.Region, StringComparison.OrdinalIgnoreCase) && Vector3.Distance(one.Position, other.Position) <= SamePlace;
