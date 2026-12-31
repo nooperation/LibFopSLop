@@ -330,11 +330,21 @@ unless it says otherwise.
     skin and indices for this avatar, also when no build came. They go after 30 s without one
     (`WorldViewport.RetiredOverlayIdleSeconds`, own and other avatars). Seen in a heap dump of the desktop viewer in Dore, 100 s
     standing: one copy of the vertices left, and the avatar builds and draws again when the camera turns to its face.
+  - 2026-12-31, "Light", four minutes in: 1.05 GB total PSS, 179 MB of live managed heap (100 MB of holes beside it). Graphics
+    344-440 MB, of which 50 are the windows, 46 the interface, and 114-150 our textures, targets and buffers
+    (`/nativememory`, `glBuffers`). The other 200 MB or so are the driver's: 90 with the first picture, all of it within a
+    minute, back after leaving; the same with shadows off and in "Light", "Lightest" and "Full".
+  - "Lightest" takes more than "Light": our own 232-256 MB against 114, as it draws at full resolution (targets of 10 instead of 2.5 MB,
+    53 MB of layers of the still world, larger textures).
   - To look into: whether the
-    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the 240 MB
-    of graphics memory that are not our textures or buffers (see PH22).
+    unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the shadow maps
+    and other targets (about 27 MB) that are there in modes that do not draw them; what the driver keeps its 200 MB for (not the number of
+    programs, about 20; perhaps what the whole shader needs per thread, see PH58).
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
+- [ ] **PH58 Shader variants on the phone.** `renderer.frameLoop.shaderVariants` says "unavailable: no GL_CHROMIUM_bind_uniform_location"
+  on the Pixel 7 Pro: that is ANGLE's. So every pixel runs the whole world shader. GLES 3.1 can give uniforms their places in the shader
+  itself (`layout(location = n) uniform`). Measure GPU time and memory before and after.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
   Pro in Dore), and 200 s later it was still there: decoding leaves 25 MB in the array pools, and every tidying of `MemoryBudget`
   waits for the hundreds of MB of the 3D world. `SmallHeapGrowthBytes` (10 MB, set by `IsTextOnly`; test): 20 s after the last touch
