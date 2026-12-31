@@ -349,6 +349,36 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task WhenTooManyQuestionsWaitTheEarlierOnesComeFirst()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot") { HoldQuestionsUntilMutesAreKnown = true };
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            using var prompts = client.Subscribe<ScriptDialogRequestEvent>();
+            await using var reader = prompts.ReadAllAsync(token).GetAsyncEnumerator(token);
+            var asking = Guid.NewGuid();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // One more than are held, the first and the last of the same script
+                for (var index = 0; index <= 32; index++)
+                {
+                    grid.Simulator.Send(MessageId.ScriptDialog, 105 + (uint)index, ScriptDialogBody(index is 0 or 32 ? asking : Guid.NewGuid(), -1234, index == 32));
+                }
+
+                var first = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, item => item.Request.ObjectId == asking)).Request;
+                var last = (await ExpectEventAsync<ScriptDialogRequestEvent>(reader, item => item.Request.ObjectId == asking)).Request;
+                Assert.False(first.IsTextBox);
+                Assert.True(last.IsTextBox);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task WhatWaitedForTheListComesBeforeALaterQuestionOfTheSameScript()
         {
             using var deadline = Watchdog();

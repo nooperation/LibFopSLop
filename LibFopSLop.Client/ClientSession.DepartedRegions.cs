@@ -118,7 +118,29 @@ namespace LibFopSLop.Client
             }
         }
 
-        private void ReturnToDepartedRegion(DepartedRegion departed, LoginData login, bool asNeighbor)
+        /// <summary>
+        /// Neighbours are wanted again after a time without. What was left by a teleport meanwhile is taken back as on a
+        /// return: its simulator still counts the agent as present and tells a new circuit nothing about cached objects.
+        /// </summary>
+        private void ReopenNeighbors()
+        {
+            if (_login is not { } login || _maximumNeighborRegions <= 0)
+            {
+                return;
+            }
+
+            foreach (var departed in _departedRegions.ToArray())
+            {
+                if (RegionGridDistance(departed.RegionHandle, login.RegionHandle) == 1)
+                {
+                    ReturnToDepartedRegion(departed, login, asNeighbor: true, isOnArrival: false);
+                }
+            }
+
+            RestoreKnownNeighbors();
+        }
+
+        private void ReturnToDepartedRegion(DepartedRegion departed, LoginData login, bool asNeighbor, bool isOnArrival = true)
         {
             var regionHandle = departed.RegionHandle;
             if (asNeighbor == true && departed.Link is { } link && _neighbors.Count < _maximumNeighborRegions
@@ -139,7 +161,15 @@ namespace LibFopSLop.Client
                 }
 
                 // The replayed messages carry the old circuit's packet numbers.
-                Objects.ResetCircuitScopedState();
+                if (isOnArrival)
+                {
+                    Objects.ResetCircuitScopedState();
+                }
+                else
+                {
+                    // The circuit of the agent's region goes on, with what is asked and selected there
+                    Objects.ForgetPacketNumbers(regionHandle);
+                }
             }
 
             CloseDeparted(departed, "Returned", departed.Objects.Length);

@@ -69,6 +69,7 @@ internal sealed class CardStack : Panel
 
     private readonly List<PhoneCard> _cards = [];
     private readonly List<PhoneCard> _aside = [];
+    private readonly HashSet<object> _startAside = [];
     private PhoneCard? _shown;
     private Border? _sheet;
     private long _shownAt;
@@ -105,6 +106,13 @@ internal sealed class CardStack : Panel
     /// <summary>The questions that were put aside, the oldest first.</summary>
     public IReadOnlyList<string> Aside => [.. _aside.Select(static card => card.Title)];
 
+    /// <summary>What the offers that still wait for an answer are about, and whether each was put aside.</summary>
+    public IReadOnlyList<(object Key, bool IsAside)> Offers =>
+        [.. _cards.Where(static card => card.CanWait).Select(static card => (card.Key, false)), .. _aside.Select(static card => (card.Key, true))];
+
+    /// <summary>These were put aside on the screen before this one; shown here they go there at once.</summary>
+    public void StartAside(IEnumerable<object> keys) => _startAside.UnionWith(keys);
+
     /// <summary>What the system's bars and the keyboard cover; the shade goes under them, what is read does not.</summary>
     public Thickness Covered
     {
@@ -125,7 +133,7 @@ internal sealed class CardStack : Panel
     {
         _cards.RemoveAll(other => Equals(other.Key, card.Key));
         TakeFromAside(other => Equals(other.Key, card.Key));
-        if (card.CanWait && HoldsBack?.Invoke() == true)
+        if (card.CanWait && (HoldsBack?.Invoke() == true || _startAside.Contains(card.Key)))
         {
             _aside.Add(card);
             AsideChanged?.Invoke();

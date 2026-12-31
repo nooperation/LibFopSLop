@@ -148,6 +148,8 @@ namespace LibFopSLop.Client
 
             if (_heldQuestions.Count >= MostHeldQuestions)
             {
+                // Here too the ones that waited go first
+                ReleaseHeldQuestions();
                 return false;
             }
 

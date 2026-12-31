@@ -75,9 +75,9 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             // "Alex (alex.resident)" is a name for certain. Without the brackets a short one is taken for a name: an emote
-            // such as "Alex leans over and says: hello" is longer.
+            // such as "Alex leans over and says: hello" is longer. Words after the brackets are an emote of any length.
             var isBare = isFromObject == false && sender[^1] != ')';
-            if (isBare && (sender.Length > LongestBareName || sender.Count(' ') >= MostWordsOfABareName))
+            if (isBare && (sender.Length > LongestBareName || sender.Count(' ') >= MostWordsOfABareName || sender.Contains(") ", StringComparison.Ordinal)))
             {
                 return false;
             }

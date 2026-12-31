@@ -156,6 +156,48 @@ namespace LibFopSLop.Tests
             }
         }
 
+        [Fact]
+        public async Task ARegionLeftWithoutNeighboursComesBackWithItsObjectsWhenTheyAreWantedAgain()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false, maximumNeighborRegions: 0, objectCache: StoreWithOneObject(GridFixture.RegionHandle));
+            var asNeighbor = new SimulatorFixture();
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                using var entered = client.Subscribe<RegionEnteredEvent>();
+                await using var enteredReader = entered.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ObjectUpdate, 110, ObjectFull(43, s_objectId, new Vector3(10), ObjectFlags.None, crc: 1));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == s_objectId);
+
+                // Text only on the phone, and a teleport to the region next door
+                grid.Simulator.Send(MessageId.TeleportFinish, 113, TeleportFinishBody(GridFixture.Seed.AbsoluteUri, AdjacentRegionHandle), PacketFlags.Reliable);
+                await EnterPromotedRegionAsync(grid.Neighbor, enteredReader, AdjacentRegionHandle, token);
+                Assert.Empty(client.Objects.GetObserved());
+
+                // The 3D world is opened. The simulator left counts the agent as present and does not describe the object again.
+                grid.NextSimulators.Enqueue(asNeighbor);
+                client.MaximumNeighborRegions = 8;
+                var useCircuit = await asNeighbor.ExpectAsync(MessageId.UseCircuitCode, token);
+                Assert.Equal(GridFixture.RegionHandle, Assert.Single(client.Objects.GetObserved()).RegionHandle);
+
+                // The new circuit counts from the start
+                asNeighbor.Ack(1, useCircuit.Sequence);
+                asNeighbor.Send(MessageId.ImprovedTerseObjectUpdate, 2, ObjectTerse(43, new Vector3(30), Quaternion.Identity), PacketFlags.None);
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Position == new Vector3(30));
+            }
+            finally
+            {
+                asNeighbor.ClosePeer();
+                grid.Neighbor.ClosePeer();
+                grid.Simulator.ClosePeer();
+            }
+        }
+
         /// <summary>One stored row is what makes the client offer its cache in the handshake.</summary>
         private static MemoryObjectCacheStore StoreWithOneObject(ulong regionHandle)
         {

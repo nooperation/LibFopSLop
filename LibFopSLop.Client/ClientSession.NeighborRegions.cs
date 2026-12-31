@@ -100,20 +100,24 @@ namespace LibFopSLop.Client
             if (wasOff == true)
             {
                 // A region left by a teleport to the one next to it is not announced: its simulator still has the agent
-                RestoreKnownNeighbors();
+                WriteInbox(new NeighborsWantedAgain());
             }
         }
 
         private sealed record NeighborsClosedByLimit(ulong[] Regions) : Input;
 
+        private sealed record NeighborsWantedAgain : Input;
+
         /// <summary>
-        /// Forgets the objects of regions the limit closed. Nothing tells of them any more, and they stayed in memory until the
+        /// Forgets the objects and avatars of regions the limit closed. Nothing tells of them any more, and they stayed in memory until the
         /// next change of region. A region opened again meanwhile keeps what it has sent since.
         /// </summary>
         private void ForgetNeighborsClosedByLimit(ulong[] regions)
         {
             var current = _login?.RegionHandle ?? 0;
-            Objects.RetainRegions(handle => handle == current || _neighbors.ContainsKey(handle) == true || Array.IndexOf(regions, handle) < 0);
+            bool Keeps(ulong handle) => handle == current || _neighbors.ContainsKey(handle) == true || Array.IndexOf(regions, handle) < 0;
+            Objects.RetainRegions(Keeps);
+            _scene.ForgetRegions(Keeps);
         }
 
         private static int RegionGridDistance(ulong left, ulong right)

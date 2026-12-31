@@ -55,6 +55,48 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task NobodyWaitsForTheObjectsWhileACacheFileIsReadAgain()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            var directory = Path.Combine(Path.GetTempPath(), "LibFopSLop.Tests", Guid.NewGuid().ToString("N"));
+            var objectId = Guid.NewGuid();
+            var cache = new ObjectDiskCache(new ObjectCacheOptions { Directory = directory, KeepsIndexOnly = true });
+            cache.Store(GridFixture.RegionHandle, 77, crc: 9001, new WorldObjectSnapshot(objectId, GridFixture.RegionHandle, 77, 0,
+                new Vector3(10, 20, 30), Quaternion.Identity, Vector3.One, ObjectFlags.None, null));
+            cache.Flush();
+            var client = grid.CreateClient(enableDisplayNames: false, objectCache: cache);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                Assert.Equal(1, cache.Slim(TimeSpan.Zero));
+
+                bool? couldLook = null;
+                cache.BeforeFileRead = _ => couldLook = Task.Run(() => client.Objects.GetObserved()).Wait(TimeSpan.FromSeconds(2));
+                using var changes = client.Subscribe<ObjectChangedEvent>();
+                await using var reader = changes.ReadAllAsync(token).GetAsyncEnumerator(token);
+                grid.Simulator.Send(MessageId.ObjectUpdateCached, 110, CachedObjects(GridFixture.RegionHandle, (77u, 9001u, 0u)));
+                await ExpectEventAsync<ObjectChangedEvent>(reader, item => item.Object.Id == objectId);
+                cache.BeforeFileRead = null;
+
+                Assert.True(couldLook);
+                Assert.Equal(1, client.Objects.ObjectCacheHits);
+                Assert.Equal(1, cache.Refilled.Fills);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+                await client.DisposeAsync();
+                cache.Dispose();
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
         public async Task ObjectUpdateCachedStaleRowsAreRequested()
         {
             using var deadline = Watchdog();

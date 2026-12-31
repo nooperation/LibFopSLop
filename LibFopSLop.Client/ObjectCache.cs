@@ -33,6 +33,14 @@ namespace LibFopSLop.Client
         /// <summary>Looks up a row whose CRC matches the probe; a mismatch means the cache is stale.</summary>
         bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot);
 
+        /// <summary>
+        /// Does what <see cref="TryGet"/> would have to read a file for, so that the lookup itself is short. For a caller that
+        /// looks up while it holds a lock; called without it.
+        /// </summary>
+        void Prepare(ulong regionHandle, uint localId, uint crc)
+        {
+        }
+
         void Store(ulong regionHandle, uint localId, uint crc, WorldObjectSnapshot snapshot);
 
         void Remove(ulong regionHandle, uint localId);
@@ -226,6 +234,22 @@ namespace LibFopSLop.Client
             {
                 return region.Rows.ContainsKey(localId);
             }
+        }
+
+        public void Prepare(ulong regionHandle, uint localId, uint crc)
+        {
+            var region = EnsureLoaded(regionHandle);
+            lock (_gate)
+            {
+                // Also when nothing has to be read: the rows must not be slimmed before the lookup
+                region.NeededAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (region.Rows.TryGetValue(localId, out var row) == false || row.Crc != crc || row.Snapshot is not null)
+                {
+                    return;
+                }
+            }
+
+            Fill(regionHandle, region, isAsked: true);
         }
 
         public bool TryGet(ulong regionHandle, uint localId, uint crc, out WorldObjectSnapshot snapshot)

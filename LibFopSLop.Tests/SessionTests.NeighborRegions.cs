@@ -689,6 +689,7 @@ namespace LibFopSLop.Tests
             Observe(8, worn, AvatarLocalId, NeighborHandle);
             Observe(9, left, 0, NeighborHandle);
             Observe(10, part, 9, NeighborHandle);
+            Move(5000, 20);
 
             controller.RetainRegions(handle => handle == GridFixture.RegionHandle);
 
@@ -696,7 +697,15 @@ namespace LibFopSLop.Tests
 
             // Coming back, the region is told anew
             Observe(9, left, 0, NeighborHandle);
-            Assert.True(controller.TryGetObserved(left, out _));
+            Assert.True(controller.TryGetObserved(left, out var back));
+            Assert.Equal(new Vector3(10, 10, 10), back.Position);
+            // The new circuit counts its packets from the start
+            Move(11, 30);
+            Assert.True(controller.TryGetObserved(left, out back));
+            Assert.Equal(new Vector3(30, 30, 30), back.Position);
+
+            void Move(uint sequence, float to) =>
+                controller.Observe(new Packet(MessageId.ImprovedTerseObjectUpdate, sequence, ObjectTerse(9, new Vector3(to, to, to), Quaternion.Identity, regionHandle: NeighborHandle), PacketFlags.None, []), NeighborHandle);
 
             void Observe(uint localId, Guid id, uint parent, ulong region) =>
                 controller.Observe(new Packet(MessageId.ObjectUpdate, localId, ObjectFull((byte)localId, id, new Vector3(10, 10, 10), ObjectFlags.None, regionHandle: region, parentLocalId: parent), PacketFlags.None, []), region);

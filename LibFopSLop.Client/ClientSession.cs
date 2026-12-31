@@ -759,6 +759,9 @@ namespace LibFopSLop.Client
                 case NeighborsClosedByLimit closedByLimit:
                     ForgetNeighborsClosedByLimit(closedByLimit.Regions);
                     break;
+                case NeighborsWantedAgain:
+                    ReopenNeighbors();
+                    break;
                 case ScriptDialogReopen reopen:
                     HandleScriptDialogReopen(reopen);
                     break;

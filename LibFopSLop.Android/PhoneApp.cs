@@ -75,7 +75,9 @@ public sealed class PhoneApp : Application
         }
 
         var place = s_screen?.Place;
+        var offers = s_screen?.Offers ?? [];
         activity.Content = CreateScreen();
+        s_screen?.AskAgain(offers);
         // Once the new screen stands where the old one stood, nothing may still list the old one
         var screen = s_screen;
         Dispatcher.UIThread.Post(() =>

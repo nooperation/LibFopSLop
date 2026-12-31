@@ -79,6 +79,13 @@ namespace LibFopSLop.Client
         /// </summary>
         public void RetainRegions(ulong region, Func<ulong, bool> keep)
         {
+            ForgetRegions(keep);
+            publish(new SceneClearedEvent(region));
+        }
+
+        /// <summary>The same without a change of region: the circuits of those regions were closed.</summary>
+        public void ForgetRegions(Func<ulong, bool> keep)
+        {
             RemoveWhere(_entities, keep);
             RemoveWhere(_killed, keep);
             RemoveWhere(_children, keep);
@@ -91,7 +98,6 @@ namespace LibFopSLop.Client
             }
 
             _reportedLimit = false;
-            publish(new SceneClearedEvent(region));
 
             static void RemoveWhere<TValue>(Dictionary<(ulong Region, uint LocalId), TValue> table, Func<ulong, bool> keep)
             {

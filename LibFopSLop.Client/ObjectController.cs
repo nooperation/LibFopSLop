@@ -216,7 +216,8 @@ namespace LibFopSLop.Client
 
         /// <summary>
         /// Forgets the objects of regions that are no longer near, whose circuits are closed. Without it each region walked
-        /// through stayed in memory. What the agent wears stays: it comes along.
+        /// through stayed in memory. What the agent wears stays: it comes along. The packet numbers go too: a circuit opened
+        /// to the region later starts over, and its updates would pass for older ones.
         /// </summary>
         internal void RetainRegions(Func<ulong, bool> keep)
         {
@@ -231,12 +232,41 @@ namespace LibFopSLop.Client
                     _objects.Remove(state.Id);
                     _localIds.Remove(key);
                     _crcs.Remove(key);
+                    _terseSequences.Remove(key);
+                    _propertySequences.Remove(state.Id);
                     _textureEntries.Remove(state.Id);
                     _mediaUrls.Remove(state.Id);
                     _objectRemoved?.Invoke(state.Id);
                 }
 
+                // Asked for on the closed circuits: no answer comes
+                foreach (var key in _cachedRequests.Keys.Where(key => keep(key.Region) == false).ToArray())
+                {
+                    _cachedRequests.Remove(key);
+                }
+
                 bool IsWornByAgent(WorldObjectSnapshot root) => root.Id == agent || IsOwnRootAttachment(root);
+            }
+        }
+
+        /// <summary>The packet numbers noted for a region's objects are of a circuit that is closed; another one starts over.</summary>
+        internal void ForgetPacketNumbers(ulong region)
+        {
+            lock (_gate)
+            {
+                foreach (var (key, id) in _localIds)
+                {
+                    if (key.Region == region)
+                    {
+                        _terseSequences.Remove(key);
+                        _propertySequences.Remove(id);
+                    }
+                }
+
+                foreach (var key in _cachedRequests.Keys.Where(key => key.Region == region).ToArray())
+                {
+                    _cachedRequests.Remove(key);
+                }
             }
         }
 
@@ -3549,6 +3579,7 @@ namespace LibFopSLop.Client
         public void Observe(Packet packet, ulong region, ObjectUpdateRows rows = default)
         {
             (uint LocalId, byte CacheMissType)[]? requested;
+            PrepareCachedRows(packet, region);
             lock (_publishOrder)
             {
                 try
@@ -3565,6 +3596,31 @@ namespace LibFopSLop.Client
             if (requested is not null)
             {
                 _ = RequestCachedObjectsAsync(region, requested);
+            }
+        }
+
+        /// <summary>
+        /// Has the object cache read what it needs for the rows that will be looked up. It may be a whole region's file, and
+        /// under <see cref="_gate"/> the window's thread would wait for it.
+        /// </summary>
+        private void PrepareCachedRows(Packet packet, ulong region)
+        {
+            if (objectCache is null
+                || packet.Message != MessageId.ObjectUpdateCached
+                || SimMessages.TryReadCachedObjects(packet.Body, region, out var cached) == false)
+            {
+                return;
+            }
+
+            SimMessages.SimCachedObject[] unknown;
+            lock (_gate)
+            {
+                unknown = [.. cached.Where(row => _crcs.TryGetValue((region, row.LocalId), out var crc) == false || crc != row.Crc)];
+            }
+
+            foreach (var row in unknown)
+            {
+                objectCache.Prepare(region, row.LocalId, row.Crc);
             }
         }
 

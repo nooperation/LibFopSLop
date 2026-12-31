@@ -625,6 +625,15 @@ internal sealed class PhoneScreen : Panel
     internal (HomeTab Tab, Guid? Chat) Place =>
         (_home.Shown ?? HomeTab.Chats, _page.Child is ChatPanel ? _viewModel.SelectedConversation?.TargetId : null);
 
+    /// <summary>The offers that wait for an answer here, for the screen that takes this one's place.</summary>
+    internal IReadOnlyList<(object Key, bool IsAside)> Offers => _cards.Offers;
+
+    internal void AskAgain(IReadOnlyList<(object Key, bool IsAside)> offers)
+    {
+        _cards.StartAside(offers.Where(static offer => offer.IsAside).Select(static offer => offer.Key));
+        _questions.AskAgain(offers.Select(static offer => offer.Key));
+    }
+
     /// <summary>Puts a new screen where the old one was.</summary>
     internal void Return((HomeTab Tab, Guid? Chat) place)
     {

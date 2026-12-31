@@ -67,6 +67,38 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, CardStack cards, I
         }
     }
 
+    /// <summary>
+    /// Offers that waited on the screen before this one. The view model remembers only some kinds; one it does remember is
+    /// the same card twice, of which the stack keeps one.
+    /// </summary>
+    public void AskAgain(IEnumerable<object> offers)
+    {
+        foreach (var offer in offers)
+        {
+            switch (offer)
+            {
+                case TeleportMessageEvent teleport:
+                    OnTeleportOffer(null, teleport);
+                    break;
+                case FriendshipOfferEvent friendship:
+                    OnFriendshipOffer(null, friendship);
+                    break;
+                case GroupInvitationEvent invitation:
+                    OnGroupInvitation(null, invitation);
+                    break;
+                case InventoryOfferEvent item:
+                    OnInventoryOffer(null, item);
+                    break;
+                case CallingCardOfferedEvent callingCard:
+                    OnCallingCard(null, callingCard);
+                    break;
+                case ConferenceInvitationEvent conference:
+                    OnConference(null, conference);
+                    break;
+            }
+        }
+    }
+
     /// <summary>The screen goes; the view model stays and will have another.</summary>
     public void Detach()
     {

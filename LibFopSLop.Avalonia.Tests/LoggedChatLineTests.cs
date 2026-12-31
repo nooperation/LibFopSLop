@@ -27,6 +27,7 @@ public sealed class LoggedChatLineTests
     [InlineData("You are signed in as alex Resident in Dore.")]
     [InlineData("[1:18 AM] Alex (alex) waves")]
     [InlineData("[1:18 AM] Alex leans over the table and says: hello")]
+    [InlineData("[1:18 AM] Alex (alex) thinks: hello")]
     [InlineData("[1:18 AM] System: The region restarts in 5 minutes.")]
     [InlineData("[1:18 AM] Error: Could not teleport.")]
     [InlineData("[Bad Coders] Alex (alex): in a group, which has its own history")]
