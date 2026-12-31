@@ -339,12 +339,23 @@ unless it says otherwise.
   - To look into: whether the
     unpacked parts are needed once the packed vertices exist; a pool of our own for `PrepareMesh` that can be emptied; the shadow maps
     and other targets (about 27 MB) that are there in modes that do not draw them; what the driver keeps its 200 MB for (not the number of
-    programs, about 20; perhaps what the whole shader needs per thread, see PH58).
+    programs, about 20; nor the size of the shader: the same with the variants of PH58).
   - Found on the way, both apps: after walking or riding into an adjacent region the objects of regions now out of reach were never
     forgotten (`SceneTracker` did, `ObjectController` did not). `ObjectController.RetainRegions`; unit test, not measured on the grid.
-- [ ] **PH58 Shader variants on the phone.** `renderer.frameLoop.shaderVariants` says "unavailable: no GL_CHROMIUM_bind_uniform_location"
-  on the Pixel 7 Pro: that is ANGLE's. So every pixel runs the whole world shader. GLES 3.1 can give uniforms their places in the shader
-  itself (`layout(location = n) uniform`). Measure GPU time and memory before and after.
+- [x] **PH58 Shader variants on the phone.** Every pixel ran the whole world shader, as the variants needed ANGLE's
+  GL_CHROMIUM_bind_uniform_location. With GLES 3.1 the uniforms now get their places in the source
+  (`GlProgramVariantGroup.NumberUniforms`, `layout(location = n) uniform`). Pixel 7 Pro, Dore, same view, no failed programs, same picture:
+
+  | | whole shader | variants |
+  |---|---|---|
+  | "Light" | 25-26 ms a frame, GPU at 280-300 MHz | 20-21 ms, 215-220 MHz |
+  | "Full" | 71 ms, 760 MHz | 40 ms, 660 MHz |
+
+  (Mean of `cur_freq` of the Mali device over 20 s; `shaderVariants enabled=false` in the same build gives the old numbers.) Memory is as
+  before. The driver has no KHR_parallel_shader_compile, and drawing is on the UI thread, so the first time ever each program would have stopped
+  the app: `GlProgramBuilder` makes them one by one on a thread with a shared context. Longest gap between two frames after a first
+  opening, without and with it: "Light" 300-370 and 210 ms, "Full" 750-790 and 190-320 ms. Tried on this one phone only; a
+  driver that cannot do either goes the old way.
 - [x] **PH39 Text only gives back what using it took.** Folders and one large picture took the app from 365 to 408 MB (total PSS, Pixel 7
   Pro in Dore), and 200 s later it was still there: decoding leaves 25 MB in the array pools, and every tidying of `MemoryBudget`
   waits for the hundreds of MB of the 3D world. `SmallHeapGrowthBytes` (10 MB, set by `IsTextOnly`; test): 20 s after the last touch

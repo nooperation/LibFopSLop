@@ -13,7 +13,7 @@ namespace LibFopSLop.Avalonia.Controls
     /// pixel; turning the deciding uniforms into constants removed most of that cost (renderer-todo A1).
     /// <para>
     /// A variant replaces some <c>uniform</c> declarations with <c>const</c> values. Every variant binds each
-    /// uniform to the uber program's location (GL_CHROMIUM_bind_uniform_location), so the renderer keeps one
+    /// uniform to the uber program's location (GL_CHROMIUM_bind_uniform_location, or numbers in the source on GLES 3.1), so the renderer keeps one
     /// set of cached locations. Uniform values are mirrored here and replayed when the bound variant changes,
     /// so the renderer's own redundant-set caches stay valid: logically there is still one program. The variant
     /// for a draw is chosen from the mirrored values of the key uniforms, which is exactly equivalent to the
@@ -51,6 +51,8 @@ namespace LibFopSLop.Avalonia.Controls
         private readonly string _fragmentSource;
         private readonly bool _alphaOnlyMerge;
         private readonly bool _parallelCompile;
+        private readonly bool _numbersInSource;
+        private GlProgramBuilder? _builder;
         private readonly (string Name, int Location)[] _bindings;
         private readonly Dictionary<string, int> _locations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _types = new(StringComparer.Ordinal);
@@ -95,6 +97,18 @@ namespace LibFopSLop.Avalonia.Controls
         }
 
         /// <summary>
+        /// A GLSL ES 3.00 source as 3.10 with every uniform's location written into its declaration, for drivers without
+        /// GL_CHROMIUM_bind_uniform_location (phones).
+        /// </summary>
+        public static string NumberUniforms(string source, (string Name, int Location)[] bindings)
+        {
+            var locations = bindings.ToDictionary(static binding => binding.Name, static binding => binding.Location, StringComparer.Ordinal);
+            return s_uniformDeclaration
+                .Replace(source, match => $"layout(location = {locations[match.Groups["name"].Value]}) {match.Value}")
+                .Replace("#version 300 es", "#version 310 es", StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// The world shader with nothing but lite shading, for every kind of surface: water comes out as a plain tinted one,
         /// and there are no bumps and no debug views.
         /// </summary>
@@ -121,7 +135,8 @@ namespace LibFopSLop.Avalonia.Controls
 
         /// <param name="logicalProgram">The linked stand-in, with its uniforms at <paramref name="bindings"/>.</param>
         public GlProgramVariantGroup(
-            OpenGlApi api, uint logicalProgram, string vertexSource, string fragmentSource, (string Name, int Location)[] bindings, bool parallelCompile)
+            OpenGlApi api, uint logicalProgram, string vertexSource, string fragmentSource, (string Name, int Location)[] bindings, bool parallelCompile,
+            bool numbersInSource = false, GlProgramBuilder? builder = null)
         {
             _api = api;
             Logical = logicalProgram;
@@ -129,6 +144,8 @@ namespace LibFopSLop.Avalonia.Controls
             _fragmentSource = fragmentSource;
             _alphaOnlyMerge = fragmentSource.Contains(SuppressionPassTest, StringComparison.Ordinal);
             _parallelCompile = parallelCompile;
+            _numbersInSource = numbersInSource;
+            _builder = builder;
 
             foreach (var match in s_uniformDeclaration.Matches(vertexSource).Concat(s_uniformDeclaration.Matches(fragmentSource)))
             {
@@ -149,6 +166,12 @@ namespace LibFopSLop.Avalonia.Controls
             foreach (var (name, location) in _bindings)
             {
                 tag.Append(name).Append('=').Append(location).Append(';');
+            }
+
+            if (GlProgramBinaryCache.Enabled == false)
+            {
+                // Drivers keep programs by their source as well
+                tag.Append(Guid.NewGuid());
             }
 
             _bindingTag = "// variant-bindings " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(tag.ToString())))[..16];
@@ -328,6 +351,8 @@ namespace LibFopSLop.Avalonia.Controls
         {
             enabled = Enabled,
             parallelCompile = _parallelCompile,
+            builder = _builder is not null,
+            builderMs = Math.Round(BuilderMilliseconds, 1),
             uniforms = _bindings.Length,
             variants = _variants.Count,
             ready = ReadyCount,
@@ -721,7 +746,8 @@ namespace LibFopSLop.Avalonia.Controls
         /// <summary>
         /// Call once at the start of each frame: forgets the tracked GL program (other code may have bound one
         /// between frames) and advances background links. With parallel compile <see cref="MostCompiles"/> links run at
-        /// once (<see cref="SelectNext"/> says which); without it one variant links synchronously per frame.
+        /// once (<see cref="SelectNext"/> says which); without it a <see cref="GlProgramBuilder"/> makes one after the other, and where
+        /// there is none either, one variant links synchronously per frame.
         /// </summary>
         public void Pump()
         {
@@ -748,9 +774,9 @@ namespace LibFopSLop.Avalonia.Controls
 
             // A compile keeps a processor busy for seconds, at a priority above the frame's own threads where there are only two
             var startBudget = 1;
-            if (_parallelCompile)
+            if (_parallelCompile || _builder is not null)
             {
-                startBudget = MostCompiles;
+                startBudget = _parallelCompile ? MostCompiles : 1;
                 foreach (var variant in _pending)
                 {
                     if (variant.Started)
@@ -765,7 +791,7 @@ namespace LibFopSLop.Avalonia.Controls
                 startBudget--;
                 next.Started = true;
                 Start(next);
-                if (next.Program == 0)
+                if (next.Program == 0 && next.Build is null)
                 {
                     _pending.Remove(next);
                     Failed++;
@@ -780,7 +806,28 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                if (_parallelCompile == true)
+                if (variant.Build is { } build)
+                {
+                    if (build.IsDone == false)
+                    {
+                        continue;
+                    }
+
+                    variant.Build = null;
+                    if (build.Program is not { } program)
+                    {
+                        // Then here, as without a builder
+                        _builder?.Dispose();
+                        _builder = null;
+                        variant.Started = false;
+                        continue;
+                    }
+
+                    variant.Program = program;
+                    variant.IsStored = true;
+                    BuilderMilliseconds += build.Milliseconds;
+                }
+                else if (_parallelCompile == true)
                 {
                     _api.GetProgramiv(variant.Program, CompletionStatusKhr, out var complete);
                     if (complete == 0)
@@ -837,8 +884,16 @@ namespace LibFopSLop.Avalonia.Controls
             return best;
         }
 
+        /// <summary>Ends the building; also when the context is lost.</summary>
+        public void StopBuilding()
+        {
+            _builder?.Dispose();
+            _builder = null;
+        }
+
         public void Delete()
         {
+            StopBuilding();
             foreach (var variant in _variants.Values)
             {
                 if (variant.Program != 0)
@@ -1054,6 +1109,9 @@ namespace LibFopSLop.Avalonia.Controls
             return location >= 0 ? BitConverter.SingleToInt32Bits(_values[location * Matrix]) : int.MaxValue;
         }
 
+        /// <summary>Time the builder's thread has worked.</summary>
+        public double BuilderMilliseconds { get; private set; }
+
         /// <summary>Variants compiled from source this session (the binary cache had no entry for them).</summary>
         public int CompiledVariants { get; private set; }
 
@@ -1076,9 +1134,12 @@ namespace LibFopSLop.Avalonia.Controls
 
         private (string Vertex, string Fragment) SourcesOf(Variant variant)
         {
-            return variant.Key < 0
+            var (vertex, fragment) = variant.Key < 0
                 ? (_vertexSource, AfterVersion(_fragmentSource, _bindingTag + "\n"))
                 : (SpecializeVertex(_vertexSource, variant.Key), SpecializeFragment(variant.Key));
+            return _numbersInSource
+                ? (NumberUniforms(vertex, _bindings), NumberUniforms(fragment, _bindings))
+                : (vertex, fragment);
         }
 
         /// <summary>Takes the program an earlier session has stored, which is ready at once (about half a millisecond).</summary>
@@ -1107,24 +1168,50 @@ namespace LibFopSLop.Avalonia.Controls
             var started = Stopwatch.GetTimestamp();
             variant.CompileStarted = started;
             CompiledVariants++;
-            var vertexShader = Compile(OpenGlApi.VertexShader, vertex);
-            var fragmentShader = Compile(OpenGlApi.FragmentShader, fragment);
-            var program = _api.CreateProgram();
-            _api.AttachShader(program, vertexShader);
-            _api.AttachShader(program, fragmentShader);
-            WorldViewport.BindWorldAttributeLocations(_api, program);
-            foreach (var (name, location) in _bindings)
+            if (_builder is { } builder)
             {
-                _api.BindUniformLocationChromium!(program, location, name);
+                variant.Build = builder.Start(api =>
+                {
+                    var built = Link(api, vertex, fragment, cacheKey);
+                    // Waits for the result, which only then is there for the other context
+                    api.GetProgramiv(built, OpenGlApi.LinkStatus, out var linked);
+                    if (linked != 0)
+                    {
+                        GlProgramBinaryCache.Store(api, built, cacheKey);
+                    }
+
+                    api.Finish?.Invoke();
+                    return built;
+                });
+                return;
             }
 
-            GlProgramBinaryCache.PrepareForLink(_api, program, cacheKey);
-            _api.LinkProgram(program);
-            // Flag the shaders for deletion; they go away with the program.
-            _api.DeleteShader(vertexShader);
-            _api.DeleteShader(fragmentShader);
-            variant.Program = program;
+            variant.Program = Link(_api, vertex, fragment, cacheKey);
             LinkMilliseconds += Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        }
+
+        private uint Link(OpenGlApi api, string vertex, string fragment, string? cacheKey)
+        {
+            var vertexShader = Compile(api, OpenGlApi.VertexShader, vertex);
+            var fragmentShader = Compile(api, OpenGlApi.FragmentShader, fragment);
+            var program = api.CreateProgram();
+            api.AttachShader(program, vertexShader);
+            api.AttachShader(program, fragmentShader);
+            WorldViewport.BindWorldAttributeLocations(api, program);
+            if (_numbersInSource == false)
+            {
+                foreach (var (name, location) in _bindings)
+                {
+                    api.BindUniformLocationChromium!(program, location, name);
+                }
+            }
+
+            GlProgramBinaryCache.PrepareForLink(api, program, cacheKey);
+            api.LinkProgram(program);
+            // Flag the shaders for deletion; they go away with the program.
+            api.DeleteShader(vertexShader);
+            api.DeleteShader(fragmentShader);
+            return program;
         }
 
         private void Finish(Variant variant)
@@ -1151,7 +1238,11 @@ namespace LibFopSLop.Avalonia.Controls
 
             if (variant.FromCache == false)
             {
-                GlProgramBinaryCache.Store(_api, variant.Program, variant.CacheKey);
+                if (variant.IsStored == false)
+                {
+                    GlProgramBinaryCache.Store(_api, variant.Program, variant.CacheKey);
+                }
+
                 // A variant compiled from source costs the graphics layer's compiler thread a few hundred
                 // milliseconds of a processor; which keys those are, and when, says what to warm or merge.
                 DiagnosticsHub.Record("renderer", "Shader variant compiled.", new
@@ -1354,12 +1445,12 @@ namespace LibFopSLop.Avalonia.Controls
             return AfterVersion(specialized, defines.ToString());
         }
 
-        private uint Compile(uint kind, string source)
+        private static uint Compile(OpenGlApi api, uint kind, string source)
         {
-            var shader = _api.CreateShader(kind);
+            var shader = api.CreateShader(kind);
             // Up to its end mark: how many bytes a character takes differs by system (UTF-8 off Windows)
-            _api.ShaderSource(shader, 1, [source], [-1]);
-            _api.CompileShader(shader);
+            api.ShaderSource(shader, 1, [source], [-1]);
+            api.CompileShader(shader);
             return shader;
         }
 
@@ -1436,7 +1527,13 @@ namespace LibFopSLop.Avalonia.Controls
 
             public bool FromCache { get; set; }
 
+            /// <summary>Its binary has been written already.</summary>
+            public bool IsStored { get; set; }
+
             public string? CacheKey { get; set; }
+
+            /// <summary>While the builder makes it.</summary>
+            public GlProgramBuilder.Job? Build { get; set; }
 
             public long CompileStarted { get; set; }
 

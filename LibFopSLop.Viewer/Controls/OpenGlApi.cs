@@ -590,15 +590,20 @@ namespace LibFopSLop.Avalonia.Controls
         public GlEndQuery? QueryEnd => EndQueryExt ?? EndQuery;
         public GlGetQueryObjectuiv? QueryResultRead => GetQueryObjectuivExt ?? GetQueryObjectuiv;
 
+        /// <summary>The GL_VERSION string, or null when the context does not expose glGetString.</summary>
+        public string? GetVersion() => ReadString(Version);
+
         /// <summary>The GL_EXTENSIONS string, or null when the context does not expose glGetString.</summary>
-        public string? GetExtensions()
+        public string? GetExtensions() => ReadString(Extensions);
+
+        private string? ReadString(uint name)
         {
             if (GetString is null)
             {
                 return null;
             }
 
-            var pointer = GetString(Extensions);
+            var pointer = GetString(name);
             return pointer == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(pointer);
         }
 

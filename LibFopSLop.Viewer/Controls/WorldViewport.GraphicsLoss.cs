@@ -44,6 +44,7 @@ public partial class WorldViewport
             if (_api is { } lost)
             {
                 // Its objects are gone with the context, and their numbers may soon belong to objects of the new one
+                lost.VariantGroup?.StopBuilding();
                 lost.VariantGroup = null;
                 ReleaseGraphics(new OpenGlApi(CreateNothing()));
             }

@@ -164,6 +164,34 @@ public sealed class ShaderVariantTests
     }
 
     [Fact]
+    public void PhonesGetTheUniformLocationsInTheSource()
+    {
+        var (_, vertex, fragment) = WorldShaderSources(global::Avalonia.OpenGL.GlProfileType.OpenGLES)[0];
+        var locations = GlProgramVariantGroup.AssignLocations(vertex, fragment);
+        foreach (var source in new[] { vertex, GlProgramVariantGroup.CreateStandInFragment(fragment) })
+        {
+            var numbered = GlProgramVariantGroup.NumberUniforms(source, locations);
+            Assert.StartsWith("#version 310 es\n", numbered, StringComparison.Ordinal);
+            var lines = numbered.Split('\n').Where(static line => line.Contains("uniform ", StringComparison.Ordinal) && line.TrimStart().StartsWith("//", StringComparison.Ordinal) == false).ToArray();
+            Assert.NotEmpty(lines);
+            Assert.All(lines, line => Assert.Contains(locations, entry =>
+                line.TrimStart().StartsWith($"layout(location = {entry.Location}) uniform ", StringComparison.Ordinal)
+                && line.Contains($" {entry.Name};", StringComparison.Ordinal)));
+        }
+    }
+
+    [Theory]
+    [InlineData("OpenGL ES 3.2 v1.r44p0", true)]
+    [InlineData("OpenGL ES 3.1", true)]
+    [InlineData("OpenGL ES 3.0 (ANGLE 2.1)", false)]
+    [InlineData("4.6.0 NVIDIA", false)]
+    [InlineData("", false)]
+    public void LocationsInTheSourceNeedGles31(string version, bool expected)
+    {
+        Assert.Equal(expected, WorldViewport.HasUniformLocationsInSource(version));
+    }
+
+    [Fact]
     public void TheVariantThatEndsTheStandInForMostDrawsIsCompiledFirst()
     {
         const int Whole = -1;

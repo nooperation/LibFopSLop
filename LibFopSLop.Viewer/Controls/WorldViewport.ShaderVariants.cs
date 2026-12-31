@@ -14,8 +14,8 @@ namespace LibFopSLop.Avalonia.Controls
         private int _standInProbeVersion = -1;
 
         /// <summary>
-        /// Links the world program. With GL_CHROMIUM_bind_uniform_location every variant can have its uniforms at the same
-        /// locations: then it is the quick stand-in of a <see cref="GlProgramVariantGroup"/>, which compiles what is needed while
+        /// Links the world program. With GL_CHROMIUM_bind_uniform_location or GLES 3.1 every variant can have its uniforms at the
+        /// same locations: then it is the quick stand-in of a <see cref="GlProgramVariantGroup"/>, which compiles what is needed while
         /// frames go on. Without it the whole program draws everything, and is waited for.
         /// </summary>
         private uint CreateWorldProgram(OpenGlApi api, string dialect, string vertexSource, string fragmentSource)
@@ -23,10 +23,12 @@ namespace LibFopSLop.Avalonia.Controls
             api.VariantGroup = null;
             _multiDrawStatus = api.ConfigureMultiDraw();
             var extensions = api.GetExtensions() ?? string.Empty;
-            if (api.BindUniformLocationChromium is null
-                || extensions.Contains("GL_CHROMIUM_bind_uniform_location", StringComparison.Ordinal) == false)
+            var version = api.GetVersion() ?? string.Empty;
+            var numbersInSource = api.BindUniformLocationChromium is null
+                || extensions.Contains("GL_CHROMIUM_bind_uniform_location", StringComparison.Ordinal) == false;
+            if (numbersInSource && HasUniformLocationsInSource(version) == false)
             {
-                _shaderVariantStatus = "unavailable: no GL_CHROMIUM_bind_uniform_location";
+                _shaderVariantStatus = $"unavailable: no GL_CHROMIUM_bind_uniform_location, {version}";
                 return CreateLinkedProgram(api, vertexSource, fragmentSource);
             }
 
@@ -38,12 +40,41 @@ namespace LibFopSLop.Avalonia.Controls
 
             var parallel = extensions.Contains("GL_KHR_parallel_shader_compile", StringComparison.Ordinal);
             var locations = GlProgramVariantGroup.AssignLocations(vertexSource, fragmentSource);
-            var program = CreateLinkedProgram(api, vertexSource, GlProgramVariantGroup.CreateStandInFragment(fragmentSource), locations);
-            var group = new GlProgramVariantGroup(api, program, vertexSource, fragmentSource, locations, parallel);
+            var standInFragment = GlProgramVariantGroup.CreateStandInFragment(fragmentSource);
+            uint program;
+            if (numbersInSource)
+            {
+                try
+                {
+                    program = CreateLinkedProgram(
+                        api, GlProgramVariantGroup.NumberUniforms(vertexSource, locations), GlProgramVariantGroup.NumberUniforms(standInFragment, locations));
+                }
+                catch (NotSupportedException exception)
+                {
+                    _shaderVariantStatus = $"unavailable: {exception.Message}";
+                    return CreateLinkedProgram(api, vertexSource, fragmentSource);
+                }
+            }
+            else
+            {
+                program = CreateLinkedProgram(api, vertexSource, standInFragment, locations);
+            }
+
+            var builder = parallel ? null : GlProgramBuilder.TryStart(SurfaceContext);
+            var group = new GlProgramVariantGroup(api, program, vertexSource, fragmentSource, locations, parallel, numbersInSource, builder);
             group.Enabled &= ShaderVariantsEnabled;
             api.VariantGroup = group;
-            _shaderVariantStatus = parallel ? "installed (parallel compile)" : "installed";
+            _shaderVariantStatus = (parallel ? "installed (parallel compile)" : "installed") + (numbersInSource ? $", numbered in the source, {version}" : string.Empty);
             return program;
+        }
+
+        /// <summary>GLSL ES 3.10 and later take <c>layout(location = n) uniform</c>.</summary>
+        /// <param name="version">GL_VERSION, "OpenGL ES 3.2 ..." on phones.</param>
+        internal static bool HasUniformLocationsInSource(string version)
+        {
+            const string Prefix = "OpenGL ES ";
+            var number = version.StartsWith(Prefix, StringComparison.Ordinal) ? version[Prefix.Length..].Split(' ')[0] : string.Empty;
+            return Version.TryParse(number, out var parsed) && parsed >= new Version(3, 1);
         }
 
         /// <summary>

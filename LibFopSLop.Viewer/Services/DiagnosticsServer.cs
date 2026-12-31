@@ -6714,6 +6714,18 @@ namespace LibFopSLop.Avalonia.Services
                     && valueCompareElement.ValueKind is JsonValueKind.True or JsonValueKind.False
                         ? valueCompareElement.GetBoolean()
                         : null;
+                // For the next 3D view that is opened: `builder` false compiles between frames instead of on a thread,
+                // `cache` false compiles everything anew, like the first time ever.
+                if (root.TryGetProperty("builder", out _))
+                {
+                    GlProgramBuilder.Enabled = ReadFlag(root, "builder");
+                }
+
+                if (root.TryGetProperty("cache", out _))
+                {
+                    GlProgramBinaryCache.Enabled = ReadFlag(root, "cache");
+                }
+
                 var installed = await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     var viewport = _viewportAccessor();
