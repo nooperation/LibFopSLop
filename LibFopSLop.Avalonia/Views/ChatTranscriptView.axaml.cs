@@ -60,6 +60,7 @@ namespace LibFopSLop.Avalonia.Views
         public ChatTranscriptView()
         {
             InitializeComponent();
+            StartReading();
             TranscriptScroller.AddHandler(PointerWheelChangedEvent, OnTranscriptWheel, RoutingStrategies.Tunnel);
             // Brushes are resolved from theme resources; a variant change can alter them.
             ActualThemeVariantChanged += (_, _) => _transcriptBrushes = null;
@@ -78,6 +79,7 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 _conversation = value;
+                _readMessage = null;
                 DataContext = value;
                 if (value is not null)
                 {
@@ -179,6 +181,11 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            if (e.Action == NotifyCollectionChangedAction.Replace)
+            {
+                FollowReplaced(e);
+            }
+
             if (conversation.IsInsertingOlder)
             {
                 RenderInPlace();
@@ -205,6 +212,7 @@ namespace LibFopSLop.Avalonia.Views
                 Follow();
             }
 
+            PostReader();
             if (_isFollowing)
             {
                 ScrollToEnd();
@@ -298,6 +306,7 @@ namespace LibFopSLop.Avalonia.Views
 
             ChatTranscript.Foreground = brushes.Text;
             ChatTranscript.SetLines(_transcriptSpans.Select(static span => span.Line), keepSelection);
+            ForgetReaderPlace();
         }
 
         private bool TryAppendTranscript(ConversationViewModel conversation, NotifyCollectionChangedEventArgs e)
@@ -788,12 +797,23 @@ namespace LibFopSLop.Avalonia.Views
                 menu.Items.Add(again);
             }
 
+            var hasSelection = ChatTranscript.HasSelection;
             var copy = new MenuItem
             {
-                Header = "Copy",
-                IsEnabled = ChatTranscript.HasSelection,
+                Header = hasSelection ? "Copy" : "Copy this message",
+                IsEnabled = hasSelection || message is not null,
             };
-            copy.Click += (_, _) => ChatTranscript.Copy();
+            copy.Click += (_, _) =>
+            {
+                if (hasSelection)
+                {
+                    ChatTranscript.Copy();
+                }
+                else if (message is not null)
+                {
+                    CopyMessage(message);
+                }
+            };
             menu.Items.Add(copy);
             if (message is { Kind: <= ChatMessageKind.Conference, Text.Length: > 0 } && _conversation is { CanType: true })
             {

@@ -4968,13 +4968,13 @@ namespace LibFopSLop.Avalonia.Services
 
             if (string.Equals(action, "flood", StringComparison.Ordinal) == true)
             {
-                // {kind: ObjectChat|Request, count, owner?, object?}: made-up chat lines or dialogs, on this computer only.
+                // {kind: ObjectChat|Request, count, owner?, object?, text?}: made-up chat lines or dialogs, on this computer only.
                 // One "object" sends all dialogs, otherwise each comes from another one.
                 var floodKind = Enum.Parse<FloodKind>(ReadString(root, "kind", nameof(FloodKind.ObjectChat)));
                 var floodOwner = Guid.TryParse(ReadString(root, "owner", string.Empty), out var givenOwner) ? givenOwner : Guid.NewGuid();
                 var floodObject = Guid.TryParse(ReadString(root, "object", string.Empty), out var givenObject) ? givenObject : Guid.Empty;
                 var floodCount = TryReadNumber(root, "count", out var wantedCount) ? (int)Math.Clamp(wantedCount, 1, 1000) : 1;
-                var flood = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ActOutFlood(floodKind, floodCount, floodOwner, floodObject));
+                var flood = await Dispatcher.UIThread.InvokeAsync(() => _viewModel.ActOutFlood(floodKind, floodCount, floodOwner, floodObject, ReadString(root, "text", string.Empty)));
                 return JsonResponse(200, new { ok = true, action = "flood", result = flood });
             }
 

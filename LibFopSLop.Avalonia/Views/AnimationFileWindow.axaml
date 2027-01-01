@@ -29,17 +29,17 @@
 
       <TextBlock Grid.Row="1" Text="Loop from (%)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding LoopIn}" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" IsEnabled="{Binding Loop}"
-                     AutomationProperties.Name="Loop from (%)" />
+                     AutomationProperties.Name="Loop from, in per cent" />
       <TextBlock Grid.Row="1" Grid.Column="2" Text="to (%)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="1" Grid.Column="3" Value="{Binding LoopOut}" Minimum="0" Maximum="100" Increment="1" FormatString="0.#" IsEnabled="{Binding Loop}"
-                     AutomationProperties.Name="Loop to (%)" />
+                     AutomationProperties.Name="Loop to, in per cent" />
 
       <TextBlock Grid.Row="2" Text="Ease in (s)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding EaseIn}" Minimum="0" Maximum="10" Increment="0.1" FormatString="0.##"
-                     AutomationProperties.Name="Ease in (s)" />
+                     AutomationProperties.Name="Ease in, in seconds" />
       <TextBlock Grid.Row="2" Grid.Column="2" Text="Ease out (s)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="2" Grid.Column="3" Value="{Binding EaseOut}" Minimum="0" Maximum="10" Increment="0.1" FormatString="0.##"
-                     AutomationProperties.Name="Ease out (s)" />
+                     AutomationProperties.Name="Ease out, in seconds" />
 
       <TextBlock Grid.Row="3" Text="Hands" VerticalAlignment="Center" />
       <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static vm:AnimationFileViewModel.HandPoses}" SelectedIndex="{Binding HandPose}" HorizontalAlignment="Stretch"

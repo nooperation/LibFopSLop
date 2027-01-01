@@ -18,9 +18,9 @@
       <ComboBox x:Name="SizeChoice" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Snapshot size" />
       <TextBlock Grid.Row="1" Text="Custom" VerticalAlignment="Center" />
       <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="6">
-        <NumericUpDown x:Name="CustomWidth" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1920" Width="150" AutomationProperties.Name="Custom width" />
+        <NumericUpDown x:Name="CustomWidth" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1920" Width="150" AutomationProperties.Name="Custom width in pixels" />
         <TextBlock Text="×" VerticalAlignment="Center" />
-        <NumericUpDown x:Name="CustomHeight" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1080" Width="150" AutomationProperties.Name="Custom height" />
+        <NumericUpDown x:Name="CustomHeight" Minimum="16" Maximum="7680" Increment="1" FormatString="0" Value="1080" Width="150" AutomationProperties.Name="Custom height in pixels" />
       </StackPanel>
       <TextBlock Grid.Row="2" Text="Format" VerticalAlignment="Center" />
       <ComboBox x:Name="FormatChoice" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Image format" />

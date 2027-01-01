@@ -398,10 +398,10 @@
                 <CheckBox Content="Sell passes" IsChecked="{Binding SellsPasses, Mode=TwoWay}" IsEnabled="{Binding CanSellPasses}" />
                 <TextBlock Text="L$" VerticalAlignment="Center" />
                 <NumericUpDown Value="{Binding PassPrice, Mode=TwoWay}" Minimum="0" Maximum="500" Increment="1" FormatString="0" Width="120"
-                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass price in L$" />
+                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass price in Linden dollars" />
                 <TextBlock Text="Hours" VerticalAlignment="Center" />
                 <NumericUpDown Value="{Binding PassHours, Mode=TwoWay}" Minimum="0" Maximum="24" Increment="0.25" FormatString="0.##" Width="120"
-                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass hours" />
+                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Hours a pass is good for" />
               </StackPanel>
               <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>

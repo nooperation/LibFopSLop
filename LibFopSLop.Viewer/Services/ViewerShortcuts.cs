@@ -31,6 +31,8 @@ namespace LibFopSLop.Avalonia.Services
             new("Messages", "Enter", "Send the message in the message box."),
             new("Messages", "Ctrl+Enter", "Start a new line in the message box."),
             new("Messages", "Ctrl+Up / Ctrl+Down", "Bring back what you sent before."),
+            new("Messages", "Up / Down", "In the messages, where Tab leads to the newest: the message before or after. Page Up, Page Down, Home and End go further."),
+            new("Messages", "Enter", "On a message: its links, its sender and what else can be done. Ctrl+C copies it."),
             new("Messages", "Ctrl+F", "Show or focus the transcript find box for the selected conversation."),
             new("Messages", "Ctrl+Shift+C", "Copy the selected conversation transcript to the clipboard."),
             new("Messages", "Ctrl+Shift+T", "Open the chat you closed last again."),

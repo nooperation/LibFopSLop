@@ -49,21 +49,21 @@
           <Grid ColumnDefinitions="110,*,56" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8">
             <TextBlock Text="Front to back" VerticalAlignment="Center" ToolTip.Tip="Turns about a line from the back to the front: raises and lowers an arm." />
             <Slider x:Name="XSlider" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
-                    AutomationProperties.Name="Turn about the line from front to back" />
+                    AutomationProperties.Name="Turn about the line from front to back, in degrees" />
             <TextBlock x:Name="XText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
             <TextBlock Grid.Row="1" Text="Side to side" VerticalAlignment="Center" ToolTip.Tip="Turns about a line from side to side: bends a knee or the back." />
             <Slider x:Name="YSlider" Grid.Row="1" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
-                    AutomationProperties.Name="Turn about the line from side to side" />
+                    AutomationProperties.Name="Turn about the line from side to side, in degrees" />
             <TextBlock x:Name="YText" Grid.Row="1" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
             <TextBlock Grid.Row="2" Text="Up and down" VerticalAlignment="Center" ToolTip.Tip="Turns about the upright line: turns the head." />
             <Slider x:Name="ZSlider" Grid.Row="2" Grid.Column="1" Minimum="-180" Maximum="180" SmallChange="1" LargeChange="10" TickFrequency="1" IsSnapToTickEnabled="True"
-                    AutomationProperties.Name="Turn about the upright line" />
+                    AutomationProperties.Name="Turn about the upright line, in degrees" />
             <TextBlock x:Name="ZText" Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
           </Grid>
           <Grid ColumnDefinitions="110,*,56" ColumnSpacing="8">
             <TextBlock Text="Height" VerticalAlignment="Center" ToolTip.Tip="Moves the whole avatar up or down, for sitting and lying." />
             <Slider x:Name="HeightSlider" Grid.Column="1" Minimum="-1.5" Maximum="1.5" SmallChange="0.01" LargeChange="0.1" TickFrequency="0.01" IsSnapToTickEnabled="True"
-                    AutomationProperties.Name="Height of the avatar" />
+                    AutomationProperties.Name="Height of the avatar in metres" />
             <TextBlock x:Name="HeightText" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Right" />
           </Grid>
           <DockPanel>

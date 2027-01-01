@@ -35,10 +35,10 @@
             <TextBlock Grid.Row="2" Text="Draw distance" VerticalAlignment="Center" />
             <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="6">
               <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
-                             Value="{Binding WorldAutoTuneMinimumDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Minimum draw distance" />
+                             Value="{Binding WorldAutoTuneMinimumDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Minimum draw distance in metres" />
               <TextBlock Text="to" VerticalAlignment="Center" />
               <NumericUpDown Minimum="32" Maximum="1024" Increment="8" FormatString="0" Width="110"
-                             Value="{Binding WorldAutoTuneTargetDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Preferred draw distance" />
+                             Value="{Binding WorldAutoTuneTargetDrawDistance, Mode=TwoWay}" AutomationProperties.Name="Preferred draw distance in metres" />
               <TextBlock Text="m" VerticalAlignment="Center" />
             </StackPanel>
             <TextBlock Grid.Row="3" Text="Max avatar time" VerticalAlignment="Center" />
@@ -53,7 +53,7 @@
           <StackPanel Orientation="Horizontal" Spacing="6">
             <CheckBox Content="Only avatars within" IsChecked="{Binding WorldAutoTuneImpostorByDistance, Mode=TwoWay}" />
             <NumericUpDown Minimum="16" Maximum="256" Increment="8" FormatString="0" Width="100"
-                           Value="{Binding WorldAutoTuneImpostorDistance, Mode=TwoWay}" AutomationProperties.Name="Full-detail avatar distance" />
+                           Value="{Binding WorldAutoTuneImpostorDistance, Mode=TwoWay}" AutomationProperties.Name="Full-detail avatar distance in metres" />
             <TextBlock Text="m at full detail" VerticalAlignment="Center" />
           </StackPanel>
         </StackPanel>

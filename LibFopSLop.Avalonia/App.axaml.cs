@@ -64,6 +64,7 @@ public partial class App : Application
             TextSizes.Apply(settings.EffectiveUiScale);
             RoomForText.Start();
             EscapeCloses.Start();
+            NumberBoxNames.Start();
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             ViewerCaches.Register(viewModel);

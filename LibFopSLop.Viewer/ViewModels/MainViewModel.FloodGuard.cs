@@ -47,7 +47,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Diagnostics: a made-up object of a made-up owner says or asks something this many times, on this computer only.</summary>
-        internal object ActOutFlood(FloodKind kind, int count, Guid owner, Guid sameObject)
+        internal object ActOutFlood(FloodKind kind, int count, Guid owner, Guid sameObject, string text = "")
         {
             var before = _nearbyConversation.Messages.Count;
             // A single one is there to be looked at: as many buttons as a dialog can have, some with the longest words
@@ -56,7 +56,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 if (kind == FloodKind.ObjectChat)
                 {
-                    HandleNearbyChat(new NearbyChatEvent("Flood probe", Guid.NewGuid(), owner, ChatSource.Object, NearbyChatKind.Normal, ChatAudibility.Fully, $"Line {index + 1}", default));
+                    HandleNearbyChat(new NearbyChatEvent("Flood probe", Guid.NewGuid(), owner, ChatSource.Object, NearbyChatKind.Normal, ChatAudibility.Fully, text.Length > 0 ? text : $"Line {index + 1}", default));
                 }
                 else
                 {

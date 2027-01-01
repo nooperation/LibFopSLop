@@ -41,8 +41,8 @@
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
   </Style>
-  <!-- The parts inside a slider or a scroll bar that only a mouse uses: a screen reader met them as buttons without a name -->
-  <Style Selector="Slider /template/ RepeatButton, ScrollBar /template/ RepeatButton, Slider /template/ Thumb, ScrollBar /template/ Thumb">
+  <!-- The parts inside a slider, a scroll bar or a number box that only a mouse uses: a screen reader met them as buttons without a name -->
+  <Style Selector="Slider /template/ RepeatButton, ScrollBar /template/ RepeatButton, Slider /template/ Thumb, ScrollBar /template/ Thumb, ButtonSpinner /template/ RepeatButton">
     <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
   </Style>
   <Style Selector="TextBlock.readOnlyText">
@@ -152,6 +152,19 @@
     <Setter Property="FontSize" Value="{DynamicResource Text12}" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+  </Style>
+  <!-- The frame around the message that is read with the arrow keys -->
+  <Style Selector="Border.messageReader">
+    <Setter Property="Focusable" Value="True" />
+    <Setter Property="IsHitTestVisible" Value="False" />
+    <Setter Property="VerticalAlignment" Value="Top" />
+    <Setter Property="BorderThickness" Value="2" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+  </Style>
+  <Style Selector="Border.messageReader:focus">
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerFocusBorder}" />
   </Style>
   <Style Selector="TextBlock.chatText">
     <Setter Property="TextWrapping" Value="Wrap" />

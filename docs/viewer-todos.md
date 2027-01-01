@@ -13,7 +13,7 @@ Accessibility and ease of use of all windows (user request 2026-12-31), from a c
 AX1 (text size), AX2 (headings), AX3 (status lines), AX4 (names), AX5 (colours), AX6 (Escape) and AX7 (script dialogs) are done, see the archive.
 
 - [ ] **AX7b. Small targets.** Look for other buttons lower than 24.
-- [ ] **AX8. Help texts.** 36 number boxes and 21 sliders have a name but no help text or tip.
+- [ ] **AX11. Links in other texts.** Profiles, notices, group and parcel descriptions (`LinkText`): can their links be used with the keyboard?
 - [ ] **AX9. Large text, windows that need a sign-in.** AX1 was seen offline only. To look at with 200 % while signed in: Inventory, About Land, Group,
   Profile, Object Edit, Search, chats.
 

@@ -9,19 +9,24 @@
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled"
                   ScrollChanged="OnTranscriptScrollChanged"
+                  BringIntoViewOnFocusChange="False"
                   AutomationProperties.Name="{Binding TranscriptName}"
                   AutomationProperties.HelpText="Hold Ctrl and turn the mouse wheel to change the text size.">
-      <controls:ChatLines x:Name="ChatTranscript"
-                           SelectionBrush="{DynamicResource ViewerSelectionBackground}"
-                           Padding="16,10"
-                           Focusable="True"
-                           IsTabStop="True"
-                           Tapped="OnChatTranscriptTapped"
-                           PointerMoved="OnChatTranscriptPointerMoved"
-                           PointerExited="OnChatTranscriptPointerExited"
-                           ContextRequested="OnChatTranscriptContextRequested"
-                           AutomationProperties.Name="{Binding TranscriptName}"
-                           AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
+      <Panel>
+        <controls:ChatLines x:Name="ChatTranscript"
+                             SelectionBrush="{DynamicResource ViewerSelectionBackground}"
+                             Padding="16,10"
+                             Focusable="True"
+                             IsTabStop="False"
+                             Tapped="OnChatTranscriptTapped"
+                             PointerMoved="OnChatTranscriptPointerMoved"
+                             PointerExited="OnChatTranscriptPointerExited"
+                             ContextRequested="OnChatTranscriptContextRequested"
+                             AutomationProperties.Name="{Binding TranscriptName}"
+                             AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
+        <controls:MessageReader x:Name="ReaderOne" Classes="messageReader" />
+        <controls:MessageReader x:Name="ReaderTwo" Classes="messageReader" IsVisible="False" />
+      </Panel>
     </ScrollViewer>
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8" Spacing="6">
       <Button x:Name="UnseenAboveButton" Content="New messages begin further up ↑" Click="OnUnseenAboveClick"
@@ -37,8 +42,7 @@
                Classes="muted"
                TextWrapping="Wrap"
                Margin="16"
-               VerticalAlignment="Center"
-               AutomationProperties.Name="Empty transcript" />
+               VerticalAlignment="Center" />
     <TextBlock Text="{Binding TypingText}"
                IsVisible="{Binding HasTyping}"
                Classes="muted"

@@ -2,7 +2,7 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
-## Accessibility of all windows (AX1-AX7, done 2027-01-01)
+## Accessibility of all windows (AX1-AX8, AX10, done 2027-01-01)
 
 User request: easy to use, and accessible for people who see little or nothing. Checked offline with the fixture, with pictures at 100 % and 200 % and
 with a UI Automation client that listens as a screen reader does.
@@ -25,6 +25,11 @@ with a UI Automation client that listens as a screen reader does.
 - **AX6.** Escape closes every window but the main one and a chat (`EscapeCloses`); 15 had forgotten it. A dialog's own handling goes first.
 - **AX7.** Script dialogs: buttons 28 high, long labels end with "…" and are whole in the hint. Found on the way: the rows were upside down. The
   official viewer begins at the bottom for old scripts (`lltoastnotifypanel.cpp:201`), three in a row.
+- **AX8.** Who tabbed to a number box heard "edit" and nothing else, in all 46 of them: the focus goes to the text box inside, which had no name.
+  `NumberBoxNames` gives it the name, the help and the limits. Names say their unit.
+- **AX10. Reading chat with the keyboard.** The transcript was one text of up to 200 lines for a screen reader, and links and names in it needed a
+  mouse. Now Tab leads to the newest or first new message, the arrow keys from one to the next, Enter to its links and actions. Checked with the
+  client: each step is a focus change with the words of that message. A plain `Border` has no element for a screen reader, so the first try was silent.
 - Two quick presses of Ctrl+, opened two Preferences windows, and the one saved last undid the other.
 
 ## Link safety, address rules, guarded parcel music, text alerts (LS1-LS4, UF1-UF3, TA1, RV1, done 2026-12-24)

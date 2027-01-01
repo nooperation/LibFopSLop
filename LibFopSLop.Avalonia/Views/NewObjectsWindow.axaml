@@ -14,13 +14,13 @@
     <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="6">
       <TextBlock Text="Size X (metres)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Column="1" Value="{Binding SizeX, Mode=TwoWay}" Minimum="0.01" Maximum="64" Increment="0.1" FormatString="0.###"
-                     AutomationProperties.Name="Size X" />
+                     AutomationProperties.Name="Size X in metres" />
       <TextBlock Grid.Row="1" Text="Size Y (metres)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding SizeY, Mode=TwoWay}" Minimum="0.01" Maximum="64" Increment="0.1" FormatString="0.###"
-                     AutomationProperties.Name="Size Y" />
+                     AutomationProperties.Name="Size Y in metres" />
       <TextBlock Grid.Row="2" Text="Size Z (metres)" VerticalAlignment="Center" />
       <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding SizeZ, Mode=TwoWay}" Minimum="0.01" Maximum="64" Increment="0.1" FormatString="0.###"
-                     AutomationProperties.Name="Size Z" />
+                     AutomationProperties.Name="Size Z in metres" />
       <TextBlock Grid.Row="3" Text="Material" VerticalAlignment="Center" />
       <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static services:NewObjectDefaults.MaterialNames}" SelectedIndex="{Binding MaterialIndex, Mode=TwoWay}"
                 HorizontalAlignment="Stretch" AutomationProperties.Name="Material" />
