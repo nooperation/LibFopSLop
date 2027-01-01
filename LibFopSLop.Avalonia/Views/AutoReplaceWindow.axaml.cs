@@ -45,7 +45,14 @@ namespace LibFopSLop.Avalonia.Views
         {
             ListsBox.ItemsSource = _working.Lists.Select(list => $"{list.Name} ({list.Replacements.Count})").ToList();
             ListsBox.SelectedIndex = _working.Lists.Count == 0 ? -1 : Math.Clamp(select, 0, _working.Lists.Count - 1);
+            ShowWhereToMove();
             RefreshKeywords(null);
+        }
+
+        private void ShowWhereToMove()
+        {
+            UpButton.IsEnabled = ListsBox.SelectedIndex > 0;
+            DownButton.IsEnabled = ListsBox.SelectedIndex >= 0 && ListsBox.SelectedIndex < _working.Lists.Count - 1;
         }
 
         private void RefreshKeywords(string? select)
@@ -64,6 +71,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnListSelected(object? sender, SelectionChangedEventArgs e)
         {
+            ShowWhereToMove();
             if (e.AddedItems.Count > 0)
             {
                 RefreshKeywords(null);

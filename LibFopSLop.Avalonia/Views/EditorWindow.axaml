@@ -294,9 +294,9 @@
           <TextBlock DockPanel.Dock="Top" Text="Embedded items" FontWeight="SemiBold" Margin="0,0,0,6"
                      AutomationProperties.HeadingLevel="2" />
           <StackPanel DockPanel.Dock="Right" Spacing="6" Margin="8,0,0,0">
-            <Button x:Name="OpenEmbeddedButton" Content="Open" Click="OnOpenEmbeddedClick" MinWidth="90"
+            <Button x:Name="OpenEmbeddedButton" Content="Open" Click="OnOpenEmbeddedClick" IsEnabled="{Binding #EmbeddedList.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" MinWidth="90"
                     AutomationProperties.HelpText="Opens the selected item the way the notecard would: textures preview, sounds play, landmarks show the place, the rest offer a copy." />
-            <Button x:Name="CopyEmbeddedButton" Content="Copy to inventory" Click="OnCopyEmbeddedClick" MinWidth="90"
+            <Button x:Name="CopyEmbeddedButton" Content="Copy to inventory" Click="OnCopyEmbeddedClick" IsEnabled="{Binding #EmbeddedList.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" MinWidth="90"
                     AutomationProperties.HelpText="Copies the selected item into its default inventory folder." />
           </StackPanel>
           <ListBox x:Name="EmbeddedList" ItemsSource="{Binding EmbeddedItems}" MaxHeight="140"

@@ -67,6 +67,7 @@ public partial class App : Application
             TypeToFind.Start();
             KeepPlace.Start();
             Interruption.Start();
+            NextTab.Start();
             LiveRegions.Start();
             MenuAtRow.Start();
             DockTabOrder.Start();

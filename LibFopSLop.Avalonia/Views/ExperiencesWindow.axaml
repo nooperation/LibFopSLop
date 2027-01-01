@@ -23,7 +23,7 @@
   <DockPanel Margin="12">
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
-        <Button Content="Profile…" Click="OnProfileClick" AutomationProperties.Name="Open the selected experience's profile" />
+        <Button x:Name="ProfileButton" IsEnabled="False" Content="Profile…" Click="OnProfileClick" AutomationProperties.Name="Open the selected experience's profile" />
         <Button Content="Refresh" Command="{Binding RefreshCommand}" AutomationProperties.Name="Refresh experience lists" />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
       </StackPanel>

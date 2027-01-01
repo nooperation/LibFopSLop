@@ -1,6 +1,8 @@
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
@@ -14,7 +16,20 @@ namespace LibFopSLop.Avalonia.Views
         public ExperiencesWindow()
         {
             InitializeComponent();
+            // Of the tabs and of the lists in them
+            AddHandler(SelectingItemsControl.SelectionChangedEvent, (_, _) => ProfileButton.IsEnabled = ShownChoice is not null);
         }
+
+        /// <summary>The experience chosen in the tab that is open.</summary>
+        private Guid? ShownChoice => Tabs.SelectedItem is TabItem { Content: Control content }
+            && content.GetLogicalDescendants().OfType<ListBox>().FirstOrDefault() is { SelectedItem: { } chosen }
+            ? chosen switch
+            {
+                ExperienceEventItem entry => entry.ExperienceId,
+                ExperienceItem item => item.Id,
+                _ => null,
+            }
+            : null;
 
         public ExperiencesWindow(MainViewModel owner)
             : this()
@@ -67,13 +82,10 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnProfileClick(object? sender, RoutedEventArgs e)
         {
-            if (Tabs.SelectedItem is TabItem { Header: "Events" } && EventsList.SelectedItem is ExperienceEventItem entry)
+            if (ShownChoice is { } id)
             {
-                _owner?.RequestExperienceProfile(entry.ExperienceId);
-                return;
+                _owner?.RequestExperienceProfile(id);
             }
-
-            OpenSelected(null);
         }
 
         private async void OnSearchKeyDown(object? sender, KeyEventArgs e)

@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using LibFopSLop.Avalonia.Services;
@@ -48,6 +49,13 @@ namespace LibFopSLop.Avalonia.Views
                 var entries = await GridStatus.ReadAsync(_closed.Token);
                 EntryList.ItemsSource = entries.Select(static entry => new GridStatusRow(entry)).ToArray();
                 EntryList.SelectedIndex = entries.Count > 0 ? 0 : -1;
+                if (entries.Count > 0 && IsActive && FocusManager?.GetFocusedElement() is null or SelectableTextBlock)
+                {
+                    // The window began at the empty text, as there was no row yet
+                    EntryList.UpdateLayout();
+                    EntryList.ContainerFromIndex(0)?.Focus(NavigationMethod.Tab);
+                }
+
                 var current = entries.Count(static entry => entry.IsOver == false && entry.State != "Scheduled");
                 StatusText.Text = current switch
                 {

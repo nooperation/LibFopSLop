@@ -1454,18 +1454,29 @@ namespace LibFopSLop.Avalonia.Views
         }
 
         /// <summary>Goes to the Inventory tab and scrolls to what is selected.</summary>
-        public void ShowSelectedInTree()
+        public async void ShowSelectedInTree()
         {
             InventoryTabs.SelectedIndex = 0;
-            Dispatcher.UIThread.Post(
-                () =>
+            // A folder that was just opened for it has no rows yet
+            for (var tried = 0; tried < 20 && IsVisible && InventoryTabs.SelectedIndex == 0; tried++)
+            {
+                await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
+                if (_viewModel?.SelectedNode is not { } node)
                 {
-                    if (_viewModel?.SelectedNode is { } node)
-                    {
-                        InventoryTree.ScrollIntoView(node);
-                    }
-                },
-                DispatcherPriority.Background);
+                    return;
+                }
+
+                InventoryTree.ScrollIntoView(node);
+                InventoryTree.UpdateLayout();
+                // The arrow keys go on from the row that was asked for, and a screen reader says it
+                if (IsActive && InventoryTree.TreeContainerFromItem(node) is Control { IsEffectivelyVisible: true } row && row.Focus(NavigationMethod.Directional))
+                {
+                    row.BringIntoView();
+                    return;
+                }
+
+                await Task.Delay(100);
+            }
         }
 
         private void OnSavedSearchesClick(object? sender, RoutedEventArgs e)

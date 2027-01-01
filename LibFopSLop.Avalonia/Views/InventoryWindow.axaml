@@ -215,7 +215,7 @@
                       HorizontalAlignment="Stretch" AutomationProperties.Name="Order" />
           </Grid>
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
-            <Button DockPanel.Dock="Right" Classes="compact" Content="Show in folder" Click="OnShowSearchRowClick"
+            <Button DockPanel.Dock="Right" Classes="compact" Content="Show in folder" Click="OnShowSearchRowClick" IsEnabled="{Binding #InventorySearchList.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}"
                     AutomationProperties.HelpText="Goes to the chosen item in the Inventory tab." />
             <CheckBox DockPanel.Dock="Right" Content="Also in Trash" IsChecked="{Binding SearchesTrash, Mode=TwoWay}" Margin="8,0" />
             <CheckBox DockPanel.Dock="Right" Content="Only favourites" IsChecked="{Binding SearchesFavorites, Mode=TwoWay}" Margin="8,0,0,0"

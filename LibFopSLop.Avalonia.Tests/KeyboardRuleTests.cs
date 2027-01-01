@@ -59,6 +59,16 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Theory]
+        [InlineData(0, 1, 2)]
+        [InlineData(2, 1, 0)]
+        [InlineData(0, -1, 2)]
+        public void TheNextTabIsOneThatCanBeUsed(int current, int step, int expected)
+        {
+            Assert.Equal(expected, NextTab.After([true, false, true], current, step));
+            Assert.Equal(-1, NextTab.After([true, false], 0, step));
+        }
+
+        [Theory]
         [InlineData(5, true, false, true)]
         [InlineData(31, true, false, false)]
         [InlineData(1, false, true, true)]
@@ -104,6 +114,18 @@ namespace LibFopSLop.Avalonia.Tests
                 .Where(static file => File.ReadAllText(file + ".cs").Contains(" Title = ", StringComparison.Ordinal) == false)
                 .Select(Path.GetFileName);
             Assert.Empty(untitled);
+        }
+
+        /// <summary>A name made of parts easily says a word twice, which only who listens notices.</summary>
+        [Fact]
+        public void NoNameSaysAWordTwice()
+        {
+            string[] spoken = ["Name", "AutomationProperties.Name", "AutomationProperties.HelpText", "Content", "Header", "Text", "Title", "ToolTip.Tip"];
+            var wrong = WindowFiles.All().SelectMany(file => XDocument.Load(file).Descendants().Attributes()
+                .Where(attribute => spoken.Contains(attribute.Name.LocalName) && attribute.Value.StartsWith('{') == false)
+                .Where(static attribute => System.Text.RegularExpressions.Regex.IsMatch(attribute.Value, @"\b(\w+) \1\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                .Select(attribute => $"{Path.GetFileName(file)}: {attribute.Value}"));
+            Assert.Empty(wrong);
         }
 
         [Fact]

@@ -21,11 +21,11 @@
         <TextBlock DockPanel.Dock="Top" Text="Replacement lists:" FontWeight="SemiBold" Margin="0,0,0,4" />
         <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
           <Button Classes="compact" Content="Import..." Click="OnImport" Margin="0,0,4,4" />
-          <Button Classes="compact" Content="Export..." Click="OnExport" Margin="0,0,4,4" />
+          <Button Classes="compact" Content="Export..." Click="OnExport" IsEnabled="{Binding #ListsBox.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" Margin="0,0,4,4" />
           <Button Classes="compact" Content="New" Click="OnNewList" Margin="0,0,4,4" />
-          <Button Classes="compact" Content="Delete" Click="OnDeleteList" Margin="0,0,4,4" AutomationProperties.Name="Delete list" />
-          <Button Classes="compact" Content="Up" Click="OnListUp" Margin="0,0,4,4" AutomationProperties.Name="Raise list priority" />
-          <Button Classes="compact" Content="Down" Click="OnListDown" Margin="0,0,4,4" AutomationProperties.Name="Down: lower list priority" />
+          <Button Classes="compact" Content="Delete" Click="OnDeleteList" IsEnabled="{Binding #ListsBox.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" Margin="0,0,4,4" AutomationProperties.Name="Delete list" />
+          <Button Classes="compact" x:Name="UpButton" Content="Up" Click="OnListUp" Margin="0,0,4,4" AutomationProperties.Name="Raise list priority" />
+          <Button Classes="compact" x:Name="DownButton" Content="Down" Click="OnListDown" Margin="0,0,4,4" AutomationProperties.Name="Down: lower list priority" />
         </WrapPanel>
         <TextBox x:Name="ListNameBox" DockPanel.Dock="Bottom" Margin="0,6,0,0" PlaceholderText="List name"
                  LostFocus="OnListNameCommitted" KeyDown="OnListNameKeyDown"
@@ -35,8 +35,8 @@
       <DockPanel Grid.Column="2">
         <TextBlock DockPanel.Dock="Top" Text="Keywords:" FontWeight="SemiBold" Margin="0,0,0,4" />
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="4" Margin="0,6,0,0">
-          <Button Classes="compact" Content="Add" Click="OnAddEntry" AutomationProperties.Name="Add keyword" />
-          <Button Classes="compact" Content="Delete" Click="OnDeleteEntry" AutomationProperties.Name="Delete keyword" />
+          <Button Classes="compact" Content="Add" Click="OnAddEntry" IsEnabled="{Binding #ListsBox.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" AutomationProperties.Name="Add keyword" />
+          <Button Classes="compact" Content="Delete" Click="OnDeleteEntry" IsEnabled="{Binding #KeywordsBox.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" AutomationProperties.Name="Delete keyword" />
         </StackPanel>
         <ListBox x:Name="KeywordsBox" SelectionChanged="OnKeywordSelected" AutomationProperties.Name="Keywords" />
       </DockPanel>
@@ -46,7 +46,7 @@
         <TextBlock Text="Replacement:" FontWeight="SemiBold" />
         <TextBox x:Name="ReplacementBox" KeyDown="OnEntryKeyDown" AutomationProperties.Name="Replacement"
                  AutomationProperties.HelpText="Enter saves the entry." />
-        <Button Content="Save entry" Click="OnSaveEntry" HorizontalAlignment="Left" AutomationProperties.Name="Save entry of the keyword" />
+        <Button Content="Save entry" Click="OnSaveEntry" IsEnabled="{Binding #ListsBox.SelectedItem, Converter={x:Static ObjectConverters.IsNotNull}}" HorizontalAlignment="Left" AutomationProperties.Name="Save entry of the keyword" />
         <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
       </StackPanel>
     </Grid>

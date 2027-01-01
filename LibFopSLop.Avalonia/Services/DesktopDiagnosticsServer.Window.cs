@@ -139,7 +139,7 @@ namespace LibFopSLop.Avalonia.Services
                         control.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = gesture.Key, KeyModifiers = gesture.KeyModifiers, Source = control });
                         control.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = gesture.Key, KeyModifiers = gesture.KeyModifiers, Source = control });
                         var now = target.FocusManager?.GetFocusedElement() as Control;
-                        done.Add($"{typedIn}: pressed {chord}, now in {now?.Name ?? now?.GetType().Name}: {(now is null ? null : global::Avalonia.Automation.AutomationProperties.GetName(now) ?? (now as ContentControl)?.Content as string)}");
+                        done.Add($"{typedIn}: pressed {chord}, now in {now?.Name ?? now?.GetType().Name}: {(now is null ? null : global::Avalonia.Automation.AutomationProperties.GetName(now) ?? (now as HeaderedContentControl)?.Header as string ?? (now as ContentControl)?.Content as string)}");
                     }
 
                     // letters: typed there one by one, as on a keyboard whose keys nothing else took

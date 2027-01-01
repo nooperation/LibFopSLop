@@ -545,7 +545,7 @@
             <Grid ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
               <TextBlock Grid.Row="0" Grid.Column="0" Text="Master volume" VerticalAlignment="Center" />
               <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding MasterVolume}" Margin="8,0"
-                      AutomationProperties.Name="Master volume volume"
+                      AutomationProperties.Name="Master volume"
                       AutomationProperties.HelpText="All sound in this viewer: every category below is scaled by it." />
               <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding MasterVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
               <CheckBox Grid.Row="0" Grid.Column="3" Content="Mute all" IsChecked="{Binding MuteAudio}" Margin="8,0,0,0"

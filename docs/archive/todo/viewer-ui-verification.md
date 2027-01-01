@@ -40,6 +40,19 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Tabs by key, and buttons with nothing to do** (TB1-TB6, 2027-01-01).
+  - TB1. Inside a tab there was no key to the next one: one had to go back to the row of tabs. Ctrl+Page Down and Ctrl+Page Up do it in every window,
+    Ctrl+Tab in all but the main one, where it goes through the chats (`NextTab`). The focus goes to the head of the tab, and Tab leads into it. In the
+    world view the keys keep moving the camera. Tried in About Land, Preferences, the inventory, Experiences, the profile
+    and Region details; in the first five Tab and Shift+Tab lead in and out of every tab.
+  - TB2. Grid status began at an empty text, as its list was not there yet; now at the first report.
+  - TB3. The tabs of the Experiences window share one choice: "Profile" could open an experience of another tab, not to be seen in this one.
+  - TB4. Buttons that did nothing, without a word, while nothing was chosen are disabled then: in Experiences, the auto-replace lists (also Up at the top and
+    Down at the bottom), the folder picker, the items in a notecard, and "Show in folder" of the inventory search.
+  - TB5. The main volume was called "Master volume volume". A test looks for words said twice.
+  - TB6. "Show in folder", and an item found with the quick switcher, showed the row in the tree but left the focus behind, or nowhere. It goes to the row
+    now, and waits for one whose folder is only being opened (5 of 5 tries).
+  - Not tried: the folder picker and a notecard with items after TB4.
 - **What comes while somebody writes** (IW1-IW5, 2027-01-01). Tried signed in to Dore with made-up offers, dialogs and page requests.
   - IW1. **Offers, dialogs of scripts and their questions for permissions took the keyboard** from who was writing: the rest of the sentence went into them,
     and a space pressed the button that had the focus. While a text is begun (last key less than 30 seconds ago), or somebody walks with the keys (2 seconds),

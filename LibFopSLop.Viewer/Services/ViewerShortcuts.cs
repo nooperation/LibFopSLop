@@ -20,6 +20,7 @@ namespace LibFopSLop.Avalonia.Services
             new("Anywhere", "Ctrl+D", "Disconnect; with objects selected in the world, duplicate them."),
             new("Anywhere", "Ctrl+Q", "Exit the viewer."),
             new("Anywhere", "Ctrl+F6 / Ctrl+Shift+F6", "Go to the next or the previous window of the viewer."),
+            new("Anywhere", "Ctrl+Page Down / Ctrl+Page Up", "Go to the next or the previous tab. In windows other than the main one also Ctrl+Tab."),
             new("Anywhere", "Tab / Shift+Tab", "Move between controls and panels."),
             new("Anywhere", "Arrow keys", "Move through lists and read messages in the transcript."),
             new("Anywhere", "Page Up / Page Down", "Scroll the focused list."),
