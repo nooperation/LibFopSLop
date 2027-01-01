@@ -10,6 +10,7 @@ namespace LibFopSLop.Phone;
 /// <summary>The gestures, to play with a tap. The grid moves the avatar, so others see them without the world being open here.</summary>
 internal sealed class GesturesPanel : Decorator
 {
+    public const string Unknown = "It is added to the gestures in use. What it does is not known before: it may also say something in nearby chat.";
     private const int RowsAtOnce = 60;
     private const int FewGestures = 12;
 
@@ -256,7 +257,7 @@ internal sealed class GesturesPanel : Decorator
         }
         else if (IsWaiting() == false)
         {
-            _cards.Show(new PhoneCard(nameof(GesturesPanel), $"Play {entry.Name}?", "It is added to the gestures in use. What it does is not known before: it may also say something in nearby chat.",
+            _cards.Show(new PhoneCard(nameof(GesturesPanel), $"Play {entry.Name}?", Unknown,
             [
                 new CardChoice("Play", () => _ = PlayAsync(entry), isMain: true),
                 new CardChoice("Cancel", static () => { }),

@@ -11397,6 +11397,17 @@ namespace LibFopSLop.Avalonia.Services
                         _ = AwaitIgnoringErrorsAsync(
                             inventoryOfferClient.Inventory.OfferItemAsync(inventoryOfferAgent, inventoryOfferItem));
                         break;
+                    case "inventoryMove":
+                        // {item, folder}: moves one item of one's own into another folder of one's own
+                        if (Guid.TryParse(ReadString(root, "item", string.Empty), out var movedItem) == false || Guid.TryParse(ReadString(root, "folder", string.Empty), out var newFolder) == false)
+                        {
+                            throw new ArgumentException("Pass the UUIDs as \"item\" and \"folder\".");
+                        }
+
+                        var moved = await (_viewModel.Client ?? throw new InvalidOperationException("Not connected.")).Inventory.MoveItemAsync(movedItem, newFolder).ConfigureAwait(true);
+                        _viewModel.InventoryCache.RememberItemInFolder(moved.ParentId, moved, InventorySource.Personal);
+                        DiagnosticsHub.Record("inventory", "Item moved.", new { moved.Id, moved.Name, moved.ParentId });
+                        break;
                     case "inventoryTrash":
                         // Move one inventory item to Trash; purge:true deletes it immediately. Used to
                         // clean up test items received by inventoryRespond. {folder} does the same with a whole folder.

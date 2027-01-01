@@ -399,6 +399,15 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH78 Order among one's things.** Items could be opened on the phone but not renamed or thrown away. Three dots beside each one in "Your things"
+  (`ItemPages.ShowMenu`, `MainViewModel.OwnItems.cs`): "Open", "Rename" where the rights allow it (`OwnThings.CanRename`, tests) and "Move to the
+  Trash". That can be undone, so it asks only when outfits or other links lead to the item (`FoldersLinkingTo`, tests); what is worn or in a protected
+  folder is refused. The Trash stands with the first folders, what went there last on top; there the menu has "Put it back" (to where
+  it was if it went there since the sign-in, else to the folder for its kind, `RestoreFolderType`) and "Delete it for good", which asks. A link, as in an outfit, has no menu: it stands for something elsewhere. A
+  gesture opened here can be played and a calling card leads to the profile; both said they need a computer. Seen on the Pixel on 2027-01-01: a notecard
+  renamed twice, thrown away, put back to its kind's folder and to where it was, and deleted; a worn watch refused; the card of a gesture, a
+  calling card. Not seen: the question about links, a protected folder, throwing a gesture away. Left: folders, several items at once, emptying
+  the Trash.
 - [x] **PH77 Gestures in and out of use, and questions with verbs.** The three dots beside a gesture (`GesturesPanel`) open a menu: what it does, its
   chat word, "Play", and "Use it" or "Stop using it" (`ToggleGesturesAsync`, as on the desktop). The grid takes up to ten seconds, so the row says "One
   moment…" until then, and only one change is made at a time. Names have two lines: many differ only at their end. A question's button says what it does

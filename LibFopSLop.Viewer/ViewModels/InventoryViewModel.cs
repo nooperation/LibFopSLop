@@ -857,13 +857,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return RootFolderType;
             }
 
-            if (node.Item?.InventoryType == SnapshotInventoryType)
-            {
-                return SnapshotFolderType;
-            }
-
-            return node.Item?.AssetType ?? RootFolderType;
+            return RestoreFolderType(node.Item?.AssetType, node.Item?.InventoryType);
         }
+
+        internal static int RestoreFolderType(int? assetType, int? inventoryType) => inventoryType == SnapshotInventoryType ? SnapshotFolderType : assetType ?? RootFolderType;
 
         private const int RootFolderType = 8;
         private const int SnapshotInventoryType = 15;

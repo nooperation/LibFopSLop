@@ -64,6 +64,37 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void TheTrashIsKnownAtAnyDepthAndLinksInItDoNotCount()
+        {
+            var trash = Folder("Trash", 14);
+            var thrownAway = Folder("Old", -1) with { ParentId = trash.Id };
+            var outfit = Folder("Evening", 47);
+            var worn = Folder("Current Outfit", 46);
+            var skeleton = new InventorySkeleton(s_root, [new InventoryFolder(s_root, Guid.Empty, "My Inventory", 8, 1), trash, thrownAway, outfit, worn]);
+            Assert.True(OwnThings.IsInTrash(skeleton, trash.Id));
+            Assert.True(OwnThings.IsInTrash(skeleton, thrownAway.Id));
+            Assert.False(OwnThings.IsInTrash(skeleton, outfit.Id));
+
+            var hat = Item("Hat", 10);
+            using var cache = new InventoryCacheService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            foreach (var folder in new[] { outfit, thrownAway, worn })
+            {
+                cache.Store(new InventoryContents(folder, [], [], [new InventoryLink(Guid.NewGuid(), folder.Id, "Hat", string.Empty, hat.Id, false, null, null)]), InventorySource.Personal);
+            }
+
+            Assert.Equal(["Evening"], OwnThings.FoldersLinkingTo(skeleton, cache, hat.Id));
+            Assert.Empty(OwnThings.FoldersLinkingTo(skeleton, cache, Guid.NewGuid()));
+        }
+
+        [Theory]
+        [InlineData(7, 0x7FFFFFFFu, true)]
+        [InlineData(7, null, true)]
+        [InlineData(7, 0x8000u, false)]
+        [InlineData(2, 0x7FFFFFFFu, false)]
+        public void OnlyWhatMayBeChangedCanHaveAnotherName(int assetType, uint? mask, bool expected) =>
+            Assert.Equal(expected, OwnThings.CanRename(Item("Hat", 10) with { AssetType = assetType, OwnerMask = mask }));
+
+        [Fact]
         public void TheLinkAfterAcceptingLeadsToTheItem()
         {
             var id = Guid.NewGuid();

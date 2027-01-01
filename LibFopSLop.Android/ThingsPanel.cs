@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Services;
@@ -95,8 +96,9 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         OwnThings.Notecard => PhoneIcons.Note,
         OwnThings.Landmark => PhoneIcons.Place,
         OwnThings.Texture => PhoneIcons.Picture,
-        2 or OwnThings.BodyPart => PhoneIcons.Person,
+        OwnThings.CallingCard or OwnThings.BodyPart => PhoneIcons.Person,
         OwnThings.Clothing => PhoneIcons.Hanger,
+        OwnThings.Gesture => PhoneIcons.Play,
         _ => PhoneIcons.World,
     };
 
@@ -254,14 +256,26 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
                 _list.Children.Add(PhoneStyle.Row(IconOf(known.PreferredType == 15 ? OwnThings.Texture : known.PreferredType), known.Name, string.Empty, () => Open(known)));
             }
 
+            var trash = _choice is null ? OwnThings.TrashOf(skeleton) : null;
+            if (trash is not null)
+            {
+                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Trash, trash.Name, string.Empty, () => Open(trash)));
+            }
+
             _list.Children.Add(PhoneStyle.Heading("Other folders"));
-            AddFolders(OwnThings.FoldersIn(skeleton, skeleton.RootId).Except(first));
+            AddFolders(OwnThings.FoldersIn(skeleton, skeleton.RootId).Except(first).Where(inner => inner.Id != trash?.Id));
             return;
         }
 
         var wanted = _filter.IsVisible ? _filter.Text?.Trim() ?? string.Empty : string.Empty;
         var folders = OwnThings.FoldersIn(skeleton, folder.Id).Where(inner => inner.Name.Contains(wanted, StringComparison.CurrentCultureIgnoreCase)).ToArray();
-        AddFolders(folders);
+        // Whoever looks into the Trash mostly wants back what went there last
+        var isTrash = folder.Id == OwnThings.TrashOf(skeleton)?.Id;
+        if (isTrash == false || _contents is null)
+        {
+            AddFolders(folders);
+        }
+
         if (_contents is not { } contents)
         {
             Say(_trouble.Length > 0 ? _trouble : "Loading…");
@@ -275,6 +289,11 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
 
         var items = OwnThings.ItemsOf(contents, wanted);
         AddItems([.. items.Select(static item => (item, DetailOf(item)))]);
+        if (isTrash)
+        {
+            AddFolders(folders);
+        }
+
         if (items.Count == 0 && folders.Length == 0)
         {
             Say(wanted.Length > 0 ? $"Nothing here is called \"{wanted}\"." : "This folder is empty.");
@@ -333,7 +352,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
             var isOffered = _choice is null || _choice.CanChoose(item);
             var row = PhoneStyle.Row(IconOf(item.AssetType), item.Name, isOffered ? detail : _choice!.Refusal, () => Tapped(item)).InTwoLines();
             row.IsEnabled = isOffered;
-            _list.Children.Add(row);
+            _list.Children.Add(CanChange(item) ? WithMenu(row, item, detail) : row);
         }
 
         if (items.Count > _shown)
@@ -343,6 +362,34 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
                 _shown += RowsAtOnce;
                 Fill();
             }));
+        }
+    }
+
+    /// <summary>A link stands for something that lies elsewhere: thrown away here it would be gone there.</summary>
+    private bool CanChange(InventoryItem item) => _choice is null && (_way.TryPeek(out var folder) == false || item.ParentId == folder.Id);
+
+    private DockPanel WithMenu(Button row, InventoryItem item, string detail)
+    {
+        var more = PhoneStyle.IconButton(PhoneIcons.More, $"More for {item.Name}", () => _items.ShowMenu(item, detail, ReadAgain));
+        more.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(more, Dock.Right);
+        var line = new DockPanel();
+        line.Children.Add(more);
+        line.Children.Add(row);
+        return line;
+    }
+
+    /// <summary>After a change, without leaving the place in the list.</summary>
+    private void ReadAgain()
+    {
+        if (_way.TryPeek(out var folder) == false)
+        {
+            _ = FindAsync();
+        }
+        else if (_contents is { } contents && _viewModel.InventoryCache.FindFolderItems(folder.Id, InventorySource.Personal, static _ => true) is { } items)
+        {
+            _contents = contents with { Items = items };
+            Fill();
         }
     }
 

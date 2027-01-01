@@ -6,13 +6,17 @@ namespace LibFopSLop.Avalonia.Services
     public static class OwnThings
     {
         public const int Texture = 0;
+        public const int CallingCard = 2;
         public const int Landmark = 3;
         public const int Clothing = 5;
         public const int Attachment = 6;
         public const int Notecard = 7;
         public const int BodyPart = 13;
+        public const int Gesture = 21;
         private const int Trash = 14;
+        private const uint ModifyRight = 0x4000;
         private const int Snapshot = 15;
+        private const int CurrentOutfit = 46;
         private const int DeepestFolder = 64;
 
         private static readonly int[] s_firstTypes = [Notecard, Landmark, Texture, Snapshot];
@@ -27,11 +31,24 @@ namespace LibFopSLop.Avalonia.Services
             return text.Trim('(', ')').ToUpperInvariant() is "NO DESCRIPTION" or "NONE" ? string.Empty : text;
         }
 
+        /// <summary>Whether it can have another name: the right to change it, and no calling card (LLItemBridge::isItemRenameable, llinventorybridge.cpp:2159).</summary>
+        public static bool CanRename(InventoryItem item)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            return item.AssetType != CallingCard && (item.OwnerMask is not { } mask || (mask & ModifyRight) != 0);
+        }
+
         /// <summary>The folders new notecards, landmarks and pictures go to.</summary>
         public static IReadOnlyList<InventoryFolder> FirstFolders(InventorySkeleton skeleton)
         {
             ArgumentNullException.ThrowIfNull(skeleton);
             return [.. s_firstTypes.Select(type => skeleton.Folders.FirstOrDefault(folder => folder.PreferredType == type && folder.ParentId == skeleton.RootId)).OfType<InventoryFolder>()];
+        }
+
+        public static InventoryFolder? TrashOf(InventorySkeleton skeleton)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            return skeleton.Folders.FirstOrDefault(folder => folder.PreferredType == Trash && folder.ParentId == skeleton.RootId);
         }
 
         public static IReadOnlyList<InventoryFolder> FoldersIn(InventorySkeleton skeleton, Guid parentId)
@@ -44,7 +61,7 @@ namespace LibFopSLop.Avalonia.Services
         public static IReadOnlyList<(InventoryFolder Folder, string Within)> FindFolders(InventorySkeleton skeleton, string wanted)
         {
             ArgumentNullException.ThrowIfNull(skeleton);
-            var folders = skeleton.Folders.DistinctBy(static folder => folder.Id).ToDictionary(static folder => folder.Id);
+            var folders = FoldersById(skeleton);
             return
             [
                 .. skeleton.Folders
@@ -69,7 +86,7 @@ namespace LibFopSLop.Avalonia.Services
                 return [];
             }
 
-            var folders = skeleton.Folders.DistinctBy(static folder => folder.Id).ToDictionary(static folder => folder.Id);
+            var folders = FoldersById(skeleton);
             return
             [
                 .. cache.FindItems(InventorySource.Personal, search.Matches)
@@ -95,12 +112,40 @@ namespace LibFopSLop.Avalonia.Services
                 [.. links.Select(link => link.Item is null && link.IsFolderLink == false && cache.TryGetItem(link.TargetId, out var target) ? link with { Item = target } : link)]);
         }
 
-        private static bool IsInTrash(Dictionary<Guid, InventoryFolder> folders, Guid folderId)
+        public static bool IsInTrash(InventorySkeleton skeleton, Guid folderId) => IsIn(skeleton, folderId, static folder => folder.PreferredType == Trash);
+
+        /// <summary>Whether the folder, or one around it, passes the test.</summary>
+        internal static bool IsIn(InventorySkeleton skeleton, Guid folderId, Func<InventoryFolder, bool> test)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            return IsIn(FoldersById(skeleton), folderId, test);
+        }
+
+        /// <summary>The names of the folders with a link to the item, as far as they were read, one for each link. The Trash does not count, nor does what is worn or in use just now.</summary>
+        public static IReadOnlyList<string> FoldersLinkingTo(InventorySkeleton skeleton, InventoryCacheService cache, Guid itemId)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(cache);
+            var folders = FoldersById(skeleton);
+            return
+            [
+                .. cache.FindLinksTo(itemId, isFolderLink: false, InventorySource.Personal)
+                    .Where(link => IsIn(folders, link.ParentId, static folder => folder.PreferredType is Trash or CurrentOutfit) == false)
+                    .Select(link => folders.TryGetValue(link.ParentId, out var folder) ? folder.Name : string.Empty),
+            ];
+        }
+
+        private static Dictionary<Guid, InventoryFolder> FoldersById(InventorySkeleton skeleton) =>
+            skeleton.Folders.DistinctBy(static folder => folder.Id).ToDictionary(static folder => folder.Id);
+
+        private static bool IsInTrash(Dictionary<Guid, InventoryFolder> folders, Guid folderId) => IsIn(folders, folderId, static folder => folder.PreferredType == Trash);
+
+        private static bool IsIn(Dictionary<Guid, InventoryFolder> folders, Guid folderId, Func<InventoryFolder, bool> test)
         {
             // A damaged inventory may have folders that lie in each other
             for (var depth = 0; depth < DeepestFolder && folders.TryGetValue(folderId, out var folder); depth++)
             {
-                if (folder.PreferredType == Trash)
+                if (test(folder))
                 {
                     return true;
                 }

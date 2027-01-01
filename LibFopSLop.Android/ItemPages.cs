@@ -42,6 +42,79 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
 
     public static bool CanOpen(NotecardEmbeddedRow row) => row.OpenAction is NotecardEmbeddedOpen.Texture or NotecardEmbeddedOpen.Landmark or NotecardEmbeddedOpen.CallingCard;
 
+    /// <summary>What can be done with an item where it lies.</summary>
+    /// <param name="changed">Called when it has another name or place.</param>
+    public void ShowMenu(InventoryItem item, string about, Action changed)
+    {
+        if (viewModel.Client?.Inventory.GetSkeleton() is not { } skeleton)
+        {
+            return;
+        }
+
+        var choices = new List<CardChoice> { new("Open", () => _ = OpenAsync(item)) { Icon = ThingsPanel.IconOf(item.AssetType) } };
+        if (OwnThings.IsInTrash(skeleton, item.ParentId))
+        {
+            choices.Add(new CardChoice("Put it back", () => Change(() => viewModel.RestoreItemAsync(item))) { Icon = PhoneIcons.Undo });
+            choices.Add(new CardChoice("Delete it for good", () => Change(() => viewModel.DeleteTrashedItemAsync(item))) { Icon = PhoneIcons.Trash, IsGrave = true });
+        }
+        else
+        {
+            if (OwnThings.CanRename(item))
+            {
+                choices.Add(new CardChoice("Rename", () => AskName(item, changed)) { Icon = PhoneIcons.Edit });
+            }
+
+            choices.Add(new CardChoice("Move to the Trash", () => Change(() => viewModel.TrashItemAsync(item))) { Icon = PhoneIcons.Trash });
+        }
+
+        cards.Show(new PhoneCard(nameof(ShowMenu), item.Name, about, choices) { IsMenu = true });
+
+        void Change(Func<Task<string>> change) => _ = ChangeAsync(item.Name, change, changed);
+    }
+
+    private void AskName(InventoryItem item, Action changed)
+    {
+        var name = PhoneStyle.Box("Name");
+        name.Text = item.Name;
+        name.MaxLength = InventoryNames.MaximumNameLength;
+        // Mostly the whole name is another one
+        name.SelectAll();
+        cards.Show(new PhoneCard(nameof(AskName), "Rename", string.Empty,
+        [
+            new CardChoice("Save", () =>
+            {
+                if (name.Text?.Trim() is not { Length: > 0 } wanted)
+                {
+                    return false;
+                }
+
+                if (wanted != item.Name)
+                {
+                    _ = ChangeAsync(item.Name, async () =>
+                    {
+                        await viewModel.RenameItemAsync(item, wanted).ConfigureAwait(true);
+                        return $"It is called {wanted} now.";
+                    }, changed);
+                }
+
+                return true;
+            }, IsMain: true),
+            new CardChoice("Cancel", static () => { }),
+        ], Extra: name) { TypeInto = name });
+    }
+
+    private Task ChangeAsync(string name, Func<Task<string>> change, Action changed) => GuardAsync(name, async _ =>
+    {
+        // The grid takes a moment, and a question may come first
+        tell("One moment…");
+        if (await change().ConfigureAwait(true) is { Length: > 0 } told)
+        {
+            tell(told);
+            viewModel.Announcer.Announce(told, AnnouncementPriority.Polite);
+            changed();
+        }
+    });
+
     private async Task OpenAsync(SecondLifeClient client, Guid itemId, string name, int? assetType, Guid? assetId, string description)
     {
         switch (assetType)
@@ -62,6 +135,12 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
                     : (await client.Inventory.FetchItemDetailsAsync(itemId, InventorySource.Personal, viewModel.SessionToken).ConfigureAwait(true)).AssetId;
                 ShowPicture(name, picture ?? Guid.Empty);
                 break;
+            case OwnThings.CallingCard when viewModel.InventoryCache.TryGetItem(itemId, out var card) && card.CreatorId is { } person && person != Guid.Empty:
+                people.OpenProfile(person, name);
+                break;
+            case OwnThings.Gesture:
+                ShowGesture(client, itemId, name);
+                break;
             default:
                 var about = string.Join("\n\n", new[] { InventoryText.AssetKind(assetType, null), OwnThings.DescriptionOf(description), "It can be used in the viewer on a computer." }.Where(static line => line.Length > 0));
                 cards.Show(new PhoneCard(nameof(ItemPages), name, about, []) { IsMenu = true });
@@ -70,6 +149,23 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
                 await ShowWearableAsync(client, itemId, name, assetType.Value, description).ConfigureAwait(true);
                 break;
         }
+    }
+
+    private void ShowGesture(SecondLifeClient client, Guid itemId, string name)
+    {
+        var isPlaying = client.Gestures.IsPlaying(itemId);
+        var about = client.Gestures.Active.FirstOrDefault(gesture => gesture.ItemId == itemId) is { } gesture ? GestureSummary.Of(gesture.Steps) : GesturesPanel.Unknown;
+        cards.Show(new PhoneCard(nameof(ItemPages), name, about,
+        [
+            new CardChoice(isPlaying ? "Stop" : "Play", () => _ = GuardAsync(name, async _ =>
+            {
+                tell("One moment…");
+                tell(await viewModel.PlayOrStopGestureAsync(itemId, name).ConfigureAwait(true));
+            }), isMain: true) { Icon = isPlaying ? PhoneIcons.Stop : PhoneIcons.Play },
+        ])
+        {
+            IsMenu = true,
+        });
     }
 
     private async Task ShowWearableAsync(SecondLifeClient client, Guid itemId, string name, int assetType, string description)
