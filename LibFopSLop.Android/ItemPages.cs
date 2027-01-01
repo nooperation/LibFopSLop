@@ -42,6 +42,17 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
 
     public static bool CanOpen(NotecardEmbeddedRow row) => row.OpenAction is NotecardEmbeddedOpen.Texture or NotecardEmbeddedOpen.Landmark or NotecardEmbeddedOpen.CallingCard;
 
+    /// <param name="saved">Called when there is a new notecard.</param>
+    public void WriteNote(Action saved)
+    {
+        if (viewModel.Client is not null && viewModel.RlvPermits(RlvViewerFeature.Notecard))
+        {
+            Write(viewModel.WriteNote(), saved);
+        }
+    }
+
+    public void Write(NoteWriter note, Action saved) => show(new NotePanel(viewModel, note, cards, tell, saved, close));
+
     /// <summary>What can be done with an item where it lies.</summary>
     /// <param name="changed">Called when it has another name or place.</param>
     public void ShowMenu(InventoryItem item, string about, Action changed)

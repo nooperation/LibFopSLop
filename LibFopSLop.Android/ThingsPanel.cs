@@ -49,6 +49,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         _choice = choice;
         _title.TextWrapping = TextWrapping.NoWrap;
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
+        _title.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(_title, 1);
         _filter.Margin = new Thickness(16, 0, 16, 8);
         _filter.TextChanged += (_, _) =>
@@ -81,7 +82,16 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         DockPanel.SetDock(_filter, Dock.Top);
         content.Children.Add(_filter);
         content.Children.Add(_scroller);
-        Child = PhoneStyle.PageOf(_title, () =>
+        var head = new DockPanel { HorizontalSpacing = 8 };
+        if (choice is null)
+        {
+            var write = PhoneStyle.IconButton(PhoneIcons.Plus, "Write a note", () => items.WriteNote(ReadAgain));
+            DockPanel.SetDock(write, Dock.Right);
+            head.Children.Add(write);
+        }
+
+        head.Children.Add(_title);
+        Child = PhoneStyle.PageOf(head, () =>
         {
             if (GoBack() == false)
             {

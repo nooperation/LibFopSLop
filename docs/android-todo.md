@@ -399,6 +399,12 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH82 Writing notes.** "+" in Your things opens `NotePanel` for a new notecard: the name may be left empty, the first line with words serves then. The
+  pencil on a notecard one may change opens the same page; things embedded in it stay as tokens in the text. What is not saved lies on the disk a second
+  after the typing pauses (`NoteWriter`, tests; the same place as the editor on the desktop uses), and is offered again. Back asks when there is something
+  to lose. A notecard that was made but did not get its text is not made twice by the next try.
+  Seen on the Pixel on 2027-01-01: a note written, the app stopped before saving, the text there again, saved, opened, changed, a change thrown away.
+  Not seen: saving a notecard with things in it, one of many pages, and a save that fails.
 - [x] **PH81 Finding chats and what was said.** The magnifier on Chats opens `ChatSearchPanel`. With nothing typed it lists earlier chats that are closed
   (from the log of conversations; groups only while one is a member, no conferences). Typed words find chats by name, and from two letters on the newest
   100 messages in all saved chats, without regard to capitals and accents (`SavedMessages`, tests; read beside the screen's thread after a pause in

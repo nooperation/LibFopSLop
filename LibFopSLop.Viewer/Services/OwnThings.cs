@@ -37,7 +37,14 @@ namespace LibFopSLop.Avalonia.Services
         public static bool CanRename(InventoryItem item)
         {
             ArgumentNullException.ThrowIfNull(item);
-            return item.AssetType != CallingCard && (item.OwnerMask is not { } mask || (mask & ModifyRight) != 0);
+            return item.AssetType != CallingCard && CanModify(item);
+        }
+
+        /// <summary>Unknown counts as allowed: the grid has the last word.</summary>
+        public static bool CanModify(InventoryItem item)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            return item.OwnerMask is not { } mask || (mask & ModifyRight) != 0;
         }
 
         /// <summary>The folders new notecards, landmarks and pictures go to.</summary>
