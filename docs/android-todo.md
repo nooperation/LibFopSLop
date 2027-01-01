@@ -399,6 +399,12 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH77 Gestures in and out of use, and questions with verbs.** The three dots beside a gesture (`GesturesPanel`) open a menu: what it does, its
+  chat word, "Play", and "Use it" or "Stop using it" (`ToggleGesturesAsync`, as on the desktop). The grid takes up to ten seconds, so the row says "One
+  moment…" until then, and only one change is made at a time. Names have two lines: many differ only at their end. A question's button says what it does
+  ("Leave", "Block", "Delete") beside "Cancel" in place of "Yes" and "No" (`QuestionVerb`, the first word of the title, tests). Seen on the Pixel on
+  2027-01-01: one gesture out of use and back, one that took the place of another with the same word, "Leave Bad Coders?" cancelled. Not seen: the message
+  for a second change during the first, and the other questions.
 - [x] **PH76 Names of chats.** A chat with somebody who is neither a friend nor near was called "nopbot Resident": a message, and a chat kept
   from the last session, bring only the old account name. Now it has the name the lists of people show (`MainViewModel.ChatTitles.cs`): at
   once the one last heard of, also in an earlier session, then what the grid says, with one request for all chats that open together. The

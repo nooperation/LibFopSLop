@@ -165,10 +165,11 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, PhoneVoice voice, 
     private Task<bool> ConfirmAsync(string title, string message)
     {
         var answer = new TaskCompletionSource<bool>();
+        var verb = QuestionVerb.Of(title);
         cards.Show(new PhoneCard(new object(), title, message,
         [
-            new CardChoice("Yes", () => answer.TrySetResult(true), isMain: true),
-            new CardChoice("No", () => answer.TrySetResult(false)),
+            new CardChoice(verb ?? "Yes", () => answer.TrySetResult(true), isMain: true),
+            new CardChoice(verb is null ? "No" : "Cancel", () => answer.TrySetResult(false)),
         ], () => answer.TrySetResult(false)) { GoesFirst = true });
         return AnswerOf(answer, false);
     }

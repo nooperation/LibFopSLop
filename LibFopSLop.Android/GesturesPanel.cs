@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -23,7 +24,8 @@ internal sealed class GesturesPanel : Decorator
     private Entry[]? _filled;
     private volatile bool _isStale = true;
     private bool _isLoading = true;
-    private bool _isBusy;
+    // Taken into use or out of it: the grid takes several seconds to confirm that
+    private Guid _changing;
     private int _shown = RowsAtOnce;
 
     /// <param name="played">Called when one begins; in the world that is the moment to look at it.</param>
@@ -111,7 +113,7 @@ internal sealed class GesturesPanel : Decorator
             .OrderByDescending(static entry => entry.IsActive)
             .ToArray();
         // Rows must not be changed for others under a finger
-        if ((_filled is not null && matching.SequenceEqual(_filled) && _list.Children.Count > 0) || _list.Children.OfType<Button>().Any(static row => row.IsPressed))
+        if ((_filled is not null && matching.SequenceEqual(_filled) && _list.Children.Count > 0) || _list.Children.OfType<DockPanel>().Any(static line => line.Children.OfType<Button>().Any(static button => button.IsPressed)))
         {
             return;
         }
@@ -158,11 +160,87 @@ internal sealed class GesturesPanel : Decorator
         _viewModel.UpdateGestureRow(row, item);
         // What one does is known only of those in use
         var does = active.FirstOrDefault(gesture => gesture.ItemId == id) is { } gesture ? GestureSummary.Of(gesture.Steps) : string.Empty;
-        return new Entry(id, row.Name, string.Join(" · ", new[] { row.Trigger, does }.Where(static part => part.Length > 0)), row.IsActive, row.IsPlaying);
+        return new Entry(id, row.Name, row.Trigger, does, row.IsActive, row.IsPlaying, id == _changing);
     }
 
-    private Button RowOf(Entry entry) =>
-        PhoneStyle.Row(entry.IsPlaying ? PhoneIcons.Stop : PhoneIcons.Play, entry.Name, entry.IsPlaying ? "Playing. Tap to stop" : entry.Detail, () => Tapped(entry));
+    private DockPanel RowOf(Entry entry)
+    {
+        var more = PhoneStyle.IconButton(PhoneIcons.More, $"More for {entry.Name}", () => ShowMore(entry));
+        more.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(more, Dock.Right);
+        var line = new DockPanel();
+        line.Children.Add(more);
+        line.Children.Add(PhoneStyle.Row(entry.IsPlaying ? PhoneIcons.Stop : PhoneIcons.Play, entry.Name, entry.IsChanging ? "One moment…" : entry.IsPlaying ? "Playing. Tap to stop" : entry.Detail, () => Tapped(entry)).InTwoLines());
+        return line;
+    }
+
+    private void ShowMore(Entry entry)
+    {
+        var text = entry.IsActive == false ? "Not in use. Once it is, you can play it with a word in nearby chat, and see here what it does."
+            : string.Join('\n', new[] { entry.Does, entry.Trigger.Length > 0 ? $"Writing {entry.Trigger} in nearby chat plays it." : string.Empty }.Where(static part => part.Length > 0));
+        _cards.Show(new PhoneCard(nameof(GesturesPanel), entry.Name, text,
+        [
+            new CardChoice(entry.IsPlaying ? "Stop" : "Play", () =>
+            {
+                // A question may take the place of this menu, which must not close it then
+                _cards.Dismiss();
+                Tapped(entry);
+                return false;
+            }) { Icon = entry.IsPlaying ? PhoneIcons.Stop : PhoneIcons.Play },
+            entry.IsActive
+                ? new CardChoice("Stop using it", () => _ = UseAsync(entry, false)) { Icon = PhoneIcons.Minus }
+                : new CardChoice("Use it", () => _ = UseAsync(entry, true)) { Icon = PhoneIcons.Plus },
+        ])
+        {
+            IsMenu = true,
+        });
+    }
+
+    private async Task UseAsync(Entry entry, bool use)
+    {
+        // It may have changed while the menu was open, and the same call does both
+        if (_viewModel.Client is not { } client || IsWaiting() || client.Gestures.Active.Any(gesture => gesture.ItemId == entry.Id) == use)
+        {
+            return;
+        }
+
+        _changing = entry.Id;
+        Fill();
+        try
+        {
+            var before = client.Gestures.Active.Count;
+            await _viewModel.ToggleGesturesAsync([entry.Id]).ConfigureAwait(true);
+            var pushedOut = use ? before + 1 - client.Gestures.Active.Count : 0;
+            _tell(use == false ? $"{entry.Name} is not in use any more."
+                : pushedOut > 0 ? $"{entry.Name} is in use now, instead of one with the same word or key."
+                : $"{entry.Name} is in use now.");
+        }
+        catch (OperationCanceledException)
+        {
+            // Signed out
+        }
+        catch (Exception exception)
+        {
+            _tell(ErrorText.Describe(exception));
+        }
+        finally
+        {
+            _changing = Guid.Empty;
+            Fill();
+        }
+    }
+
+    /// <summary>One change at a time: two would write the same list on the grid.</summary>
+    private bool IsWaiting()
+    {
+        if (_changing == Guid.Empty)
+        {
+            return false;
+        }
+
+        _tell("One moment. The last change is still being saved.");
+        return true;
+    }
 
     private void Tapped(Entry entry)
     {
@@ -176,7 +254,7 @@ internal sealed class GesturesPanel : Decorator
         {
             _ = PlayAsync(entry);
         }
-        else
+        else if (IsWaiting() == false)
         {
             _cards.Show(new PhoneCard(nameof(GesturesPanel), $"Play {entry.Name}?", "It is added to the gestures in use. What it does is not known before: it may also say something in nearby chat.",
             [
@@ -188,12 +266,17 @@ internal sealed class GesturesPanel : Decorator
 
     private async Task PlayAsync(Entry entry)
     {
-        if (_isBusy)
+        if (entry.IsActive == false && IsWaiting())
         {
             return;
         }
 
-        _isBusy = true;
+        if (entry.IsActive == false)
+        {
+            _changing = entry.Id;
+            Fill();
+        }
+
         try
         {
             var told = await _viewModel.PlayOrStopGestureAsync(entry.Id, entry.Name).ConfigureAwait(true);
@@ -218,10 +301,17 @@ internal sealed class GesturesPanel : Decorator
         }
         finally
         {
-            _isBusy = false;
+            if (entry.IsActive == false)
+            {
+                _changing = Guid.Empty;
+            }
+
             Fill();
         }
     }
 
-    private sealed record Entry(Guid Id, string Name, string Detail, bool IsActive, bool IsPlaying);
+    private sealed record Entry(Guid Id, string Name, string Trigger, string Does, bool IsActive, bool IsPlaying, bool IsChanging)
+    {
+        public string Detail => string.Join(" · ", new[] { Trigger, Does }.Where(static part => part.Length > 0));
+    }
 }
