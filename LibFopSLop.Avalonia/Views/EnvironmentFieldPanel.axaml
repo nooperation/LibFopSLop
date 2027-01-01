@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+             xmlns:views="using:LibFopSLop.Avalonia.Views"
              x:Class="LibFopSLop.Avalonia.Views.EnvironmentFieldPanel"
              x:DataType="vm:EnvironmentEditorTab">
   <StackPanel Spacing="2">
@@ -15,7 +16,7 @@
           <StackPanel Margin="0,0,12,8" Spacing="2">
             <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Text12}" />
             <Button Click="OnColorClick" Padding="3" ToolTip.Tip="{Binding Hex}"
-                    AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="Opens the colour picker.">
+                    AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Hex, StringFormat='{}{0}. Opens the colour picker.'}">
               <Border Width="72" Height="24" CornerRadius="2" Background="{Binding Brush}" />
             </Button>
           </StackPanel>
@@ -29,11 +30,14 @@
             <TextBlock DockPanel.Dock="Top" Text="{Binding Label}" FontSize="{DynamicResource Text12}" />
             <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}" IsVisible="{Binding HasError}" Classes="muted" FontSize="{DynamicResource Text12}"
                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-            <Button DockPanel.Dock="Right" Content="Pick…" Margin="6,0,0,0" Click="OnTextureClick"
-                    AutomationProperties.Name="Pick a texture" AutomationProperties.HelpText="{Binding Label}" />
-            <Button DockPanel.Dock="Right" Content="Set" Margin="6,0,0,0" Command="{Binding CommitCommand}" />
+            <Button DockPanel.Dock="Right" Content="Pick…" Margin="6,0,0,0" Click="OnTextureClick" IsEnabled="{Binding $self.(views:Facts.CanChange)}"
+                    AutomationProperties.Name="{Binding Label, StringFormat='Pick {0}'}" />
+            <Button DockPanel.Dock="Right" Content="None" Margin="6,0,0,0" Command="{Binding RemoveCommand}" IsEnabled="{Binding $self.(views:Facts.CanChange)}"
+                    AutomationProperties.Name="{Binding Label, StringFormat='None: no {0}'}" />
+            <Button DockPanel.Dock="Right" Content="Set" Margin="6,0,0,0" Command="{Binding CommitCommand}" IsEnabled="{Binding $self.(views:Facts.CanChange)}"
+                    AutomationProperties.Name="{Binding Label, StringFormat='Set {0}'}" />
             <TextBox Text="{Binding Text}" FontFamily="Consolas,Menlo,monospace" FontSize="{DynamicResource Text12}"
-                     AutomationProperties.Name="{Binding Label}">
+                     PlaceholderText="{Binding Hint}" AutomationProperties.Name="{Binding Label, StringFormat='{}{0} UUID'}">
               <TextBox.KeyBindings>
                 <KeyBinding Gesture="Enter" Command="{Binding CommitCommand}" />
               </TextBox.KeyBindings>
@@ -55,7 +59,7 @@
             </Grid>
             <Slider Minimum="{Binding Minimum}" Maximum="{Binding Maximum}" Value="{Binding Value}"
                     SmallChange="{Binding SmallChange}" LargeChange="{Binding LargeChange}"
-                    Margin="0,0,0,4" AutomationProperties.Name="{Binding Label}" />
+                    Margin="0,0,0,4" IsEnabled="{Binding $self.(views:Facts.CanChange)}" AutomationProperties.Name="{Binding Label}" />
           </StackPanel>
         </DataTemplate>
       </ItemsControl.ItemTemplate>

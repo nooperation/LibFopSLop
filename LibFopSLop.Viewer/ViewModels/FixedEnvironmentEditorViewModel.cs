@@ -42,7 +42,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             _source = source;
             _inObject = inObject;
             _name = item?.Name ?? (kind == SettingsEditorKind.Sky ? "New Sky" : "New Water");
-            Fields = new EnvironmentFieldSet(kind, OnFieldChanged, OnTextureChanged);
+            Fields = new EnvironmentFieldSet(kind, OnFieldChanged, OnTextureChanged, _owner.MayShowAssetId);
             SaveCommand = new AsyncRelayCommand(() => SaveAsync(saveAs: false), () => CanSave);
             SaveAsCommand = new AsyncRelayCommand(() => SaveAsync(saveAs: true), () => CanSaveAs);
             ApplyLocalCommand = new RelayCommand(ApplyLocal, () => _active);

@@ -306,7 +306,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ? WorldPersonalSky.Fields.Select(static field => new SettingsEditorField(field.Id, field.Label, string.Empty, field.Minimum, field.Maximum)).ToArray()
                 : [];
             var texture = isSky ? new SettingsEditorTexture("cloud_id", "Cloud image", string.Empty) : new SettingsEditorTexture("normal_map", "Water image", string.Empty);
-            var set = new EnvironmentFieldSet(kind, fields, [texture], SetPersonalSkyValue, (key, id) => SetPersonalTexture(kind, key, id));
+            var set = new EnvironmentFieldSet(kind, fields, [texture], SetPersonalSkyValue, (key, id) => SetPersonalTexture(kind, key, id), MayShowAssetId);
             if (CurrentPersonalFrame(kind) is { } frame)
             {
                 set.Load(frame);

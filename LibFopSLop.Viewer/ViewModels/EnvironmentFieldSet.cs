@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using Avalonia.Media;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
 
@@ -88,11 +89,32 @@ namespace LibFopSLop.Avalonia.ViewModels
         {
             Texture = texture;
             CommitCommand = new RelayCommand(() => commit(this));
+            RemoveCommand = new RelayCommand(() =>
+            {
+                Show(Guid.Empty, mayShow: true);
+                commit(this);
+            });
         }
 
         public SettingsEditorTexture Texture { get; }
         public string Label => Texture.Label;
         public string Text { get => _text; set => SetProperty(ref _text, value ?? string.Empty); }
+
+        /// <summary>The texture in use, whose id may be hidden.</summary>
+        public Guid Id { get; private set; }
+
+        /// <summary>What an empty box stands for: no texture, or one whose id this resident may not see.</summary>
+        public string Hint => IsHidden ? ShownAssetId.HiddenText : "None";
+
+        internal bool IsHidden { get; private set; }
+
+        internal void Show(Guid id, bool mayShow)
+        {
+            Id = id;
+            IsHidden = mayShow == false && id != Guid.Empty;
+            OnPropertyChanged(nameof(Hint));
+            Text = IsHidden || id == Guid.Empty ? string.Empty : id.ToString("D");
+        }
 
         /// <summary>Why the text was not taken; empty when it was.</summary>
         public string Error
@@ -109,6 +131,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool HasError => _error.Length > 0;
         public RelayCommand CommitCommand { get; }
+        public RelayCommand RemoveCommand { get; }
     }
 
     /// <summary>One colour swatch (LLColorSwatchCtrl) over its red, green and blue rows.</summary>
@@ -170,10 +193,30 @@ namespace LibFopSLop.Avalonia.ViewModels
         private readonly Dictionary<string, EnvironmentEditorTextureRow> _textures = new(StringComparer.Ordinal);
         private readonly Action<string, float> _fieldChanged;
         private readonly Action<string, Guid> _textureChanged;
+        private readonly Func<Guid, bool> _mayShowId;
         private bool _isEditable = true;
 
-        public EnvironmentFieldSet(SettingsEditorKind kind, Action<string, float> fieldChanged, Action<string, Guid> textureChanged)
-            : this(kind, WorldSettingsEditorFields.Fields(kind), WorldSettingsEditorFields.Textures(kind), fieldChanged, textureChanged)
+        /// <summary>
+        /// The default sun (two), moon, cloud, halo, rainbow, bloom and water pictures (llsettingssky.cpp:42-44 and 145-147,
+        /// llsettingswater.cpp:66-67, indra_constants.cpp:45 and 73).
+        /// </summary>
+        private static readonly HashSet<Guid> s_defaultTextures =
+        [
+            new("32bfbcea-24b1-fb9d-1ef9-48a28a63730f"),
+            new("cce0f112-878f-4586-a2e2-a8f104bba271"),
+            new("d07f6eed-b96a-47cd-b51d-400ad4a1c428"),
+            new("1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b"),
+            new("12149143-f599-91a7-77ac-b52a3c0f59cd"),
+            new("11b4c57c-56b3-04ed-1f82-2004363882e4"),
+            new("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef"),
+            new("822ded49-9a6c-f61c-cb89-6df54f42cdf4"),
+            new("2bfd3884-7e27-69b9-ba3a-3e673f680004"),
+            new("43c32285-d658-1793-c123-bf86315de055"),
+        ];
+
+        /// <param name="mayShowId">Whether this resident may see the id of a texture; the default pictures are everybody's.</param>
+        public EnvironmentFieldSet(SettingsEditorKind kind, Action<string, float> fieldChanged, Action<string, Guid> textureChanged, Func<Guid, bool> mayShowId)
+            : this(kind, WorldSettingsEditorFields.Fields(kind), WorldSettingsEditorFields.Textures(kind), fieldChanged, textureChanged, mayShowId)
         {
         }
 
@@ -182,9 +225,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             IReadOnlyList<SettingsEditorField> fields,
             IReadOnlyList<SettingsEditorTexture> textures,
             Action<string, float> fieldChanged,
-            Action<string, Guid> textureChanged)
+            Action<string, Guid> textureChanged,
+            Func<Guid, bool> mayShowId)
         {
             Kind = kind;
+            _mayShowId = mayShowId;
             _fieldChanged = fieldChanged;
             _textureChanged = textureChanged;
             var tabs = new List<EnvironmentEditorTab>();
@@ -241,9 +286,16 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             foreach (var row in _textures.Values)
             {
-                row.Text = WorldSettingsEditorFields.GetTexture(frame, row.Texture.Key).ToString("D");
+                Show(row, WorldSettingsEditorFields.GetTexture(frame, row.Texture.Key));
                 row.Error = string.Empty;
             }
+        }
+
+        private void Show(EnvironmentEditorTextureRow row, Guid id)
+        {
+            // A playing day loads many times a second, and the question goes through the whole inventory
+            var mayShow = id == row.Id ? row.IsHidden == false : s_defaultTextures.Contains(id) || _mayShowId(id);
+            row.Show(id, mayShow);
         }
 
         public bool SetValue(string id, double value)
@@ -270,7 +322,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Dictionary<string, double> Values() => _fields.Values.ToDictionary(row => row.Field.Id, row => Math.Round(row.Value, 4));
 
-        public Dictionary<string, string> TextureValues() => _textures.Values.ToDictionary(row => row.Texture.Key, row => row.Text);
+        public Dictionary<string, string> TextureValues() => _textures.Values.ToDictionary(row => row.Texture.Key, row => row.Id.ToString("D"));
 
         private void OnRowChanged(EnvironmentEditorFieldRow row)
         {
@@ -287,7 +339,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return false;
             }
 
-            if (Guid.TryParse(row.Text.Trim(), out var id) == false)
+            var id = Guid.Empty;
+            if (string.IsNullOrWhiteSpace(row.Text))
+            {
+                // An empty box is no texture, or the hidden one that stays
+                id = row.IsHidden ? row.Id : Guid.Empty;
+            }
+            else if (Guid.TryParse(row.Text.Trim(), out id) == false)
             {
                 LastError = $"\"{row.Text}\" is not a texture UUID.";
                 row.Error = LastError;
@@ -296,7 +354,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             LastError = null;
             row.Error = string.Empty;
-            row.Text = id.ToString("D");
+            Show(row, id);
             _textureChanged(row.Texture.Key, id);
             return true;
         }

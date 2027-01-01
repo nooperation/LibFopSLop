@@ -1,3 +1,4 @@
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Protocol;
@@ -17,7 +18,7 @@ namespace LibFopSLop.Avalonia.Tests
         public void TypedNumbersMoveTheSliderInsideItsRange(string text, double expected)
         {
             var changes = new List<float>();
-            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { });
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { }, static _ => true);
             var row = set.Tabs.SelectMany(static tab => tab.Fields).First(static field => field.Minimum <= 1.25 && field.Maximum >= 2);
 
             Assert.True(row.TrySetText(text));
@@ -31,7 +32,7 @@ namespace LibFopSLop.Avalonia.Tests
         public void AnUnchangedOrUnreadableNumberKeepsEveryDigitOfTheValue()
         {
             var changes = new List<float>();
-            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { });
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, value) => changes.Add(value), static (_, _) => { }, static _ => true);
             var row = set.Tabs.SelectMany(static tab => tab.Fields).First(static field => field.Minimum <= 1.25 && field.Maximum >= 2);
             row.Load(1.23456f);
 
@@ -64,7 +65,7 @@ namespace LibFopSLop.Avalonia.Tests
         public void TheThreePartsOfAColourMakeOneSwatch()
         {
             var changes = new List<(string Id, float Value)>();
-            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (id, value) => changes.Add((id, value)), (_, _) => { });
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (id, value) => changes.Add((id, value)), (_, _) => { }, _ => true);
             set.Load(Empty);
             var tab = set.Tabs[0];
 
@@ -101,6 +102,38 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Equal(-1.05f, WorldSettingsEditorFields.Get(SettingsEditorKind.Water, Empty, "wave1_direction.0"), 4);
             var frame = WorldSettingsEditorFields.Set(SettingsEditorKind.Water, Empty, "wave1_direction.1", 2f);
             Assert.Equal([1.05f, -2f], WorldPersonalSky.ReadValues(frame, "wave1_direction")!);
+        }
+
+        [Fact]
+        public void ATextureWhoseIdIsHiddenStaysUntilAnotherOneIsSet()
+        {
+            var changes = new List<Guid>();
+            var cloud = Guid.NewGuid();
+            var set = new EnvironmentFieldSet(SettingsEditorKind.Sky, (_, _) => { }, (_, id) => changes.Add(id), id => id != cloud);
+            set.Load(WorldSettingsEditorFields.SetTexture(Empty, "cloud_id", cloud));
+            var row = set.Tabs.SelectMany(static tab => tab.Textures).Single(static texture => texture.Texture.Key == "cloud_id");
+            Assert.Equal(string.Empty, row.Text);
+            Assert.Equal(ShownAssetId.HiddenText, row.Hint);
+
+            row.CommitCommand.Execute(null);
+            Assert.Equal(cloud, row.Id);
+
+            row.RemoveCommand.Execute(null);
+            Assert.Equal("None", row.Hint);
+            Assert.False(row.HasError);
+
+            var typed = Guid.NewGuid();
+            row.Text = typed.ToString();
+            row.CommitCommand.Execute(null);
+            Assert.Equal(typed.ToString(), row.Text);
+            Assert.Equal([cloud, Guid.Empty, typed], changes);
+
+            row.Text = string.Empty;
+            Assert.Equal("None", row.Hint);
+            row.Text = "cloud";
+            row.CommitCommand.Execute(null);
+            Assert.True(row.HasError);
+            Assert.Equal(typed, row.Id);
         }
 
         [Fact]

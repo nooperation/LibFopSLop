@@ -56,8 +56,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _source = source;
             _inObject = inObject;
             _name = item?.Name ?? "New Day Cycle";
-            SkyFields = new EnvironmentFieldSet(SettingsEditorKind.Sky, OnFieldChanged, OnTextureChanged);
-            WaterFields = new EnvironmentFieldSet(SettingsEditorKind.Water, OnFieldChanged, OnTextureChanged);
+            SkyFields = new EnvironmentFieldSet(SettingsEditorKind.Sky, OnFieldChanged, OnTextureChanged, _owner.MayShowAssetId);
+            WaterFields = new EnvironmentFieldSet(SettingsEditorKind.Water, OnFieldChanged, OnTextureChanged, _owner.MayShowAssetId);
             Tracks =
             [
                 new(4, "Sky 4"),

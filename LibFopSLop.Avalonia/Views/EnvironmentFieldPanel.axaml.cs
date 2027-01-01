@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -21,7 +22,11 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnColorClick(object? sender, RoutedEventArgs e)
         {
-            if (sender is Control { DataContext: EnvironmentEditorColorRow row } && FindHost() is var (window, session))
+            if (Facts.GetCanChange(this) == false)
+            {
+                SayAside.Say(this, "Read-only.");
+            }
+            else if (sender is Control { DataContext: EnvironmentEditorColorRow row } && FindHost() is var (window, session))
             {
                 ColorPickerWindow.Open(window, session, row.Color, row.SetColor);
             }

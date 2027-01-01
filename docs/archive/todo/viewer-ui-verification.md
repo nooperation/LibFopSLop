@@ -40,6 +40,12 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Sky, water and day cycle editors** (AI3, FR7, 2027-01-01). Copies of what was showing in Dore; nothing applied or saved.
+  - AI3. Their texture ids follow the same rule (`EnvironmentFieldSet`); the default sky and water pictures stay shown. An empty box means no texture, where it was
+    an error before, and "None" removes one. A hidden id was only unit tested.
+  - FR7. While a day cycle plays or stands between keyframes all its tabs were disabled, so nothing could be looked up. The tabs can be opened, the numbers and
+    ids read; sliders and buttons stay disabled, and a colour says "Read-only.".
+  - The buttons beside a texture were all called "Pick a texture" and "Set"; now "Pick Cloud texture". A colour has its value in the help text.
 - **Asset ids only with full permissions** (AI2, 2027-01-01). One full and one restricted texture and animation, and a full sound, in Dore; About Land as a visitor.
   - "Copy asset UUID" and the id itself were there for every item. Without copy, modify and transfer (Library items excepted) the menu entry and the buttons are
     now disabled and the id reads "Hidden: shown only with full permissions" (`Services/ShownAssetId.cs`; `llinventorybridge.cpp:942`): inventory menu, item
