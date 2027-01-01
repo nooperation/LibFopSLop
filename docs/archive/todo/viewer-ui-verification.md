@@ -51,7 +51,8 @@ with a UI Automation client that listens as a screen reader does.
     Down at the bottom), the folder picker, the items in a notecard, and "Show in folder" of the inventory search.
   - TB5. The main volume was called "Master volume volume". A test looks for words said twice.
   - TB6. "Show in folder", and an item found with the quick switcher, showed the row in the tree but left the focus behind, or nowhere. It goes to the row
-    now, and waits for one whose folder is only being opened (5 of 5 tries).
+    now, and waits for one whose folder is only being opened. 8 of 8 tries ended at the right row; in 3 of them nothing had the focus for up to
+    a second, while the folder was read again and its rows replaced, until `KeepPlace` put it back.
   - Not tried: the folder picker and a notecard with items after TB4.
 - **What comes while somebody writes** (IW1-IW5, 2027-01-01). Tried signed in to Dore with made-up offers, dialogs and page requests.
   - IW1. **Offers, dialogs of scripts and their questions for permissions took the keyboard** from who was writing: the rest of the sentence went into them,
