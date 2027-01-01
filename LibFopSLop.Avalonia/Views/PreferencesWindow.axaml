@@ -135,21 +135,16 @@
                       AutomationProperties.Name="Chat text size"
                       AutomationProperties.HelpText="You can also hold Ctrl and turn the mouse wheel over a transcript." />
             <CheckBox Content="Show timestamps in transcripts"
-                      IsChecked="{Binding ShowTimestamps}"
-                      AutomationProperties.Name="Show timestamps" />
+                      IsChecked="{Binding ShowTimestamps}" />
             <CheckBox Content="Use a 24-hour clock"
-                      IsChecked="{Binding Use24HourClock}"
-                      AutomationProperties.Name="Use 24 hour clock" />
+                      IsChecked="{Binding Use24HourClock}" />
             <CheckBox Content="Tell my own time for times such as &quot;8pm SLT&quot;"
                       IsChecked="{Binding LinkGridTimes}"
-                      AutomationProperties.Name="Tell my own time for times in Second Life time"
                       AutomationProperties.HelpText="In chat, notices and profiles. Point at the time to read yours, click it for a reminder." />
             <CheckBox Content="Show seconds in timestamps"
-                      IsChecked="{Binding ShowSeconds}"
-                      AutomationProperties.Name="Show seconds" />
+                      IsChecked="{Binding ShowSeconds}" />
             <CheckBox Content="Mark where another day and where unread messages begin"
-                      IsChecked="{Binding ShowChatDividers}"
-                      AutomationProperties.Name="Mark days and unread messages" />
+                      IsChecked="{Binding ShowChatDividers}" />
             <CheckBox Content="Show a card about a person when the pointer rests on them"
                       IsChecked="{Binding ShowPersonCards}"
                       ToolTip.Tip="In the chat, the list of chats, nearby people and friends"
@@ -159,16 +154,14 @@
                       ToolTip.Tip="For example &quot;Touch me for the menu (×5)&quot;. The saved chat log has every line."
                       AutomationProperties.Name="Show what an object says again and again as one line with a count" />
             <CheckBox Content="Automatically scroll to new messages"
-                      IsChecked="{Binding AutoScroll}"
-                      AutomationProperties.Name="Automatically scroll transcripts" />
+                      IsChecked="{Binding AutoScroll}" />
             <TextBlock Text="Script errors" Classes="subheading" />
             <CheckBox Content="Show errors from my scripts"
                       IsChecked="{Binding ShowScriptErrors}"
                       AutomationProperties.Name="Show errors from my scripts" />
             <CheckBox Content="Show script errors in the Script Debug window instead of nearby chat"
                       IsChecked="{Binding ScriptErrorsInWindow}"
-                      IsEnabled="{Binding ShowScriptErrors}"
-                      AutomationProperties.Name="Show script errors in the Script Debug window" />
+                      IsEnabled="{Binding ShowScriptErrors}" />
             <TextBlock Text="Editing scripts in another program" Classes="subheading" />
             <TextBox Text="{Binding ExternalEditor}" PlaceholderText="Whatever Windows opens .lsl files with"
                      AutomationProperties.Name="Program to edit scripts with" />
@@ -204,7 +197,7 @@
                       Content="Reset to defaults"
                       Command="{Binding ResetColorPaletteCommand}"
                       Margin="8,0,0,0"
-                      AutomationProperties.Name="Reset theme colors to defaults"
+                      AutomationProperties.Name="Reset to defaults: the theme colors"
                       AutomationProperties.HelpText="Resets every color in the selected theme." />
             </Grid>
             <TextBlock Text="{Binding ColorErrorText}"
@@ -255,15 +248,13 @@
                       AutomationProperties.Name="Announce instant messages" />
             <CheckBox Content="Announce system messages" IsChecked="{Binding AnnounceSystemMessages}"
                       AutomationProperties.Name="Announce system messages" />
-            <CheckBox Content="Announce notifications and offers" IsChecked="{Binding AnnounceNotifications}"
-                      AutomationProperties.Name="Announce notifications" />
+            <CheckBox Content="Announce notifications and offers" IsChecked="{Binding AnnounceNotifications}" />
             <CheckBox Content="Announce residents entering and leaving the region"
                       IsChecked="{Binding AnnounceRegionPresence}"
                       AutomationProperties.Name="Announce residents entering and leaving the region" />
             <CheckBox Content="Announce the parcel I enter" IsChecked="{Binding AnnounceParcels}"
                       AutomationProperties.HelpText="Writes the name of each parcel in nearby chat when you walk or teleport onto it." />
-            <CheckBox Content="Only announce when the viewer is not the active window" IsChecked="{Binding AnnounceOnlyWhenUnfocused}"
-                      AutomationProperties.Name="Only announce when the viewer is inactive" />
+            <CheckBox Content="Only announce when the viewer is not the active window" IsChecked="{Binding AnnounceOnlyWhenUnfocused}" />
             <CheckBox Content="Announce typing indicators" IsChecked="{Binding AnnounceTypingIndicators}"
                       AutomationProperties.Name="Announce typing indicators" />
             <Separator />
@@ -285,8 +276,7 @@
             <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
                     Value="{Binding Volume}"
                     AutomationProperties.Name="Speech volume" />
-            <CheckBox Content="Also announce messages that you send" IsChecked="{Binding SpeakSentMessages}"
-                      AutomationProperties.Name="Announce sent messages" />
+            <CheckBox Content="Also announce messages that you send" IsChecked="{Binding SpeakSentMessages}" />
             <TextBlock Text="The test button uses the last saved settings. Select Save first to hear unsaved changes."
                        Classes="muted"
                        TextWrapping="Wrap"
@@ -315,7 +305,6 @@
                       AutomationProperties.HelpText="Lite mode and more: the world is drawn in turns, a part in each frame, and the picture follows the camera in between, so looking around stays smooth on an old computer. Things at the edge of the view may arrive a moment late. A 48 metre draw distance and fewer avatars in full detail. Turning it off goes back to lite mode. Also in the View menu." />
             <CheckBox Content="Choose 3D quality automatically from the graphics card"
                       IsChecked="{Binding QualityAuto}"
-                      AutomationProperties.Name="Automatic 3D quality"
                       AutomationProperties.HelpText="Picks Low, Balanced or High from the GPU name when the 3D view starts. Ultra is manual only. Turn off to keep a manual preset." />
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Text="Name tags" VerticalAlignment="Center" />
@@ -325,8 +314,7 @@
                           AutomationProperties.Name="Name tags"
                           AutomationProperties.HelpText="Off hides name tags. On shows the display name and username above residents in the 3D view. Show briefly fades each tag out ten seconds after the resident comes into view; chat brings it back." />
             </StackPanel>
-            <CheckBox Content="Show how far away people are in their name tags" IsChecked="{Binding NameTagDistance}"
-                      AutomationProperties.Name="Distance in name tags" />
+            <CheckBox Content="Show how far away people are in their name tags" IsChecked="{Binding NameTagDistance}" />
             <StackPanel Orientation="Horizontal" Spacing="8">
               <TextBlock Text="Frames of the 3D view on battery power" VerticalAlignment="Center" />
               <ComboBox ItemsSource="{Binding BatteryFrameRateOptions}" SelectedIndex="{Binding BatteryFrameRateIndex}" MinWidth="180"
@@ -339,7 +327,6 @@
             </StackPanel>
             <CheckBox Content="Show nearby chat in bubbles under name tags"
                       IsChecked="{Binding UseChatBubbles}"
-                      AutomationProperties.Name="Show chat bubbles"
                       AutomationProperties.HelpText="Off by default, as in the official viewer. Shows each resident's recent nearby chat and typing indicator below their name tag." />
             <TextBlock Text="Double click on land" FontWeight="SemiBold" />
             <TextBlock Text="The official walk_to/teleport_to mouse bindings. No action leaves the second click behaving like a normal click; Move starts the walking autopilot to the clicked point; Teleport moves you there within the region."
@@ -351,11 +338,9 @@
                       AutomationProperties.HelpText="Chooses what a double click on land or an object does: nothing, walk to the clicked point, or teleport to it." />
             <CheckBox Content="Use billboard impostors for distant residents"
                       IsChecked="{Binding AvatarImpostors}"
-                      AutomationProperties.Name="Distant avatar impostors"
                       AutomationProperties.HelpText="Renders the farthest residents beyond 18 metres as cached pictures instead of fully animated avatars. Saves rendering work in crowds; turn off to keep every resident fully animated at any distance." />
             <CheckBox Content="Use HDR tone mapping"
                       IsChecked="{Binding Tonemap}"
-                      AutomationProperties.Name="HDR tone mapping"
                       AutomationProperties.HelpText="Renders the 3D scene to a half-float target and applies exposure plus ACES filmic tone mapping before converting to sRGB, as the official viewer's post pipeline does. Improves the treatment of bright skies and water highlights; unsupported GPUs fall back to the standard target automatically." />
             <TextBlock Text="Anti-aliasing" FontWeight="SemiBold" />
             <TextBlock Text="The official RenderFSAAType. FXAA is the single-pass post filter this client has always used. SMAA runs the official three-pass edge-detect, blend-weight and neighborhood-blend chain after tone mapping and sharpening; it keeps more edge detail without FXAA's blur. A GPU or context that cannot compile the SMAA shaders falls back to FXAA automatically."
@@ -377,7 +362,6 @@
             </Grid>
             <CheckBox Content="Use depth of field"
                       IsChecked="{Binding DepthOfField}"
-                      AutomationProperties.Name="Depth of field"
                       AutomationProperties.HelpText="Applies the official post-process depth-of-field effect: a circle-of-confusion map from the scene depth, a circular bokeh blur and a combine pass focused on the camera's focus point (the alt-zoom target). Off by default; costs GPU fill rate while enabled." />
             <CheckBox Content="Switch to shared environment after teleport"
                       IsChecked="{Binding SwitchToSharedEnvironment}"
@@ -385,7 +369,6 @@
                       AutomationProperties.HelpText="A teleport drops your personal sky, water or day cycle and shows the region's environment again, as the official viewer does by default." />
             <CheckBox Content="Use screen-space reflections"
                       IsChecked="{Binding ScreenSpaceReflections}"
-                      AutomationProperties.Name="Screen-space reflections"
                       AutomationProperties.HelpText="Applies the official screen-space reflections: glossy surfaces trace their reflection through the previous frame's image and depth, so nearby avatars and moving objects appear in reflections that the probes miss. Off by default; needs HDR tone mapping and costs GPU time on glossy surfaces." />
             <StackPanel Orientation="Horizontal" Spacing="8">
               <TextBlock Text="Particles" VerticalAlignment="Center" />
@@ -413,7 +396,6 @@
                       AutomationProperties.HelpText="Chooses the complexity limit above which remote avatars render as jelly dolls. Unlimited never simplifies any resident." />
             <CheckBox Content="Colour jelly dolls with the muted-avatar spectrum"
                       IsChecked="{Binding ColorizeJellyDolls}"
-                      AutomationProperties.Name="Colour jelly dolls"
                       AutomationProperties.HelpText="Uses the UUID-derived muted-avatar colour for jelly dolls instead of the official grey. The official viewer only enables this in special colourised builds." />
             <TextBlock Text="Complexity limit applies to" FontWeight="SemiBold" />
             <TextBlock Text="The official RenderAvatarComplexityMode. “Always show friends” spares friends from the complexity and attachment-area limits; “Only show friends” also draws every other resident as a jelly doll."
@@ -567,7 +549,7 @@
                       AutomationProperties.HelpText="All sound in this viewer: every category below is scaled by it." />
               <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding MasterVolume, StringFormat='{}{0:0}'}" VerticalAlignment="Center" MinWidth="28" />
               <CheckBox Grid.Row="0" Grid.Column="3" Content="Mute all" IsChecked="{Binding MuteAudio}" Margin="8,0,0,0"
-                        AutomationProperties.Name="Mute master volume" />
+                        AutomationProperties.Name="Mute all sound" />
               <TextBlock Grid.Row="1" Grid.Column="0" Text="Buttons" VerticalAlignment="Center" />
               <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding UiVolume}" Margin="8,0"
                       AutomationProperties.Name="Buttons volume"
@@ -616,16 +598,12 @@
                       AutomationProperties.Name="Mute when minimized"
                       AutomationProperties.HelpText="Silences all sound while the viewer window is not active." />
             <CheckBox Content="Play gesture sounds from other residents" IsChecked="{Binding EnableGestureSounds}"
-                      AutomationProperties.Name="Gesture sounds"
                       AutomationProperties.HelpText="Plays the sounds other residents' gestures trigger." />
             <CheckBox Content="Play collision sounds" IsChecked="{Binding EnableCollisionSounds}"
-                      AutomationProperties.Name="Collision sounds"
                       AutomationProperties.HelpText="Plays the material sounds of objects bumping into each other." />
             <CheckBox Content="Play a sound when a new conversation starts" IsChecked="{Binding PlaySoundNewConversation}"
-                      AutomationProperties.Name="New conversation sound"
                       AutomationProperties.HelpText="Plays a chime when someone starts an instant message or group chat with you, except in Do Not Disturb." />
             <CheckBox Content="Play a sound when chat mentions me" IsChecked="{Binding PlaySoundChatMention}"
-                      AutomationProperties.Name="Chat mention sound"
                       AutomationProperties.HelpText="Plays the mention sound instead of the new message chime when a resident's chat or message mentions you, except in Do Not Disturb." />
             <TextBlock Text="Also play a sound for" FontWeight="SemiBold" />
             <ItemsControl ItemsSource="{Binding MessageSoundOptions}" AutomationProperties.Name="Also play a sound for">
@@ -682,7 +660,6 @@
             <CheckBox Content="Toggle speak on/off with the Speak button" IsChecked="{Binding PushToTalkToggle}"
                       IsEnabled="{Binding PttEnabled}"
                       ToolTip.Tip="When in toggle mode, press and release the trigger key ONCE to switch your microphone on or off. When not in toggle mode, the microphone broadcasts your voice only while the trigger is being held down."
-                      AutomationProperties.Name="Toggle speak"
                       AutomationProperties.HelpText="When in toggle mode, press and release Speak or the middle mouse button once to switch your microphone on or off. Otherwise your voice is sent only while it is held down." />
             <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="8">
               <TextBlock Grid.Row="0" Text="Noise suppression" VerticalAlignment="Center" />
@@ -734,16 +711,12 @@
                       AutomationProperties.Name="Auto-complete gestures in nearby chat"
                       AutomationProperties.HelpText="Typing a slash lists the active gesture triggers that start with what you typed." />
             <CheckBox Content="Open the chats of the last session again at sign-in" IsChecked="{Binding ReopenChats}"
-                      AutomationProperties.Name="Open the chats of the last session again"
                       AutomationProperties.HelpText="Instant messages and group chats you had open. A chat you closed stays closed." />
             <CheckBox Content="Keep messages I have not sent for the next session" IsChecked="{Binding KeepDrafts}"
-                      AutomationProperties.Name="Keep unsent messages"
                       AutomationProperties.HelpText="Stored unprotected on this computer. The text is in the box again when that chat opens." />
             <CheckBox Content="Flash the taskbar button for instant messages, mentions and alert texts" IsChecked="{Binding FlashTaskbar}"
-                      AutomationProperties.Name="Flash the taskbar button"
                       AutomationProperties.HelpText="Only while another program is in front, and not during Do Not Disturb." />
             <CheckBox Content="Show those messages in a small window in the corner of the screen" IsChecked="{Binding ShowMessagePopups}"
-                      AutomationProperties.Name="Show messages in the corner of the screen"
                       AutomationProperties.HelpText="Only while another program is in front, with a box to answer. Not during Do Not Disturb, over a program that fills the screen or during a presentation." />
             <CheckBox Content="Unread messages and buttons on the taskbar button" IsChecked="{Binding ShowTaskbarState}"
                       IsVisible="{Binding CanMinimizeToNotificationArea}"
@@ -769,8 +742,7 @@
                       AutomationProperties.Name="Sign in again by itself when the connection is lost"
                       AutomationProperties.HelpText="Tries up to ten times, waiting longer each time. Not after you sign out, or when the grid disconnects you on purpose." />
             <TextBlock Text="Do Not Disturb by the clock" FontWeight="SemiBold" />
-            <CheckBox Content="Turn it on and off by itself" IsChecked="{Binding QuietHours}"
-                      AutomationProperties.Name="Turn Do Not Disturb on and off by itself"
+            <CheckBox Content="Turn Do Not Disturb on and off by itself" IsChecked="{Binding QuietHours}"
                       AutomationProperties.HelpText="By the clock of this computer. If you change it by hand meanwhile, it stays as you set it until the next time." />
             <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding QuietHours}" Margin="24,0,0,0">
               <TextBlock Text="From" VerticalAlignment="Center" />
@@ -864,53 +836,37 @@
             </StackPanel>
             <TextBlock Text="RestrainedLove (RLV)" FontWeight="SemiBold" />
             <CheckBox Content="Let scripts in my objects restrict and control the viewer (RLV)" IsChecked="{Binding RlvEnabled}"
-                      AutomationProperties.Name="Enable RLV"
                       AutomationProperties.HelpText="Objects you own can then block chat, teleports, standing up and more, and can sit, teleport or dress your avatar. Turning it off removes every restriction." />
             <CheckBox Content="Show RLV command lines in nearby chat" IsChecked="{Binding RlvShowCommands}"
-                      AutomationProperties.Name="Show RLV command lines"
                       AutomationProperties.HelpText="Shows the @ commands your objects send instead of hiding them." />
             <CheckBox Content="Answer RLV queries other residents send by instant message" IsChecked="{Binding RlvAnswerInstantMessageQueries}"
-                      AutomationProperties.Name="Answer RLV instant message queries"
                       AutomationProperties.HelpText="Replies to @version, @list, @except and @stopim sent to you by instant message. You are asked before your restriction list is sent." />
             <CheckBox Content="Split long redirected chat over several messages" IsChecked="{Binding RlvSplitRedirectedChat}"
-                      AutomationProperties.Name="Split long redirected chat"
                       AutomationProperties.HelpText="When a script redirects your chat to a channel, a line too long for one message is sent in parts instead of being cut." />
             <CheckBox Content="Let ((double-bracketed)) chat through while chat is restricted" IsChecked="{Binding RlvAllowOocChat}"
-                      AutomationProperties.Name="Allow out-of-character chat"
                       AutomationProperties.HelpText="While a script blocks your chat, a line written ((like this)) is still sent and shown." />
             <CheckBox Content="Show &quot;...&quot; for chat I may not send or read" IsChecked="{Binding RlvShowEllipsis}"
-                      AutomationProperties.Name="Show ellipsis for blocked chat"
                       AutomationProperties.HelpText="When off, blocked chat lines are left out instead of shown as three dots." />
             <CheckBox Content="Let scripts wear #RLV objects that name no attachment point" IsChecked="{Binding RlvSharedWear}"
-                      AutomationProperties.Name="Shared wear"
                       AutomationProperties.HelpText="An object under #RLV whose name and folder name have no attachment point is worn at its usual point. When off, such objects are skipped and the next option names the point for you." />
             <CheckBox Content="Add the attachment point to #RLV items when I wear them" IsChecked="{Binding RlvRenameSharedItemsOnWear}"
                       IsEnabled="{Binding !RlvSharedWear}"
-                      AutomationProperties.Name="Rename worn #RLV items"
                       AutomationProperties.HelpText="Only while the option above is off: a worn item under #RLV whose name and folder name have no attachment point gets one, for example (chest), so scripts can put it back on the same point later." />
             <CheckBox Content="Keep folders offered for #RLV in my normal inventory" IsChecked="{Binding RlvForbidGiveToRlv}"
-                      AutomationProperties.Name="Forbid give to #RLV"
                       AutomationProperties.HelpText="Folders that objects offer for your #RLV folder are saved like any other offer instead." />
             <CheckBox Content="Never let objects lock my environment settings" IsChecked="{Binding RlvNoSetEnv}"
-                      AutomationProperties.Name="No setenv"
                       AutomationProperties.HelpText="Scripts cannot use @setenv to stop you changing your sky and water settings." />
             <CheckBox Content="Accept RLV commands from temporary attachments" IsChecked="{Binding RlvTemporaryAttachments}"
-                      AutomationProperties.Name="Temporary attachments"
                       AutomationProperties.HelpText="Objects an experience attaches for a while can restrict you like your own attachments." />
             <CheckBox Content="Do not tell scripts about locked clothing layers" IsChecked="{Binding RlvHideLockedLayers}"
-                      AutomationProperties.Name="Hide locked layers from scripts"
                       AutomationProperties.HelpText="A script that asks what you are wearing is told a layer is empty when nothing on it can be taken off. The object that locked the layer still sees it." />
             <CheckBox Content="Do not tell scripts about locked attachments" IsChecked="{Binding RlvHideLockedAttachments}"
-                      AutomationProperties.Name="Hide locked attachments from scripts"
                       AutomationProperties.HelpText="A script that asks what you have attached is told a point is empty when nothing on it can be detached. The object that locked it still sees it." />
             <CheckBox Content="Show others that I am typing while my chat is redirected" IsChecked="{Binding RlvShowRedirectedChatTyping}"
-                      AutomationProperties.Name="Show typing while chat is redirected"
                       AutomationProperties.HelpText="When a script sends your chat to a channel, people nearby still see you type." />
             <CheckBox Content="Click through objects a script keeps me from touching" IsChecked="{Binding RlvTouchThisIgnoresClicks}"
-                      AutomationProperties.Name="Click through blocked objects"
                       AutomationProperties.HelpText="Clicks reach what is behind an object that a script blocked by name, instead of stopping at it." />
-            <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}"
-                      AutomationProperties.Name="Log conversations" />
+            <CheckBox Content="Log conversations to disk" IsChecked="{Binding LogChat}" />
             <StackPanel Orientation="Horizontal" Spacing="8">
               <TextBlock Text="Keep saved chats" VerticalAlignment="Center" />
               <ComboBox ItemsSource="{Binding KeepChatsOptions}" SelectedIndex="{Binding KeepChatsIndex}" MinWidth="130" AutomationProperties.Name="Keep saved chats" />
@@ -955,7 +911,6 @@
             <CheckBox Content="Accept notecards, landmarks and pictures without asking" IsChecked="{Binding AutoAcceptInventoryOffers}"
                       AutomationProperties.HelpText="They go to the folder of their type, and a line in nearby chat names them. Everything else is still offered. Items you decline from people who are not friends stay declined." />
             <CheckBox Content="Open them right away" IsChecked="{Binding OpenAcceptedItems}" IsEnabled="{Binding AutoAcceptInventoryOffers}" Margin="24,0,0,0"
-                      AutomationProperties.Name="Open notecards, landmarks and pictures I accept without asking"
                       AutomationProperties.HelpText="At most five in ten seconds; the rest stays in the inventory." />
             <CheckBox Content="Tell me what came in while I was away" IsChecked="{Binding TellsWhatCameWhileAway}"
                       AutomationProperties.HelpText="One line in nearby chat when you come back: who wrote to you, busy group chats, notices and payments." />

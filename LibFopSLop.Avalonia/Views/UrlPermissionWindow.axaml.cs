@@ -48,6 +48,7 @@ namespace LibFopSLop.Avalonia.Views
             SetButton(BlockDomainButton, $"Always block {blockDomain}");
             SetButton(BlockAddressButton, "Always block this exact address");
             // The harmless answer has the focus, so a stray Enter or Space does not connect.
+            SpokenQuestion.Explain(BlockButton, request.Reason, $"The address is on {request.Safety.Host}.", request.Note);
             Opened += (_, _) => BlockButton.Focus();
         }
 

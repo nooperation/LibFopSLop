@@ -27,9 +27,9 @@
       <TextBlock Grid.Row="3" Text="JPEG quality" VerticalAlignment="Center" />
       <Slider x:Name="JpegQuality" Grid.Row="3" Grid.Column="1" Minimum="1" Maximum="100" Value="75" AutomationProperties.Name="JPEG quality" />
     </Grid>
-    <CheckBox x:Name="IncludeInterface" Content="Include interface (name tags, hover text, beacons)" AutomationProperties.Name="Include interface" />
+    <CheckBox x:Name="IncludeInterface" Content="Include interface (name tags, hover text, beacons)" />
     <CheckBox x:Name="IncludeHud" Content="Include HUD attachments" AutomationProperties.Name="Include HUD attachments" />
-    <CheckBox x:Name="HideAvatars" Content="Leave out avatars, also your own" AutomationProperties.Name="Leave out avatars" />
+    <CheckBox x:Name="HideAvatars" Content="Leave out avatars, also your own" />
     <DockPanel>
       <Button x:Name="FolderButton" DockPanel.Dock="Right" Content="Folder…" AutomationProperties.Name="Choose the folder for snapshots to disk" />
       <Button x:Name="ShowFolderButton" DockPanel.Dock="Right" Content="Show" Margin="6,0" AutomationProperties.Name="Show the folder for snapshots to disk" />

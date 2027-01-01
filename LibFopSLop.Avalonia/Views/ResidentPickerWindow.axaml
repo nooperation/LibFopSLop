@@ -22,7 +22,7 @@
                  AutomationProperties.Name="Resident name"
                  AutomationProperties.HelpText="Typing filters friends and nearby residents. Press Enter to search all of Second Life." />
         <Button Grid.Column="1" Content="Search everyone" Click="OnSearchClick" IsEnabled="{Binding CanSearch}"
-                AutomationProperties.Name="Search all of Second Life" />
+                AutomationProperties.Name="Search everyone in Second Life" />
       </Grid>
     </StackPanel>
 

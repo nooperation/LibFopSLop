@@ -1256,6 +1256,9 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **The focus** stays where it was when rows are removed or buttons disabled (`KeepPlace`). After a removal choose the next row with `ChooseNear`,
   unless choosing does something. Find the row of an event with `FindAncestorOfType<…>(includeSelf: true)`: with the keyboard the row is the source.
 - **Questions** go over `DialogOwner`, the window in use: the focus goes back to the owner.
+- **Questions are heard**: give the text to the control the window begins at with `SpokenQuestion.Explain`.
+- **Names** for screen readers have the words that are shown in them, more may follow. Without `AutomationProperties.Name` the label is read.
+- **Tab** goes through a `DockPanel` as it is read (`DockTabOrder`). Write the children of a `Grid` in the order of its rows and columns.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.

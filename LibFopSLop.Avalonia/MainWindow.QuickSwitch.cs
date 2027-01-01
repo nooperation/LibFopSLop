@@ -767,7 +767,7 @@ public partial class MainWindow
         {
             if (control is CheckBox or ComboBox or Slider
                 && control.IsEnabled
-                && AutomationProperties.GetName(control) is { Length: > 0 } name
+                && SpokenName(control) is { Length: > 0 } name
                 && known.Add(name))
             {
                 var isOption = control.GetLogicalAncestors().Contains(WorldViewOptions);
@@ -780,6 +780,9 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>What a screen reader calls a setting: its label, unless it was given a name of its own.</summary>
+    private static string? SpokenName(Control control) => AutomationProperties.GetName(control) ?? (control as ContentControl)?.Content as string;
+
     /// <summary>Goes to a setting without changing it: a box to tick is only marked, a list is opened.</summary>
     private void GoToWorldViewSetting(Control setting, bool isOption)
     {
@@ -789,7 +792,7 @@ public partial class MainWindow
             WorldViewMenuButton.IsChecked = true;
         }
 
-        DiagnosticsHub.Record("window", "Went to a setting of the world view.", new { name = AutomationProperties.GetName(setting), isOption });
+        DiagnosticsHub.Record("window", "Went to a setting of the world view.", new { name = SpokenName(setting), isOption });
         // It has a place only after the view was laid out
         Dispatcher.UIThread.Post(
             () =>

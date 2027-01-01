@@ -30,10 +30,8 @@
 
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,10,0,0">
       <Button Content="Play in world" Command="{Binding PlayInWorldCommand}"
-              AutomationProperties.Name="Play sound in world"
               AutomationProperties.HelpText="Plays the sound at your avatar; nearby residents can hear it." />
       <Button Content="Preview locally" Command="{Binding PreviewLocalCommand}"
-              AutomationProperties.Name="Preview sound locally"
               AutomationProperties.HelpText="Plays the sound through your computer only." />
       <Button Content="Stop preview" Command="{Binding StopPreviewCommand}" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />

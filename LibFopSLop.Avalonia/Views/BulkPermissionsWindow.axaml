@@ -14,7 +14,7 @@
     <TextBlock Text="Change permissions on these kinds of items inside the selected objects:" TextWrapping="Wrap" />
     <WrapPanel x:Name="TypePanel" AutomationProperties.Name="Item types" />
     <StackPanel Orientation="Horizontal" Spacing="8">
-      <Button Content="All" Click="OnAllClick" AutomationProperties.Name="Select every item type" />
+      <Button Content="All" Click="OnAllClick" AutomationProperties.Name="All item types" />
       <Button Content="Clear" Click="OnClearClick" AutomationProperties.Name="Clear every item type" />
     </StackPanel>
     <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="4">

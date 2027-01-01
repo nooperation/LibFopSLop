@@ -15,7 +15,7 @@
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Spacing="6">
       <StackPanel Orientation="Horizontal" Spacing="12">
-        <CheckBox Content="Days" IsChecked="{Binding ShowDays}" AutomationProperties.Name="Show day cycles" />
+        <CheckBox Content="Days" IsChecked="{Binding ShowDays}" AutomationProperties.Name="Days: show day cycles" />
         <CheckBox Content="Skies" IsChecked="{Binding ShowSkies}" AutomationProperties.Name="Show skies" />
         <CheckBox Content="Water" IsChecked="{Binding ShowWater}" AutomationProperties.Name="Show water" />
       </StackPanel>
@@ -24,16 +24,16 @@
     <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
       <TextBlock Text="{Binding ActiveText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
       <DockPanel>
-        <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" Margin="8,0,0,0" />
         <StackPanel Orientation="Horizontal" Spacing="8">
           <Button Content="Apply Only To Myself" Command="{Binding ApplyCommand}"
-                  AutomationProperties.Name="Apply the selected environment only to yourself" />
+                  AutomationProperties.Name="Apply only to myself: the selected environment" />
           <Button Content="Use Shared" Command="{Binding UseSharedCommand}"
                   ToolTip.Tip="Return to the parcel or region environment"
-                  AutomationProperties.Name="Use the shared environment" />
+                  AutomationProperties.Name="Use shared environment" />
         </StackPanel>
       </DockPanel>
       <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" Margin="8,0,0,0" />
         <StackPanel Orientation="Horizontal" Spacing="8">
           <Button Content="Edit…" Command="{Binding EditCommand}"
                   ToolTip.Tip="Edit the selected sky or water" AutomationProperties.Name="Edit the selected environment" />

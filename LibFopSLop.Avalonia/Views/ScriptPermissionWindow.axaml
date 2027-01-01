@@ -34,8 +34,7 @@
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
         <Button x:Name="BlockOwnerButton" Content="Block owner…" Click="OnBlockOwnerClick"
                 ToolTip.Tip="None of their objects can ask you anything any more." />
-        <Button Content="Block object" Click="OnMuteClick"
-                AutomationProperties.Name="Block this object" />
+        <Button Content="Block object" Click="OnMuteClick" />
         <Button x:Name="DenyButton" Content="Deny" Click="OnDenyClick" MinWidth="100"
                 AutomationProperties.Name="Deny all permissions"
                 AutomationProperties.HelpText="Denies the request without granting anything." />

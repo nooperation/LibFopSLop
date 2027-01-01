@@ -377,7 +377,7 @@
               <TextBox x:Name="RenameBox" MinWidth="220" FontFamily="Consolas, Cascadia Mono, monospace"
                        KeyDown="OnRenameBoxKeyDown" LostFocus="OnRenameBoxLostFocus"
                        AutomationProperties.Name="New name" />
-              <TextBlock x:Name="RenameHint" Classes="muted" FontSize="{DynamicResource Text12}" />
+              <TextBlock x:Name="RenameHint" AutomationProperties.LiveSetting="Polite" Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>
           </Border>
         </Popup>
@@ -399,8 +399,7 @@
         <DockPanel Grid.Row="2" Height="140" IsVisible="{Binding IsScript}">
           <Border x:Name="QuickFixBar" DockPanel.Dock="Bottom" Classes="panel" Padding="8,4" Margin="0,4,0,0" IsVisible="False">
             <DockPanel>
-              <Button x:Name="QuickFixButton" DockPanel.Dock="Right" Content="Apply fix (Ctrl+.)" Click="OnQuickFixClick"
-                      AutomationProperties.Name="Apply the suggested fix" />
+              <Button x:Name="QuickFixButton" DockPanel.Dock="Right" Content="Apply fix (Ctrl+.)" Click="OnQuickFixClick" />
               <TextBlock x:Name="QuickFixText" VerticalAlignment="Center" TextWrapping="Wrap"
                          AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Suggested fix" />
             </DockPanel>

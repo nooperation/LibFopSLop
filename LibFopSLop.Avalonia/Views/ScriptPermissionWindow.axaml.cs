@@ -68,6 +68,12 @@ namespace LibFopSLop.Avalonia.Views
                 PermissionsPanel.Children.Add(note);
             }
 
+            SpokenQuestion.Explain(
+                DenyButton,
+                OwnNameText.IsVisible ? OwnNameText.Text : null,
+                SenderText.Text,
+                _checks.Count == 0 ? "It asks only for permissions this viewer does not support."
+                    : $"It asks for: {string.Join(", ", _checks.Values.Select(AutomationProperties.GetName))}.");
             Opened += (_, _) => DenyButton.Focus();
         }
 

@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 
@@ -16,6 +17,7 @@ namespace LibFopSLop.Avalonia.Views
             Title = title;
             HeadingText.Text = title;
             LabelText.Text = label;
+            AutomationProperties.SetName(ValueBox, label);
             ValueBox.Text = initialValue;
             _allowEmpty = allowEmpty;
             Opened += (_, _) =>

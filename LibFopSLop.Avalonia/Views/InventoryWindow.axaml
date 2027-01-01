@@ -60,7 +60,7 @@
                     ToolTip.Tip="Switch between the folder tree and a single-folder view of the selected folder" />
             <Button Classes="compact" Content="Expand loaded" Command="{Binding ExpandLoadedCommand}" Margin="0,0,6,6"
                     IsVisible="{Binding IsMultiFolderMode}"
-                    AutomationProperties.Name="Expand all loaded folders" />
+                    AutomationProperties.Name="Expand loaded folders" />
             <Button Classes="compact" Content="Collapse all" Command="{Binding CollapseAllCommand}" Margin="0,0,6,6"
                     IsVisible="{Binding IsMultiFolderMode}"
                     AutomationProperties.Name="Collapse all folders" />
@@ -88,7 +88,7 @@
                       Classes="compact"
                       Content="Show all"
                       Command="{Binding ClearLinkFilterCommand}"
-                      AutomationProperties.Name="Clear link filter" />
+                      AutomationProperties.Name="Show all, not only links" />
               <TextBlock Text="{Binding LinkFilterStatus}"
                          VerticalAlignment="Center"
                          TextWrapping="Wrap"
@@ -362,7 +362,6 @@
                 <Button Content="Take off" Command="{Binding TakeOffOutfitCommand}"
                         AutomationProperties.Name="Take off selected worn item" />
                 <Button Content="Replace with selected inventory item" Command="{Binding ReplaceOutfitCommand}"
-                        AutomationProperties.Name="Replace selected worn item with the item selected in the Inventory tab"
                         AutomationProperties.HelpText="Select an inventory item first, then use this button." />
                 <Button Content="Move outwards" Command="{Binding MoveLayerOutCommand}"
                         ToolTip.Tip="Moves clothing one layer outwards, over the next one of its kind." />

@@ -36,7 +36,10 @@ namespace LibFopSLop.Avalonia.Views
             TermsButton.IsVisible = _kind == GridErrorCode.TermsRequired;
             AgreeBox.IsVisible = _kind == GridErrorCode.TermsRequired;
             RefreshContinue();
-            Opened += (_, _) => (TokenBox.IsVisible ? TokenBox : (Control)ContinueButton).Focus();
+            // "Continue" cannot have the focus before the box is ticked
+            Control first = TokenBox.IsVisible ? TokenBox : TermsButton.IsVisible ? TermsButton : ContinueButton;
+            SpokenQuestion.Explain(first, question.Message);
+            Opened += (_, _) => first.Focus();
         }
 
         private void OnAnswerChanged(object? sender, RoutedEventArgs e) => RefreshContinue();

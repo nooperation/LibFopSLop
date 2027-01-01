@@ -18,7 +18,7 @@
 
     <WrapPanel x:Name="ZoomRow" DockPanel.Dock="Top" IsVisible="False" Margin="0,0,0,8">
       <Button Classes="compact" Content="Fit" Tag="fit" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="Show all of it (0, or a double click)"
-              AutomationProperties.Name="Show all of the picture" />
+              AutomationProperties.Name="Fit: show all of the picture" />
       <Button Classes="compact" Content="100%" Tag="full" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="One pixel of the picture is one of the screen (1)"
               AutomationProperties.Name="Zoom to 100%" />
       <Button Classes="compact" Content="−" Tag="out" Click="OnZoomClick" Margin="0,0,6,0" ToolTip.Tip="Smaller (- or the mouse wheel)"
@@ -54,7 +54,7 @@
       <TextBlock x:Name="SaveStatus" Classes="muted" TextWrapping="Wrap" IsVisible="{Binding #SaveStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                  AutomationProperties.LiveSetting="Polite" />
       <StackPanel x:Name="ActionRow" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
-        <Button x:Name="SaveButton" Content="Save as…" Click="OnSaveClick" IsVisible="False" AutomationProperties.Name="Save the picture as a file" />
+        <Button x:Name="SaveButton" Content="Save as…" Click="OnSaveClick" IsVisible="False" AutomationProperties.Name="Save as a file…" />
         <Button x:Name="CopyPictureButton" Content="Copy picture" Click="OnCopyPictureClick" IsVisible="False" />
         <Button x:Name="CopyItemButton" Content="Copy item UUID" Click="OnCopyItemIdClick"
                 IsVisible="False" AutomationProperties.Name="Copy item UUID" />

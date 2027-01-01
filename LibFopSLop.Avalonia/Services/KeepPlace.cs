@@ -1,9 +1,11 @@
 using System.Runtime.CompilerServices;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Views;
 
 namespace LibFopSLop.Avalonia.Services
 {
@@ -17,10 +19,13 @@ namespace LibFopSLop.Avalonia.Services
     {
         /// <summary>How long a list may be empty, or a button disabled, until what was asked for is done.</summary>
         private static readonly TimeSpan s_patience = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan s_justNow = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan s_step = TimeSpan.FromMilliseconds(200);
 
         private static readonly ConditionalWeakTable<Window, Place> s_places = [];
         private static bool s_isStarted;
+        private static bool s_isWithKeys;
+        private static DateTime s_lastPress;
 
         public static void Start()
         {
@@ -34,6 +39,53 @@ namespace LibFopSLop.Avalonia.Services
             // At the control itself: one that was taken out of the window does not reach it any more
             InputElement.LostFocusEvent.AddClassHandler<Control>(static (control, e) => OnLostFocus(control, e), handledEventsToo: true);
             InputElement.KeyDownEvent.AddClassHandler<Window>(static (window, e) => OnKeyDown(window, e), RoutingStrategies.Tunnel);
+            InputElement.PointerPressedEvent.AddClassHandler<Window>(static (_, _) => s_isWithKeys = false, RoutingStrategies.Tunnel, handledEventsToo: true);
+            Window.WindowOpenedEvent.AddClassHandler<Window>(static (window, _) => OnOpened(window));
+        }
+
+        /// <summary>
+        /// A window begins at its first control unless it chose one itself: without any, a screen reader says only the title, and
+        /// the first key does nothing. One that opens beside the work, without becoming the active window, is left alone.
+        /// </summary>
+        private static void OnOpened(Window window)
+        {
+            // After what the window does when it opens
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    // It leaves the keyboard to the world view. Who opened it with the keyboard wants to go there; those that open by themselves wait
+                    if (window is { ShowActivated: false, IsActive: false, IsVisible: true } and not (MessagePopupWindow or RegionRestartWindow or ScriptDebugWindow)
+                        && s_isWithKeys && DateTime.UtcNow - s_lastPress < s_justNow)
+                    {
+                        window.Activate();
+                    }
+
+                    if (window is { IsActive: true, IsVisible: true } and not MainWindow && window.FocusManager is { } manager && HasFocus(window, manager) == false)
+                    {
+                        FirstStop(manager, window, NavigationDirection.Next)?.Focus(s_isWithKeys ? NavigationMethod.Tab : NavigationMethod.Unspecified);
+                    }
+                },
+                DispatcherPriority.Background);
+        }
+
+        /// <summary>The focused control may also be one of the window that was in use before.</summary>
+        private static bool HasFocus(Window window, IFocusManager manager) =>
+            manager.GetFocusedElement() is Visual focused && ReferenceEquals(TopLevel.GetTopLevel(focused), window);
+
+        /// <summary>The next stop of Tab. A row has parts that can have the focus, but are no stops of their own.</summary>
+        private static IInputElement? FirstStop(IFocusManager manager, IInputElement from, NavigationDirection direction)
+        {
+            IInputElement? next = from;
+            for (var step = 0; step < 20; step++)
+            {
+                next = manager.FindNextElement(direction, new FindNextElementOptions { FocusedElement = next });
+                if (next is not Control { TemplatedParent: ListBoxItem or TreeViewItem })
+                {
+                    break;
+                }
+            }
+
+            return next;
         }
 
         private static void OnGotFocus(Window window, FocusChangedEventArgs e)
@@ -72,6 +124,12 @@ namespace LibFopSLop.Avalonia.Services
 
         private static void OnKeyDown(Window window, KeyEventArgs e)
         {
+            s_isWithKeys = true;
+            if (e.Key is Key.Enter or Key.Space)
+            {
+                s_lastPress = DateTime.UtcNow;
+            }
+
             if (e.Key != Key.Tab || (e.KeyModifiers & ~KeyModifiers.Shift) != KeyModifiers.None || e.Handled
                 || window.FocusManager?.GetFocusedElement() is not null || s_places.TryGetValue(window, out var place) == false)
             {
@@ -143,18 +201,7 @@ namespace LibFopSLop.Avalonia.Services
                     return false;
                 }
 
-                // A row has parts that can have the focus, but are no stops of their own
-                IInputElement? next = from;
-                for (var step = 0; step < 20; step++)
-                {
-                    next = manager.FindNextElement(direction, new FindNextElementOptions { FocusedElement = next });
-                    if (next is not Control { TemplatedParent: ListBoxItem or TreeViewItem })
-                    {
-                        break;
-                    }
-                }
-
-                return next is not null && next.Focus(NavigationMethod.Tab);
+                return FirstStop(manager, from, direction) is { } next && next.Focus(NavigationMethod.Tab);
             }
 
             private static bool CanHaveFocus(Control control) => control is { IsEffectivelyEnabled: true, IsEffectivelyVisible: true, Focusable: true };

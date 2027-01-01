@@ -70,7 +70,7 @@
           <Button x:Name="RemoveButton" Content="Remove" Margin="0,0,8,0" Click="OnRemoveClick" AutomationProperties.Name="Remove animation" />
           <Button x:Name="UpButton" Content="Up" Margin="0,0,8,0" Click="OnUpClick" AutomationProperties.Name="Move animation up" />
           <Button x:Name="DownButton" Content="Down" Margin="0,0,8,0" Click="OnDownClick" AutomationProperties.Name="Move animation down" />
-          <Button x:Name="PickButton" Content="Use this one" Click="OnPickClick" AutomationProperties.Name="Use this animation" />
+          <Button x:Name="PickButton" Content="Use this one" Click="OnPickClick" />
         </WrapPanel>
         <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" services:EnterOpensRow.On="True" DoubleTapped="OnStepDoubleTapped"
                  AutomationProperties.Name="Animations">

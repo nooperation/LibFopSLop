@@ -25,7 +25,7 @@
           <Button Classes="compact" Content="New" Click="OnNewList" Margin="0,0,4,4" />
           <Button Classes="compact" Content="Delete" Click="OnDeleteList" Margin="0,0,4,4" AutomationProperties.Name="Delete list" />
           <Button Classes="compact" Content="Up" Click="OnListUp" Margin="0,0,4,4" AutomationProperties.Name="Raise list priority" />
-          <Button Classes="compact" Content="Down" Click="OnListDown" Margin="0,0,4,4" AutomationProperties.Name="Lower list priority" />
+          <Button Classes="compact" Content="Down" Click="OnListDown" Margin="0,0,4,4" AutomationProperties.Name="Down: lower list priority" />
         </WrapPanel>
         <TextBox x:Name="ListNameBox" DockPanel.Dock="Bottom" Margin="0,6,0,0" PlaceholderText="List name"
                  LostFocus="OnListNameCommitted" KeyDown="OnListNameKeyDown"
@@ -46,7 +46,7 @@
         <TextBlock Text="Replacement:" FontWeight="SemiBold" />
         <TextBox x:Name="ReplacementBox" KeyDown="OnEntryKeyDown" AutomationProperties.Name="Replacement"
                  AutomationProperties.HelpText="Enter saves the entry." />
-        <Button Content="Save entry" Click="OnSaveEntry" HorizontalAlignment="Left" AutomationProperties.Name="Save keyword entry" />
+        <Button Content="Save entry" Click="OnSaveEntry" HorizontalAlignment="Left" AutomationProperties.Name="Save entry of the keyword" />
         <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
       </StackPanel>
     </Grid>

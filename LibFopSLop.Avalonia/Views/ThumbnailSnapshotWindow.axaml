@@ -15,7 +15,7 @@
     <TextBlock x:Name="Status" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" MaxWidth="300" HorizontalAlignment="Center" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
       <Button x:Name="RefreshButton" Content="New snapshot" AutomationProperties.Name="Take a new snapshot" />
-      <Button x:Name="SaveButton" Content="Save" AutomationProperties.Name="Use this snapshot as the thumbnail" />
+      <Button x:Name="SaveButton" Content="Save" AutomationProperties.Name="Save this snapshot as the thumbnail" />
       <Button Content="Cancel" IsCancel="True" Click="OnCancelClick" />
     </StackPanel>
   </StackPanel>

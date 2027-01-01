@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using Avalonia.Controls;
 using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Tests
@@ -36,6 +38,59 @@ namespace LibFopSLop.Avalonia.Tests
                 var text = File.ReadAllText(file);
                 return Typing().IsMatch(text) && CloseButton().Matches(text).Any(static match => match.Value.Contains("IsDefault", StringComparison.Ordinal));
             }).Select(Path.GetFileName));
+        }
+
+        /// <summary>Who speaks to the computer says what stands on a button, and who hears it has to find it with somebody who sees it.</summary>
+        [Fact]
+        public void TheSpokenNameHasTheWordsThatAreShown()
+        {
+            string[] labelled = ["Button", "CheckBox", "ToggleButton", "RadioButton", "TabItem", "HyperlinkButton"];
+            static string Plain(string text) => string.Join(' ', new string([.. text.ToLowerInvariant().Where(static letter => char.IsLetterOrDigit(letter) || letter == ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            var wrong = WindowFiles.All().SelectMany(file => XDocument.Load(file).Descendants()
+                .Where(element => labelled.Contains(element.Name.LocalName))
+                .Select(static element => (
+                    Shown: element.Attribute("Content")?.Value ?? element.Attribute("Header")?.Value ?? string.Empty,
+                    Spoken: element.Attribute("AutomationProperties.Name")?.Value))
+                // One or two signs, such as + or Aa, are a picture
+                .Where(static pair => pair.Spoken is not null && pair.Spoken.StartsWith('{') == false && pair.Shown.StartsWith('{') == false && Plain(pair.Shown).Length > 2)
+                .Where(static pair => Plain(pair.Spoken!).Contains(Plain(pair.Shown), StringComparison.Ordinal) == false)
+                .Select(pair => $"{Path.GetFileName(file)}: {pair.Shown} | {pair.Spoken}"));
+            Assert.Empty(wrong);
+        }
+
+        [Fact]
+        public void TheTextOfAQuestionIsJoinedWithoutGaps()
+        {
+            Assert.Equal("Delete it? It goes for good.", SpokenQuestion.Join(["Delete it?", null, " ", "It goes for good. "]));
+        }
+
+        /// <summary>Tab goes through a grid in the order of the file.</summary>
+        [Fact]
+        public void GridsAreWrittenInTheOrderTheyAreRead()
+        {
+            string[] stops = ["Button", "TextBox", "ListBox", "CheckBox", "ComboBox", "Slider", "TabControl", "TreeView", "NumericUpDown", "ToggleButton", "RadioButton"];
+            static int Number(XElement element, string name) => int.TryParse(element.Attribute(name)?.Value, out var number) ? number : 0;
+            var wrong = WindowFiles.All().SelectMany(file => XDocument.Load(file).Descendants()
+                .Where(static element => element.Name.LocalName == "Grid")
+                .Select(grid => grid.Elements()
+                    .Where(child => child.Name.LocalName.Contains('.') == false && child.DescendantsAndSelf().Any(part => stops.Contains(part.Name.LocalName)))
+                    .Select(static child => (Row: Number(child, "Grid.Row"), Column: Number(child, "Grid.Column")))
+                    .ToArray())
+                .Where(static places => places.SequenceEqual(places.Order()) == false)
+                .Select(places => $"{Path.GetFileName(file)}: {string.Join(' ', places)}"));
+            // The find bar of the editor: first what to look for, then what to put there, then its buttons
+            Assert.DoesNotContain(wrong, static text => text.StartsWith("EditorWindow", StringComparison.Ordinal) == false);
+        }
+
+        [Theory]
+        [InlineData(new[] { Dock.Top, Dock.Bottom, Dock.Top }, new[] { 0, 2, 1 })]
+        [InlineData(new[] { Dock.Bottom, Dock.Bottom, Dock.Left }, new[] { 2, 1, 0 })]
+        [InlineData(new[] { Dock.Right, Dock.Left, Dock.Left }, new[] { 1, 2, 0 })]
+        [InlineData(new[] { Dock.Top, Dock.Left }, new[] { 0, 1 })]
+        [InlineData(new[] { Dock.Bottom }, new[] { 0 })]
+        public void TabGoesThroughADockPanelAsItIsRead(Dock[] docks, int[] expected)
+        {
+            Assert.Equal(expected, DockTabOrder.Order(docks));
         }
 
         [Fact]

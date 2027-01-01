@@ -29,7 +29,7 @@
       </ComboBox>
       <ToggleButton Grid.Column="2" x:Name="OnTopButton" Classes="compact" Content="Keep on top" IsCheckedChanged="OnTopChanged"
                     ToolTip.Tip="Keeps chat windows above other programs"
-                    AutomationProperties.Name="Keep chat windows on top" />
+                    AutomationProperties.Name="Keep on top: chat windows" />
     </Grid>
     <Border x:Name="TranscriptBackdrop" Grid.Row="1" Background="{DynamicResource ViewerChatBackground}" CornerRadius="6" />
     <Border Grid.Row="1" CornerRadius="6" ClipToBounds="True">

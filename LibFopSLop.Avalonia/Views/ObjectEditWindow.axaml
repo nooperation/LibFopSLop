@@ -78,14 +78,14 @@
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="ApplyButton" Content="Apply position / rotation / size" IsDefault="True"
-                          Click="OnApplyClick" AutomationProperties.Name="Apply object transform" />
-                  <Button Content="Copy all" Click="OnCopyTransformClick" AutomationProperties.Name="Copy position, rotation and size" />
+                          Click="OnApplyClick" />
+                  <Button Content="Copy all" Click="OnCopyTransformClick" AutomationProperties.Name="Copy all: position, rotation and size" />
                   <Button x:Name="PasteAllButton" Content="Paste all" Click="OnPasteTransformClick"
-                          ToolTip.Tip="Pastes what Copy all copied and applies it" AutomationProperties.Name="Paste position, rotation and size" />
-                  <Button Content="Refresh transform" Click="OnRefreshClick" AutomationProperties.Name="Refresh object transform" />
+                          ToolTip.Tip="Pastes what Copy all copied and applies it" AutomationProperties.Name="Paste all: position, rotation and size" />
+                  <Button Content="Refresh transform" Click="OnRefreshClick" AutomationProperties.Name="Refresh transform of the object" />
                   <Button x:Name="SnapButton" Content="Snap to grid" Click="OnSnapClick"
                           ToolTip.Tip="Moves each object to the nearest point of the build grid, at the same height"
-                          AutomationProperties.Name="Snap to the build grid" />
+                          AutomationProperties.Name="Snap to grid while building" />
                 </StackPanel>
                 <StackPanel x:Name="LineUpPanel" Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Line up" VerticalAlignment="Center" />
@@ -149,12 +149,10 @@
                   <TextBlock Grid.Row="1" Text="Shape" VerticalAlignment="Center" Classes="muted" />
                   <ComboBox x:Name="KindBox" Grid.Row="1" Grid.Column="1" MinWidth="240"
                             AutomationProperties.Name="Primitive shape" />
-                  <Button x:Name="ApplyKindButton" Grid.Row="1" Grid.Column="2" Content="Apply shape" Click="OnApplyKindClick"
-                          AutomationProperties.Name="Apply primitive shape" />
+                  <Button x:Name="ApplyKindButton" Grid.Row="1" Grid.Column="2" Content="Apply shape" Click="OnApplyKindClick" />
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="LinkButton" Content="Link selected roots" Click="OnLinkClick"
-                          AutomationProperties.Name="Link selected object roots" />
+                  <Button x:Name="LinkButton" Content="Link selected roots" Click="OnLinkClick" />
                   <Button x:Name="UnlinkButton" Content="Unlink" Click="OnUnlinkClick"
                           AutomationProperties.Name="Unlink object" />
                 </StackPanel>
@@ -173,10 +171,8 @@
                 <WrapPanel Orientation="Horizontal">
                   <CheckBox x:Name="LightEnabledCheck" Content="Light enabled" Click="OnLightEnabledChanged"
                             Margin="0,0,18,8" AutomationProperties.Name="Light enabled" />
-                  <Button x:Name="ApplyLightButton" Content="Apply light" Click="OnApplyLightClick" Margin="0,0,8,8"
-                          AutomationProperties.Name="Apply object light" />
-                  <Button x:Name="ClearLightButton" Content="Clear light" Click="OnClearLightClick" Margin="0,0,8,8"
-                          AutomationProperties.Name="Clear object light" />
+                  <Button x:Name="ApplyLightButton" Content="Apply light" Click="OnApplyLightClick" Margin="0,0,8,8" />
+                  <Button x:Name="ClearLightButton" Content="Clear light" Click="OnClearLightClick" Margin="0,0,8,8" />
                   <Button x:Name="CopyLightButton" Content="Copy light" Click="OnCopyLightClick" Margin="0,0,8,8"
                           ToolTip.Tip="The light, its projector and the reflection probe" />
                   <Button x:Name="PasteLightButton" Content="Paste light" Click="OnPasteLightClick" Margin="0,0,8,8"
@@ -200,7 +196,7 @@
                   <Button x:Name="ProjectorPickButton" Grid.Column="2" Content="Pick…" Click="OnProjectorPickClick"
                           AutomationProperties.Name="Pick a projector texture" />
                   <Button x:Name="ProjectorNoneButton" Grid.Column="3" Content="None" Click="OnProjectorNoneClick"
-                          AutomationProperties.Name="Remove the projector" />
+                          AutomationProperties.Name="None: remove the projector" />
                 </Grid>
                 <WrapPanel Orientation="Horizontal">
                   <StackPanel Width="110" Margin="0,0,6,0"><TextBlock Text="Field of view" Classes="muted" /><TextBox x:Name="ProjectorFovBox" AutomationProperties.Name="Projector field of view" /></StackPanel>
@@ -336,7 +332,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="ApplyShapeParametersButton" Content="Apply shape parameters"
                           Click="OnApplyShapeParametersClick" AutomationProperties.Name="Apply shape parameters" />
-                  <Button Content="Refresh from object" Click="OnRefreshClick" AutomationProperties.Name="Refresh shape parameters" />
+                  <Button Content="Refresh from object" Click="OnRefreshClick" AutomationProperties.Name="Refresh from object: the shape" />
                 </StackPanel>
                 <TextBlock Classes="muted" TextWrapping="Wrap"
                            Text="Cut and slice are 0-1 (cut begin max 0.98, end min 0.02, begin at least 0.02 below end); hollow and scale (hole size, dimple or top size, depending on shape) are 0-1; skew and radius offset are -1 to 1; twist is ±180° on linear paths and ±360° on circular ones; revolutions 1-4. The simulator ignores fields the selected shape does not use." />
@@ -355,7 +351,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Face" VerticalAlignment="Center" Classes="muted" />
                   <TextBox x:Name="FaceBox" Width="70" AutomationProperties.Name="Texture face index" />
-                  <Button Content="Load face" Click="OnLoadFaceClick" AutomationProperties.Name="Load texture face" />
+                  <Button Content="Load face" Click="OnLoadFaceClick" AutomationProperties.Name="Load face for its texture" />
                   <TextBlock x:Name="FaceInfoText" Classes="muted" VerticalAlignment="Center" />
                 </StackPanel>
                 <Grid ColumnDefinitions="120,*,Auto,Auto,Auto" ColumnSpacing="6">
@@ -364,7 +360,7 @@
                   <Button x:Name="PickTextureButton" Grid.Column="2" Content="Pick…" Click="OnPickFaceTextureClick"
                           ToolTip.Tip="Choose a texture from your inventory" AutomationProperties.Name="Pick face texture" />
                   <Button Grid.Column="3" Content="Use blank" Click="OnBlankTextureClick"
-                          AutomationProperties.Name="Clear face texture" />
+                          AutomationProperties.Name="Use blank texture on the face" />
                   <Button Grid.Column="4" Content="Local…" Click="OnLocalTextureClick"
                           ToolTip.Tip="Pick an image file from this computer (seen only in this viewer)"
                           AutomationProperties.Name="Pick a local texture file" />
@@ -412,8 +408,8 @@
                   </StackPanel>
                 </WrapPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="ApplyFaceButton" Content="Apply face" Click="OnApplyFaceClick" AutomationProperties.Name="Apply texture face" />
-                  <Button Content="Refresh face" Click="OnLoadFaceClick" AutomationProperties.Name="Refresh texture face" />
+                  <Button x:Name="ApplyFaceButton" Content="Apply face" Click="OnApplyFaceClick" AutomationProperties.Name="Apply face texture" />
+                  <Button Content="Refresh face" Click="OnLoadFaceClick" AutomationProperties.Name="Refresh face texture" />
                   <CheckBox x:Name="EveryFaceCheck" Content="Every face" VerticalAlignment="Center"
                             ToolTip.Tip="Apply, copy and paste work on all faces of the part instead of the one above" />
                 </StackPanel>
@@ -439,7 +435,7 @@
                   <TextBlock Text="Normal map" VerticalAlignment="Center" Classes="muted" />
                   <TextBox x:Name="NormalMapBox" Grid.Column="1" AutomationProperties.Name="Normal map UUID" />
                   <Button Grid.Column="2" Content="Pick…" Click="OnPickNormalMapClick" AutomationProperties.Name="Pick normal map" />
-                  <Button Grid.Column="3" Content="None" Click="OnNoNormalMapClick" AutomationProperties.Name="No normal map" />
+                  <Button Grid.Column="3" Content="None" Click="OnNoNormalMapClick" AutomationProperties.Name="None: no normal map" />
                 </Grid>
                 <WrapPanel Orientation="Horizontal">
                   <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,18,8">
@@ -461,7 +457,7 @@
                   <TextBlock Text="Shine map" VerticalAlignment="Center" Classes="muted" />
                   <TextBox x:Name="SpecularMapBox" Grid.Column="1" AutomationProperties.Name="Shine map UUID" />
                   <Button Grid.Column="2" Content="Pick…" Click="OnPickSpecularMapClick" AutomationProperties.Name="Pick shine map" />
-                  <Button Grid.Column="3" Content="None" Click="OnNoSpecularMapClick" AutomationProperties.Name="No shine map" />
+                  <Button Grid.Column="3" Content="None" Click="OnNoSpecularMapClick" AutomationProperties.Name="None: no shine map" />
                 </Grid>
                 <WrapPanel Orientation="Horizontal">
                   <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,18,8">
@@ -527,9 +523,9 @@
                   <CheckBox x:Name="MediaFirstClickCheck" Content="First click interacts" Margin="0,0,18,4" AutomationProperties.Name="Media first click interacts" />
                 </WrapPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="ApplyMediaButton" Content="Apply media" Click="OnApplyMediaClick" AutomationProperties.Name="Apply face media" />
-                  <Button x:Name="RemoveMediaButton" Content="Remove media" Click="OnRemoveMediaClick" AutomationProperties.Name="Remove face media" />
-                  <Button Content="Load media" Click="OnLoadMediaClick" AutomationProperties.Name="Load face media" />
+                  <Button x:Name="ApplyMediaButton" Content="Apply media" Click="OnApplyMediaClick" AutomationProperties.Name="Apply media to the face" />
+                  <Button x:Name="RemoveMediaButton" Content="Remove media" Click="OnRemoveMediaClick" AutomationProperties.Name="Remove media from the face" />
+                  <Button Content="Load media" Click="OnLoadMediaClick" AutomationProperties.Name="Load media of the face" />
                 </StackPanel>
                 <TextBlock x:Name="MediaStatusText" Classes="muted" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite" />
@@ -548,7 +544,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Face" VerticalAlignment="Center" Classes="muted" />
                   <TextBox x:Name="PbrFaceBox" Width="70" AutomationProperties.Name="PBR face index" />
-                  <Button Content="Load face" Click="OnPbrLoadClick" AutomationProperties.Name="Load PBR face" />
+                  <Button Content="Load face" Click="OnPbrLoadClick" AutomationProperties.Name="Load face for its PBR material" />
                   <TextBlock x:Name="PbrFaceInfoText" Classes="muted" VerticalAlignment="Center" />
                 </StackPanel>
                 <Grid ColumnDefinitions="120,*,Auto,Auto" ColumnSpacing="6">
@@ -556,7 +552,7 @@
                   <TextBox x:Name="PbrMaterialIdBox" Grid.Column="1" IsReadOnly="True"
                            AutomationProperties.Name="PBR base material asset id" />
                   <Button Grid.Column="2" Content="Pick material…" Click="OnPbrPickMaterialClick"
-                          AutomationProperties.Name="Pick PBR base material" />
+                          AutomationProperties.Name="Pick material for PBR" />
                   <Button Grid.Column="3" Content="Assign" Click="OnPbrAssignMaterialClick" x:Name="AssignPbrMaterialButton"
                           AutomationProperties.Name="Assign PBR base material" />
                 </Grid>
@@ -620,8 +616,8 @@
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="ApplyPbrButton" Content="Apply PBR" Click="OnPbrApplyClick" AutomationProperties.Name="Apply PBR material" />
-                  <Button Content="Clear override" Click="OnPbrClearClick" AutomationProperties.Name="Clear PBR override" />
-                  <Button Content="Refresh face" Click="OnPbrLoadClick" AutomationProperties.Name="Refresh PBR face" />
+                  <Button Content="Clear override" Click="OnPbrClearClick" AutomationProperties.Name="Clear override of the PBR material" />
+                  <Button Content="Refresh face" Click="OnPbrLoadClick" AutomationProperties.Name="Refresh face, PBR" />
                 </StackPanel>
                 <TextBlock x:Name="PbrStatusText" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
                 <TextBlock Text="Overrides require a base PBR material on the face. Inherit leaves the base texture, None clears it, Texture uses the UUID." Classes="muted" TextWrapping="Wrap" />
@@ -640,8 +636,7 @@
                 <TextBlock x:Name="ContentsSummaryText" TextWrapping="Wrap" Classes="muted" />
                 <TextBlock Text="Drag items or folders from the inventory here to put them into the object." TextWrapping="Wrap" Classes="muted" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="OpenContentsButton" Content="Open contents window" Click="OnOpenContentsClick"
-                          AutomationProperties.Name="Open object contents window" />
+                  <Button x:Name="OpenContentsButton" Content="Open contents window" Click="OnOpenContentsClick" />
                   <Button x:Name="BulkPermissionsButton" Content="Permissions…" Click="OnBulkPermissionsClick"
                           ToolTip.Tip="Change next-owner, everyone and group permissions on the contents of the selected objects"
                           AutomationProperties.Name="Adjust content permissions" />
@@ -667,8 +662,7 @@
                            MinHeight="90" TextWrapping="Wrap" AutomationProperties.Name="Object description" />
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="SaveTextButton" Content="Save name and description" Click="OnSaveTextClick"
-                          AutomationProperties.Name="Save object name and description" />
+                  <Button x:Name="SaveTextButton" Content="Save name and description" Click="OnSaveTextClick" />
                   <Button Content="Properties…" Click="OnPropertiesClick"
                           AutomationProperties.Name="Open full object properties" />
                 </StackPanel>

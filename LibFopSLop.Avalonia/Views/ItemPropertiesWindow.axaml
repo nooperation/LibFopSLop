@@ -34,8 +34,7 @@
       <Button Content="Copy asset UUID" Click="OnCopyAssetIdClick"
               AutomationProperties.Name="Copy asset UUID" />
       <Button Content="Copy to My Inventory" Command="{Binding CopyToInventoryCommand}"
-              IsVisible="{Binding IsReadOnly}"
-              AutomationProperties.Name="Copy library item to My Inventory" />
+              IsVisible="{Binding IsReadOnly}" />
       <Button Content="Save" Command="{Binding SaveCommand}" IsVisible="{Binding CanEdit}" MinWidth="90" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </StackPanel>

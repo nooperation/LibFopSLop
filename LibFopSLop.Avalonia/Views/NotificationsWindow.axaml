@@ -79,9 +79,9 @@
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6" Margin="0,8,0,0">
       <Button Content="Collapse all" Command="{Binding CollapseAllCommand}"
-              AutomationProperties.Name="Collapse every notification on this tab" />
+              AutomationProperties.Name="Collapse all notifications on this tab" />
       <Button Content="Delete all" Command="{Binding DeleteAllCommand}"
-              AutomationProperties.Name="Delete every notification on this tab" />
+              AutomationProperties.Name="Delete all notifications on this tab" />
       <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" />
     </StackPanel>
     <TabControl Classes="viewerTabs" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"

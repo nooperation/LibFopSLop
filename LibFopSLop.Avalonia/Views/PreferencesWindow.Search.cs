@@ -148,7 +148,7 @@ namespace LibFopSLop.Avalonia.Views
 
                 var name = AutomationProperties.GetName(control) ?? string.Empty;
                 var content = (control as ContentControl)?.Content as string ?? string.Empty;
-                // Out of its page "Turn it on and off by itself" says little; the name for screen readers says what
+                // Out of its page a short label says little; the name for screen readers says what it is about
                 var label = name.Length > content.Length ? name : content;
                 if (label.Length == 0)
                 {

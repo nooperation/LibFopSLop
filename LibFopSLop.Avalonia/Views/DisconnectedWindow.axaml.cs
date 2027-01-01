@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -24,6 +25,9 @@ namespace LibFopSLop.Avalonia.Views
             ReconnectButton.IsVisible = viewModel.CanReconnect;
             AutomaticBox.IsVisible = viewModel.CanReconnect;
             AutomaticBox.IsChecked = viewModel.ReconnectAutomatically;
+            SpokenQuestion.Explain(KeepButton, reason);
+            // It comes while something is typed: an Enter meant for the chat must not sign in or out
+            Opened += (_, _) => KeepButton.Focus();
             viewModel.PropertyChanged += OnOwnerChanged;
             Closed += (_, _) => viewModel.PropertyChanged -= OnOwnerChanged;
         }

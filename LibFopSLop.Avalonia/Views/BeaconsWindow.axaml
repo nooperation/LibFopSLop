@@ -17,7 +17,7 @@
       <CheckBox x:Name="BeaconsCheck" Content="Beacons" IsChecked="True"
                 Click="OnOptionChanged" AutomationProperties.Name="Enable beacons" />
       <CheckBox x:Name="HighlightsCheck" Content="Highlights (red face tint)"
-                Click="OnOptionChanged" AutomationProperties.Name="Highlight matching faces" />
+                Click="OnOptionChanged" />
       <StackPanel Orientation="Horizontal" Spacing="8">
         <TextBlock Text="Width" VerticalAlignment="Center" Classes="muted" />
         <Slider x:Name="WidthSlider" Minimum="1" Maximum="16" Value="1" Width="190"
@@ -30,13 +30,13 @@
       <CheckBox x:Name="ScriptedCheck" Content="Scripted"
                 Click="OnOptionChanged" AutomationProperties.Name="Scripted object beacons" />
       <CheckBox x:Name="TouchOnlyCheck" Content="Touch only" Margin="20,0,0,0"
-                Click="OnOptionChanged" AutomationProperties.Name="Touch-only scripted object beacons" />
+                Click="OnOptionChanged" AutomationProperties.Name="Touch only scripted objects, beacons" />
       <CheckBox x:Name="SoundsCheck" Content="Sound sources"
-                Click="OnOptionChanged" AutomationProperties.Name="Sound source beacons" />
+                Click="OnOptionChanged" AutomationProperties.Name="Sound sources, beacons" />
       <CheckBox x:Name="ParticlesCheck" Content="Particle sources"
-                Click="OnOptionChanged" AutomationProperties.Name="Particle source beacons" />
+                Click="OnOptionChanged" AutomationProperties.Name="Particle sources, beacons" />
       <CheckBox x:Name="MediaCheck" Content="Media sources"
-                Click="OnOptionChanged" AutomationProperties.Name="Media source beacons" />
+                Click="OnOptionChanged" AutomationProperties.Name="Media sources, beacons" />
       <TextBlock Text="Show direction to:" FontWeight="SemiBold" Margin="0,6,0,0" />
       <CheckBox x:Name="SunBeaconCheck" Content="Sun"
                 Click="OnSkyBeaconChanged" AutomationProperties.Name="Show direction to the sun" />

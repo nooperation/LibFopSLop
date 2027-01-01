@@ -43,6 +43,7 @@ namespace LibFopSLop.Avalonia.Views
             // (llfloaterpay.cpp payment_message, RlvActions::canSendIM). An object gets none.
             DescriptionBox.IsEnabled = request.MessageAllowed;
             DescriptionPanel.IsVisible = isObject == false;
+            SpokenQuestion.Explain(AmountBox, $"{TargetText.Text}.", $"{BalanceText.Text}.", "Payments cannot be undone.");
             Closed += (_, _) => _closed.Cancel();
             if (request.AskPrices is { } askPrices)
             {

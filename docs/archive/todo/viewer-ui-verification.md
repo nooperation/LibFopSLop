@@ -40,6 +40,18 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Where the keyboard begins, and what is said** (WB1-WB6, 2027-01-01). Found by opening 50 windows from the menus and pressing Tab in each.
+  - WB1. Most windows opened without a focus: a screen reader said only the title, and the first key did nothing. `KeepPlace` begins at the first control.
+  - WB2. Tab went to what is docked at the bottom or right first, often "Close" before everything. `DockTabOrder` goes through a `DockPanel` as it is read.
+    Grids in the wrong order were rewritten in the file (chat find bar, group roles, My environments).
+  - WB3. Windows that leave the keyboard to the world view (Performance, Statistics, Lag meter, RLV, Personal lighting and others) could not be reached
+    when opened with Enter. They become active then. Ctrl+F6 and Ctrl+Shift+F6 go through the windows of the viewer.
+  - WB4. Questions: the text was on no control that gets the focus, so only the title was said. It is the help text of the first control now
+    (`SpokenQuestion`): confirmation, web address, script permission, sign-in question, disconnected, pay. Checked through UI Automation for the confirmation.
+  - WB5. "Delete" and "Keep" in a confirmation were read as "Yes, continue" and "No, cancel". The field of a text question was called "Value".
+  - WB6. About 140 controls were read differently from what they show ("No setenv" for "Never let objects lock my environment settings"), so that voice
+    control did not find them. A test keeps the shown words in the name.
+  - Not tried live: the sign-in, disconnected, script permission, web address and pay windows after the change; a real screen reader; voice control.
 - **Keeping the place** (KP1-KP6, 2027-01-01). All tried live with the keys sent by diagnostics, with folders, notes and stations of the test.
   - KP1. Avalonia drops the focus when a row is removed or a button is disabled for a moment: a screen reader falls silent and Tab begins at the top.
     `KeepPlace` gives it to the row that took the place (by item, then by words, then by the chosen row or the number), or back to the button for up to

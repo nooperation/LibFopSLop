@@ -67,6 +67,8 @@ public partial class App : Application
             TypeToFind.Start();
             KeepPlace.Start();
             MenuAtRow.Start();
+            DockTabOrder.Start();
+            NextWindow.Start();
             NumberBoxNames.Start();
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);

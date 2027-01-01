@@ -15,7 +15,7 @@
       <TextBlock Grid.Row="1" Text="Size" VerticalAlignment="Center" />
       <ComboBox x:Name="SizeChoice" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Size of the texture" />
     </Grid>
-    <CheckBox x:Name="CutBox" Content="Cut to this shape instead of squeezing the picture" AutomationProperties.Name="Cut to this shape" />
+    <CheckBox x:Name="CutBox" Content="Cut to this shape instead of squeezing the picture" />
     <TextBlock x:Name="Status" TextWrapping="Wrap" Classes="muted" AutomationProperties.LiveSetting="Polite" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
       <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" />

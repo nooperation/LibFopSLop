@@ -622,10 +622,10 @@
                         Command="{Binding ShowMutesCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch" />
                 <Button Tag="chat-log" Classes="compact" Content="Chat log"
                         Command="{Binding ShowConversationLogCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
-                        AutomationProperties.Name="Open conversation log" />
+                        AutomationProperties.Name="Chat log, open" />
                 <Button Tag="teleports" Classes="compact" Content="Teleports"
                         Command="{Binding ShowTeleportHistoryCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
-                        AutomationProperties.Name="Open teleport history" />
+                        AutomationProperties.Name="Teleports, open the history" />
                 <Button Tag="landmark" Classes="compact" Content="Landmark"
                         Command="{Binding CreateLandmarkCommand}" Margin="0,0,4,4" HorizontalAlignment="Stretch"
                         ToolTip.Tip="Create a landmark for this location in the Landmarks folder"
@@ -797,12 +797,6 @@
                       Margin="0,0,0,4"
                       CornerRadius="8">
                 <Grid ColumnDefinitions="*,Auto,Auto">
-                  <ComboBox Grid.Column="2" Margin="8,0,0,0" IsVisible="{Binding SelectedConversation.IsNearby}"
-                            SelectedIndex="{Binding NearbyChatShows, Mode=TwoWay}" AutomationProperties.Name="Whose lines are shown">
-                    <ComboBoxItem Content="Everyone" />
-                    <ComboBoxItem Content="People" />
-                    <ComboBoxItem Content="Objects" />
-                  </ComboBox>
                   <TextBox x:Name="TranscriptFindBox"
                            Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
                            PlaceholderText="Find in chat (Escape clears)"
@@ -813,6 +807,12 @@
                   <Button Grid.Column="1" Classes="compact" Content="Clear" Margin="8,0,0,0"
                           Click="OnTranscriptFindClearClick"
                           AutomationProperties.Name="Clear transcript filter" />
+                  <ComboBox Grid.Column="2" Margin="8,0,0,0" IsVisible="{Binding SelectedConversation.IsNearby}"
+                            SelectedIndex="{Binding NearbyChatShows, Mode=TwoWay}" AutomationProperties.Name="Whose lines are shown">
+                    <ComboBoxItem Content="Everyone" />
+                    <ComboBoxItem Content="People" />
+                    <ComboBoxItem Content="Objects" />
+                  </ComboBox>
                 </Grid>
               </Border>
               <DockPanel IsVisible="{Binding SelectedConversation.HidesSenders}" Margin="10,2,4,4">
@@ -1082,10 +1082,10 @@
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="4" Margin="0,0,0,6">
                       <Button Classes="compact" Content="Save this view…" Click="OnSaveCameraViewClick" HorizontalAlignment="Stretch"
                               ToolTip.Tip="Turn and zoom the camera to where you want it, then save it. It follows you from there."
-                              AutomationProperties.Name="Save this camera view" />
+                              AutomationProperties.Name="Save this view of the camera" />
                       <Button Grid.Column="1" Classes="compact" Content="Delete view" Click="OnDeleteCameraViewClick" HorizontalAlignment="Stretch"
                               IsEnabled="{Binding IsOwnCameraView}"
-                              AutomationProperties.Name="Delete the chosen camera view" />
+                              AutomationProperties.Name="Delete view of the camera" />
                     </Grid>
                     <Button Classes="compact" Content="Camera controls" Click="OnCameraControlsClick"
                             HorizontalAlignment="Stretch" Margin="0,0,0,6"
@@ -1131,7 +1131,6 @@
                     <CheckBox Content="Move/rotate gizmo"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding ManipulatorEnabled, ElementName=WorldViewport, Mode=TwoWay}"
-                              AutomationProperties.Name="Move axes"
                               ToolTip.Tip="Shows the build manipulator on the selected prims. Drag a red (X), green (Y) or blue (Z) arrow to move; choose Rotate for rings, Stretch for corners and faces. Opening the object editor turns this on automatically." />
                     <ComboBox SelectedIndex="{Binding ManipulatorModeIndex, ElementName=WorldViewport, Mode=TwoWay}"
                               HorizontalAlignment="Stretch"
@@ -1145,7 +1144,7 @@
                     <CheckBox Content="Snap to grid"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding ManipulatorSnapEnabled, ElementName=WorldViewport, Mode=TwoWay}"
-                              AutomationProperties.Name="Manipulator snap"
+                              AutomationProperties.Name="Snap to grid while moving"
                               ToolTip.Tip="Snaps moves to the build grid when the cursor is moved onto the ruler (G), stretches to the grid unit and rotations to 5.625-degree detents." />
                     <Grid ColumnDefinitions="*,Auto" Margin="24,0,0,2">
                       <ComboBox SelectedIndex="{Binding GridModeIndex, Mode=TwoWay}"
@@ -1317,7 +1316,7 @@
                     <CheckBox Content="Land owners tint"
                               Foreground="#DDE7F0"
                               IsChecked="{Binding WorldShowParcelOwners, Mode=TwoWay}"
-                              AutomationProperties.Name="Show land owners"
+                              AutomationProperties.Name="Land owners tint on the world"
                               ToolTip.Tip="Tints the terrain with the parcel ownership overlay: green yours, cyan group, red other, orange for sale, purple auction (ShowParcelOwners)." />
                     <Separator Margin="0,6" />
                     <CheckBox Content="Avatar draw info"
@@ -1451,7 +1450,7 @@
                           Content="Open in browser"
                           IsEnabled="{Binding FocusedMedia.HasUrl}"
                           Click="OnMediaOpenClicked"
-                          AutomationProperties.Name="Open media in browser" />
+                          AutomationProperties.Name="Open in browser: the media" />
                   <Button Grid.Column="2"
                           Content="Copy"
                           IsEnabled="{Binding FocusedMedia.HasUrl}"
@@ -1651,7 +1650,7 @@
                         Command="{Binding ClearNearbyFilterCommand}"
                         IsVisible="{Binding HasNearbyFilter}"
                         Margin="6,0,0,0"
-                        AutomationProperties.Name="Clear nearby people filter" />
+                        AutomationProperties.Name="Clear filter of nearby people" />
                 <Button Grid.Column="2" Classes="compact" Content="Copy" Click="OnCopyNearbyClick" Margin="6,0,0,0"
                         ToolTip.Tip="Copies the people shown, with distance and region. A spreadsheet takes them as columns."
                         AutomationProperties.Name="Copy the list of nearby people" />

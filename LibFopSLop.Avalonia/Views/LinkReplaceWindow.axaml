@@ -16,13 +16,13 @@
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
       <TextBox x:Name="SourceBox" IsReadOnly="True" AutomationProperties.Name="Item whose links are replaced" />
       <Button Grid.Column="1" Content="Use selected" Click="OnUseSelectedSourceClick"
-              AutomationProperties.Name="Use the inventory selection as the item whose links are replaced" />
+              AutomationProperties.Name="Use selected inventory item as the one whose links are replaced" />
     </Grid>
     <TextBlock Text="Replace with" FontWeight="SemiBold" />
     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
       <TextBox x:Name="TargetBox" IsReadOnly="True" AutomationProperties.Name="Replacement item" />
       <Button Grid.Column="1" Content="Use selected" Click="OnUseSelectedTargetClick"
-              AutomationProperties.Name="Use the inventory selection as the replacement item" />
+              AutomationProperties.Name="Use selected inventory item as the replacement" />
     </Grid>
     <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                AutomationProperties.Name="Replace links status" />

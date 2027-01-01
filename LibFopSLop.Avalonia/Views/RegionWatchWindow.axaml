@@ -16,7 +16,7 @@
                Text="Tells you when one of these regions goes offline or comes back." />
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,0,0,8">
       <TextBox x:Name="NameBox" PlaceholderText="Region name" KeyDown="OnNameKeyDown" AutomationProperties.Name="Region to watch" />
-      <Button x:Name="AddButton" Grid.Column="1" Content="Add" Click="OnAddClick" AutomationProperties.Name="Watch this region name" />
+      <Button x:Name="AddButton" Grid.Column="1" Content="Add" Click="OnAddClick" AutomationProperties.Name="Add this region name" />
       <Button x:Name="HereButton" Grid.Column="2" Content="Add this region" Click="OnAddHereClick" />
     </Grid>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">

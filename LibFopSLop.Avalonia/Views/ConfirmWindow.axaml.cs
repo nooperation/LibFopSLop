@@ -1,5 +1,7 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -18,6 +20,9 @@ namespace LibFopSLop.Avalonia.Views
             MessageText.Text = message;
             YesButton.Content = yesLabel;
             NoButton.Content = noLabel;
+            SetName(YesButton, yesLabel, "Yes", "Yes, continue");
+            SetName(NoButton, noLabel, "No", "No, cancel");
+            SpokenQuestion.Explain(NoButton, message);
             Opened += (_, _) => NoButton.Focus();
         }
 
@@ -30,11 +35,13 @@ namespace LibFopSLop.Avalonia.Views
             var window = new ConfirmWindow(title, message, yesLabel, "Cancel") { _choice = true };
             window.AltButton.Content = altLabel;
             window.AltButton.IsVisible = true;
-            global::Avalonia.Automation.AutomationProperties.SetName(window.AltButton, altLabel);
-            global::Avalonia.Automation.AutomationProperties.SetName(window.YesButton, yesLabel);
-            global::Avalonia.Automation.AutomationProperties.SetName(window.NoButton, "Cancel");
+            AutomationProperties.SetName(window.AltButton, altLabel);
             return window;
         }
+
+        /// <summary>A plain yes or no says what it does; any other label is read as it is shown.</summary>
+        private static void SetName(Button button, string label, string plain, string spoken) =>
+            AutomationProperties.SetName(button, label == plain ? spoken : label);
 
         private bool _choice;
 

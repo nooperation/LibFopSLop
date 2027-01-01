@@ -105,7 +105,7 @@
                     <TextBox Text="{Binding EditCharter, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="1023" MinHeight="150" MaxHeight="320"
                              AutomationProperties.Name="Group charter" />
                     <views:PictureChooser x:Name="Insignia" />
-                    <CheckBox Content="Show in search" IsChecked="{Binding EditShowInSearch, Mode=TwoWay}" AutomationProperties.Name="Show the group in search" />
+                    <CheckBox Content="Show in search" IsChecked="{Binding EditShowInSearch, Mode=TwoWay}" />
                     <CheckBox Content="Moderate content" IsChecked="{Binding EditMature, Mode=TwoWay}"
                               AutomationProperties.HelpText="Off: general content." />
                   </StackPanel>
@@ -146,8 +146,7 @@
                               AutomationProperties.Name="Receive group notices" />
                     <CheckBox Content="Show this group in my profile"
                               IsChecked="{Binding ListInProfile, Mode=TwoWay}"
-                              Margin="0,0,20,4"
-                              AutomationProperties.Name="Show group in my profile" />
+                              Margin="0,0,20,4" />
                     <CheckBox Content="Quiet group chat"
                               IsChecked="{Binding IsChatQuiet, Mode=TwoWay}"
                               Margin="0,0,20,4"
@@ -219,7 +218,7 @@
                 <Button Classes="compact" Content="Ban" Command="{Binding BanMemberCommand}" Margin="0,0,6,6"
                         AutomationProperties.Name="Ban group member" />
                 <Button Classes="compact" Content="Export members…" Click="OnExportMembersClick" Margin="0,0,6,6"
-                        AutomationProperties.Name="Export group members" />
+                        AutomationProperties.Name="Export members of the group…" />
                 <Button Classes="compact" Content="Reload roster" Command="{Binding LoadMembersCommand}" Margin="0,0,6,6" />
                 <Button Classes="compact" Content="Reload roles" Command="{Binding LoadRolesCommand}" Margin="0,0,6,6" />
                 <TextBox Text="{Binding MemberFilterText, Mode=TwoWay}"
@@ -368,10 +367,6 @@
                 <Button Classes="compact" Content="Delete role" Command="{Binding DeleteRoleCommand}" />
               </WrapPanel>
               <Grid RowDefinitions="*,*" RowSpacing="10">
-                <DockPanel Grid.Row="1">
-                  <TextBlock DockPanel.Dock="Top" Text="{Binding RoleMembersTitle}" Classes="sectionTitle" Margin="0,0,0,4" />
-                  <ListBox ItemsSource="{Binding RoleMemberNames}" Classes="condensed" AutomationProperties.Name="Members with this role" />
-                </DockPanel>
                 <ListBox ItemsSource="{Binding RoleEditors}" SelectedItem="{Binding SelectedEditor, Mode=TwoWay}" Classes="roster"
                          AutomationProperties.Name="Group roles">
                   <ListBox.Styles>
@@ -388,6 +383,10 @@
                     </DataTemplate>
                   </ListBox.ItemTemplate>
                 </ListBox>
+                <DockPanel Grid.Row="1">
+                  <TextBlock DockPanel.Dock="Top" Text="{Binding RoleMembersTitle}" Classes="sectionTitle" Margin="0,0,0,4" />
+                  <ListBox ItemsSource="{Binding RoleMemberNames}" Classes="condensed" AutomationProperties.Name="Members with this role" />
+                </DockPanel>
               </Grid>
             </DockPanel>
           </Border>
@@ -524,7 +523,7 @@
                                 AutomationProperties.Name="{Binding NoticeAttachmentVisibilityText}" />
                         <Button Classes="compact" Content="Receive attachment"
                                 Command="{Binding ReceiveNoticeAttachmentCommand}"
-                                AutomationProperties.Name="Receive notice attachment"
+                                AutomationProperties.Name="Receive attachment of the notice"
                                 AutomationProperties.HelpText="Opens the inventory offer for this notice attachment." />
                       </WrapPanel>
                       <TextBlock Text="Receiving opens the inventory offer so you can accept or decline it."
@@ -564,11 +563,11 @@
         </Grid>
       </TabItem>
 
-      <TabItem x:Name="LandTab" Header="Land &amp; L$" AutomationProperties.Name="Group land and money tab">
+      <TabItem x:Name="LandTab" Header="Land &amp; L$" AutomationProperties.Name="Land &amp; L$ of the group">
         <Grid Margin="0,14,0,0" RowDefinitions="Auto,*,Auto,*" RowSpacing="12">
           <Border Classes="section">
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
-              <Button Content="Load again" AutomationProperties.Name="Load the group's land and account again" Command="{Binding LoadAccountCommand}" />
+              <Button Content="Load again" AutomationProperties.Name="Load again the group's land and account" Command="{Binding LoadAccountCommand}" />
               <TextBlock Grid.Column="1" Text="{Binding LandStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted"
                          VerticalAlignment="Center" TextWrapping="Wrap" />
             </Grid>
@@ -618,7 +617,7 @@
             <Button Grid.Column="1" Classes="compact" Content="Teleport" Click="OnParcelTeleportClick" IsEnabled="{Binding CanTeleportToParcel}"
                     AutomationProperties.Name="Teleport to the selected parcel" />
             <Button Grid.Column="2" Classes="compact" Content="Show on map" Click="OnParcelMapClick" IsEnabled="{Binding HasSelectedParcel}"
-                    AutomationProperties.Name="Show the selected parcel on the map" />
+                    AutomationProperties.Name="Show on map: the selected parcel" />
           </Grid>
           <Border Grid.Row="3" Classes="section">
             <ListBox ItemsSource="{Binding GroupParcels}" SelectedItem="{Binding SelectedParcel, Mode=TwoWay}" Classes="roster"

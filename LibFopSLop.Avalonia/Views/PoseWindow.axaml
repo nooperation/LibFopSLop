@@ -19,7 +19,7 @@
                   DisplayMemberBinding="{Binding Name, DataType=views:PosePerson}" AutomationProperties.Name="Whom to pose" />
         <Button x:Name="FreezeButton" Grid.Column="1" Content="Hold as now" Click="OnFreezeClick"
                 ToolTip.Tip="Stops the avatar in the middle of what it is doing." />
-        <Button x:Name="ReleaseButton" Grid.Column="2" Content="Let go" Click="OnReleaseClick" AutomationProperties.Name="Let the avatar move again" />
+        <Button x:Name="ReleaseButton" Grid.Column="2" Content="Let go" Click="OnReleaseClick" AutomationProperties.Name="Let go of the avatar" />
       </Grid>
     </StackPanel>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">

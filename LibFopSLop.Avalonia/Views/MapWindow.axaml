@@ -37,7 +37,7 @@
         <Button Classes="compact" Content="↓" Command="{Binding PanDownCommand}" MinWidth="34" AutomationProperties.Name="Pan down" />
         <Button Classes="compact" Content="→" Command="{Binding PanRightCommand}" MinWidth="34" AutomationProperties.Name="Pan right" />
         <Button Classes="compact" Content="Home" Command="{Binding HomeCommand}" Margin="8,0,0,0" ToolTip.Tip="Teleports home" AutomationProperties.Name="Teleport home" />
-        <Button x:Name="FriendsButton" Classes="compact" Content="Friends ▾" Click="OnFriendsClick" AutomationProperties.Name="Show a friend on the map" />
+        <Button x:Name="FriendsButton" Classes="compact" Content="Friends ▾" Click="OnFriendsClick" AutomationProperties.Name="Friends: show one on the map" />
         <Button Classes="compact" Content="Landmark…" Click="OnLandmarkClick" AutomationProperties.Name="Show a landmark on the map" />
         <Button Classes="compact" Content="Show selection" Command="{Binding ShowSelectionCommand}" />
       </StackPanel>
@@ -61,7 +61,7 @@
                   AutomationProperties.HelpText="Shows land-for-sale markers on the map." />
         <CheckBox Content="Estimated residents" IsChecked="{Binding ShowEstimatedResidentDots, Mode=TwoWay}"
                   Margin="0,0,10,0"
-                  AutomationProperties.Name="Show estimated resident dots"
+                  AutomationProperties.Name="Estimated residents, dots"
                   AutomationProperties.HelpText="Shows anonymous green estimate dots at zoom 3 or closer for regions you are not connected to. Connected nearby regions always show live named dots instead." />
         <CheckBox Content="Grid coordinates" IsChecked="{Binding ShowCoordinates, Mode=TwoWay}"
                   Margin="0,0,10,0"

@@ -27,7 +27,7 @@
               MinWidth="110"
               Click="OnReconnectClick"
               AutomationProperties.HelpText="Signs in again with the same account and keeps the transcript." />
-      <Button Content="Keep chat open"
+      <Button x:Name="KeepButton" Content="Keep chat open"
               IsDefault="True"
               MinWidth="130"
               Click="OnKeepChatClick"
