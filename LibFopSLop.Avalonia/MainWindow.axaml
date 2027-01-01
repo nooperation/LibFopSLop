@@ -324,7 +324,7 @@
            Find, Next unread, My profile and Preferences are in the menus with shortcuts. When the window narrows the
            region text trims first, then the parcel chips, music and master volume drop out in that order. -->
       <controls:ToolbarRowPanel Spacing="8">
-        <Button Classes="compact" MinWidth="130" VerticalAlignment="Center"
+        <Button Classes="compact" MinWidth="130" VerticalAlignment="Center" HorizontalContentAlignment="Stretch"
                 controls:ToolbarRowPanel.Stretch="True"
                 Click="OnRegionClick"
                 ToolTip.Tip="{Binding SelfSummary, StringFormat='{}{0}. Open About Land'}"
@@ -707,7 +707,7 @@
                             Padding="6,1"
                             VerticalAlignment="Center"
                             Margin="6,0,0,0">
-                      <TextBlock Text="{Binding UnreadCount}" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding UnreadCount}" Foreground="{DynamicResource ViewerOnAccent}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
                   </Grid>
                 </DataTemplate>
@@ -1370,7 +1370,7 @@
                            TextWrapping="Wrap"
                            AutomationProperties.Name="Renderer performance details" />
               </Border>
-              <Border Background="#99131A22"
+              <Border Background="#CC131A22"
                       CornerRadius="5"
                       Padding="7,3"
                       Margin="8"
@@ -1699,8 +1699,7 @@
                           Padding="6,2" MinWidth="28"
                           AutomationProperties.Name="Zoom nearby map in"
                           AutomationProperties.HelpText="Shows a smaller area around the map centre at a larger scale." />
-                  <TextBlock Text="{Binding LocalMapZoomText}"
-                             Classes="muted"
+                  <TextBlock Text="{Binding LocalMapZoomText}" Foreground="#DDE7F0"
                              FontSize="{DynamicResource Text12}"
                              HorizontalAlignment="Center"
                              AutomationProperties.AutomationId="LocalMapZoomStatus" />

@@ -1238,6 +1238,9 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Live regions** (`AnnouncementService`, `LiveLines`): a text stays for 500 ms, and what arrives meanwhile follows as one text. Set nothing else in those
   two lines of the status bar, or a screen reader misses messages. A new status line needs `LiveSetting="Polite"`.
 - **Headings** come from the classes `heading` and `sectionTitle` (2) and `subheading` (3); the title of a window is set to 1 by hand.
+- **Colours that go together** (`ReadableColors`, `ViewerThemeManager`): on `ViewerAccent` and `ViewerSuccessForeground` use `ViewerOnAccent` and
+  `ViewerOnSuccess`, never white (`ReadableColorsTests`). Selected and unread rows, edges of fields, the own name and alert words are moved until they
+  reach 4.5 to 1 (edges 3 to 1), whatever the user's palette says. A tile with a white letter comes from `ReadableColors.Tile` or `InitialBrushes`.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.
 - **Nearby sounds** (View menu, `SoundJournal`, `MainViewModel.NearbySounds.cs`): what was heard, whose it is and how far

@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Numerics;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
@@ -21,17 +20,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
     public sealed class SearchResultRow : ObservableObject
     {
-        private static readonly IBrush[] InitialBrushes =
-        [
-            new ImmutableSolidColorBrush(Color.Parse("#3D7DD8")),
-            new ImmutableSolidColorBrush(Color.Parse("#25935F")),
-            new ImmutableSolidColorBrush(Color.Parse("#B64E86")),
-            new ImmutableSolidColorBrush(Color.Parse("#8E6BC8")),
-            new ImmutableSolidColorBrush(Color.Parse("#2B8F98")),
-            new ImmutableSolidColorBrush(Color.Parse("#C0611F")),
-            new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
-        ];
-
         private Bitmap? _avatarImage;
         private bool _avatarLoading;
         private bool _avatarImageAttempted;
@@ -64,7 +52,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool IsPerson => Category == SearchCategory.People;
         public Guid AgentId => Payload is DirectoryPerson person ? person.AgentId : Guid.Empty;
         public string Initial => string.IsNullOrWhiteSpace(Title) ? "?" : Title.Trim()[..1].ToUpperInvariant();
-        public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+        public IBrush InitialBrush => InitialBrushes.Of(AgentId);
         public string AvatarImageAlt => $"Profile picture of {Title}";
         public bool HasAvatarImage => AvatarImage is not null;
         public bool HasNoAvatarImage => AvatarImage is null;

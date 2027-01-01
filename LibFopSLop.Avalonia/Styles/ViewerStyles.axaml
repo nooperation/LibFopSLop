@@ -13,6 +13,9 @@
   <Style Selector="ScrollViewer">
     <Setter Property="AllowAutoHide" Value="False" />
   </Style>
+  <Style Selector="TextBox">
+    <Setter Property="ScrollViewer.AllowAutoHide" Value="False" />
+  </Style>
   <Style Selector="ListBox">
     <Setter Property="Background" Value="{DynamicResource ViewerPanelBackground}" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
@@ -109,6 +112,13 @@
     <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
     <Setter Property="BorderBrush" Value="{DynamicResource ViewerAccent}" />
     <Setter Property="Background" Value="{DynamicResource ViewerUnreadBackground}" />
+  </Style>
+  <!-- A button wider than its words shows them in the middle; one that fills a column begins at the left like a list -->
+  <Style Selector="Button">
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button[HorizontalAlignment=Stretch]">
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
   </Style>
   <Style Selector="Button.compact">
     <Setter Property="Padding" Value="10,4" />

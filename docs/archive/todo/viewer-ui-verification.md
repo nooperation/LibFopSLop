@@ -2,7 +2,7 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
-## Accessibility of all windows (AX1-AX4, AX6, AX7, done 2027-01-01)
+## Accessibility of all windows (AX1-AX7, done 2027-01-01)
 
 User request: easy to use, and accessible for people who see little or nothing. Checked offline with the fixture, with pictures at 100 % and 200 % and
 with a UI Automation client that listens as a screen reader does.
@@ -16,6 +16,12 @@ with a UI Automation client that listens as a screen reader does.
   because it asks for the text after the change. `LiveLines` keeps each text for 500 ms and then says the waiting ones as one.
 - **AX4.** Pictures, progress bars, tab strips and the separators of the main window have names; the inner buttons of sliders and scroll bars are
   hidden from a screen reader.
+- **AX5. Colours.** Contrast calculated for every theme, then looked at in light, dark and high contrast. White on the accent colour was 2.4 to 1 in the
+  dark theme and 1.1 in the high contrast one (unread counts, "Worn", "Link", attachment numbers); the own name and alert words went down to 1.5 on
+  their background; edges of fields were 1.6 to 2.0. What lies on a colour is calculated now (`ReadableColors`), as colours can be changed by the user.
+  "Follow system" uses the high contrast colours when Windows does; that was not seen, as it needs the setting of the whole computer. Unavailable
+  buttons in high contrast are brighter. Found on the way: words stood at the left of wide buttons, and the scroll bar lay over the ends of lines in
+  text boxes.
 - **AX6.** Escape closes every window but the main one and a chat (`EscapeCloses`); 15 had forgotten it. A dialog's own handling goes first.
 - **AX7.** Script dialogs: buttons 28 high, long labels end with "…" and are whole in the hint. Found on the way: the rows were upside down. The
   official viewer begins at the bottom for old scripts (`lltoastnotifypanel.cpp:201`), three in a row.

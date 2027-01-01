@@ -96,7 +96,7 @@
                 AutomationProperties.HelpText="Stops dialogs from this object." />
       </DockPanel>
 
-      <TextBlock x:Name="ErrorText" Grid.Row="2" Foreground="#7A1000" IsVisible="False" TextWrapping="Wrap"
+      <TextBlock x:Name="ErrorText" Grid.Row="2" Foreground="#6B0E00" IsVisible="False" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Assertive" />
     </Grid>
   </Grid>

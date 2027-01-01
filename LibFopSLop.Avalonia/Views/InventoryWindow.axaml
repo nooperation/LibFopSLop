@@ -152,7 +152,7 @@
                               VerticalAlignment="Center"
                               ToolTip.Tip="Inventory link">
                         <TextBlock Text="Link ↗"
-                                   Foreground="White"
+                                   Foreground="{DynamicResource ViewerOnAccent}"
                                    FontSize="{DynamicResource Text12}"
                                    FontWeight="SemiBold" />
                       </Border>
@@ -182,7 +182,7 @@
                             Padding="6,2"
                             VerticalAlignment="Center"
                             Margin="8,0,0,0">
-                      <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                      <TextBlock Text="Worn" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
                     </StackPanel>
                   </Grid>
@@ -279,7 +279,7 @@
                     </StackPanel>
                     <Border Grid.Column="2" IsVisible="{Binding IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
                             CornerRadius="4" Padding="6,2" VerticalAlignment="Center" Margin="0,0,8,0">
-                      <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                      <TextBlock Text="Worn" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
                     <TextBlock Grid.Column="3" Text="{Binding CreatedText}" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Center" />
                   </Grid>

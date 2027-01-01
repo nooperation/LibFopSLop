@@ -60,7 +60,7 @@
                       Background="{DynamicResource ViewerAccent}"
                       VerticalAlignment="Center">
                 <TextBlock Text="{Binding Number}"
-                           Foreground="White"
+                           Foreground="{DynamicResource ViewerOnAccent}"
                            FontWeight="SemiBold"
                            FontSize="{DynamicResource Text12}"
                            HorizontalAlignment="Center"

@@ -163,7 +163,7 @@
                           CornerRadius="4"
                           Padding="6,2"
                           VerticalAlignment="Center">
-                    <TextBlock Text="Active" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                    <TextBlock Text="Active" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                   </Border>
                 </Grid>
               </Button>
@@ -202,7 +202,7 @@
                               CornerRadius="4"
                               Padding="6,2"
                               VerticalAlignment="Center">
-                        <TextBlock Text="Active" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                        <TextBlock Text="Active" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                       </Border>
                     </Grid>
                   </DataTemplate>

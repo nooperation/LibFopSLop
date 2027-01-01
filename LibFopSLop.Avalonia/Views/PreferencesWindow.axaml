@@ -192,7 +192,7 @@
             <TextBlock Classes="muted" TextWrapping="Wrap">
               Each theme keeps its own colors. Choose which theme to edit here; the active theme is
               selected on the Appearance tab. Use the Custom theme on the Appearance tab to apply the
-              custom palette.
+              custom palette. Where a color would make text hard to read, a nearby one is shown instead.
             </TextBlock>
             <TextBlock Text="Edit colors for" FontWeight="SemiBold" />
             <Grid ColumnDefinitions="*,Auto">

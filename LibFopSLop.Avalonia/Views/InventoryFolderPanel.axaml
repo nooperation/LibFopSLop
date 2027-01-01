@@ -63,7 +63,7 @@
                            Foreground="{DynamicResource ViewerWarningForeground}" FontSize="{DynamicResource Text14}" Margin="8,0,0,0" />
                 <Border IsVisible="{Binding IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
                         CornerRadius="4" Padding="6,2" Margin="8,0,0,0">
-                  <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                  <TextBlock Text="Worn" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                 </Border>
               </StackPanel>
             </Grid>
@@ -139,14 +139,14 @@
                                RenderOptions.BitmapInterpolationMode="HighQuality" />
                         <Border IsVisible="{Binding Node.IsLink}" Background="{DynamicResource ViewerAccent}" CornerRadius="4"
                                 Padding="4,1" Margin="4" HorizontalAlignment="Left" VerticalAlignment="Top" ToolTip.Tip="Inventory link">
-                          <TextBlock Text="↗" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="Bold" />
+                          <TextBlock Text="↗" Foreground="{DynamicResource ViewerOnAccent}" FontSize="{DynamicResource Text12}" FontWeight="Bold" />
                         </Border>
                         <TextBlock Text="{Binding Node.FavoriteMark}" IsVisible="{Binding Node.HasFavoriteMark}"
                                    Foreground="{DynamicResource ViewerWarningForeground}" FontSize="{DynamicResource Text16}" Margin="4"
                                    HorizontalAlignment="Right" VerticalAlignment="Top" />
                         <Border IsVisible="{Binding Node.IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
                                 CornerRadius="4" Padding="5,1" Margin="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
-                          <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
+                          <TextBlock Text="Worn" Foreground="{DynamicResource ViewerOnSuccess}" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                         </Border>
                       </Panel>
                       <TextBlock Text="{Binding Node.Name}" Classes.favoriteName="{Binding Node.IsFavoriteHighlighted}"

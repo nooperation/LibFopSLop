@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
@@ -27,17 +26,6 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>One chat tab: the nearby channel, an IM, a group session, or a conference.</summary>
     public sealed partial class ConversationViewModel : ObservableObject
     {
-        private static readonly IBrush[] InitialBrushes =
-        [
-            new ImmutableSolidColorBrush(Color.Parse("#3D7DD8")),
-            new ImmutableSolidColorBrush(Color.Parse("#25935F")),
-            new ImmutableSolidColorBrush(Color.Parse("#B64E86")),
-            new ImmutableSolidColorBrush(Color.Parse("#8E6BC8")),
-            new ImmutableSolidColorBrush(Color.Parse("#2B8F98")),
-            new ImmutableSolidColorBrush(Color.Parse("#C0611F")),
-            new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
-        ];
-
         /// <summary>Most rows a transcript keeps; the oldest rows are dropped beyond this.</summary>
         public const int MaxTranscriptMessages = 1000;
 
@@ -100,7 +88,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public bool HasAvatarImage => AvatarImage is not null;
         public bool HasNoAvatarImage => AvatarImage is null;
         public string Initial => string.IsNullOrWhiteSpace(Title) ? "?" : Title.Trim()[..1].ToUpperInvariant();
-        public IBrush InitialBrush => InitialBrushes[(TargetId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+        public IBrush InitialBrush => InitialBrushes.Of(TargetId);
         public string AvatarImageAlt => $"Picture for {Title}";
 
         /// <summary>The resident of an instant message chat; empty for others.</summary>

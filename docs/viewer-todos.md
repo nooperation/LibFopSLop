@@ -10,9 +10,8 @@ QL1-QL331 (features other viewers have) are done, see the archive.
 
 Accessibility and ease of use of all windows (user request 2026-12-31), from a check of all 143 window files and pictures at 100 % and 200 %:
 
-AX1 (text size), AX2 (headings), AX3 (status lines), AX4 (names), AX6 (Escape) and AX7 (script dialogs) are done, see the archive.
+AX1 (text size), AX2 (headings), AX3 (status lines), AX4 (names), AX5 (colours), AX6 (Escape) and AX7 (script dialogs) are done, see the archive.
 
-- [ ] **AX5. Fixed colours.** 115 places do not take their colour from the theme. Check the contrast in every theme, also with the high contrast of Windows.
 - [ ] **AX7b. Small targets.** Look for other buttons lower than 24.
 - [ ] **AX8. Help texts.** 36 number boxes and 21 sliders have a name but no help text or tip.
 - [ ] **AX9. Large text, windows that need a sign-in.** AX1 was seen offline only. To look at with 200 % while signed in: Inventory, About Land, Group,

@@ -425,7 +425,7 @@ namespace LibFopSLop.Avalonia.Views
                 foreach (var (from, to) in alerts.Find(text))
                 {
                     Collect(AddText(text[start..from], brush, background));
-                    Collect(AddText(text[from..to], brush, brushes.AlertBackground));
+                    Collect(AddText(text[from..to], brushes.AlertText, brushes.AlertBackground));
                     start = to;
                 }
 
@@ -483,8 +483,9 @@ namespace LibFopSLop.Avalonia.Views
                     IBrush linkBrush = brushes.Link;
                     if (link.IsMention == true)
                     {
-                        linkBrush = brushes.Mention;
-                        linkBackground = link.Id == selfId && selfId != Guid.Empty ? brushes.SelfMentionBackground : brushes.MentionBackground;
+                        (linkBrush, linkBackground) = link.Id == selfId && selfId != Guid.Empty
+                            ? (brushes.SelfMention, brushes.SelfMentionBackground)
+                            : (brushes.Mention, brushes.MentionBackground);
                     }
 
                     AddBody(label, linkBrush, linkBackground, linkParts);
@@ -561,7 +562,9 @@ namespace LibFopSLop.Avalonia.Views
                 ChatBrush("ViewerChatMention", Brushes.DodgerBlue),
                 ChatBrush("ViewerChatMentionBackground", Brushes.Transparent),
                 ChatBrush("ViewerChatSelfMentionBackground", Brushes.Transparent),
-                ChatBrush("ViewerChatAlertBackground", Brushes.Plum));
+                ChatBrush("ViewerChatAlertBackground", Brushes.Plum),
+                ChatBrush("ViewerChatSelfMention", Brushes.DodgerBlue),
+                ChatBrush("ViewerChatAlertText", Brushes.Black));
         }
 
         private IBrush ChatBrush(string key, IBrush fallback)
@@ -643,7 +646,9 @@ namespace LibFopSLop.Avalonia.Views
             IBrush Mention,
             IBrush MentionBackground,
             IBrush SelfMentionBackground,
-            IBrush AlertBackground);
+            IBrush AlertBackground,
+            IBrush SelfMention,
+            IBrush AlertText);
 
         private static bool IsLindenName(string name)
         {

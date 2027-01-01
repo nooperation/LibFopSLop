@@ -178,6 +178,7 @@ namespace LibFopSLop.Avalonia.Views
                 var linkBrush = Brush("ViewerChatLink", Brushes.DodgerBlue);
                 var queryBrush = Brush("ViewerChatLinkQuery", Brushes.Gray);
                 var mentionBrush = Brush("ViewerChatMention", Brushes.DodgerBlue);
+                var selfMentionBrush = Brush("ViewerChatSelfMention", Brushes.DodgerBlue);
                 var mentionBackground = Brush("ViewerChatMentionBackground", Brushes.Transparent);
                 var selfMentionBackground = Brush("ViewerChatSelfMentionBackground", Brushes.Transparent);
                 var position = 0;
@@ -236,8 +237,9 @@ namespace LibFopSLop.Avalonia.Views
                     IBrush? background = null;
                     if (match.IsMention == true)
                     {
-                        foreground = mentionBrush;
-                        background = match.Id == selfId && selfId != Guid.Empty ? selfMentionBackground : mentionBackground;
+                        (foreground, background) = match.Id == selfId && selfId != Guid.Empty
+                            ? (selfMentionBrush, selfMentionBackground)
+                            : (mentionBrush, mentionBackground);
                     }
 
                     if (Add(label, foreground, background) is { } labelRun)

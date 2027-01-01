@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
 using Avalonia.Media;
-using Avalonia.Media.Immutable;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.ViewModels
@@ -19,18 +19,18 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// </summary>
     public sealed class InventoryTreeNodeViewModel : ObservableObject
     {
-        private static readonly IBrush FolderBrush = new ImmutableSolidColorBrush(Color.Parse("#3D7DD8"));
-        private static readonly IBrush ScriptBrush = new ImmutableSolidColorBrush(Color.Parse("#8E6BC8"));
-        private static readonly IBrush NotecardBrush = new ImmutableSolidColorBrush(Color.Parse("#A07800"));
-        private static readonly IBrush ObjectBrush = new ImmutableSolidColorBrush(Color.Parse("#C0611F"));
-        private static readonly IBrush ClothingBrush = new ImmutableSolidColorBrush(Color.Parse("#B64E86"));
-        private static readonly IBrush GestureBrush = new ImmutableSolidColorBrush(Color.Parse("#2B8F98"));
-        private static readonly IBrush TextureBrush = new ImmutableSolidColorBrush(Color.Parse("#25935F"));
-        private static readonly IBrush OtherBrush = new ImmutableSolidColorBrush(Color.Parse("#5E6B7A"));
-        private static readonly IBrush LoadMoreBrush = new ImmutableSolidColorBrush(Color.Parse("#6B7280"));
-        private static readonly IBrush OutfitBrush = new ImmutableSolidColorBrush(Color.Parse("#8A6B3D"));
-        private static readonly IBrush FavoriteBrush = new ImmutableSolidColorBrush(Color.Parse("#B08A00"));
-        private static readonly IBrush TrashBrush = new ImmutableSolidColorBrush(Color.Parse("#7A4A4A"));
+        private static readonly IBrush FolderBrush = ReadableColors.Tile("#3D7DD8");
+        private static readonly IBrush ScriptBrush = ReadableColors.Tile("#8E6BC8");
+        private static readonly IBrush NotecardBrush = ReadableColors.Tile("#A07800");
+        private static readonly IBrush ObjectBrush = ReadableColors.Tile("#C0611F");
+        private static readonly IBrush ClothingBrush = ReadableColors.Tile("#B64E86");
+        private static readonly IBrush GestureBrush = ReadableColors.Tile("#2B8F98");
+        private static readonly IBrush TextureBrush = ReadableColors.Tile("#25935F");
+        private static readonly IBrush OtherBrush = ReadableColors.Tile("#5E6B7A");
+        private static readonly IBrush LoadMoreBrush = ReadableColors.Tile("#6B7280");
+        private static readonly IBrush OutfitBrush = ReadableColors.Tile("#8A6B3D");
+        private static readonly IBrush FavoriteBrush = ReadableColors.Tile("#B08A00");
+        private static readonly IBrush TrashBrush = ReadableColors.Tile("#7A4A4A");
 
         private bool _isExpanded;
         private bool _isLoaded;

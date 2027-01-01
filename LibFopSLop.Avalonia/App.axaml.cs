@@ -163,6 +163,18 @@ public partial class App : Application
                     ApplyTheme(settings, window);
                 }
             };
+            if (PlatformSettings is { } platform)
+            {
+                // High contrast was turned on or off in Windows
+                platform.ColorValuesChanged += (_, _) =>
+                {
+                    if (_currentTheme == ViewerTheme.System)
+                    {
+                        ApplyTheme(settings, window);
+                    }
+                };
+            }
+
             desktop.MainWindow = window;
             if (ViewerTestHooks.Enabled == true)
             {
@@ -208,12 +220,12 @@ public partial class App : Application
                      ? desktop.Windows
                      : (IEnumerable<Window>)Array.Empty<Window>())
         {
-            SetHighContrast(openWindow, _currentTheme == ViewerTheme.HighContrast);
+            SetHighContrast(openWindow, ViewerThemeManager.IsHighContrast);
         }
 
         if (window is not null)
         {
-            SetHighContrast(window, _currentTheme == ViewerTheme.HighContrast);
+            SetHighContrast(window, ViewerThemeManager.IsHighContrast);
         }
     }
 
@@ -236,7 +248,7 @@ public partial class App : Application
 
     private static void ApplyWindowTheme(Window window)
     {
-        SetHighContrast(window, _currentTheme == ViewerTheme.HighContrast);
+        SetHighContrast(window, ViewerThemeManager.IsHighContrast);
     }
 
     private static void SetHighContrast(Window window, bool enabled)

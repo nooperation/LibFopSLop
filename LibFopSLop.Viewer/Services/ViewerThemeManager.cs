@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Styling;
 
 namespace LibFopSLop.Avalonia.Services
@@ -12,6 +13,15 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public static class ViewerThemeManager
     {
+        private const string DisabledInHighContrast = "#9A9A9A";
+
+        private static readonly string[] s_disabledTexts =
+        [
+            "ButtonForegroundDisabled", "ToggleButtonForegroundDisabled", "ComboBoxForegroundDisabled", "TextControlForegroundDisabled",
+            "CheckBoxForegroundUncheckedDisabled", "CheckBoxForegroundCheckedDisabled", "RadioButtonForegroundDisabled",
+            "MenuFlyoutItemForegroundDisabled", "ListBoxItemForegroundDisabled", "TabItemHeaderForegroundDisabled",
+        ];
+
         public static event EventHandler? ThemeChanged;
 
         /// <summary>The time of the day the theme follows; diagnostics act out another one.</summary>
@@ -20,6 +30,10 @@ namespace LibFopSLop.Avalonia.Services
         public static ViewerTheme ThemeNow(ViewerSettings settings) => settings.ThemeAt(Clock());
 
         public static ViewerTheme ActiveTheme { get; private set; } = ViewerTheme.System;
+
+        /// <summary>The high contrast colours are on: chosen here, or chosen in Windows while the theme follows the system.</summary>
+        public static bool IsHighContrast { get; private set; }
+
         public static ViewerColorPalette ActivePalette { get; private set; } = ViewerColorPalette.CreateLight();
 
         public static void Apply(ViewerSettings settings)
@@ -30,6 +44,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var theme = ThemeNow(settings);
+            IsHighContrast = theme == ViewerTheme.HighContrast || (theme == ViewerTheme.System && WantsContrast(app));
             var systemDark = app.ActualThemeVariant == ThemeVariant.Dark;
             var variant = theme switch
             {
@@ -37,7 +52,7 @@ namespace LibFopSLop.Avalonia.Services
                 ViewerTheme.Dark => ThemeVariant.Dark,
                 ViewerTheme.HighContrast => ThemeVariant.Dark,
                 ViewerTheme.Custom => settings.CustomColors is { IsDark: true } ? ThemeVariant.Dark : ThemeVariant.Light,
-                _ => ThemeVariant.Default,
+                _ => IsHighContrast ? ThemeVariant.Dark : ThemeVariant.Default,
             };
 
             app.RequestedThemeVariant = variant;
@@ -46,12 +61,16 @@ namespace LibFopSLop.Avalonia.Services
                 systemDark = app.ActualThemeVariant == ThemeVariant.Dark;
             }
 
-            var palette = settings.PaletteFor(theme, systemDark) ?? ViewerColorPalette.CreateLight();
+            var palette = settings.PaletteFor(IsHighContrast ? ViewerTheme.HighContrast : theme, systemDark) ?? ViewerColorPalette.CreateLight();
             ActiveTheme = theme;
             ActivePalette = palette;
             ApplyPalette(app, palette);
             ThemeChanged?.Invoke(null, EventArgs.Empty);
         }
+
+        /// <summary>"High contrast" in the accessibility settings of Windows.</summary>
+        private static bool WantsContrast(Application app) =>
+            app.PlatformSettings?.GetColorValues().ContrastPreference == ColorContrastPreference.High;
 
         private static void ApplyPalette(Application app, ViewerColorPalette palette)
         {
@@ -69,8 +88,10 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "ViewerSuccessForeground", palette.SuccessForeground);
             Set(resources, "ViewerChatBackground", palette.ChatBackground);
             Set(resources, "ViewerChatMineBackground", palette.ChatMineBackground);
-            Set(resources, "ViewerUnreadBackground", palette.UnreadBackground);
-            Set(resources, "ViewerSelectionBackground", palette.SelectionBackground);
+            Set(resources, "ViewerUnreadBackground", UnderTexts(palette.UnreadBackground, palette));
+            Set(resources, "ViewerSelectionBackground", SelectionOf(palette));
+            Set(resources, "ViewerOnAccent", On(palette.Accent));
+            Set(resources, "ViewerOnSuccess", On(palette.SuccessForeground));
             Set(resources, "ViewerFocusBorder", palette.FocusBorder);
             Set(resources, "ViewerDangerBackground", palette.DangerBackground);
             Set(resources, "ViewerControlBackground", palette.ControlBackground);
@@ -103,10 +124,12 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "ViewerChatSystemBackground", palette.ChatSystemBackground);
             Set(resources, "ViewerChatErrorBackground", palette.ChatErrorBackground);
             Set(resources, "ViewerChatLink", palette.ChatLink);
-            Set(resources, "ViewerChatLinkQuery", palette.ChatLinkQuery);
+            Set(resources, "ViewerChatLinkQuery", ReadableIn(palette.ChatLinkQuery, null, palette));
             Set(resources, "ViewerChatMention", palette.ChatMention);
             Set(resources, "ViewerChatMentionBackground", palette.ChatMentionBackground);
             Set(resources, "ViewerChatSelfMentionBackground", palette.ChatSelfMentionBackground);
+            Set(resources, "ViewerChatSelfMention", ReadableIn(palette.ChatMention, palette.ChatSelfMentionBackground, palette));
+            Set(resources, "ViewerChatAlertText", ReadableIn(palette.ChatMessageText, palette.ChatAlertBackground, palette));
             Set(resources, "ViewerChatAlertBackground", palette.ChatAlertBackground);
 
             ApplyFluentControlResources(resources, palette);
@@ -118,6 +141,8 @@ namespace LibFopSLop.Avalonia.Services
         /// </summary>
         private static void ApplyFluentControlResources(IResourceDictionary resources, ViewerColorPalette palette)
         {
+            var selection = SelectionOf(palette);
+            var edge = EdgeOf(palette);
             Set(resources, "SystemControlForegroundBaseHighBrush", palette.ControlForeground);
             Set(resources, "SystemControlForegroundBaseMediumBrush", palette.MutedForeground);
             Set(resources, "SystemControlForegroundBaseLowBrush", palette.MutedForeground);
@@ -127,9 +152,9 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "SystemControlBackgroundBaseLowBrush", palette.CardBackground);
             Set(resources, "SystemControlBackgroundChromeMediumLowBrush", palette.MenuBackground);
             Set(resources, "SystemControlBackgroundListLowBrush", palette.ControlHoverBackground);
-            Set(resources, "SystemControlHighlightAccentBrush", palette.SelectionBackground);
-            Set(resources, "SystemControlHighlightListAccentLowBrush", palette.SelectionBackground);
-            Set(resources, "SystemControlHighlightListLowBrush", palette.SelectionBackground);
+            Set(resources, "SystemControlHighlightAccentBrush", selection);
+            Set(resources, "SystemControlHighlightListAccentLowBrush", selection);
+            Set(resources, "SystemControlHighlightListLowBrush", selection);
             Set(resources, "SystemControlHighlightListMediumBrush", palette.ControlHoverBackground);
 
             Set(resources, "ButtonBackground", palette.ControlBackground);
@@ -148,7 +173,7 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "TextControlForeground", palette.ControlForeground);
             Set(resources, "TextControlForegroundPointerOver", palette.ControlForeground);
             Set(resources, "TextControlForegroundFocused", palette.ControlForeground);
-            Set(resources, "TextControlBorderBrush", palette.ControlBorder);
+            Set(resources, "TextControlBorderBrush", edge);
             Set(resources, "TextControlBorderBrushPointerOver", palette.Accent);
             Set(resources, "TextControlBorderBrushFocused", palette.Accent);
             Set(resources, "TextControlPlaceholderForeground", palette.MutedForeground);
@@ -159,7 +184,7 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "ComboBoxForeground", palette.ControlForeground);
             Set(resources, "ComboBoxForegroundPointerOver", palette.ControlForeground);
             Set(resources, "ComboBoxForegroundPressed", palette.ControlForeground);
-            Set(resources, "ComboBoxBorderBrush", palette.ControlBorder);
+            Set(resources, "ComboBoxBorderBrush", edge);
             Set(resources, "ComboBoxBorderBrushPointerOver", palette.Accent);
             Set(resources, "ComboBoxBorderBrushPressed", palette.Accent);
 
@@ -176,11 +201,74 @@ namespace LibFopSLop.Avalonia.Services
             Set(resources, "ListBoxItemForeground", palette.Foreground);
             Set(resources, "ListBoxItemForegroundPointerOver", palette.Foreground);
             Set(resources, "ListBoxItemBackgroundPointerOver", palette.ControlHoverBackground);
-            Set(resources, "ListBoxItemBackgroundSelected", palette.SelectionBackground);
+            Set(resources, "ListBoxItemBackgroundSelected", selection);
             Set(resources, "ListBoxItemForegroundSelected", palette.Foreground);
+
+            // The theme's own are so dim that they cannot be read in the high contrast theme
+            foreach (var key in s_disabledTexts)
+            {
+                if (IsHighContrast)
+                {
+                    Set(resources, key, DisabledInHighContrast);
+                }
+                else
+                {
+                    resources.Remove(key);
+                }
+            }
 
             Set(resources, "ToolTipBackground", palette.MenuBackground);
             Set(resources, "ToolTipForeground", palette.MenuForeground);
+        }
+
+        /// <summary>A selected row holds quiet and coloured texts too, and they must stay readable.</summary>
+        internal static string? SelectionOf(ViewerColorPalette palette) => UnderTexts(palette.SelectionBackground, palette);
+
+        internal static string? UnderTexts(string? background, ViewerColorPalette palette)
+        {
+            return PaletteColor.TryParse(background, out var color) && PaletteColor.TryParse(palette.PanelBackground, out var panel)
+                ? PaletteColor.Format(ReadableColors.Behind(color, panel, [.. Parse(
+                    palette.Foreground,
+                    palette.MutedForeground,
+                    palette.Accent,
+                    palette.ErrorForeground,
+                    palette.WarningForeground,
+                    palette.SuccessForeground)]))
+                : background;
+        }
+
+        /// <summary>The edge of a box to type in or choose from: without it the box cannot be seen.</summary>
+        internal static string? EdgeOf(ViewerColorPalette palette)
+        {
+            return PaletteColor.TryParse(palette.ControlBorder, out var border) && PaletteColor.TryParse(palette.ControlBackground, out var background)
+                ? PaletteColor.Format(ReadableColors.Readable(border, background, ReadableColors.ForEdges))
+                : palette.ControlBorder;
+        }
+
+        internal static string? On(string? background) =>
+            PaletteColor.TryParse(background, out var color) ? PaletteColor.Format(ReadableColors.On(color)) : null;
+
+        /// <param name="behind">A colour, perhaps see-through, between the text and the chat.</param>
+        internal static string? ReadableIn(string? text, string? behind, ViewerColorPalette palette)
+        {
+            if (PaletteColor.TryParse(text, out var color) == false || PaletteColor.TryParse(palette.ChatBackground, out var chat) == false)
+            {
+                return text;
+            }
+
+            var background = PaletteColor.TryParse(behind, out var between) ? ReadableColors.Over(between, chat) : chat;
+            return PaletteColor.Format(ReadableColors.Readable(color, background));
+        }
+
+        private static IEnumerable<Color> Parse(params string?[] colors)
+        {
+            foreach (var text in colors)
+            {
+                if (PaletteColor.TryParse(text, out var color))
+                {
+                    yield return color;
+                }
+            }
         }
 
         private static void Set(IResourceDictionary resources, string key, string? value)

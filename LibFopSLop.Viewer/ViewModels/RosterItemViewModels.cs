@@ -555,17 +555,6 @@ namespace LibFopSLop.Avalonia.ViewModels
     /// <summary>An avatar observed in the region.</summary>
     public sealed class RadarAvatarViewModel : ObservableObject
     {
-        private static readonly IBrush[] InitialBrushes =
-        [
-            new ImmutableSolidColorBrush(Color.Parse("#3D7DD8")),
-            new ImmutableSolidColorBrush(Color.Parse("#25935F")),
-            new ImmutableSolidColorBrush(Color.Parse("#B64E86")),
-            new ImmutableSolidColorBrush(Color.Parse("#8E6BC8")),
-            new ImmutableSolidColorBrush(Color.Parse("#2B8F98")),
-            new ImmutableSolidColorBrush(Color.Parse("#C0611F")),
-            new ImmutableSolidColorBrush(Color.Parse("#5E6B7A")),
-        ];
-
         private readonly MainViewModel _owner;
         private string _name;
         private string _username = string.Empty;
@@ -629,7 +618,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public IBrush? LabelBrush => _owner.LabelBrushFor(AgentId);
         public bool HasLabelBrush => LabelBrush is not null;
         public string Initial => string.IsNullOrWhiteSpace(Name) ? "?" : _owner.RlvNameFor(AgentId, Name).Trim()[..1].ToUpperInvariant();
-        public IBrush InitialBrush => InitialBrushes[(AgentId.GetHashCode() & 0x7FFFFFFF) % InitialBrushes.Length];
+        public IBrush InitialBrush => InitialBrushes.Of(AgentId);
 
         /// <summary>The profile picture; none while <c>@shownames</c> hides who this is.</summary>
         public Bitmap? AvatarImage
