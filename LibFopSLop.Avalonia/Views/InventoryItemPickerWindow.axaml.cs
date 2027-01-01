@@ -161,8 +161,7 @@ namespace LibFopSLop.Avalonia.Views
         private string Describe(InventoryItem item) => _kind switch
         {
             InventoryPickKind.Any => $"{item.Name} — {InventoryText.AssetKind(item.AssetType, item.InventoryType)}",
-            InventoryPickKind.Animation or InventoryPickKind.Notecard or InventoryPickKind.Sound => item.Name,
-            _ => $"{item.Name} — {item.AssetId:D}",
+            _ => item.Name,
         };
 
         private void Show(IReadOnlyList<PickerRow> rows, string status)

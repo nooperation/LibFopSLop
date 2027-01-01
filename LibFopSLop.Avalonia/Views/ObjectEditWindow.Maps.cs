@@ -33,9 +33,14 @@ namespace LibFopSLop.Avalonia.Views
 
         private void SetMapsEditable(bool canModify)
         {
-            foreach (var control in new Control[] { MapsFields, PickTextureButton, FaceColorButton })
+            Facts.SetCanChange(MapsFields, canModify);
+            foreach (var button in new[]
             {
-                control.IsEnabled = canModify;
+                PickTextureButton, BlankTextureButton, LocalTextureButton, ReplaceTextureButton, FaceColorButton,
+                PickNormalMapButton, NoNormalMapButton, PickSpecularMapButton, NoSpecularMapButton, SpecularColorButton,
+            })
+            {
+                button.IsEnabled = canModify;
             }
 
             ApplyMapsButton.IsEnabled = canModify && _mapsLoaded;
@@ -78,13 +83,13 @@ namespace LibFopSLop.Avalonia.Views
 
             var material = maps.Material ?? LegacyMaterial.Default with { DiffuseAlphaMode = FaceMaps.UsualMode(maps.HasAlpha) };
             var shown = ShownRepeats(surface.TexGen);
-            NormalMapBox.Text = material.NormalMap.ToString("D");
+            ShowAssetId(NormalMapBox, material.NormalMap);
             NormalRepeatXBox.Text = FormatShape(material.NormalRepeatX * shown);
             NormalRepeatYBox.Text = FormatShape(material.NormalRepeatY * shown);
             NormalOffsetXBox.Text = FormatShape(material.NormalOffsetX);
             NormalOffsetYBox.Text = FormatShape(material.NormalOffsetY);
             NormalRotationBox.Text = Format(float.RadiansToDegrees(material.NormalRotation));
-            SpecularMapBox.Text = material.SpecularMap.ToString("D");
+            ShowAssetId(SpecularMapBox, material.SpecularMap);
             SpecularRepeatXBox.Text = FormatShape(material.SpecularRepeatX * shown);
             SpecularRepeatYBox.Text = FormatShape(material.SpecularRepeatY * shown);
             SpecularOffsetXBox.Text = FormatShape(material.SpecularOffsetX);
@@ -150,13 +155,13 @@ namespace LibFopSLop.Avalonia.Views
             // Repeats up to 10000 as in panel_tools_texture.xml; stored times 10000 in 32 bits
             const float most = 10000;
             var shown = ShownRepeats(_faceValue?.TexGen ?? 0);
-            if (TryReadGuid(NormalMapBox.Text, out var normal, out error) == false
+            if (TryReadGuid(NormalMapBox, out var normal, out error) == false
                 || TryReadFloat(NormalRepeatXBox, "normal map scale S", -most, most, out var normalX, out error) == false
                 || TryReadFloat(NormalRepeatYBox, "normal map scale T", -most, most, out var normalY, out error) == false
                 || TryReadFloat(NormalOffsetXBox, "normal map offset S", -1, 1, out var normalOffsetX, out error) == false
                 || TryReadFloat(NormalOffsetYBox, "normal map offset T", -1, 1, out var normalOffsetY, out error) == false
                 || TryReadFloat(NormalRotationBox, "normal map rotation", -360, 360, out var normalRotation, out error) == false
-                || TryReadGuid(SpecularMapBox.Text, out var specular, out error) == false
+                || TryReadGuid(SpecularMapBox, out var specular, out error) == false
                 || TryReadFloat(SpecularRepeatXBox, "shine map scale S", -most, most, out var specularX, out error) == false
                 || TryReadFloat(SpecularRepeatYBox, "shine map scale T", -most, most, out var specularY, out error) == false
                 || TryReadFloat(SpecularOffsetXBox, "shine map offset S", -1, 1, out var specularOffsetX, out error) == false
@@ -210,7 +215,7 @@ namespace LibFopSLop.Avalonia.Views
 
         internal Task TakeTextureAsync(TextBox box, Guid texture, string name)
         {
-            box.Text = texture.ToString("D");
+            ShowAssetId(box, texture);
             SetStatus($"{name} is in the field; press {(box == TextureIdBox ? "Apply face" : "Apply maps")} to use it.");
             return Task.CompletedTask;
         }
@@ -229,9 +234,9 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnPickSpecularMapClick(object? sender, RoutedEventArgs e) => PickTexture(SpecularMapBox, "Apply maps");
 
-        private void OnNoNormalMapClick(object? sender, RoutedEventArgs e) => NormalMapBox.Text = Guid.Empty.ToString("D");
+        private void OnNoNormalMapClick(object? sender, RoutedEventArgs e) => ShowAssetId(NormalMapBox, Guid.Empty);
 
-        private void OnNoSpecularMapClick(object? sender, RoutedEventArgs e) => SpecularMapBox.Text = Guid.Empty.ToString("D");
+        private void OnNoSpecularMapClick(object? sender, RoutedEventArgs e) => ShowAssetId(SpecularMapBox, Guid.Empty);
 
         private void PickTexture(TextBox box, string button)
         {
@@ -245,7 +250,7 @@ namespace LibFopSLop.Avalonia.Views
                 InventoryPickKind.Texture,
                 assetId =>
                 {
-                    box.Text = assetId.ToString("D");
+                    ShowAssetId(box, assetId);
                     SetStatus($"Picked a texture; press {button} to use it.");
                 },
                 CurrentName()).Show(this);

@@ -2874,6 +2874,38 @@ namespace LibFopSLop.Avalonia.Services
                     });
                     break;
                 }
+                case "openLibrary":
+                {
+                    // Opens the first Library item of assetType (21 gesture, 1 sound, 20 animation, …) from a folder whose name
+                    // contains folder: items that can be looked at and not changed. Records an open-library event.
+                    var libraryClient = _viewModel.Client ?? throw new InvalidOperationException("Not connected.");
+                    var libraryWindow = GetUiTopLevel() as MainWindow ?? throw new InvalidOperationException("The main window is not available.");
+                    var libraryType = (int)ReadNumber(root, "assetType");
+                    var libraryFolderName = ReadString(root, "folder", string.Empty);
+                    var library = libraryClient.Inventory.GetSkeleton(InventorySource.Library) ?? throw new InvalidOperationException("No Library skeleton.");
+                    InventoryItem? libraryItem = null;
+                    foreach (var libraryFolder in library.Folders.Where(folder => folder.Name.Contains(libraryFolderName, StringComparison.OrdinalIgnoreCase)).Take(40))
+                    {
+                        var libraryContents = await libraryClient.Inventory.FetchFolderAsync(libraryFolder.Id, InventorySource.Library, _viewModel.SessionToken).ConfigureAwait(true);
+                        libraryItem = libraryContents.Items.FirstOrDefault(item => item.AssetType == libraryType);
+                        if (libraryItem is not null)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (libraryItem is null)
+                    {
+                        throw new InvalidOperationException("The Library has no such item in the folders looked at.");
+                    }
+
+                    await Views.InventoryItemOpener.OpenAsync(
+                        libraryWindow,
+                        _viewModel,
+                        new InventoryItemOpenRequest(libraryItem.Id, libraryItem.Name, InventorySource.Library, libraryItem.AssetId, libraryItem.AssetType, libraryItem.InventoryType)).ConfigureAwait(true);
+                    DiagnosticsHub.Record("open-library", "Library item opened.", new { libraryItem.Id, libraryItem.Name });
+                    break;
+                }
                 case "gamepad":
                 {
                     // Gamepad (JS1): injects a controller sample for durationMs (default 1000) through the real

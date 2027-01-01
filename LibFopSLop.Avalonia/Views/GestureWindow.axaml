@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.GestureWindow"
         x:DataType="vm:GestureEditorViewModel"
@@ -42,18 +43,18 @@
       <Grid Grid.Row="0" ColumnDefinitions="110,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
         <TextBlock Text="Trigger" VerticalAlignment="Center" />
         <TextBox Grid.Column="1" Text="{Binding Trigger, Mode=TwoWay}"
-                 IsReadOnly="{Binding IsReadOnly}"
+                 views:Facts.CanChange="{Binding IsEditable}"
                  AutomationProperties.Name="Gesture trigger"
                  AutomationProperties.HelpText="The chat text that activates this gesture." />
         <TextBlock Grid.Row="1" Text="Replace with" VerticalAlignment="Center" />
         <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding ReplaceText, Mode=TwoWay}"
-                 IsReadOnly="{Binding IsReadOnly}"
+                 views:Facts.CanChange="{Binding IsEditable}"
                  AutomationProperties.Name="Gesture replacement text" />
         <TextBlock Grid.Row="2" Text="Shortcut key" VerticalAlignment="Center" />
-        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8" IsEnabled="{Binding IsEditable}">
-          <ComboBox ItemsSource="{Binding ModifierChoices}" SelectedItem="{Binding SelectedModifier}" MinWidth="130"
+        <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8" views:Facts.CanChange="{Binding IsEditable}">
+          <views:FactComboBox ItemsSource="{Binding ModifierChoices}" SelectedItem="{Binding SelectedModifier}" MinWidth="130"
                     AutomationProperties.Name="Shortcut modifier" />
-          <ComboBox ItemsSource="{Binding KeyChoices}" SelectedItem="{Binding SelectedKey}" MinWidth="110"
+          <views:FactComboBox ItemsSource="{Binding KeyChoices}" SelectedItem="{Binding SelectedKey}" MinWidth="110"
                     AutomationProperties.Name="Shortcut key" />
         </StackPanel>
       </Grid>
@@ -88,9 +89,9 @@
             <TextBlock Text="Step details" FontWeight="SemiBold" />
             <TextBlock Text="{Binding SelectedStep.KindText}" Classes="muted" />
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsAnimation}">
-              <StackPanel Orientation="Horizontal" Spacing="14" IsEnabled="{Binding IsEditable}">
-                <RadioButton Content="Start" GroupName="AnimationStep" IsChecked="{Binding SelectedStep.StartsAnimation}" />
-                <RadioButton Content="Stop" GroupName="AnimationStep" IsChecked="{Binding SelectedStep.StopsAnimation}" />
+              <StackPanel Orientation="Horizontal" Spacing="14" views:Facts.CanChange="{Binding IsEditable}">
+                <views:FactRadioButton Content="Start" GroupName="AnimationStep" IsChecked="{Binding SelectedStep.StartsAnimation}" />
+                <views:FactRadioButton Content="Stop" GroupName="AnimationStep" IsChecked="{Binding SelectedStep.StopsAnimation}" />
               </StackPanel>
               <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsEditable}">
                 <ComboBox ItemsSource="{x:Static vm:GestureEditorViewModel.BuiltInChoices}" SelectedItem="{Binding SelectedBuiltIn}"
@@ -98,19 +99,19 @@
                 <Button Classes="compact" Content="From inventory…" Click="OnPickAnimationClick" />
               </StackPanel>
               <TextBlock Text="Animation name" />
-              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
+              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Animation name" />
               <TextBlock Text="Animation asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Animation asset UUID" />
             </StackPanel>
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsSound}">
               <Button Classes="compact" Content="From inventory…" Click="OnPickSoundClick" IsVisible="{Binding IsEditable}" />
               <TextBlock Text="Sound name" />
-              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
+              <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Sound name" />
               <TextBlock Text="Sound asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Sound asset UUID" />
               <WrapPanel Margin="0,4,0,0">
                 <Button Classes="compact" Content="Preview sound"
@@ -129,15 +130,15 @@
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsChat}">
               <TextBlock Text="Chat text" />
               <TextBox Text="{Binding SelectedStep.ChatText, Mode=TwoWay}" TextWrapping="Wrap"
-                       IsReadOnly="{Binding IsReadOnly}"
+                       views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Gesture chat text" />
             </StackPanel>
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsWait}">
-              <CheckBox Content="Until the key is released" IsChecked="{Binding SelectedStep.WaitsForKey}" IsEnabled="{Binding IsEditable}"
+              <views:FactCheckBox Content="Until the key is released" IsChecked="{Binding SelectedStep.WaitsForKey}" views:Facts.CanChange="{Binding IsEditable}"
                         ToolTip.Tip="Counts only when the shortcut key started the gesture." />
-              <CheckBox Content="Until animations are done" IsChecked="{Binding SelectedStep.WaitsForAnimations}" IsEnabled="{Binding IsEditable}" />
-              <CheckBox Content="Time in seconds" IsChecked="{Binding SelectedStep.WaitsForTime}" IsEnabled="{Binding IsEditable}" />
-              <TextBox Text="{Binding SelectedStep.WaitSecondsText, Mode=TwoWay}" IsReadOnly="{Binding IsReadOnly}"
+              <views:FactCheckBox Content="Until animations are done" IsChecked="{Binding SelectedStep.WaitsForAnimations}" views:Facts.CanChange="{Binding IsEditable}" />
+              <views:FactCheckBox Content="Time in seconds" IsChecked="{Binding SelectedStep.WaitsForTime}" views:Facts.CanChange="{Binding IsEditable}" />
+              <TextBox Text="{Binding SelectedStep.WaitSecondsText, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Gesture wait seconds" />
             </StackPanel>
           </StackPanel>

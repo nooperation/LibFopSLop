@@ -158,8 +158,8 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
       general events, with zero rows inside DarkWood (grid 996,1003) or Lusk (998,1002). The viewer
       is showing every row the map service provides; the missing rows are absent upstream.
 
-- [ ] **FR6. Facts in the gesture window and the object editor.** Check boxes and choices that may not be changed are still disabled there, so the Tab key
-  leaves them out (`GestureWindow.axaml`, `ObjectEditWindow.axaml.cs`). Use `Facts.CanChange` as in About Land.
+- [ ] **AI2. Asset ids in the item windows.** "Copy asset UUID" and the shown id (inventory menu, item properties, sound, animation, object contents, gesture
+      steps) are there without full permissions; the official viewer greys the entry out then (`llinventorybridge.cpp:942`, `LLItemBridge::isItemPermissive`).
 - [ ] **IW6. A page question once came while a text was begun.** One of 14 tries (2027-01-01, `Interruption.UntilFreeAsync`); the other 13 waited as they
       should, and what differed is not known. If it happens again, record the active window and the focused control in `IsBusy`.
 - [ ] **AN7. Announcements with a real screen reader.** Only the events for Windows were checked; whether NVDA or Narrator says all of them, and in a good

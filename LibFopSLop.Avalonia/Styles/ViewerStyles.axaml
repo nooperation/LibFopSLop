@@ -107,6 +107,10 @@
     <Setter Property="Background" Value="{DynamicResource ViewerMutedForeground}" />
     <Setter Property="BorderBrush" Value="{DynamicResource ViewerMutedForeground}" />
   </Style>
+  <Style Selector="RadioButton:fact:checked /template/ Ellipse#CheckOuterEllipse">
+    <Setter Property="Fill" Value="{DynamicResource ViewerMutedForeground}" />
+    <Setter Property="Stroke" Value="{DynamicResource ViewerMutedForeground}" />
+  </Style>
   <Style Selector="ComboBox:fact /template/ PathIcon#DropDownGlyph">
     <Setter Property="IsVisible" Value="False" />
   </Style>

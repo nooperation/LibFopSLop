@@ -41,7 +41,15 @@ namespace LibFopSLop.Avalonia.Views
         {
             var image = snapshot.ExtraParams?.LightImage;
             var throws = image?.Direction ?? s_projectorDefaults;
-            ProjectorTextureBox.Text = image is null ? string.Empty : image.TextureId.ToString("D");
+            if (image is null)
+            {
+                AssetIds.Clear(ProjectorTextureBox);
+            }
+            else
+            {
+                ShowAssetId(ProjectorTextureBox, image.TextureId);
+            }
+
             ProjectorFovBox.Text = Format(throws.X);
             ProjectorFocusBox.Text = Format(throws.Y);
             ProjectorAmbianceBox.Text = Format(throws.Z);
@@ -62,7 +70,7 @@ namespace LibFopSLop.Avalonia.Views
             var hasLight = canModify && _snapshot?.ExtraParams?.Light is not null;
             foreach (var box in new[] { ProjectorTextureBox, ProjectorFovBox, ProjectorFocusBox, ProjectorAmbianceBox })
             {
-                box.IsReadOnly = hasLight == false;
+                Facts.SetCanChange(box, hasLight);
             }
 
             ProjectorPickButton.IsEnabled = hasLight;
@@ -71,24 +79,24 @@ namespace LibFopSLop.Avalonia.Views
 
             foreach (var box in new[] { FlexSoftnessBox, FlexForceXBox, FlexForceYBox, FlexForceZBox, PhysicsGravityBox, PhysicsFrictionBox, PhysicsDensityBox, PhysicsRestitutionBox })
             {
-                box.IsReadOnly = canModify == false;
+                Facts.SetCanChange(box, canModify);
             }
 
             var canFlex = canModify && _snapshot is { } part && (part.ExtraParams?.Flexible is not null || ObjectsClient.CanBeFlexible(part));
-            FlexibleEnabledCheck.IsEnabled = canFlex;
+            Facts.SetCanChange(FlexibleEnabledCheck, canFlex);
             ApplyFlexibleButton.IsEnabled = canFlex;
 
-            PhysicsShapeBox.IsEnabled = canModify;
+            Facts.SetCanChange(PhysicsShapeBox, canModify);
             ApplyPhysicsButton.IsEnabled = canModify && _physics is not null;
 
             var canProbe = canModify && _snapshot is { } snapshot && IsMesh(snapshot) == false;
-            ProbeEnabledCheck.IsEnabled = canProbe;
-            ProbeVolumeBox.IsEnabled = canProbe;
-            ProbeUpdateBox.IsEnabled = canProbe;
-            ProbeAmbianceBox.IsReadOnly = canProbe == false;
-            ProbeNearClipBox.IsReadOnly = canProbe == false;
+            Facts.SetCanChange(ProbeEnabledCheck, canProbe);
+            Facts.SetCanChange(ProbeVolumeBox, canProbe);
+            Facts.SetCanChange(ProbeUpdateBox, canProbe);
+            Facts.SetCanChange(ProbeAmbianceBox, canProbe);
+            Facts.SetCanChange(ProbeNearClipBox, canProbe);
             ApplyProbeButton.IsEnabled = canProbe && _snapshot?.ExtraParams?.ReflectionProbe is not null;
-            AnimatedMeshCheck.IsEnabled = canModify;
+            Facts.SetCanChange(AnimatedMeshCheck, canModify);
 
             // The official viewer copies only from what may be modified
             CopyLightButton.IsEnabled = canModify;
@@ -174,7 +182,7 @@ namespace LibFopSLop.Avalonia.Views
                 InventoryPickKind.Texture,
                 assetId =>
                 {
-                    ProjectorTextureBox.Text = assetId.ToString("D");
+                    ShowAssetId(ProjectorTextureBox, assetId);
                     SetStatus("Picked a texture; press Apply projector to use it.");
                 },
                 CurrentName());
@@ -200,7 +208,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadGuid(ProjectorTextureBox.Text, out var texture, out _) == false || texture == Guid.Empty)
+            if (TryReadGuid(ProjectorTextureBox, out var texture, out _) == false || texture == Guid.Empty)
             {
                 SetStatus("Pick a texture for the projector first.");
                 return;
@@ -364,7 +372,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadGuid(TextureIdBox.Text, out var textureId, out var error) == false)
+            if (TryReadGuid(TextureIdBox, out var textureId, out var error) == false)
             {
                 SetStatus(error ?? "Choose a texture first.");
                 return;
@@ -385,7 +393,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             finally
             {
-                ReplaceTextureButton.IsEnabled = true;
+                ReplaceTextureButton.IsEnabled = _canModify;
             }
         }
 

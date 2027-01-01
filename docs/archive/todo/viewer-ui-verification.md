@@ -40,6 +40,13 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Facts in the gesture window and the object editor** (FR6, AI1, 2027-01-01). Worn no-modify pieces and a Library gesture, in Dore; looked at, nothing applied.
+  - FR6. Check boxes, choices and the Start/Stop options (`FactRadioButton`) that may not be changed can be reached and read there too. Buttons that did
+    nothing without the right to modify ("Use blank", "Local…", "Replace in whole object", the PBR pickers) are disabled. A face without a PBR material keeps its
+    fields disabled: they have no value.
+  - AI1. The object editor showed the ids of textures and materials to everybody. Now only ids that come with every viewer, local files and what is in the
+    inventory with full permissions (`MainViewModel.MayShowAssetId`; compare `lltexturectrl.cpp:136`) are shown. The other boxes say "Hidden: you may not copy
+    it" and still give the id back on Apply (`Views/AssetIds.cs`; unit tests only, no such object was changed live). The item picker lists names without ids.
 - **Facts that can be read** (FR1-FR5, 2027-01-01). About Land, object and item properties and group roles, in Dore.
   - FR1. What a visitor may not change was disabled: pale, left out by the Tab key, and its text could not be copied, so the rules of the land were out of
     reach without a mouse. `Facts.CanChange` (`Views/Facts.cs`) leaves it readable: fields are read-only, check boxes and choices take the focus, say

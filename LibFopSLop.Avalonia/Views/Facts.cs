@@ -102,6 +102,44 @@ namespace LibFopSLop.Avalonia.Views
         }
     }
 
+    /// <summary>One of several options that can be read without being changed, see <see cref="Facts"/>.</summary>
+    public sealed class FactRadioButton : RadioButton
+    {
+        private string? _ownHelp;
+
+        protected override Type StyleKeyOverride => typeof(RadioButton);
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            base.OnPropertyChanged(change);
+            if (change.Property == Facts.CanChangeProperty)
+            {
+                var canChange = change.GetNewValue<bool>();
+                PseudoClasses.Set(Facts.PseudoClass, canChange == false);
+                Facts.Describe(this, canChange, ref _ownHelp);
+            }
+        }
+
+        protected override void OnClick()
+        {
+            if (Facts.GetCanChange(this))
+            {
+                base.OnClick();
+                return;
+            }
+
+            SayAside.Say(this, "Read-only.");
+        }
+
+        protected override void Toggle()
+        {
+            if (Facts.GetCanChange(this))
+            {
+                base.Toggle();
+            }
+        }
+    }
+
     /// <summary>A choice that can be read without being changed, see <see cref="Facts"/>.</summary>
     public sealed class FactComboBox : ComboBox
     {

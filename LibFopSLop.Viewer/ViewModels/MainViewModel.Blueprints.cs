@@ -77,6 +77,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 || InventoryCache.FindItems(InventorySource.Library, item => item.AssetId == assetId).Count > 0;
         }
 
+        /// <summary>Whether the id of a texture or material may be shown: it comes with every viewer, is a file on this computer, or is in the inventory with full permissions.</summary>
+        public bool MayShowAssetId(Guid assetId)
+            => assetId == Guid.Empty || BlueprintsClient.IsEveryonesAsset(assetId) || LocalTextureRegistry.Shared.IsLocal(assetId) || MayCopyAssetId(assetId);
+
         private static string CountOf(int count, string one, string? many = null) => count == 1 ? $"1 {one}" : $"{count} {many ?? one + "s"}";
     }
 }

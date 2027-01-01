@@ -32,6 +32,19 @@ public sealed class FactsTests
     }
 
     [Fact]
+    public void AnOptionThatMayNotBeChangedStaysAsItIs()
+    {
+        var start = new FactRadioButton { GroupName = "step", IsChecked = true };
+        var stop = new FactRadioButton { GroupName = "step" };
+        var panel = new StackPanel { Children = { start, stop } };
+        Facts.SetCanChange(panel, false);
+        stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(stop.IsEffectivelyEnabled);
+        Assert.False(stop.IsChecked);
+        Assert.True(start.IsChecked);
+    }
+
+    [Fact]
     public void AnOwnDescriptionIsKept()
     {
         var box = new FactCheckBox();

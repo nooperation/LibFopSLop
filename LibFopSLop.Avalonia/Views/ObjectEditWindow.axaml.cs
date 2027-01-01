@@ -204,6 +204,7 @@ namespace LibFopSLop.Avalonia.Views
             _faceValue = null;
             _loadedFace = -1;
             _pbrMaterial = null;
+            _pickedPbrMaterial = Guid.Empty;
             _pbrLoadedFace = -1;
             if (_owner is not null)
             {
@@ -560,7 +561,7 @@ namespace LibFopSLop.Avalonia.Views
                     ? (properties.OwnerMask & (uint)ObjectPermissionBits.Move) == 0
                     : _ownedByYou && snapshot.Flags.HasFlag(ObjectFlags.CanMove) == false;
                 LockedCheck.IsChecked = locked;
-                LockedCheck.IsEnabled = _ownedByYou;
+                Facts.SetCanChange(LockedCheck, _ownedByYou);
                 PhysicalCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Physics);
                 TemporaryCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Temporary);
                 PhantomCheck.IsChecked = snapshot.Flags.HasFlag(ObjectFlags.Phantom);
@@ -608,7 +609,7 @@ namespace LibFopSLop.Avalonia.Views
                 if (sculpt is not null)
                 {
                     var stitching = (byte)(sculpt.SculptType & ObjectSculpt.TypeMask);
-                    SculptTextureBox.Text = sculpt.TextureId.ToString("D");
+                    ShowAssetId(SculptTextureBox, sculpt.TextureId);
                     SelectChoice(SculptStitchBox, stitching is >= 1 and <= 4 ? stitching : (byte)3);
                     SculptMirrorCheck.IsChecked = (sculpt.SculptType & ObjectSculpt.MirrorFlag) != 0;
                     SculptInvertCheck.IsChecked = (sculpt.SculptType & ObjectSculpt.InvertFlag) != 0;
@@ -735,15 +736,15 @@ namespace LibFopSLop.Avalonia.Views
             var canMove = _canMove;
             var canModify = _canModify;
 
-            PositionXBox.IsReadOnly = canMove == false;
-            PositionYBox.IsReadOnly = canMove == false;
-            PositionZBox.IsReadOnly = canMove == false;
-            RotationXBox.IsReadOnly = canMove == false;
-            RotationYBox.IsReadOnly = canMove == false;
-            RotationZBox.IsReadOnly = canMove == false;
-            ScaleXBox.IsReadOnly = canModify == false;
-            ScaleYBox.IsReadOnly = canModify == false;
-            ScaleZBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(PositionXBox, canMove);
+            Facts.SetCanChange(PositionYBox, canMove);
+            Facts.SetCanChange(PositionZBox, canMove);
+            Facts.SetCanChange(RotationXBox, canMove);
+            Facts.SetCanChange(RotationYBox, canMove);
+            Facts.SetCanChange(RotationZBox, canMove);
+            Facts.SetCanChange(ScaleXBox, canModify);
+            Facts.SetCanChange(ScaleYBox, canModify);
+            Facts.SetCanChange(ScaleZBox, canModify);
             ApplyButton.IsEnabled = canMove || canModify;
             PastePositionButton.IsEnabled = canMove;
             PasteRotationButton.IsEnabled = canMove;
@@ -753,52 +754,53 @@ namespace LibFopSLop.Avalonia.Views
             LineUpPanel.IsEnabled = canMove;
             LineUpPanel.IsVisible = _rootIds.Count > 1;
 
-            LockedCheck.IsEnabled = _ownedByYou;
+            Facts.SetCanChange(LockedCheck, _ownedByYou);
             // A face without a material can be given one, unlike its overrides
             AssignPbrMaterialButton.IsEnabled = canModify;
+            PickPbrMaterialButton.IsEnabled = canModify;
+            ShowPbrFields(hasMaterial: _pbrMaterial is not null);
             BlankPbrMaterialButton.IsEnabled = canModify;
             RemovePbrMaterialButton.IsEnabled = canModify;
-            PhysicalCheck.IsEnabled = canModify;
-            TemporaryCheck.IsEnabled = canModify;
-            PhantomCheck.IsEnabled = canModify;
-            SearchCheck.IsEnabled = canModify;
-            ClickActionBox.IsEnabled = canModify;
-            MaterialBox.IsEnabled = canModify;
+            Facts.SetCanChange(PhysicalCheck, canModify);
+            Facts.SetCanChange(TemporaryCheck, canModify);
+            Facts.SetCanChange(PhantomCheck, canModify);
+            Facts.SetCanChange(SearchCheck, canModify);
+            Facts.SetCanChange(ClickActionBox, canModify);
+            Facts.SetCanChange(MaterialBox, canModify);
             // The base type and stitching are locked on mesh, as LLPanelObject disables them (llpanelobject.cpp:1103-1130).
             var isMesh = (_snapshot?.ExtraParams?.Sculpt?.SculptType & ObjectSculpt.TypeMask) == SculptTypeMesh;
-            KindBox.IsEnabled = canModify && isMesh == false;
+            Facts.SetCanChange(KindBox, canModify && isMesh == false);
             ApplyKindButton.IsEnabled = canModify && isMesh == false;
-            SculptTextureBox.IsReadOnly = canModify == false || isMesh;
+            Facts.SetCanChange(SculptTextureBox, canModify && isMesh == false);
             SculptPickButton.IsEnabled = canModify && isMesh == false;
             SculptLocalButton.IsEnabled = canModify && isMesh == false;
-            SculptStitchBox.IsEnabled = canModify && isMesh == false;
-            SculptMirrorCheck.IsEnabled = canModify && isMesh == false;
-            SculptInvertCheck.IsEnabled = canModify;
+            Facts.SetCanChange(SculptStitchBox, canModify && isMesh == false);
+            Facts.SetCanChange(SculptMirrorCheck, canModify && isMesh == false);
+            Facts.SetCanChange(SculptInvertCheck, canModify);
             ApplySculptButton.IsEnabled = canModify;
             LinkButton.IsEnabled = canModify && _rootIds.Count > 1;
             UnlinkButton.IsEnabled = canModify && (_snapshot?.LinksetPrimCount ?? 1) > 1;
-            NameBox.IsReadOnly = canModify == false;
-            DescriptionBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(NameBox, canModify);
+            Facts.SetCanChange(DescriptionBox, canModify);
             SaveTextButton.IsEnabled = canModify;
             // LLViewerObject::allowOpen: the task inventory opens for its owner or an effective modifier.
             OpenContentsButton.IsEnabled = canModify || _ownedByYou;
 
-            LightEnabledCheck.IsEnabled = canModify;
-            LightRedBox.IsReadOnly = canModify == false;
-            LightGreenBox.IsReadOnly = canModify == false;
-            LightBlueBox.IsReadOnly = canModify == false;
-            LightAlphaBox.IsReadOnly = canModify == false;
-            LightRadiusBox.IsReadOnly = canModify == false;
-            LightCutoffBox.IsReadOnly = canModify == false;
-            LightFalloffBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(LightEnabledCheck, canModify);
+            Facts.SetCanChange(LightRedBox, canModify);
+            Facts.SetCanChange(LightGreenBox, canModify);
+            Facts.SetCanChange(LightBlueBox, canModify);
+            Facts.SetCanChange(LightAlphaBox, canModify);
+            Facts.SetCanChange(LightRadiusBox, canModify);
+            Facts.SetCanChange(LightCutoffBox, canModify);
+            Facts.SetCanChange(LightFalloffBox, canModify);
             ApplyLightButton.IsEnabled = canModify;
             ClearLightButton.IsEnabled = canModify;
 
-            FlexibleEnabledCheck.IsEnabled = canModify;
-            FlexTensionBox.IsReadOnly = canModify == false;
-            FlexAirFrictionBox.IsReadOnly = canModify == false;
-            FlexGravityBox.IsReadOnly = canModify == false;
-            FlexWindBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(FlexTensionBox, canModify);
+            Facts.SetCanChange(FlexAirFrictionBox, canModify);
+            Facts.SetCanChange(FlexGravityBox, canModify);
+            Facts.SetCanChange(FlexWindBox, canModify);
             ApplyFlexibleButton.IsEnabled = canModify;
             SetFeaturesEditable(canModify);
             ClearFlexibleButton.IsEnabled = canModify;
@@ -806,48 +808,53 @@ namespace LibFopSLop.Avalonia.Views
             // A sculpt replaces the volume geometry; the official floater hides every shape control
             // for MI_SCULPT (llpanelobject.cpp updateShapeControls), so keep the block read-only.
             var canShape = canModify && _snapshot?.ExtraParams?.Sculpt is null;
-            ShapeCutBeginBox.IsReadOnly = canShape == false;
-            ShapeCutEndBox.IsReadOnly = canShape == false;
-            ShapeSliceBeginBox.IsReadOnly = canShape == false;
-            ShapeSliceEndBox.IsReadOnly = canShape == false;
-            ShapeHollowBox.IsReadOnly = canShape == false;
-            ShapeHoleShapeBox.IsEnabled = canShape;
-            ShapeTwistBeginBox.IsReadOnly = canShape == false;
-            ShapeTwistBox.IsReadOnly = canShape == false;
-            ShapeTaperXBox.IsReadOnly = canShape == false;
-            ShapeTaperYBox.IsReadOnly = canShape == false;
-            ShapeShearXBox.IsReadOnly = canShape == false;
-            ShapeShearYBox.IsReadOnly = canShape == false;
-            ShapeHoleSizeXBox.IsReadOnly = canShape == false;
-            ShapeHoleSizeYBox.IsReadOnly = canShape == false;
-            ShapeRevolutionsBox.IsReadOnly = canShape == false;
-            ShapeSkewBox.IsReadOnly = canShape == false;
-            ShapeRadiusOffsetBox.IsReadOnly = canShape == false;
+            Facts.SetCanChange(ShapeCutBeginBox, canShape);
+            Facts.SetCanChange(ShapeCutEndBox, canShape);
+            Facts.SetCanChange(ShapeSliceBeginBox, canShape);
+            Facts.SetCanChange(ShapeSliceEndBox, canShape);
+            Facts.SetCanChange(ShapeHollowBox, canShape);
+            Facts.SetCanChange(ShapeHoleShapeBox, canShape);
+            Facts.SetCanChange(ShapeTwistBeginBox, canShape);
+            Facts.SetCanChange(ShapeTwistBox, canShape);
+            Facts.SetCanChange(ShapeTaperXBox, canShape);
+            Facts.SetCanChange(ShapeTaperYBox, canShape);
+            Facts.SetCanChange(ShapeShearXBox, canShape);
+            Facts.SetCanChange(ShapeShearYBox, canShape);
+            Facts.SetCanChange(ShapeHoleSizeXBox, canShape);
+            Facts.SetCanChange(ShapeHoleSizeYBox, canShape);
+            Facts.SetCanChange(ShapeRevolutionsBox, canShape);
+            Facts.SetCanChange(ShapeSkewBox, canShape);
+            Facts.SetCanChange(ShapeRadiusOffsetBox, canShape);
             ApplyShapeParametersButton.IsEnabled = canShape;
 
-            TextureIdBox.IsReadOnly = canModify == false;
-            ColorRedBox.IsReadOnly = canModify == false;
-            ColorGreenBox.IsReadOnly = canModify == false;
-            ColorBlueBox.IsReadOnly = canModify == false;
-            TransparencyBox.IsReadOnly = canModify == false;
-            GlowBox.IsReadOnly = canModify == false;
-            ShinyBox.IsEnabled = canModify;
-            BumpBox.IsEnabled = canModify;
-            MappingBox.IsEnabled = canModify;
-            FullbrightCheck.IsEnabled = canModify;
-            OffsetSBox.IsReadOnly = canModify == false;
-            OffsetTBox.IsReadOnly = canModify == false;
-            ScaleSBox.IsReadOnly = canModify == false;
-            ScaleTBox.IsReadOnly = canModify == false;
-            TextureRotationBox.IsReadOnly = canModify == false;
-            RepeatsPerMeterBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(TextureIdBox, canModify);
+            Facts.SetCanChange(ColorRedBox, canModify);
+            Facts.SetCanChange(ColorGreenBox, canModify);
+            Facts.SetCanChange(ColorBlueBox, canModify);
+            Facts.SetCanChange(TransparencyBox, canModify);
+            Facts.SetCanChange(GlowBox, canModify);
+            Facts.SetCanChange(ShinyBox, canModify);
+            Facts.SetCanChange(BumpBox, canModify);
+            Facts.SetCanChange(MappingBox, canModify);
+            Facts.SetCanChange(FullbrightCheck, canModify);
+            Facts.SetCanChange(OffsetSBox, canModify);
+            Facts.SetCanChange(OffsetTBox, canModify);
+            Facts.SetCanChange(ScaleSBox, canModify);
+            Facts.SetCanChange(ScaleTBox, canModify);
+            Facts.SetCanChange(TextureRotationBox, canModify);
+            Facts.SetCanChange(RepeatsPerMeterBox, canModify);
             SetMapsEditable(canModify);
             ApplyFaceButton.IsEnabled = canModify;
             // Media settings follow the object's modify rights (LLFloaterMediaSettings is read-only without them).
             ApplyMediaButton.IsEnabled = canModify;
             RemoveMediaButton.IsEnabled = canModify;
-            MediaHomeUrlBox.IsReadOnly = canModify == false;
-            MediaCurrentUrlBox.IsReadOnly = canModify == false;
+            Facts.SetCanChange(MediaHomeUrlBox, canModify);
+            Facts.SetCanChange(MediaCurrentUrlBox, canModify);
+            Facts.SetCanChange(MediaAutoPlayCheck, canModify);
+            Facts.SetCanChange(MediaAutoLoopCheck, canModify);
+            Facts.SetCanChange(MediaAutoScaleCheck, canModify);
+            Facts.SetCanChange(MediaAutoZoomCheck, canModify);
+            Facts.SetCanChange(MediaFirstClickCheck, canModify);
         }
 
         private string PermissionSummary(string target)
@@ -962,7 +969,7 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 FaceBox.Text = face.ToString(CultureInfo.InvariantCulture);
-                TextureIdBox.Text = value.TextureId.ToString("D");
+                ShowAssetId(TextureIdBox, value.TextureId);
                 ColorRedBox.Text = value.Red.ToString(CultureInfo.InvariantCulture);
                 ColorGreenBox.Text = value.Green.ToString(CultureInfo.InvariantCulture);
                 ColorBlueBox.Text = value.Blue.ToString(CultureInfo.InvariantCulture);
@@ -1318,7 +1325,7 @@ namespace LibFopSLop.Avalonia.Views
                 InventoryPickKind.Texture,
                 assetId =>
                 {
-                    SculptTextureBox.Text = assetId.ToString("D");
+                    ShowAssetId(SculptTextureBox, assetId);
                     SetStatus("Picked a sculpt texture; press Apply sculpt to use it.");
                 },
                 CurrentName());
@@ -1334,7 +1341,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var window = new LocalTexturesWindow(_owner, worldId =>
             {
-                SculptTextureBox.Text = worldId.ToString("D");
+                ShowAssetId(SculptTextureBox, worldId);
                 SetStatus("Picked a local sculpt texture; press Apply sculpt to use it (seen only in this viewer).");
             });
             window.Show(this);
@@ -1348,7 +1355,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadGuid(SculptTextureBox.Text, out var textureId, out var error) == false || textureId == Guid.Empty)
+            if (TryReadGuid(SculptTextureBox, out var textureId, out var error) == false || textureId == Guid.Empty)
             {
                 SetStatus(error ?? "Enter a sculpt texture UUID.");
                 return;
@@ -1703,7 +1710,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnBlankTextureClick(object? sender, RoutedEventArgs e)
         {
-            TextureIdBox.Text = Guid.Empty.ToString("D");
+            ShowAssetId(TextureIdBox, Guid.Empty);
         }
 
         /// <summary>The texture picker's Local mode (LT1): the chosen file's client-only id goes into the texture box.</summary>
@@ -1716,7 +1723,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var window = new LocalTexturesWindow(_owner, worldId =>
             {
-                TextureIdBox.Text = worldId.ToString("D");
+                ShowAssetId(TextureIdBox, worldId);
                 SetStatus("Picked a local texture; press Apply to use it on the face.");
             });
             window.Show(this);
@@ -1731,7 +1738,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             if (TryReadFace(FaceBox.Text, out var face, out var error) == false
-                || TryReadGuid(TextureIdBox.Text, out var textureId, out error) == false
+                || TryReadGuid(TextureIdBox, out var textureId, out error) == false
                 || TryReadByte(ColorRedBox, "red", out var red, out error) == false
                 || TryReadByte(ColorGreenBox, "green", out var green, out error) == false
                 || TryReadByte(ColorBlueBox, "blue", out var blue, out error) == false
@@ -1817,20 +1824,25 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     _pbrMaterial = null;
                     _pbrLoadedFace = -1;
+                    if (_pickedPbrMaterial == Guid.Empty)
+                    {
+                        AssetIds.Clear(PbrMaterialIdBox);
+                    }
+
                     PbrFaceInfoText.Text = $"Face {face} has no base PBR material.";
                     PbrStatusText.Show("Overrides require a base material on this face.");
-                    SetPbrEditable(false);
+                    ShowPbrFields(hasMaterial: false);
                     return;
                 }
 
                 _pbrLoadedFace = face;
                 _pbrMaterial = loaded.Material;
                 RefreshPbrFields(loaded);
-                SetPbrEditable(_canModify);
+                ShowPbrFields(hasMaterial: true);
                 PbrFaceInfoText.Text = $"Face {face} loaded ({(loaded.HasOverride ? "override" : "base material")}).";
                 PbrStatusText.Show(loaded.MaterialId == Guid.Empty || loaded.MaterialId == MaterialCodec.BlankAssetId
                     ? "The face uses the default PBR material."
-                    : $"Base material {loaded.MaterialId:D}.");
+                    : "Material values loaded.");
             }
             catch (Exception exception) when (exception is GridException or FormatException
                 or InvalidOperationException or HttpRequestException)
@@ -1839,7 +1851,7 @@ namespace LibFopSLop.Avalonia.Views
                 _pbrLoadedFace = -1;
                 PbrFaceInfoText.Text = $"PBR face {face} could not be loaded.";
                 PbrStatusText.Show(exception.Message);
-                SetPbrEditable(false);
+                ShowPbrFields(hasMaterial: false);
             }
         }
 
@@ -1850,10 +1862,16 @@ namespace LibFopSLop.Avalonia.Views
             {
                 var material = loaded.Material;
                 PbrFaceBox.Text = loaded.Face.ToString(CultureInfo.InvariantCulture);
-                PbrMaterialIdBox.Text = loaded.MaterialId == Guid.Empty
-                    || loaded.MaterialId == MaterialCodec.BlankAssetId
-                        ? string.Empty
-                        : loaded.MaterialId.ToString("D");
+                _pickedPbrMaterial = Guid.Empty;
+                if (loaded.MaterialId == Guid.Empty || loaded.MaterialId == MaterialCodec.BlankAssetId)
+                {
+                    AssetIds.Clear(PbrMaterialIdBox);
+                }
+                else
+                {
+                    ShowAssetId(PbrMaterialIdBox, loaded.MaterialId);
+                }
+
                 PbrRedBox.Text = Format(material.BaseColor.X);
                 PbrGreenBox.Text = Format(material.BaseColor.Y);
                 PbrBlueBox.Text = Format(material.BaseColor.Z);
@@ -1877,15 +1895,20 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private static void RefreshPbrTexture(
+        private void RefreshPbrTexture(
             ComboBox stateBox,
             TextBox textureBox,
             PbrTextureBinding binding)
         {
             SelectChoice(stateBox, binding.State);
-            textureBox.Text = binding.State == PbrTextureState.Texture
-                ? binding.TextureId.ToString("D")
-                : string.Empty;
+            if (binding.State == PbrTextureState.Texture)
+            {
+                ShowAssetId(textureBox, binding.TextureId);
+            }
+            else
+            {
+                AssetIds.Clear(textureBox);
+            }
         }
 
         private void OnPbrLoadClick(object? sender, RoutedEventArgs e)
@@ -1909,8 +1932,8 @@ namespace LibFopSLop.Avalonia.Views
                     if (TryResolvePbrTexture(slot, out var stateBox, out var textureBox))
                     {
                         SelectChoice(stateBox, PbrTextureState.Texture);
-                        textureBox.Text = assetId.ToString("D");
-                        PbrStatusText.Show($"Picked texture {assetId:D}.");
+                        ShowAssetId(textureBox, assetId);
+                        PbrStatusText.Show("Picked a texture; press Apply to use it.");
                     }
                 },
                 slot);
@@ -1933,7 +1956,7 @@ namespace LibFopSLop.Avalonia.Views
                 if (TryResolvePbrTexture(slot, out var stateBox, out var textureBox))
                 {
                     SelectChoice(stateBox, PbrTextureState.Texture);
-                    textureBox.Text = worldId.ToString("D");
+                    ShowAssetId(textureBox, worldId);
                     PbrStatusText.Show("Picked a local texture; it is seen only in this viewer.");
                 }
             });
@@ -1965,16 +1988,22 @@ namespace LibFopSLop.Avalonia.Views
                 InventoryPickKind.Material,
                 assetId =>
                 {
-                    PbrMaterialIdBox.Text = assetId.ToString("D");
+                    _pickedPbrMaterial = assetId;
+                    ShowAssetId(PbrMaterialIdBox, assetId);
                     PbrStatusText.Show("Picked a base material; press Assign to apply it.");
                 },
                 CurrentName());
             window.Show(this);
         }
 
+        /// <summary>The material chosen from the inventory and not assigned yet.</summary>
+        private Guid _pickedPbrMaterial;
+
         private void OnPbrAssignMaterialClick(object? sender, RoutedEventArgs e)
         {
-            if (Guid.TryParse(PbrMaterialIdBox.Text, out var assetId) == false || assetId == Guid.Empty)
+            // A hidden id of the face itself is not taken: it would carry the material to the other selected objects
+            var assetId = _pickedPbrMaterial;
+            if (assetId == Guid.Empty && Guid.TryParse(PbrMaterialIdBox.Text, out assetId) == false)
             {
                 PbrStatusText.Show("Pick a material asset first.");
                 return;
@@ -2125,7 +2154,7 @@ namespace LibFopSLop.Avalonia.Views
             switch (state)
             {
                 case PbrTextureState.Texture:
-                    if (TryReadGuid(textureBox.Text, out var textureId, out error) == false)
+                    if (TryReadGuid(textureBox, out var textureId, out error) == false)
                     {
                         binding = PbrTextureBinding.Inherit;
                         error = $"Enter the {label} UUID.";
@@ -2151,29 +2180,32 @@ namespace LibFopSLop.Avalonia.Views
             return TryReadFloat(box, label, 0f, 1f, out value, out error);
         }
 
-        private void SetPbrEditable(bool editable)
+        /// <summary>A face without a material has no values to show; without the right to change it they can still be read.</summary>
+        private void ShowPbrFields(bool hasMaterial)
         {
-            ApplyPbrButton.IsEnabled = editable;
-            PbrRedBox.IsEnabled = editable;
-            PbrGreenBox.IsEnabled = editable;
-            PbrBlueBox.IsEnabled = editable;
-            PbrAlphaBox.IsEnabled = editable;
-            PbrMetallicBox.IsEnabled = editable;
-            PbrRoughnessBox.IsEnabled = editable;
-            PbrEmissiveRedBox.IsEnabled = editable;
-            PbrEmissiveGreenBox.IsEnabled = editable;
-            PbrEmissiveBlueBox.IsEnabled = editable;
-            PbrAlphaModeBox.IsEnabled = editable;
-            PbrCutoffBox.IsEnabled = editable;
-            PbrDoubleSidedCheck.IsEnabled = editable;
-            PbrBaseColorTextureStateBox.IsEnabled = editable;
-            PbrBaseColorTextureBox.IsEnabled = editable;
-            PbrNormalTextureStateBox.IsEnabled = editable;
-            PbrNormalTextureBox.IsEnabled = editable;
-            PbrMetallicTextureStateBox.IsEnabled = editable;
-            PbrMetallicTextureBox.IsEnabled = editable;
-            PbrEmissiveTextureStateBox.IsEnabled = editable;
-            PbrEmissiveTextureBox.IsEnabled = editable;
+            foreach (var button in new[]
+            {
+                ApplyPbrButton, ClearPbrButton,
+                PbrBaseColorPickButton, PbrBaseColorLocalButton, PbrNormalPickButton, PbrNormalLocalButton,
+                PbrMetallicPickButton, PbrMetallicLocalButton, PbrEmissivePickButton, PbrEmissiveLocalButton,
+            })
+            {
+                button.IsEnabled = hasMaterial && _canModify;
+            }
+
+            Control[] fields =
+            [
+                PbrRedBox, PbrGreenBox, PbrBlueBox, PbrAlphaBox,
+                PbrMetallicBox, PbrRoughnessBox, PbrEmissiveRedBox, PbrEmissiveGreenBox,
+                PbrEmissiveBlueBox, PbrAlphaModeBox, PbrCutoffBox, PbrDoubleSidedCheck,
+                PbrBaseColorTextureStateBox, PbrBaseColorTextureBox, PbrNormalTextureStateBox, PbrNormalTextureBox,
+                PbrMetallicTextureStateBox, PbrMetallicTextureBox, PbrEmissiveTextureStateBox, PbrEmissiveTextureBox,
+            ];
+            foreach (var field in fields)
+            {
+                field.IsEnabled = hasMaterial;
+                Facts.SetCanChange(field, _canModify);
+            }
         }
 
         private void OnPropertiesClick(object? sender, RoutedEventArgs e)
@@ -2328,9 +2360,11 @@ namespace LibFopSLop.Avalonia.Views
             return true;
         }
 
-        private static bool TryReadGuid(string? text, out Guid value, out string? error)
+        private void ShowAssetId(TextBox box, Guid id) => AssetIds.Show(box, id, _owner?.MayShowAssetId(id) == true);
+
+        private static bool TryReadGuid(TextBox box, out Guid value, out string? error)
         {
-            if (Guid.TryParse(text, out value) == false)
+            if (AssetIds.TryRead(box, out value) == false)
             {
                 error = "Enter a texture UUID (or use Blank).";
                 return false;
