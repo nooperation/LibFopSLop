@@ -1504,7 +1504,8 @@ their value. Main groups:
   takes `distance`. Event: `open-chats`.
 - **What only the app around the viewer can do:** `app` (`name`, `value`) calls `DiagnosticsServer.AppAction`. The phone app has
   `notificationLines` (what the notification of a chat shows), `notificationReply` and `notificationRead`, with `value` = the chat's
-  id and, after a space, the text: they give the app the intent Android sends when a notification is answered. Events
+  id and, after a space, the text: they give the app the intent Android sends when a notification is answered.
+  `frameHints` with `value` on or off: whether Android is told what frames take; it answers with `reports`, `target` and `hasSession`. Events
   `phone-notification`, `phone-banner`, `phone-voice`, `voice-route`.
 - **Inventory events:** `inventory-follow` (folders `changed`, `read`, and `listChanges` rows added, moved, renamed or removed), `outfits` (each action of the
   Outfits window). `window` picks from its More menu with `More for the selected outfit > _Rename…`.

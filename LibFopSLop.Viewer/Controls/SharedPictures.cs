@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.OpenGL;
 using Avalonia.Rendering.Composition;
 using Avalonia.Skia;
+using LibFopSLop.Avalonia.Services;
 using SkiaSharp;
 
 namespace LibFopSLop.Avalonia.Controls;
@@ -360,6 +361,7 @@ internal sealed class SharedPictures : IGlPictures
             _returning.Clear();
             fences.QueueWaitAndDelete(picture.ExchangeDrawn(IntPtr.Zero));
             _isShownDrawn = true;
+            FrameWork.Listener?.PictureShown();
             LentPictures.DrawImage(lease, image, picture.Size, EffectiveSize);
         }
 

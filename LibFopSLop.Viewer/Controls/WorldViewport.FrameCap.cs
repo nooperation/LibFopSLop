@@ -43,6 +43,11 @@ namespace LibFopSLop.Avalonia.Controls
                 }
 
                 _isHeld = value;
+                if (value)
+                {
+                    FrameWork.Listener?.FramesEnded();
+                }
+
                 RestartCappedFrames();
             }
         }

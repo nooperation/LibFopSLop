@@ -7433,6 +7433,11 @@ namespace LibFopSLop.Avalonia.Controls
             _stageTotals = AddStages(_stageTotals, _stageTimings);
             _stageTotalSamples = Math.Min(_stageTotalSamples + 1, 1_000_000);
             RecordFrameHitch(frameMilliseconds, renderMilliseconds, frameTimestamp);
+            FrameWork.Listener?.FramePrepared(
+                frameTimestamp,
+                renderMilliseconds + (_frameUpdatingSeconds * 1000.0),
+                Math.Max(0, _dynamicGpuLastFrameMilliseconds),
+                1000.0 / (MaximumFrameRate > 0 ? MaximumFrameRate : 60));
             // All render-callback exit paths funnel through here, including the no-geometry and
             // settling frames, so the gap diagnostic never spans skipped frames.
             _lastRenderEndTimestamp = Stopwatch.GetTimestamp();
@@ -8320,6 +8325,7 @@ namespace LibFopSLop.Avalonia.Controls
         {
             _cullFaceEnabled = null;
             CancelMeshBuild();
+            FrameWork.Listener?.FramesEnded();
             WorldTextureCompressionSupport.ContextLost();
             var api = _api;
             if (api is null)

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.World;
 
 namespace LibFopSLop.Avalonia.Controls
@@ -297,7 +298,7 @@ namespace LibFopSLop.Avalonia.Controls
             var stageCount = _dynamicGpuStageAccumulatorCount;
             _dynamicGpuStageAccumulator = 0;
             _dynamicGpuStageAccumulatorCount = 0;
-            if (MeasuresFrameCost == false || _dynamicResolutionForceCpu == true)
+            if ((MeasuresFrameCost == false && FrameWork.Listener is null) || _dynamicResolutionForceCpu == true)
             {
                 ReleaseDynamicResolutionGpuQueries(api);
                 _dynamicGpuSource = _dynamicResolutionForceCpu == true ? "forced-cpu" : "none";

@@ -378,6 +378,24 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH83 Android told what a frame takes.** Android sets the clock rates by the load, and the thread that prepares a frame and the graphics chip
+  take turns waiting for each other, so neither looks busy: in "Full" without a limit the thread wandered over the little cores (8-9 ms a frame instead of
+  3) and the chip stayed at 650 of 848 MHz, and in "Light" the picture was made coarser for it. `FrameHints` opens a performance hint session (Android 12;
+  processor and graphics apart from 15 on) and reports each frame of the world against the time the limit leaves, 60 a second without one. Pixel 7 Pro,
+  2027-01-01, hints off and on in turn:
+
+  | view | off | on |
+  |---|---|---|
+  | "Full", Dore, no limit | 24.0-24.7 ms | 16.5-16.6 ms |
+  | "Full", Dore, limit 45 | 24.0-24.4 | 22.6-22.8 |
+  | "Full", Dore, limit 30 | 33.3 | 33.3 |
+  | "Light", Ahern with clouds of loading avatars, no limit | 24.8-26.4 | 17.6-20.8 |
+
+  Power at a limit of 30 is the same (three rounds); without one "Full" takes 3.4 W instead of 2.1.
+  - It only works with the real time of the graphics chip: told the processor's 3-8 ms alone, Android took the frame for easy and did nothing. The time
+    is measured in every mode now, not only for the dynamic resolution. Where the driver cannot tell it, all stays as it was.
+  - To look at it: `dumpsys performance_hint`, `effective uclamp.min` in `/proc/<pid>/task/<tid>/sched` (2 without, 600-720 with), and the action `app`
+    with `frameHints` on|off. `tools/sl.ps1` drops a value of 0, so a switch that took 0 for off was never off.
 - [x] **PH61 The screen refreshes no more often than the world needs.** At a limit of 30 the Pixel's screen went on at 120 Hz. With the
   world in view the window now asks for the lowest rate the phone has that is a whole multiple of the limit (`FramePacer.LowestRefreshRate`,
   tests; `MainActivity.LimitRefreshRate`); without a limit, on pages and in text only Android decides as before. Milliwatts of the

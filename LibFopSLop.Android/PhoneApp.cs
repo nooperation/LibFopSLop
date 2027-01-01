@@ -263,6 +263,7 @@ public sealed class PhoneApp : Application
             settings.Save();
         }
 
+        FrameHints.Start(global::Android.App.Application.Context);
         PhoneNotifications.Follow(viewModel);
         SessionService.Follow(viewModel);
         s_music = new PhoneMusic(viewModel, static request => s_screen?.AskForMusicAsync(request) ?? Task.FromResult(false));
@@ -281,7 +282,7 @@ public sealed class PhoneApp : Application
         {
             s_diagnostics.TopLevelAccessor = static () => TopLevel.GetTopLevel(s_screen);
             s_diagnostics.MusicAccessor = static () => s_music?.Player;
-            s_diagnostics.AppAction = PhoneNotifications.Try;
+            s_diagnostics.AppAction = static (name, value) => FrameHints.Try(name, value) ?? PhoneNotifications.Try(name, value);
         }
 
         if (ViewerTestHooks.Enabled)

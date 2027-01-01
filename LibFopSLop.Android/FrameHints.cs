@@ -1,0 +1,151 @@
+using System.Runtime.Versioning;
+using Android.Content;
+using Android.OS;
+using LibFopSLop.Avalonia.Services;
+using Process = Android.OS.Process;
+
+namespace LibFopSLop.Phone;
+
+/// <summary>
+/// Tells Android what each frame of the 3D world took and how long it may take (performance hint sessions, Android 12). Without it
+/// the clock rates follow the load alone. The preparing thread and the graphics chip take turns waiting for each other, so neither looks
+/// busy: the thread ran on the slow cores and the chip below its full rate while frames were late (docs/android-todo.md PH83).
+/// </summary>
+internal sealed class FrameHints : IFrameWorkListener
+{
+    private const double NanosecondsPerMillisecond = 1_000_000;
+
+    private readonly PerformanceHintManager _manager;
+    private PerformanceHintManager.Session? _session;
+    private WorkDuration? _work;
+    private int _preparing;
+    // Written by the thread that draws the window
+    private volatile int _showing;
+    private int _showingManaged;
+    private int _sessionShowing;
+    private double _target;
+    private bool _hasFailed;
+
+    [SupportedOSPlatform("android31.0")]
+    private FrameHints(PerformanceHintManager manager) => _manager = manager;
+
+    private static FrameHints? s_current;
+    // Off for a comparison
+    private static bool s_isOn = true;
+
+    public long Reports { get; private set; }
+
+    public static void Start(Context context)
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(31) && context.GetSystemService(Context.PerformanceHintService) is PerformanceHintManager manager)
+        {
+            s_current = new FrameHints(manager);
+            FrameWork.Listener = s_current;
+        }
+    }
+
+    /// <summary>The diagnostics action <c>app</c> with the name "frameHints" and the value "on", "off" or anything else to look only.</summary>
+    internal static object? Try(string name, string value)
+    {
+        if (name != "frameHints")
+        {
+            return null;
+        }
+
+        s_isOn = value switch { "on" => true, "off" => false, _ => s_isOn };
+        return new { isOn = s_isOn, reports = s_current?.Reports, target = s_current?._target, hasSession = s_current?._session is not null };
+    }
+
+    public void PictureShown()
+    {
+        if (_showingManaged != System.Environment.CurrentManagedThreadId)
+        {
+            _showingManaged = System.Environment.CurrentManagedThreadId;
+            _showing = Process.MyTid();
+        }
+    }
+
+    public void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds)
+    {
+        if (_hasFailed || OperatingSystem.IsAndroidVersionAtLeast(31) == false)
+        {
+            return;
+        }
+
+        if (s_isOn == false)
+        {
+            Close();
+            return;
+        }
+
+        try
+        {
+            if (_session is null || _showing != _sessionShowing)
+            {
+                Close();
+                _preparing = Process.MyTid();
+                _sessionShowing = _showing;
+                _target = targetMilliseconds;
+                _session = _manager.CreateHintSession(_sessionShowing == 0 ? [_preparing] : [_preparing, _sessionShowing], (long)(targetMilliseconds * NanosecondsPerMillisecond));
+                if (_session is null)
+                {
+                    // Not on this phone
+                    _hasFailed = true;
+                    return;
+                }
+            }
+
+            if (_target != targetMilliseconds)
+            {
+                _target = targetMilliseconds;
+                _session.UpdateTargetWorkDuration((long)(targetMilliseconds * NanosecondsPerMillisecond));
+            }
+
+            Report(_session, started, processorMilliseconds, graphicsMilliseconds);
+            Reports++;
+        }
+        catch (Java.Lang.Exception exception)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Android takes no hints about frames: {exception}");
+            _hasFailed = true;
+            Close();
+        }
+    }
+
+    public void FramesEnded()
+    {
+        Close();
+        _hasFailed = false;
+    }
+
+    private void Close()
+    {
+        if (_session is { } session && OperatingSystem.IsAndroidVersionAtLeast(31))
+        {
+            _session = null;
+            session.Close();
+            session.Dispose();
+        }
+    }
+
+    [SupportedOSPlatform("android31.0")]
+    private void Report(PerformanceHintManager.Session session, long started, double processorMilliseconds, double graphicsMilliseconds)
+    {
+        var processor = Math.Max(1, (long)(processorMilliseconds * NanosecondsPerMillisecond));
+        var graphics = Math.Max(0, (long)(graphicsMilliseconds * NanosecondsPerMillisecond));
+        // The two work side by side, on different frames
+        var total = Math.Max(processor, graphics);
+        if (OperatingSystem.IsAndroidVersionAtLeast(35) == false)
+        {
+            session.ReportActualWorkDuration(total);
+            return;
+        }
+
+        _work ??= new WorkDuration();
+        _work.WorkPeriodStartTimestampNanos = started;
+        _work.ActualTotalDurationNanos = total;
+        _work.ActualCpuDurationNanos = processor;
+        _work.ActualGpuDurationNanos = graphics;
+        session.ReportActualWorkDuration(_work);
+    }
+}
