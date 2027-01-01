@@ -378,6 +378,13 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH84 Clouds of loading avatars.** Where several people arrive at once, as in Ahern, their white clouds cost more than all else: 180 puffs each,
+  every one drawn over those behind it, 12-15 times the whole picture from 3.5 m away. `WorldParticleCover` measures how many times over the particles
+  cover the picture, and above three times (`ParticleCoverLimit`, phones only) the sources that cover most draw fewer, each as solid as those it stands for. It
+  goes for all particles, such as fog, except beams, ribbons and unusual blending. Pixel 7 Pro, "Light", three clouds in view, 2027-01-01, off and on
+  in turn: 17.7-18.1 and 14.9-15.3 ms without a limit, the chip at 707-756 and 414-416 MHz; at a limit of 30 graphics 434 and 158 mW (medians of three).
+  Side by side the cloud is a little smaller and as white. 6 layers leave 17 ms; 1.5 look thin. For comparisons: action `particleView` with `cover` (0: no
+  limit), `/status` `renderer.frameLoop.particleCover`. A view full of other particles was not looked at.
 - [x] **PH83 Android told what a frame takes.** Android sets the clock rates by the load, and the thread that prepares a frame and the graphics chip
   take turns waiting for each other, so neither looks busy: in "Full" without a limit the thread wandered over the little cores (8-9 ms a frame instead of
   3) and the chip stayed at 650 of 848 MHz, and in "Light" the picture was made coarser for it. `FrameHints` opens a performance hint session (Android 12;

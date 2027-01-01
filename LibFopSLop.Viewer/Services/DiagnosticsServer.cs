@@ -9638,7 +9638,17 @@ namespace LibFopSLop.Avalonia.Services
                     }
                     case "particleView":
                         // Leaves particles outside the view out of the frame (`enabled`, on unless a comparison turns it off).
-                        RequireViewport().ParticleViewCulling = ReadFlag(root, "enabled");
+                        // `cover`: how many times over they may cover the picture, 0 for no limit.
+                        if (TryReadNumber(root, "cover", out var particleCover))
+                        {
+                            global::LibFopSLop.Avalonia.Controls.WorldViewport.ParticleCoverLimit = particleCover > 0 ? (float)particleCover : float.PositiveInfinity;
+                        }
+
+                        if (root.TryGetProperty("enabled", out _))
+                        {
+                            RequireViewport().ParticleViewCulling = ReadFlag(root, "enabled");
+                        }
+
                         break;
                     case "favoritePlaces":
                     {

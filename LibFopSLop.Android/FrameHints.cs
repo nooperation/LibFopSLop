@@ -67,7 +67,7 @@ internal sealed class FrameHints : IFrameWorkListener
 
     public void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds)
     {
-        if (_hasFailed || OperatingSystem.IsAndroidVersionAtLeast(31) == false)
+        if (_hasFailed)
         {
             return;
         }
@@ -78,6 +78,15 @@ internal sealed class FrameHints : IFrameWorkListener
             return;
         }
 
+        if (OperatingSystem.IsAndroidVersionAtLeast(31))
+        {
+            Tell(started, processorMilliseconds, graphicsMilliseconds, targetMilliseconds);
+        }
+    }
+
+    [SupportedOSPlatform("android31.0")]
+    private void Tell(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds)
+    {
         try
         {
             if (_session is null || _showing != _sessionShowing)
@@ -135,17 +144,18 @@ internal sealed class FrameHints : IFrameWorkListener
         var graphics = Math.Max(0, (long)(graphicsMilliseconds * NanosecondsPerMillisecond));
         // The two work side by side, on different frames
         var total = Math.Max(processor, graphics);
-        if (OperatingSystem.IsAndroidVersionAtLeast(35) == false)
+        if (OperatingSystem.IsAndroidVersionAtLeast(35))
+        {
+            _work ??= new WorkDuration();
+            _work.WorkPeriodStartTimestampNanos = started;
+            _work.ActualTotalDurationNanos = total;
+            _work.ActualCpuDurationNanos = processor;
+            _work.ActualGpuDurationNanos = graphics;
+            session.ReportActualWorkDuration(_work);
+        }
+        else
         {
             session.ReportActualWorkDuration(total);
-            return;
         }
-
-        _work ??= new WorkDuration();
-        _work.WorkPeriodStartTimestampNanos = started;
-        _work.ActualTotalDurationNanos = total;
-        _work.ActualCpuDurationNanos = processor;
-        _work.ActualGpuDurationNanos = graphics;
-        session.ReportActualWorkDuration(_work);
     }
 }

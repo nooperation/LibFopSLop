@@ -249,6 +249,7 @@ namespace LibFopSLop.Avalonia.World
         private const float NearParticleDistanceSquared = 5f * 5f;
         private const float MinimumParticleArea = 0.005f * 0.005f;
         private const uint RibbonFlag = 0x400;
+        private const uint BeamFlag = 0x200;
         private static readonly Vector3 s_renderUp = Vector3.UnitY;
 
         private readonly Dictionary<Guid, EmitterState> _emitters = [];
@@ -256,6 +257,7 @@ namespace LibFopSLop.Avalonia.World
         // Expired particles, reused by CreateParticle (every field is reassigned) so a steady particle
         // scene does not allocate a ~250-byte object per spawned particle. Bounded by the limit.
         private readonly Stack<Particle> _particlePool = new();
+        private readonly WorldParticleCover _cover = new();
         // Emitter snapshot for Update: emitters can expire mid-frame, so the loop iterates a copy
         // instead of the live dictionary. Reused so a busy particle scene does not allocate one
         // array of emitters every frame.
@@ -320,6 +322,19 @@ namespace LibFopSLop.Avalonia.World
         /// close each over a large part of the picture: a phone took 50 ms for one cloud, and a quarter of them is white too.
         /// </summary>
         public float CloudShare { get; set; } = 1f;
+
+        /// <summary>
+        /// How many times over the particles may cover the picture (<see cref="WorldParticleCover"/>); infinite for no limit. Only
+        /// captures that are given the view keep to it.
+        /// </summary>
+        public float CoverLimit
+        {
+            get => _cover.Limit;
+            set => _cover.Limit = value;
+        }
+
+        /// <summary>How many times over all particles would have covered the last picture, and how many times they did.</summary>
+        public (float Wanted, float Drawn) Cover => (_cover.Wanted, _cover.Drawn);
 
         /// <summary>With <see cref="SharesFairly"/>, the most particles one source may keep; infinite when all fit.</summary>
         public float FairShare => SharesFairly ? _fairShare : float.PositiveInfinity;
@@ -721,12 +736,14 @@ namespace LibFopSLop.Avalonia.World
         /// offline callers and tests still get finite geometry.
         /// </param>
         /// <param name="visible">The view the runs are drawn in; particles wholly outside it are left out. Null keeps them.</param>
+        /// <param name="view">Measures what the particles cover, for <see cref="CoverLimit"/>. Null draws them all.</param>
         public IReadOnlyList<WorldParticleBatch> CaptureBatches(
             Vector3 cameraPositionRender,
             float maximumDistance,
             Vector3? viewNormal = null,
             bool instancedBillboards = false,
-            WorldFrustum? visible = null)
+            WorldFrustum? visible = null,
+            WorldParticleView? view = null)
         {
             var vertexNormal = viewNormal is { } provided && provided.LengthSquared() > 0.000001f
                 ? Vector3.Normalize(provided)
@@ -749,6 +766,12 @@ namespace LibFopSLop.Avalonia.World
             var lastKey = default(ParticleBatchKey);
             List<ParticleDraw>? lastGroup = null;
             var outside = 0;
+            var measuresCover = view is not null && float.IsFinite(_cover.Limit);
+            if (measuresCover)
+            {
+                _cover.Begin(view!.Value);
+            }
+
             foreach (var particle in _particles)
             {
                 var position = SecondLifeCoordinates.ToRenderPosition(particle.Position);
@@ -774,6 +797,16 @@ namespace LibFopSLop.Avalonia.World
                     && visible.IntersectsSphere(position, 0.5f * particle.Scale.Length()) == false)
                 {
                     outside++;
+                    continue;
+                }
+
+                var color = particle.Color;
+                var glow = particle.Glow;
+                if (measuresCover
+                    && (particle.Flags & (RibbonFlag | BeamFlag)) == 0
+                    && particle.Source is { } source
+                    && _cover.Add(source, particle.Rank, particle.BlendSource, particle.BlendDest, position, particle.Scale, ref color, ref glow) == false)
+                {
                     continue;
                 }
 
@@ -832,9 +865,9 @@ namespace LibFopSLop.Avalonia.World
                 group.Add(new ParticleDraw(
                     position,
                     distanceSquared,
-                    particle.Color,
+                    color,
                     particle.Scale,
-                    particle.Glow,
+                    glow,
                     particle.Flags,
                     particle.Velocity,
                     particle.SourcePosition,
@@ -1662,6 +1695,8 @@ namespace LibFopSLop.Avalonia.World
             public ParticleRandom Random { get; set; }
 
             public Particle? LastParticle { get; set; }
+
+            public WorldParticleCover.Source Cover { get; } = new();
         }
 
         private sealed class Particle
@@ -1669,6 +1704,11 @@ namespace LibFopSLop.Avalonia.World
             public Guid TextureId { get; set; }
 
             public Guid EmitterId { get; set; }
+
+            public WorldParticleCover.Source? Source { get; set; }
+
+            /// <summary>Where it stands among those of its source, for <see cref="WorldParticleCover"/>.</summary>
+            public float Rank { get; set; }
 
             /// <summary>The emitter's simulator, selecting the wind lattice used during the wind flag.</summary>
             public ulong RegionHandle { get; set; }
@@ -1731,6 +1771,8 @@ namespace LibFopSLop.Avalonia.World
             {
                 TextureId = system.TextureId;
                 EmitterId = state.ObjectId;
+                Source = state.Cover;
+                Rank = state.Cover.NextRank();
                 RegionHandle = state.RegionHandle;
                 SourcePosition = sourcePosition;
                 TargetPosition = state.TargetPosition;

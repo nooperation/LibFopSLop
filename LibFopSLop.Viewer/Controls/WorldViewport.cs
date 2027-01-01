@@ -4416,6 +4416,12 @@ namespace LibFopSLop.Avalonia.Controls
             particleInstancedBatches = _particleInstancedBatchCount,
             particleInstancedParticles = _particleInstancedParticleCount,
             particlesOutsideView = _particles.LastOutsideView,
+            particleCover = new
+            {
+                limit = float.IsFinite(ParticleCoverLimit) ? ParticleCoverLimit : (float?)null,
+                wanted = Math.Round(_particles.Cover.Wanted, 2),
+                drawn = Math.Round(_particles.Cover.Drawn, 2),
+            },
             particleShare = float.IsFinite(_particles.FairShare) ? _particles.FairShare : (float?)null,
             shaderProgramCache = GlProgramBinaryCache.Snapshot(),
             shaderVariants = ShaderVariantSnapshot(),
@@ -7029,12 +7035,13 @@ namespace LibFopSLop.Avalonia.Controls
                 var particleUpdateStart = Stopwatch.GetTimestamp();
                 _particles.SharesFairly = _ultraLite;
                 _particles.CloudShare = _ultraLite ? 0.25f : 1f;
+                _particles.CoverLimit = ParticleCoverLimit;
                 _particles.Limit = _ultraLite ? Math.Min(ParticleLimit, UltraLiteParticleLimit) : ParticleLimit;
                 _particles.SetViewer(renderCameraPosition, WorldParticleSimulator.PixelMeterRatio(pixelHeight, Camera?.FieldOfView ?? WorldCamera.DefaultFieldOfView));
                 _particles.Update(particleDelta, Scene?.GetWind() ?? WorldWindField.Default, Scene?.GetRegionWinds());
                 var particleUpdateEnd = Stopwatch.GetTimestamp();
                 _particleUpdateMilliseconds = Stopwatch.GetElapsedTime(particleUpdateStart, particleUpdateEnd).TotalMilliseconds;
-                PrepareParticleDraws(api, renderCameraPosition, renderCameraFocus, drawDistance + 32f, ParticleViewCulling ? frustum : null);
+                PrepareParticleDraws(api, renderCameraPosition, renderCameraFocus, drawDistance + 32f, ParticleViewCulling ? frustum : null, frameAspectRatio);
                 _particleDrawMilliseconds = Stopwatch.GetElapsedTime(particleUpdateEnd).TotalMilliseconds;
             }
             else
@@ -23905,10 +23912,15 @@ namespace LibFopSLop.Avalonia.Controls
         internal bool ParticleViewCulling { get; set; } = true;
 
         /// <summary>
+        /// How many times over the particles may cover the picture before fewer stand for more (<see cref="WorldParticleCover"/>).
+        /// </summary>
+        internal static float ParticleCoverLimit { get; set; } = OperatingSystem.IsAndroid() ? 3f : float.PositiveInfinity;
+
+        /// <summary>
         /// Captures this frame's particle runs and uploads their geometry before the scene pass; the
         /// runs are drawn as entries of the sorted alpha list (DrawParticleBatch).
         /// </summary>
-        private void PrepareParticleDraws(OpenGlApi api, Vector3 cameraPositionRender, Vector3 cameraFocusRender, float maximumDistance, WorldFrustum? visible)
+        private void PrepareParticleDraws(OpenGlApi api, Vector3 cameraPositionRender, Vector3 cameraFocusRender, float maximumDistance, WorldFrustum? visible, float aspectRatio)
         {
             _frameParticleBatches = Array.Empty<WorldParticleBatch>();
             var cameraDirection = cameraPositionRender - cameraFocusRender;
@@ -23919,7 +23931,8 @@ namespace LibFopSLop.Avalonia.Controls
                 maximumDistance,
                 particleNormal,
                 _particleInstancingSupported,
-                visible);
+                visible,
+                WorldParticleView.Create(cameraPositionRender, -particleNormal, Camera?.FieldOfView ?? WorldCamera.DefaultFieldOfView, aspectRatio));
             _particleCaptureMilliseconds = Stopwatch.GetElapsedTime(captureStart).TotalMilliseconds;
             var captureTimings = _particles.CaptureTimings;
             _particleCollectMilliseconds = captureTimings.CollectMilliseconds;

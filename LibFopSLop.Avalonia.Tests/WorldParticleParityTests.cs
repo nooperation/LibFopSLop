@@ -335,6 +335,50 @@ public sealed class WorldParticleParityTests
     }
 
     [Fact]
+    public void PuffsOnTopOfEachOtherAreThinnedAndEachStandsForMore()
+    {
+        var system = CreateSystem() with { BurstPartCount = 1, BurstRate = 0.02f };
+        system = system with { Particle = system.Particle with { StartColor = new Vector4(1, 1, 1, 0.3f), EndColor = new Vector4(1, 1, 1, 0.3f) } };
+        (int Count, float Alpha, float Wanted, float Drawn) Capture(float limit, float distance)
+        {
+            var simulator = new WorldParticleSimulator { CoverLimit = limit };
+            simulator.SyncEmitters([new WorldParticleEmitter(Guid.NewGuid(), Vector3.Zero, Quaternion.Identity, system, Vector3.Zero)], generation: 1);
+            var view = WorldParticleView.Create(new Vector3(0, 0, distance), -Vector3.UnitZ, 1f, 1f);
+            IReadOnlyList<WorldParticleBatch> batches = [];
+            for (var step = 0; step < 400; step++)
+            {
+                simulator.Update(0.02f, Vector3.Zero);
+                batches = simulator.CaptureBatches(view.Position, 1000, Vector3.UnitZ, view: view);
+            }
+
+            return (batches.Sum(batch => batch.VertexCount / 6), batches.Max(batch => batch.Vertices.Take(batch.VertexCount).Max(vertex => vertex.Color.W)),
+                simulator.Cover.Wanted, simulator.Cover.Drawn);
+        }
+
+        var whole = Capture(float.PositiveInfinity, 1f);
+        var thinned = Capture(2f, 1f);
+        Assert.True(thinned.Wanted > 4f);
+        Assert.InRange(thinned.Drawn, 1f, 2.6f);
+        Assert.True(thinned.Count < whole.Count / 2);
+        Assert.Equal(0.3f, whole.Alpha, 3);
+        Assert.InRange(thinned.Alpha, 0.6f, 1f);
+
+        // From afar they cover little
+        Assert.Equal(whole.Count, Capture(2f, 20f).Count);
+    }
+
+    [Fact]
+    public void AParticleCoversWhatIsSeenOfIt()
+    {
+        var view = WorldParticleView.Create(Vector3.Zero, -Vector3.UnitZ, MathF.PI / 2, 1f);
+        Assert.Equal(1f, view.CoveredShare(new Vector3(0, 0, -1), new Vector2(50, 50)), 3);
+        Assert.Equal(0.25f, view.CoveredShare(new Vector3(0, 0, -1), new Vector2(1, 1)), 3);
+        // Half of it is beside the picture
+        Assert.Equal(0.125f, view.CoveredShare(new Vector3(1, 0, -1), new Vector2(1, 1)), 3);
+        Assert.Equal(0f, view.CoveredShare(new Vector3(5, 0, -1), new Vector2(1, 1)), 3);
+    }
+
+    [Fact]
     public void ALowLimitThinsTheCloudAndLeavesTheSmallEffectWhole()
     {
         var small = CreateSystem() with { BurstPartCount = 1, BurstRate = 0.2f };
