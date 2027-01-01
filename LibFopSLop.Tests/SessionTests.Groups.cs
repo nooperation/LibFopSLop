@@ -379,11 +379,38 @@ namespace LibFopSLop.Tests
                 var invite = await ExpectEventAsync<GroupInvitationEvent>(reader, item => item.GroupId == group);
                 Assert.Equal((Guid.Empty, group, true, role), (invite.InvitationId, invite.PendingId, invite.IsOffline, invite.RoleId));
 
-                await client.Groups.RespondToInvitationAsync(invite.PendingId, accept: true, ct);
+                await client.Groups.RespondToInvitationAsync(invite.PendingId, accept: true, cancellationToken: ct);
                 Assert.Equal(1, requests);
                 // The viewer refreshes the agent's group data after a successful capability response.
                 await peer.ExpectAsync(MessageId.AgentDataUpdateRequest, ct);
             }, peer, groupInvite: true);
+        }
+
+        [Fact]
+        public async Task AnInvitationThatCostsMoneyIsAcceptedOnlyForTheSumThatWasAgreedTo()
+        {
+            var requests = 0;
+            await WithInventoryManagementClientAsync(
+                (request, _) =>
+                {
+                    Assert.Equal("/group-invite", request.RequestUri!.AbsolutePath);
+                    requests++;
+                    return Task.FromResult(GridFixture.Ok("<llsd><map><key>success</key><boolean>1</boolean></map></llsd>"));
+                },
+                async (client, ct) =>
+                {
+                    var invitation = new GroupInvitationEvent(Guid.NewGuid(), Guid.Empty, Guid.Empty, "Inviter", "Join our group", 50) { IsOffline = true };
+                    foreach (var agreed in new[] { 0, 49, 51 })
+                    {
+                        var error = await Assert.ThrowsAsync<GroupException>(() => client.Groups.RespondToInvitationAsync(invitation, accept: true, agreed, ct));
+                        Assert.Equal("GroupInvitationFeeNotAgreed", error.Code);
+                    }
+
+                    Assert.Equal(0, requests);
+                    await client.Groups.RespondToInvitationAsync(invitation, accept: true, 50, ct);
+                    Assert.Equal(1, requests);
+                },
+                groupInvite: true);
         }
 
         [Fact]

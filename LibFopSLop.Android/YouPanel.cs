@@ -15,17 +15,19 @@ internal sealed class YouPanel : Decorator
     private readonly Action _openOutfits;
     private readonly Action _openGestures;
     private readonly Action _openThings;
+    private readonly Action _openPayments;
     private readonly Action _openSettings;
     private readonly Action _signOut;
     private readonly StackPanel _list = new() { Margin = new Thickness(0, 0, 0, 16) };
 
-    public YouPanel(MainViewModel viewModel, Action openProfile, Action openOutfits, Action openGestures, Action openThings, Action openSettings, Action signOut)
+    public YouPanel(MainViewModel viewModel, Action openProfile, Action openOutfits, Action openGestures, Action openThings, Action openPayments, Action openSettings, Action signOut)
     {
         _viewModel = viewModel;
         _openProfile = openProfile;
         _openOutfits = openOutfits;
         _openGestures = openGestures;
         _openThings = openThings;
+        _openPayments = openPayments;
         _openSettings = openSettings;
         _signOut = signOut;
         Child = PhoneStyle.PageOf("You", null, new PageScroller { Content = _list });
@@ -65,6 +67,7 @@ internal sealed class YouPanel : Decorator
         _list.Children.Add(PhoneStyle.Row(PhoneIcons.Hanger, "Outfits", "Change what you wear", _openOutfits));
         _list.Children.Add(PhoneStyle.Row(PhoneIcons.Play, "Gestures", "Wave, dance, make a sound", _openGestures));
         _list.Children.Add(PhoneStyle.Row(PhoneIcons.Folder, "Your things", "Notecards, landmarks, pictures and the rest", _openThings));
+        _list.Children.Add(PhoneStyle.Row(PhoneIcons.Money, "Payments", "What you paid and received", _openPayments));
 
         _list.Children.Add(PhoneStyle.Heading("Where you are"));
         var place = PhoneStyle.Text($"{_viewModel.RegionSummary}\n{_viewModel.ParcelSummaryText}");

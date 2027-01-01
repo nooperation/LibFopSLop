@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:views="using:LibFopSLop.Avalonia.Views"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         x:Class="LibFopSLop.Avalonia.Views.MoneyLogWindow"
         Title="Payments"
         Width="560"
@@ -32,7 +32,7 @@
     <ListBox x:Name="PaymentList" Classes="roster" ContextRequested="OnPaymentContextRequested" AutomationProperties.Name="Payments"
              AutomationProperties.HelpText="Right-click a payment for more about the person.">
       <ListBox.ItemTemplate>
-        <DataTemplate x:DataType="views:MoneyLogRow">
+        <DataTemplate x:DataType="services:MoneyLogRow">
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel>
               <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"

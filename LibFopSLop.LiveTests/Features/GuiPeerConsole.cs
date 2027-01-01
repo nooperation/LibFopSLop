@@ -99,6 +99,11 @@ namespace LibFopSLop.LiveTests.Features
                             case "close":
                                 await shop.CloseAsync();
                                 break;
+                            case "pay":
+                                // Always L$1: for a payment that comes in, or to give back what a check paid
+                                var paid = await client.Money.GiveAsync(target, 1, text, token);
+                                Report("Paid", new { paid.Success, paid.Amount });
+                                break;
                             default:
                                 Report("Unknown", new { command = parts[0] });
                                 continue;

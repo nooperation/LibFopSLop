@@ -1071,6 +1071,8 @@ settings.
   `IsExperienceAdmin?experience_id=`.
 - **Offline group invites:** `AcceptGroupInvite`/`DeclineGroupInvite` `{group}` → `{success}` only for invitations
   that arrived offline (`llviewermessage.cpp:584-670`).
+- **Group invitations with a fee** are accepted like free ones; the answer carries no sum. The official viewer asks once more first
+  (`JoinGroupCanAfford`, `llviewermessage.cpp:631-646`). Here the caller passes the fee that was agreed to. Not tried live.
 
 ## Capability classifications (beyond the above)
 

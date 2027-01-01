@@ -125,11 +125,11 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string OfferDeclineLabel => Offer?.DeclineLabel ?? string.Empty;
 
-        /// <summary>Paid invitations cannot be joined from this viewer (it never spends L$ on the reader's behalf).</summary>
-        public bool CanJoin => Invitation is { Fee: <= 0 };
+        /// <summary>Where joining costs L$, a question follows.</summary>
+        public bool CanJoin => Invitation is not null;
 
         public string FeeText => Invitation is { Fee: > 0 } invitation
-            ? $"Joining costs L${invitation.Fee}; join from the official viewer to pay."
+            ? $"Joining costs L${invitation.Fee:N0}."
             : Invitation is null ? string.Empty : "Joining is free.";
 
         public bool HasGroup => GroupId != Guid.Empty;

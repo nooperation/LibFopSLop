@@ -6185,11 +6185,8 @@ public partial class MainWindow : Window
         }
 
         var model = _viewModel;
-        var payable = invitation.Fee > 0;
         var message = (string.IsNullOrWhiteSpace(invitation.Text) ? "You are invited to join a group." : invitation.Text)
-            + (payable
-                ? $"\n\nJoining costs L${invitation.Fee}. Paid group invitations cannot be accepted by this viewer; decline and join through the official viewer if you want to pay."
-                : "\n\nJoining is free.");
+            + (invitation.Fee > 0 ? $"\n\nJoining costs L${invitation.Fee:N0}." : "\n\nJoining is free.");
         var pending = new PendingOffer(
             "JoinGroup",
             "Group invitation",
@@ -6198,8 +6195,7 @@ public partial class MainWindow : Window
             string.Empty,
             choice => model.RespondToGroupInvitationAsync(invitation, choice == OfferChoice.Accept))
         {
-            ShowAccept = !payable,
-            AcceptLabel = "Join group",
+            AcceptLabel = invitation.Fee > 0 ? $"Join for L${invitation.Fee:N0}" : "Join group",
             OnError = ReportOfferError,
         };
         Dispatcher.UIThread.Post(() =>

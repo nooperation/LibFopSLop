@@ -18,6 +18,29 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>Payments over this many L$ are confirmed; <see cref="PayChoices.NeverConfirm"/> for none.</summary>
         public int PayConfirmAbove => _settings.PayConfirmAbove;
 
+        /// <summary>
+        /// A resident's name as the lists of people show it, also of one who is neither a friend nor near. A name that a
+        /// restriction hides stays hidden.
+        /// </summary>
+        private async Task<string> ShownNameAsync(SecondLifeClient client, Guid agentId, CancellationToken token)
+        {
+            var legacy = (await client.Names.ResolveAgentNameAsync(agentId, token).ConfigureAwait(true)).FullName;
+            var known = DisplayNameFor(agentId, legacy);
+            if (known != legacy || RlvHidesName(agentId))
+            {
+                return known;
+            }
+
+            try
+            {
+                return (await ResolveResidentNamesAsync([agentId], token).ConfigureAwait(true)).GetValueOrDefault(agentId, legacy);
+            }
+            catch (OperationCanceledException)
+            {
+                return legacy;
+            }
+        }
+
         /// <summary>Who gets the money, as the user may know them; empty when the object does not tell.</summary>
         public async Task<string> FindObjectOwnerNameAsync(Guid objectId, CancellationToken token)
         {
@@ -31,8 +54,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var properties = await client.Objects.GetPropertiesAsync(objectId, token).ConfigureAwait(true);
                 if (properties.OwnerId != Guid.Empty)
                 {
-                    var resident = await client.Names.ResolveAgentNameAsync(properties.OwnerId, token).ConfigureAwait(true);
-                    return DisplayNameFor(properties.OwnerId, resident.FullName);
+                    return await ShownNameAsync(client, properties.OwnerId, token).ConfigureAwait(true);
                 }
 
                 return properties.GroupId == Guid.Empty

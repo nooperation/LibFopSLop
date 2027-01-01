@@ -106,7 +106,7 @@ namespace LibFopSLop.Cli
                 {
                     await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: cleanup.Token);
                     var invite = await ReadGroupProbeAsync<GroupInvitationEvent>(events, item => item.GroupId == s_smokeGroup, cleanup.Token);
-                    await member.Groups.RespondToInvitationAsync(invite.InvitationId, true, cleanup.Token);
+                    await member.Groups.RespondToInvitationAsync(invite.InvitationId, true, cancellationToken: cleanup.Token);
                     await VerifyRosterMembershipAsync(owner, memberId, true, cleanup.Token);
                     foreach (var assignment in baseline.Where(row => row.AgentId == memberId && row.RoleId != Guid.Empty))
                     {

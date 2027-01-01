@@ -88,7 +88,7 @@ namespace LibFopSLop.Cli
                     var invite = await ReadGroupProbeAsync<GroupInvitationEvent>(memberEvents.Reader, item => item.GroupId == s_smokeGroup, token);
                     WriteSmokeEvent("group", "InvitationReceived", elapsedMs: clock.ElapsedMilliseconds, client: 2);
                     stage = "Membership";
-                    await member.Groups.RespondToInvitationAsync(invite.InvitationId, true, token);
+                    await member.Groups.RespondToInvitationAsync(invite.InvitationId, true, cancellationToken: token);
                     await ReadGroupProbeAsync<GroupMembershipEvent>(memberEvents.Reader, item => item.GroupId == s_smokeGroup, token);
                     WriteSmokeEvent("group", "MembershipConfirmed", elapsedMs: clock.ElapsedMilliseconds, client: 2);
                 }
@@ -187,13 +187,13 @@ namespace LibFopSLop.Cli
 
             await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
             var declined = await ReadGroupProbeAsync<GroupInvitationEvent>(events, item => item.GroupId == s_smokeGroup, token);
-            await member.Groups.RespondToInvitationAsync(declined.InvitationId, false, token);
+            await member.Groups.RespondToInvitationAsync(declined.InvitationId, false, cancellationToken: token);
             await VerifyRosterMembershipAsync(owner, memberId, false, token);
 
             await owner.Groups.InviteAsync(s_smokeGroup, memberId, cancellationToken: token);
             var replacement = await ReadGroupProbeAsync<GroupInvitationEvent>(events, item => item.GroupId == s_smokeGroup && item.InvitationId != declined.InvitationId, token);
             WriteSmokeEvent("group", "DeclineAndFreshInvitationObserved", elapsedMs: clock.ElapsedMilliseconds, client: 2);
-            await member.Groups.RespondToInvitationAsync(replacement.InvitationId, true, token);
+            await member.Groups.RespondToInvitationAsync(replacement.InvitationId, true, cancellationToken: token);
             await ReadGroupProbeAsync<GroupMembershipEvent>(events, item => item.GroupId == s_smokeGroup, token);
             await VerifyRosterMembershipAsync(owner, memberId, true, token);
             WriteSmokeEvent("group", "MembershipRestored", elapsedMs: clock.ElapsedMilliseconds, client: 2);

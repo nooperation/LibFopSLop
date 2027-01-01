@@ -206,7 +206,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     timeout.CancelAfter(TimeSpan.FromSeconds(10));
                     partyName = partyIsGroup
                         ? (client.Names.FindCachedGroupName(partyId) ?? await client.Names.ResolveGroupNameAsync(partyId, timeout.Token).ConfigureAwait(true)).Name
-                        : DisplayNameFor(partyId, (await client.Names.ResolveAgentNameAsync(partyId, timeout.Token).ConfigureAwait(true)).FullName);
+                        : await ShownNameAsync(client, partyId, timeout.Token).ConfigureAwait(true);
                 }
                 catch (Exception exception) when (exception is not OutOfMemoryException)
                 {
@@ -629,25 +629,46 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
-        public async Task RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept)
+        /// <summary>Asks first when joining costs L$. False when the invitation is not answered and still waits.</summary>
+        public async Task<bool> RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept)
         {
             var client = _session.Client;
             if (client is null)
             {
-                return;
+                return false;
             }
 
             try
             {
-                await client.Groups.RespondToInvitationAsync(invitation, accept, _sessionLifetime.Token).ConfigureAwait(true);
+                if (accept && invitation.Fee > 0)
+                {
+                    if (Balance < invitation.Fee)
+                    {
+                        throw new GroupException("GroupJoinInsufficientFunds");
+                    }
+
+                    if (ConfirmAsync is not { } confirm || await confirm($"Pay L${invitation.Fee:N0} to join?", InvitationFeeQuestion(invitation.Fee, Balance)).ConfigureAwait(true) == false)
+                    {
+                        return false;
+                    }
+                }
+
+                await client.Groups.RespondToInvitationAsync(invitation, accept, invitation.Fee, _sessionLifetime.Token).ConfigureAwait(true);
 
                 Notifications.RemoveInvitation(invitation);
                 AddSystemMessage(accept ? "Group invitation accepted." : "Group invitation declined.", ChatMessageKind.Notice);
+                return true;
             }
             catch (Exception exception)
             {
                 ReportError(exception);
+                return false;
             }
+        }
+
+        internal static string InvitationFeeQuestion(int fee, int? balance)
+        {
+            return balance is { } have ? $"The group charges a fee for joining. You will have L${have - fee:N0} left." : "The group charges a fee for joining.";
         }
 
         public async Task RespondToCallingCardAsync(CallingCardOfferedEvent offer, bool accept)

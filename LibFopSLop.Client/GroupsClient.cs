@@ -304,23 +304,24 @@ namespace LibFopSLop.Client
         /// <summary>
         /// Queues a response to a pending invitation. Pass <see cref="GroupInvitationEvent.PendingId"/>; offline
         /// invitations (null session id) are answered through the AcceptGroupInvite/DeclineGroupInvite capability and
-        /// then refreshed with AgentDataUpdateRequest. Acceptance of paid invitations is not supported.
+        /// then refreshed with AgentDataUpdateRequest.
         /// </summary>
-        public Task RespondToInvitationAsync(Guid pendingId, bool accept, CancellationToken cancellationToken = default)
+        /// <param name="agreedFee">What the user agreed to pay. Accepting an invitation that costs L$ fails unless it is the same.</param>
+        public Task RespondToInvitationAsync(Guid pendingId, bool accept, int agreedFee = 0, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfEqual(pendingId, Guid.Empty);
-            return GetConnectedSession().RespondToGroupInvitationAsync(pendingId, accept, cancellationToken);
+            return GetConnectedSession().RespondToGroupInvitationAsync(pendingId, accept, agreedFee, cancellationToken);
         }
 
         /// <summary>
         /// Answers an invitation, also one from an earlier session that the caller kept: the official viewer answers from what
         /// it saved with the notification (llviewermessage.cpp:584-670).
         /// </summary>
-        public Task RespondToInvitationAsync(GroupInvitationEvent invitation, bool accept, CancellationToken cancellationToken = default)
+        public Task RespondToInvitationAsync(GroupInvitationEvent invitation, bool accept, int agreedFee = 0, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(invitation);
             ArgumentOutOfRangeException.ThrowIfEqual(invitation.GroupId, Guid.Empty, nameof(invitation));
-            return GetConnectedSession().RespondToGroupInvitationAsync(invitation, accept, cancellationToken);
+            return GetConnectedSession().RespondToGroupInvitationAsync(invitation, accept, agreedFee, cancellationToken);
         }
 
         /// <summary>

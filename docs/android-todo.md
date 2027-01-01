@@ -399,6 +399,15 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [~] **PH75 List of payments, groups with a fee.** "Payments" under "You" (`PaymentsPanel`): the balance, what came in and went out in 30
+  days, and each payment by day with the newest first, from the same `money_log.jsonl` as on the desktop (`MoneyLogRow` is shared). A tap
+  tells more and opens the menu of the person, or the group. Who is neither a friend nor near is listed by the name the lists of
+  people use, no longer "nopbot Resident"; that goes for the owner of an object too (`ShownNameAsync`). An invitation to a group that costs L$
+  can be accepted, here and on the desktop: a question names the fee and what is left; "No" brings the invitation back, and the
+  library sends nothing unless the sum agreed to is the one in the invitation (test). Questions that follow from a tap now come before
+  other cards that wait. Seen on the Pixel 7 Pro on 2027-01-01: L$1 paid to the other test account and L$1 received from it, twice,
+  both in the list and in the balance, the list again after a restart; the question about a fee with an invitation made up for it
+  (`sampleInvitation`), answered with "No". Text only, signed in for 100 s, without the list open: 323 MB. Left: nobody has paid a fee to join a group yet.
 - [~] **PH74 Paying and buying.** Requests to pay or buy led nowhere on the phone. "Pay" is in the menu of a person, and in that of an object in
   the 3D world that takes money; "Buy for L$..." or "Get it for free" in that of one that is for sale (`PhonePayments`). The sheet shows the
   balance, up to four amounts to tap, a box with the number keyboard and a message for a person; for an object its own prices, what is
@@ -407,8 +416,8 @@ unless it says otherwise.
   for up to 0.6 s. Found on the way, on the desktop too: something free was bought at the price it had by then, unasked (now the region
   refuses); "Bought" was said of refused sales; the price was read from the part pointed at and not from the whole object; a refusal
   was followed after 20 s by "object buy timeout". Seen on the Pixel 7 Pro on 2026-12-31 with a box of the other test account: its prices, a free copy
-  that arrived, a price raised while the question was open (refused, nothing paid). Left: no L$ were paid, so the last tap of a
-  payment is not seen; nor what RLV forbids. An invitation to a group with a fee still cannot be accepted.
+  that arrived, a price raised while the question was open (refused, nothing paid). Paying a person: see PH75.
+  Left: a real payment to an object, a purchase that costs something, what RLV forbids.
 - [x] **PH73 Finding words in a chat.** "Find in this chat" stands in the menu behind the title of every chat that is not empty; the title of nearby chat can be
   tapped for it now, and has "Who is near you" too. The title becomes the box, only the lines with the words stay, with the place marked
   (`TextFind`, tests: capitals and accents do not matter; what is searched is what stands on the screen, not the spoken line with its time and

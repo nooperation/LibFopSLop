@@ -11343,6 +11343,14 @@ namespace LibFopSLop.Avalonia.Services
                             _viewModel.RequestPayAsync(payTarget, ReadString(root, "name", "Object"), isObject: ReadFlag(root, "resident") == false));
                         break;
                     }
+                    case "sampleInvitation":
+                    {
+                        // A group invitation that nobody sent, to see the question. Do not accept or decline it while signed in: that is sent.
+                        var sampleFee = TryReadNumber(root, "fee", out var fee) ? (int)fee : 0;
+                        var sampleInvitation = new GroupInvitationEvent(Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, "Diagnostics Resident", "Come and join the diagnostics group.", sampleFee);
+                        await Dispatcher.UIThread.InvokeAsync(() => _viewModel.HandleGroupInvitation(sampleInvitation));
+                        break;
+                    }
                     case "openBuy":
                     {
                         // Opens the buy window for an object that is for sale. It buys nothing: read it with `window`.

@@ -169,7 +169,7 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, PhoneVoice voice, 
         [
             new CardChoice("Yes", () => answer.TrySetResult(true), isMain: true),
             new CardChoice("No", () => answer.TrySetResult(false)),
-        ], () => answer.TrySetResult(false)));
+        ], () => answer.TrySetResult(false)) { GoesFirst = true });
         return AnswerOf(answer, false);
     }
 
@@ -222,14 +222,10 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, PhoneVoice voice, 
         return AnswerOf(answer, null);
     }
 
-    private void Offer(object key, string title, string text, string accept, Func<Task> accepted, Func<Task> declined, Guid sender = default, string senderName = "", bool canAccept = true)
+    private void Offer(object key, string title, string text, string accept, Func<Task> accepted, Func<Task> declined, Guid sender = default, string senderName = "")
     {
         var choices = new List<CardChoice>();
-        if (canAccept)
-        {
-            choices.Add(new CardChoice(accept, () => _ = accepted(), isMain: true));
-        }
-
+        choices.Add(new CardChoice(accept, () => _ = accepted(), isMain: true));
         choices.Add(new CardChoice("Decline", () => _ = declined()));
         choices.Add(new CardChoice("Not now", () =>
         {
@@ -284,10 +280,18 @@ internal sealed class PhoneQuestions(MainViewModel viewModel, PhoneVoice voice, 
 
     private void OnGroupInvitation(object? sender, GroupInvitationEvent invitation) =>
         Offer(invitation, $"{invitation.SenderName} invites you to a group",
-            invitation.Fee > 0 ? $"{invitation.Text}\n\nJoining costs L${invitation.Fee}, which this viewer cannot pay." : $"{invitation.Text}\n\nJoining is free.",
-            "Join the group",
-            () => viewModel.RespondToGroupInvitationAsync(invitation, accept: true), () => viewModel.RespondToGroupInvitationAsync(invitation, accept: false),
-            canAccept: invitation.Fee <= 0);
+            invitation.Fee > 0 ? $"{invitation.Text}\n\nJoining costs L${invitation.Fee:N0}." : $"{invitation.Text}\n\nJoining is free.",
+            invitation.Fee > 0 ? $"Join for L${invitation.Fee:N0}" : "Join the group",
+            () => JoinAsync(invitation), () => viewModel.RespondToGroupInvitationAsync(invitation, accept: false));
+
+    private async Task JoinAsync(GroupInvitationEvent invitation)
+    {
+        // Not paid after all: the invitation can still be declined, or wait
+        if (await viewModel.RespondToGroupInvitationAsync(invitation, accept: true).ConfigureAwait(true) == false && viewModel.IsConnected)
+        {
+            OnGroupInvitation(this, invitation);
+        }
+    }
 
     private void OnInventoryOffer(object? sender, InventoryOfferEvent offer) =>
         Offer(offer, $"{offer.SenderName} offers you an item", $"{offer.Text}\n{viewModel.DescribeOffered(offer)}", OwnThings.CanOpen(offer.AssetType) ? "Accept and open" : "Accept",

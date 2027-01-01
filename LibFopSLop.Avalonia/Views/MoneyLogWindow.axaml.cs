@@ -9,25 +9,6 @@ using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
 {
-    public sealed record MoneyLogRow(MoneyLogEntry Entry)
-    {
-        public string Title => Entry.PartyId == Guid.Empty ? "Second Life" : Entry.PartyName;
-
-        public string AmountText => (Entry.Amount > 0 ? "+" : "−") + "L$" + Math.Abs((long)Entry.Amount).ToString("N0", CultureInfo.CurrentCulture);
-
-        public string Detail
-        {
-            get
-            {
-                var time = Entry.When.LocalDateTime.ToString("g", CultureInfo.CurrentCulture);
-                var balance = $"balance L${Entry.Balance.ToString("N0", CultureInfo.CurrentCulture)}";
-                return Entry.Reason.Length == 0 ? $"{time}, {balance}" : $"{time}, {Entry.Reason}, {balance}";
-            }
-        }
-
-        public string AccessibleName => $"{(Entry.Amount > 0 ? "Received from" : "Paid to")} {Title}, L${Math.Abs((long)Entry.Amount)}, {Detail}";
-    }
-
     /// <summary>The L$ paid and received by this account, as this viewer saw them.</summary>
     public partial class MoneyLogWindow : Window
     {

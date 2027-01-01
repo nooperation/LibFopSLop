@@ -114,12 +114,20 @@ public sealed class NotificationHistoryTests
         history.Add(new NotificationHistoryEntry(NotificationHistoryTab.GroupInvitations, "JoinGroup", "P", "m", "Bob", DateTimeOffset.UtcNow) { Invitation = paid });
 
         Assert.True(history.IsInvitationPending(invitation));
-        Assert.False(history.GroupInvitations.Single(entry => entry.Invitation == paid).CanJoin);
+        Assert.Equal("Joining costs L$50.", history.GroupInvitations.Single(entry => entry.Invitation == paid).FeeText);
 
         history.RemoveInvitation(invitation);
 
         Assert.False(history.IsInvitationPending(invitation));
         Assert.True(history.IsInvitationPending(paid));
+    }
+
+    [Theory]
+    [InlineData(57, "The group charges a fee for joining. You will have L$7 left.")]
+    [InlineData(null, "The group charges a fee for joining.")]
+    public void TheQuestionAboutAFeeTellsWhatIsLeft(int? balance, string expected)
+    {
+        Assert.Equal(expected, MainViewModel.InvitationFeeQuestion(50, balance));
     }
 
     [Fact]

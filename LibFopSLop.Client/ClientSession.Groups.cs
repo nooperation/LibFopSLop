@@ -434,15 +434,15 @@ namespace LibFopSLop.Client
             return QueueGroupPacketAsync(MessageId.InviteGroupRequest, SimMessages.InviteGroup(login.Agent, login.Session, group, invitee, role), token);
         }
 
-        public Task RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept, CancellationToken token)
+        public Task RespondToGroupInvitationAsync(GroupInvitationEvent invitation, bool accept, int agreedFee, CancellationToken token)
         {
             var id = invitation.PendingId != Guid.Empty ? invitation.PendingId
                 : invitation.InvitationId != Guid.Empty ? invitation.InvitationId : invitation.GroupId;
             _groupInvitations.TryAdd(id, invitation);
-            return RespondToGroupInvitationAsync(id, accept, token);
+            return RespondToGroupInvitationAsync(id, accept, agreedFee, token);
         }
 
-        public async Task RespondToGroupInvitationAsync(Guid id, bool accept, CancellationToken token)
+        public async Task RespondToGroupInvitationAsync(Guid id, bool accept, int agreedFee, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (!_groupInvitations.TryGetValue(id, out var invitation))
@@ -450,9 +450,17 @@ namespace LibFopSLop.Client
                 throw new GroupException("GroupInvitationNotPending");
             }
 
-            if (accept && invitation.Fee != 0)
+            if (accept && invitation.Fee > 0)
             {
-                throw new GroupException("PaidGroupInvitationNotSupported");
+                if (agreedFee != invitation.Fee)
+                {
+                    throw new GroupException("GroupInvitationFeeNotAgreed");
+                }
+
+                if (GetObservedMoneyBalance() is { } balance && balance.Amount < invitation.Fee)
+                {
+                    throw new GroupException("GroupJoinInsufficientFunds");
+                }
             }
 
             if (!_groupInvitations.TryRemove(new KeyValuePair<Guid, GroupInvitationEvent>(id, invitation)))

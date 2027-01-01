@@ -3775,7 +3775,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             GroupNoticesUpdated?.Invoke(this, new GroupNoticesPayload(page.GroupId, groupName, page.Notices));
         }
 
-        private void HandleGroupInvitation(GroupInvitationEvent invitation)
+        internal void HandleGroupInvitation(GroupInvitationEvent invitation)
         {
             if (AutoDeclines(invitation) == true)
             {
@@ -3783,7 +3783,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             invitation = invitation with { SenderName = RlvFilterText(invitation.SenderName, filterLocation: false) };
-            var fee = invitation.Fee > 0 ? $" Joining costs L${invitation.Fee}." : string.Empty;
+            var fee = invitation.Fee > 0 ? $" Joining costs L${invitation.Fee:N0}." : string.Empty;
             var text = $"{invitation.SenderName} invited you to join a group. {invitation.Text}{fee}";
             AddSystemMessage(text, ChatMessageKind.Notice);
             var invitedGroupName = _groupMap.TryGetValue(invitation.GroupId, out var invitedGroup)

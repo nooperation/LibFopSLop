@@ -392,7 +392,7 @@ internal sealed class PhoneScreen : Panel
     {
         HomeTab.People => new PeoplePanel(_viewModel, _cards, null, _personPages, OpenGroupChat),
         HomeTab.Places => new PlacesPanel(_viewModel, _cards, null, _placePages, _toast.Expect, OpenMap, _music),
-        HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenGestures, OpenThings, OpenSettings, AskSignOut),
+        HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenGestures, OpenThings, OpenPayments, OpenSettings, AskSignOut),
         _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, OpenPeople, _noticePages.OpenReceived),
     };
 
@@ -891,6 +891,8 @@ internal sealed class PhoneScreen : Panel
     private void OpenGestures() => ShowPage(new GesturesPanel(_viewModel, _cards, _toast.Tell, _worldLayer is null ? null : ClosePage, ClosePage));
 
     private void OpenThings() => ShowPage(new ThingsPanel(_viewModel, _itemPages, ClosePage));
+
+    private void OpenPayments() => ShowPage(new PaymentsPanel(_viewModel, _cards, _personPages, OpenGroup, ClosePage));
 
     internal void OpenSettings() => ShowPage(new SettingsPanel(_viewModel, _cards, ClosePage, OpenBlocked));
 
