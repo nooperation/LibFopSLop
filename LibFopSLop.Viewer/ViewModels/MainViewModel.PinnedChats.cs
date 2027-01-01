@@ -67,7 +67,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
             else
             {
-                GetOrCreateDirectConversation(chat.TargetId, chat.Title, select: false);
+                GetOrCreateDirectConversation(chat.TargetId, ResidentNameFor(chat.TargetId, chat.Title), select: false);
             }
         }
 

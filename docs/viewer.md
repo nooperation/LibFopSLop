@@ -923,6 +923,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   the region's simulator version. The text names neither account nor avatar; under `@showloc` it leaves the place out.
 - **Land of a group** (group window, Land & L$; `GroupWindowViewModel.Land.cs`): every parcel with Teleport and Show on map, and whether the members give
   enough land. Records `group`.
+- **Titles of chats with one person** (`MainViewModel.ChatTitles.cs`): the name last heard of, then the one the grid tells, asked once a session
+  with one request for all open chats; the transcript keeps its file.
 - **Chat log files** (`ChatLogNames`): a person's chat is saved under the account name, whichever name is shown (`llimview.cpp:1533-1549`). View transcript
   reads all days, with a heading for each, and finds older files that carry the shown name.
 - **Experience of a script** (script editor, scripts in objects; `EditorViewModel.Experience.cs`, `llpreviewscript.cpp:491-532,1469-1607`): the editor reads

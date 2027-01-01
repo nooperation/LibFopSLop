@@ -24,6 +24,12 @@ namespace LibFopSLop.Avalonia.Services
                 return display;
             }
 
+            // Who never chose a name has the account's as display name: once is enough (getCompleteName, llavatarname.cpp:174)
+            if (IsAccountName(display, legacy, username))
+            {
+                return display;
+            }
+
             var userName = UsernameForDisplay(legacy, username);
             return string.IsNullOrWhiteSpace(userName) ? display : $"{display} ({userName})";
         }
@@ -62,6 +68,20 @@ namespace LibFopSLop.Avalonia.Services
             return string.IsNullOrWhiteSpace(displayName) == false
                 && displayName != "??"
                 && string.Equals(displayName, "Resolving name…", StringComparison.Ordinal) == false;
+        }
+
+        private static bool IsAccountName(string display, string legacy, string? username)
+        {
+            const string DefaultLastName = " Resident";
+            if (string.IsNullOrWhiteSpace(username) == false && ResidentNameMatch.AccountName(display) != ResidentNameMatch.AccountName(username))
+            {
+                // The account must never stay hidden behind a name that somebody chose
+                return false;
+            }
+
+            return display == legacy
+                || (legacy.EndsWith(DefaultLastName, StringComparison.Ordinal) && display == legacy[..^DefaultLastName.Length])
+                || display == username?.Trim();
         }
 
         private static string UsernameForDisplay(string legacy, string? username)

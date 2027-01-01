@@ -399,6 +399,12 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH76 Names of chats.** A chat with somebody who is neither a friend nor near was called "nopbot Resident": a message, and a chat kept
+  from the last session, bring only the old account name. Now it has the name the lists of people show (`MainViewModel.ChatTitles.cs`): at
+  once the one last heard of, also in an earlier session, then what the grid says, with one request for all chats that open together. The
+  same name stands in banners, notifications, payments and calls (`ResidentNameFor`). Who never chose a display name is no longer called
+  "name (name)" (`ViewerNameFormatter`, as `getCompleteName`, llavatarname.cpp:174). The desktop has all of it. Seen on the Pixel 7 Pro on
+  2027-01-01: the list right after signing in, a message that came in, and the same transcript before and after a restart.
 - [~] **PH75 List of payments, groups with a fee.** "Payments" under "You" (`PaymentsPanel`): the balance, what came in and went out in 30
   days, and each payment by day with the newest first, from the same `money_log.jsonl` as on the desktop (`MoneyLogRow` is shared). A tap
   tells more and opens the menu of the person, or the group. Who is neither a friend nor near is listed by the name the lists of

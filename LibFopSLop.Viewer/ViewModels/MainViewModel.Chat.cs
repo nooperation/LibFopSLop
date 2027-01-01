@@ -810,7 +810,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
             }
 
-            return LabelledName(agentId, fallback, null, fallback);
+            return RememberedNameOf(agentId) is { } remembered
+                ? LabelledName(agentId, remembered, _session.Client?.Names.FindLastDisplayName(agentId)?.Username, fallback)
+                : LabelledName(agentId, fallback, null, fallback);
         }
 
         /// <summary>Whether a direct conversation with this resident is already open.</summary>
@@ -850,6 +852,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             AddConversation(conversation, select);
             ReleaseHeldMessages(conversation);
             _ = LoadDirectHistoryAsync(conversation, _sessionLifetime.Token);
+            NameChatsSoon();
             return conversation;
         }
 

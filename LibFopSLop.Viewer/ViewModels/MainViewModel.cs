@@ -1279,6 +1279,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 FlyAgain(startLocation);
                 OpenPinnedChats();
                 ReopenLastChats();
+                NameAllChats();
                 RestoreDrafts();
                 SendInitialDefaultPermissions();
                 _ = SendScriptLanguageAsync();
@@ -2200,6 +2201,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             UpdateSelfName();
             SortFriends();
+            NameAllChats();
             NameFormatChanged?.Invoke(this, EventArgs.Empty);
         }
 

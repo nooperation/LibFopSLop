@@ -4026,6 +4026,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 RefreshNameTagDirectory(name.AgentId);
             }
 
+            NameChat(name);
             if (name.AgentId == _selfId && !string.IsNullOrWhiteSpace(name.DisplayName))
             {
                 _selfDisplayName = name.DisplayName;

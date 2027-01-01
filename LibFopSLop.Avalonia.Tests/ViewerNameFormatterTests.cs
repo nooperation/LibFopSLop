@@ -29,12 +29,17 @@ public sealed class ViewerNameFormatterTests
             ViewerNameFormatter.Format("Jane Resident", "jane.resident", "Star", ViewerNameFormat.DisplayNameOnly));
     }
 
-    [Fact]
-    public void StillShowsTheUsernameWhenDisplayAndLegacyNamesAreIdentical()
+    [Theory]
+    [InlineData("Jane Resident", "jane", "Jane Resident", "Jane Resident")]
+    [InlineData("jane Resident", "jane", "jane", "jane")]
+    [InlineData("", "jane", "jane", "jane")]
+    [InlineData("Jane Doe", "jane.doe", "Jane Doe", "Jane Doe")]
+    [InlineData("jane Resident", "jane", "JANE", "JANE (jane)")]
+    [InlineData("jane Resident", "jane", "Jane Doe", "Jane Doe (jane)")]
+    [InlineData("Jane Doe", "jane", "Jane Doe", "Jane Doe (jane)")]
+    public void TheAccountNameIsNotSaidTwice(string legacy, string username, string display, string expected)
     {
-        Assert.Equal(
-            "Jane Resident (jane.resident)",
-            ViewerNameFormatter.Format("Jane Resident", "jane.resident", "Jane Resident", ViewerNameFormat.DisplayNameWithUsername));
+        Assert.Equal(expected, ViewerNameFormatter.Format(legacy, username, display, ViewerNameFormat.DisplayNameWithUsername));
     }
 
     [Fact]
