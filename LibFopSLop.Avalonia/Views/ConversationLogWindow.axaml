@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.ConversationLogWindow"
         Title="Conversation log"
@@ -35,7 +36,7 @@
     <TextBox x:Name="TranscriptBox" DockPanel.Dock="Bottom" Height="170" Margin="0,10,0,0"
              IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" IsVisible="False"
              AutomationProperties.Name="Transcript preview" />
-    <ListBox x:Name="EntryList" Classes="roster" DoubleTapped="OnEntryDoubleTapped" ContextRequested="OnEntryContextRequested"
+    <ListBox x:Name="EntryList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnEntryDoubleTapped" ContextRequested="OnEntryContextRequested"
              AutomationProperties.Name="Past conversations, newest first"
              AutomationProperties.HelpText="Select a conversation, then open it, view its transcript or remove it.">
       <ListBox.ItemTemplate>

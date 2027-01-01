@@ -184,23 +184,23 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             UploaderPrefix.Text = hasUploader ? "Uploaded by " : "Uploaded";
-            UploaderLink.Text = hasUploader
+            UploaderLink.Content = hasUploader
                 ? string.IsNullOrWhiteSpace(_uploaderName) ? "Unknown resident" : _uploaderName
                 : string.Empty;
             UploaderLink.IsVisible = hasUploader;
             AutomationProperties.SetName(
                 UploaderLink,
-                hasUploader ? $"Uploaded by {UploaderLink.Text}. Open profile." : string.Empty);
+                hasUploader ? $"Uploaded by {UploaderLink.Content}. Open profile." : string.Empty);
             UploadDateText.Text = hasDate
                 ? $" on {uploadedAt!.Value.ToLocalTime():g}"
                 : string.Empty;
             UploaderPanel.IsVisible = true;
             AutomationProperties.SetName(
                 UploaderPanel,
-                $"{UploaderPrefix.Text}{UploaderLink.Text}{UploadDateText.Text}");
+                $"{UploaderPrefix.Text}{UploaderLink.Content}{UploadDateText.Text}");
         }
 
-        private void OnUploaderTapped(object? sender, TappedEventArgs e)
+        private void OnUploaderClick(object? sender, RoutedEventArgs e)
         {
             if (_uploaderId != Guid.Empty)
             {

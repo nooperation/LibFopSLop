@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.MyEnvironmentsWindow"
         x:DataType="vm:MyEnvironmentsViewModel"
@@ -46,7 +47,7 @@
       </DockPanel>
       <TextBlock Text="{Binding Status}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
     </StackPanel>
-    <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OnRowDoubleTapped"
+    <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" services:EnterOpensRow.On="True" DoubleTapped="OnRowDoubleTapped"
              AutomationProperties.Name="Environments">
       <ListBox.Styles>
         <Style Selector="ListBoxItem">

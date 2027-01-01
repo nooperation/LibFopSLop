@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
+             xmlns:controls="using:LibFopSLop.Avalonia.Controls"
              x:Class="LibFopSLop.Avalonia.Views.InventoryFolderPanel"
              x:DataType="vm:InventoryFolderViewModel">
   <DockPanel>
@@ -78,7 +79,6 @@
       <ItemsControl x:Name="GalleryRowList"
                     ItemsSource="{Binding GalleryRows}"
                     Focusable="True"
-                    KeyDown="OnTilesKeyDown"
                     ContainerPrepared="OnGalleryRowPrepared"
                     ContainerClearing="OnGalleryRowClearing"
                     SizeChanged="OnGallerySizeChanged"
@@ -125,7 +125,8 @@
               </ItemsControl.ItemsPanel>
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="vm:InventoryGalleryTileViewModel">
-                  <Border Classes="tile" Classes.selected="{Binding IsSelected}" IsVisible="{Binding Node.IsVisible}"
+                  <controls:SpokenFrame Classes="tile" Classes.selected="{Binding IsSelected}" IsVisible="{Binding Node.IsVisible}"
+                          Focusable="True" IsTabStop="False"
                           PointerPressed="OnTilePointerPressed" DoubleTapped="OnTileDoubleTapped"
                           ContextRequested="OnTileContextRequested"
                           ToolTip.Tip="{Binding Node.AccessibleName}" AutomationProperties.Name="{Binding Node.AccessibleName}">
@@ -153,7 +154,7 @@
                                  FontSize="{DynamicResource Text12}" TextAlignment="Center" TextWrapping="Wrap" MaxLines="2"
                                  TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                  </Border>
+                  </controls:SpokenFrame>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>

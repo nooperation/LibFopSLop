@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         x:Class="LibFopSLop.Avalonia.Views.LocalTexturesWindow"
         Title="Local textures"
         Width="520"
@@ -13,7 +14,7 @@
     <TextBlock Text="Local textures" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock Grid.Row="1" TextWrapping="Wrap" Classes="muted"
                Text="Image files from this computer, drawn only in this viewer. Faces using one follow the file when it is saved again. Other people see a missing texture." />
-    <ListBox x:Name="UnitList" Grid.Row="2" SelectionMode="Single" DoubleTapped="OnUnitDoubleTapped"
+    <ListBox x:Name="UnitList" Grid.Row="2" SelectionMode="Single" services:EnterOpensRow.On="True" DoubleTapped="OnUnitDoubleTapped"
              AutomationProperties.Name="Local texture files" />
     <TextBlock x:Name="StatusText" Grid.Row="3" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                AutomationProperties.Name="Local textures status" />

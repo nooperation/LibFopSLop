@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.RegionWatchWindow"
         Title="Region watch"
@@ -25,7 +26,7 @@
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </StackPanel>
     <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" />
-    <ListBox x:Name="RegionList" Classes="roster" DoubleTapped="OnMapClick" AutomationProperties.Name="Watched regions">
+    <ListBox x:Name="RegionList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnMapClick" AutomationProperties.Name="Watched regions">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="views:WatchedRegionRow">
           <Grid ColumnDefinitions="*,Auto">

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.BumpsWindow"
         Title="Bumps, pushes and hits"
@@ -16,7 +17,7 @@
       <Button Content="Clear" Click="OnClearClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </StackPanel>
-    <ListBox x:Name="EntryList" Classes="roster" DoubleTapped="OnEntryDoubleTapped"
+    <ListBox x:Name="EntryList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnEntryDoubleTapped"
              AutomationProperties.Name="Collisions, newest first"
              AutomationProperties.HelpText="Right-click a row for the resident menu; double-click opens their profile.">
       <ListBox.ItemTemplate>

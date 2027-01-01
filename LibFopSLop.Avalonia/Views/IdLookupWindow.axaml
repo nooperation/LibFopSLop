@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:models="using:LibFopSLop.Avalonia.Models"
         x:Class="LibFopSLop.Avalonia.Views.IdLookupWindow"
         Title="What is this ID?"
@@ -21,7 +22,7 @@
       <Button x:Name="OpenButton" Content="Open" Click="OnOpenClick" IsEnabled="False" />
       <Button Content="Close" IsCancel="True" MinWidth="80" Click="OnCloseClick" AutomationProperties.Name="Close" />
     </StackPanel>
-    <ListBox x:Name="FoundList" Classes="roster" SelectionChanged="OnSelectionChanged" DoubleTapped="OnFoundDoubleTapped" AutomationProperties.Name="What was found">
+    <ListBox x:Name="FoundList" Classes="roster" SelectionChanged="OnSelectionChanged" services:EnterOpensRow.On="True" DoubleTapped="OnFoundDoubleTapped" AutomationProperties.Name="What was found">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="models:FoundId">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">

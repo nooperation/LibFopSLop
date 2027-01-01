@@ -12,7 +12,6 @@ Accessibility and ease of use of all windows (user request 2026-12-31), from a c
 
 AX1 to AX11 are done, see the archive. Not tried: a real screen reader, and high contrast turned on in Windows itself.
 
-
 - [ ] **LO1. Objects on land, with rights.** Setting the return time, Show, Return and the owner list in About Land are coded and unit tested, but no test
   account has land. To check on land of the user: the outline after Show, one Return, a changed return time, an owner list of more than one page.
 

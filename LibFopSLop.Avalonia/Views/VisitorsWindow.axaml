@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.VisitorsWindow"
         Title="Who was here"
@@ -26,7 +27,7 @@
       <Button x:Name="ClearButton" Content="Forget all" Click="OnClearClick" ToolTip.Tip="Empties the list. It is only kept until you sign out." />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </WrapPanel>
-    <ListBox x:Name="VisitorList" Classes="roster" DoubleTapped="OnProfileClick" ContextRequested="OnListContextRequested"
+    <ListBox x:Name="VisitorList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnProfileClick" ContextRequested="OnListContextRequested"
              AutomationProperties.Name="Visitors"
              AutomationProperties.HelpText="Right-click a person for more actions.">
       <ListBox.ItemTemplate>

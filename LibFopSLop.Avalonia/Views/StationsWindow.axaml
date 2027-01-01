@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:models="using:LibFopSLop.Avalonia.Models"
         x:Class="LibFopSLop.Avalonia.Views.StationsWindow"
         Title="My stations"
@@ -28,7 +29,7 @@
       <Button x:Name="AddButton" Grid.Row="1" Grid.Column="2" Content="Add" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
               Click="OnAddClick" AutomationProperties.Name="Add the station" />
     </Grid>
-    <ListBox x:Name="StationList" Classes="roster" SelectionChanged="OnSelectionChanged" DoubleTapped="OnStationDoubleTapped" AutomationProperties.Name="Stations">
+    <ListBox x:Name="StationList" Classes="roster" SelectionChanged="OnSelectionChanged" services:EnterOpensRow.On="True" DoubleTapped="OnStationDoubleTapped" AutomationProperties.Name="Stations">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="models:MusicStation">
           <StackPanel>

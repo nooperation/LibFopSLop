@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.ViewerPanelsWindow"
@@ -68,8 +69,9 @@
                        SelectionMode="Multiple"
                        Classes="roster"
                        ContextRequested="OnFriendsContextRequested"
+                       services:EnterOpensRow.On="True" DoubleTapped="OnFriendsDoubleTapped"
                        AutomationProperties.Name="Friends list"
-                       AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Hold Ctrl or Shift to select several. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
+                       AutomationProperties.HelpText="Friend rows include immediate rights checkboxes. Hold Ctrl or Shift to select several. Enter or a double-click opens a message. Right-click, or press Shift+F10, for profile, message, teleport, pay, track, and remove actions.">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:FriendViewModel">
                     <Grid ColumnDefinitions="44,*,72,72,72" ColumnSpacing="2" Margin="0,0,18,0"
@@ -171,7 +173,7 @@
                        ItemsSource="{Binding GroupFilter.Shown}"
                        SelectionMode="Multiple"
                        Classes="roster"
-                       DoubleTapped="OnGroupsDoubleTapped"
+                       services:EnterOpensRow.On="True" DoubleTapped="OnGroupsDoubleTapped"
                        ContextRequested="OnGroupsContextRequested"
                        AutomationProperties.Name="Groups list"
                        AutomationProperties.HelpText="Double-click a group to open Group Info. Hold Ctrl or Shift to select several. Right-click a group, or press Shift+F10, for Activate, View Info, Copy SLurl, Chat, Voice call, and Leave.">

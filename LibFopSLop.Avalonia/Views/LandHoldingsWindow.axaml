@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.LandHoldingsWindow"
@@ -23,7 +24,7 @@
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </StackPanel>
     <Grid RowDefinitions="3*,Auto,2*">
-      <ListBox x:Name="ParcelList" Classes="roster" DoubleTapped="OnTeleportClick"
+      <ListBox x:Name="ParcelList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnTeleportClick"
                AutomationProperties.Name="Parcels you own">
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="vm:LandHoldingRow">
@@ -39,7 +40,7 @@
         </ListBox.ItemTemplate>
       </ListBox>
       <TextBlock Grid.Row="1" Text="Land you give to your groups" FontWeight="SemiBold" Margin="0,10,0,4" />
-      <ListBox x:Name="GroupList" Grid.Row="2" Classes="roster" DoubleTapped="OnGroupDoubleTapped"
+      <ListBox x:Name="GroupList" Grid.Row="2" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnGroupDoubleTapped"
                AutomationProperties.Name="Land you give to your groups">
         <ListBox.ItemTemplate>
           <DataTemplate x:DataType="vm:GroupViewModel">

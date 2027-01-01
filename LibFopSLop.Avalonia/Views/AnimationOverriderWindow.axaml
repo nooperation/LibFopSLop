@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.AnimationOverriderWindow"
         Title="Animation overrider"
@@ -71,7 +72,7 @@
           <Button x:Name="DownButton" Content="Down" Margin="0,0,8,0" Click="OnDownClick" AutomationProperties.Name="Move animation down" />
           <Button x:Name="PickButton" Content="Use this one" Click="OnPickClick" AutomationProperties.Name="Use this animation" />
         </WrapPanel>
-        <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" DoubleTapped="OnStepDoubleTapped"
+        <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" services:EnterOpensRow.On="True" DoubleTapped="OnStepDoubleTapped"
                  AutomationProperties.Name="Animations">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="views:OverrideStepRow">

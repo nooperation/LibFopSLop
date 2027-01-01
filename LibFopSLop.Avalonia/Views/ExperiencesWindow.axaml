@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ExperiencesWindow"
         x:DataType="vm:ExperiencesViewModel"
@@ -90,7 +91,7 @@
         <DockPanel Margin="0,8,0,0">
           <Button DockPanel.Dock="Bottom" Content="Clear" HorizontalAlignment="Left" Margin="0,8,0,0" Command="{Binding ClearLogCommand}"
                   AutomationProperties.Name="Clear the experience event log" />
-          <ListBox x:Name="EventsList" ItemsSource="{Binding Events}" DoubleTapped="OnEventDoubleTapped"
+          <ListBox x:Name="EventsList" ItemsSource="{Binding Events}" services:EnterOpensRow.On="True" DoubleTapped="OnEventDoubleTapped"
                    AutomationProperties.Name="Experience events, newest first">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:ExperienceEventItem">

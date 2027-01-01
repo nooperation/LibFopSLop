@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.AttachWindow"
         Title="Attach item"
@@ -48,7 +49,7 @@
 
     <Border Classes="panel" Padding="4" Margin="0,10,0,0">
       <ListBox x:Name="PointList"
-               DoubleTapped="OnPointDoubleTapped"
+               services:EnterOpensRow.On="True" DoubleTapped="OnPointDoubleTapped"
                AutomationProperties.Name="Attachment points"
                AutomationProperties.HelpText="Select a point and choose Attach. Points already in use show what is attached there.">
         <ListBox.ItemTemplate>

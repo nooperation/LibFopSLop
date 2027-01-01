@@ -808,6 +808,16 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    /// <summary>A message, as from every list of people (llpanelpeople.cpp:1117).</summary>
+    private void OnNearbyDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (EnterOpensRow.RowOf<RadarAvatarViewModel>(e) is { } person)
+        {
+            _viewModel?.OpenDirectMessage(person.AgentId, person.Name);
+            e.Handled = true;
+        }
+    }
+
     private void OnNearbyContextRequested(object? sender, ContextRequestedEventArgs e)
     {
         if (e.Source is not Visual source

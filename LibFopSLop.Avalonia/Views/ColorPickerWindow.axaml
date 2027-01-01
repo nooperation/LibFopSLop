@@ -44,6 +44,8 @@
               <SolidColorBrush Color="{Binding CurrentColor}" />
             </Border.Background>
           </Border>
+          <TextBlock Text="{Binding CurrentColorWords}" VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap" MaxWidth="106"
+                     ToolTip.Tip="Current colour" />
         </StackPanel>
         <Grid ColumnDefinitions="40,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="2">
           <TextBlock Text="Red" VerticalAlignment="Center" />
@@ -66,7 +68,8 @@
     </Grid>
 
     <!-- 16x4 palette: rows 1-2 fixed, rows 3-4 user slots (right-click stores the current color). -->
-    <ItemsControl ItemsSource="{Binding Palette}">
+    <ItemsControl ItemsSource="{Binding Palette}" KeyboardNavigation.TabNavigation="Once" XYFocus.NavigationModes="Keyboard"
+                  AutomationProperties.Name="Palette">
       <ItemsControl.ItemsPanel>
         <ItemsPanelTemplate>
           <UniformGrid Columns="16" />
@@ -74,13 +77,19 @@
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:ColorPaletteEntry">
-          <Border Width="18" Height="18" Margin="1" BorderThickness="1" BorderBrush="Black" Cursor="Hand"
-                  PointerPressed="OnPalettePointerPressed"
-                  ToolTip.Tip="Click to use this color. Right-click a bottom-row swatch to store the current color.">
-            <Border.Background>
+          <Button Classes="swatch" Width="26" Height="24" Margin="1" HorizontalAlignment="Center"
+                  Click="OnPaletteClick" ContextRequested="OnPaletteContextRequested"
+                  ToolTip.Tip="{Binding Tip}"
+                  AutomationProperties.Name="{Binding AccessibleName}" AutomationProperties.HelpText="{Binding Tip}">
+            <Button.Background>
               <SolidColorBrush Color="{Binding Color}" />
-            </Border.Background>
-          </Border>
+            </Button.Background>
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Border Background="{TemplateBinding Background}" BorderBrush="Black" BorderThickness="1" />
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
         </DataTemplate>
       </ItemsControl.ItemTemplate>
     </ItemsControl>
@@ -95,7 +104,7 @@
                   SelectionChanged="OnCopyFormatChanged" ToolTip.Tip="Copy the current color to the clipboard"
                   AutomationProperties.Name="Copy color as" />
       </StackPanel>
-      <Button Grid.Column="1" Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="72" Margin="0,0,8,0" />
+      <Button x:Name="OkButton" Grid.Column="1" Content="OK" IsDefault="True" Click="OnOkClick" MinWidth="72" Margin="0,0,8,0" />
       <Button Grid.Column="2" Content="Cancel" IsCancel="True" Click="OnCancelClick" MinWidth="72" />
     </Grid>
   </StackPanel>

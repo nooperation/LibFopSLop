@@ -51,7 +51,7 @@
                   Margin="0,0,6,4" AutomationProperties.Name="Save land changes" />
           <Button Classes="compact" Content="Refresh" Command="{Binding RefreshCommand}"
                   Margin="0,0,6,4" />
-          <Button Classes="compact" Content="Close" IsDefault="True" IsCancel="True"
+          <Button Classes="compact" Content="Close" IsCancel="True"
                   Click="OnCloseClick" MinWidth="90" Margin="0,0,0,4" />
         </WrapPanel>
       </Grid>

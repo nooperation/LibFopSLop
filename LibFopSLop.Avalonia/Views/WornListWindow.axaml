@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.WornListWindow"
         Title="What they wear"
@@ -18,7 +19,7 @@
       <Button x:Name="RefreshButton" Content="Refresh" Click="OnRefreshClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </WrapPanel>
-    <ListBox x:Name="RowList" AutomationProperties.Name="Worn objects">
+    <ListBox x:Name="RowList" services:EnterOpensRow.On="True" AutomationProperties.Name="Worn objects">
       <ListBox.Styles>
         <Style Selector="ListBoxItem">
           <Setter Property="Padding" Value="6,4" />

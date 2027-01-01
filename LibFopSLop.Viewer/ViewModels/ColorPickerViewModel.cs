@@ -82,6 +82,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Color CurrentColor => ToColor(_red, _green, _blue);
 
+        public string CurrentColorWords => Services.ColorWords.Of(CurrentColor.ToUInt32() & 0xFFFFFF);
+
         public bool IsChanged => _red != OriginalRed || _green != OriginalGreen || _blue != OriginalBlue;
 
         private bool _isPipetteActive;
@@ -376,6 +378,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             OnPropertyChanged(nameof(LuminanceValue));
             OnPropertyChanged(nameof(Hex));
             OnPropertyChanged(nameof(CurrentColor));
+            OnPropertyChanged(nameof(CurrentColorWords));
             OnPropertyChanged(nameof(IsChanged));
             if (_applyImmediately)
             {
@@ -403,6 +406,10 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public bool IsCustom => Index >= ColorPickerViewModel.FixedPaletteEntries;
 
+        public string AccessibleName => $"{Services.ColorWords.Of(_rgb)}, {_rgb:X6}{(IsCustom ? ", your own" : string.Empty)}";
+
+        public string Tip => IsCustom ? "Click to use this colour. Right-click, or press Shift+F10, to keep the current colour here." : "Click to use this colour.";
+
         public uint Rgb
         {
             get => _rgb;
@@ -411,6 +418,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _rgb, value))
                 {
                     OnPropertyChanged(nameof(Color));
+                    OnPropertyChanged(nameof(AccessibleName));
                 }
             }
         }

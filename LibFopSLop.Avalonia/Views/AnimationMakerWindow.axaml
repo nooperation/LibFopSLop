@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.AnimationMakerWindow"
         Title="Make an animation"
@@ -43,7 +44,7 @@
       <Button x:Name="DownButton" Content="Down" Click="OnDownClick" AutomationProperties.Name="Move the pose down" />
       <Button x:Name="RemoveButton" Content="Remove" Click="OnRemoveClick" AutomationProperties.Name="Remove the pose" />
     </WrapPanel>
-    <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" DoubleTapped="OnShowClick" AutomationProperties.Name="Poses of the animation">
+    <ListBox x:Name="StepList" Classes="roster" SelectionChanged="OnStepSelected" services:EnterOpensRow.On="True" DoubleTapped="OnShowClick" AutomationProperties.Name="Poses of the animation">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:AnimationStep">
           <StackPanel>

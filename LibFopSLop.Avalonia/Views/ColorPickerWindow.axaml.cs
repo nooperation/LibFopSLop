@@ -155,23 +155,22 @@ public partial class ColorPickerWindow : Window
         _viewModel.SetHsl(_viewModel.Hue, _viewModel.Saturation, (float)Math.Clamp(1 - (point.Y / AreaSize), 0, 1));
     }
 
-    private void OnPalettePointerPressed(object? sender, PointerPressedEventArgs e)
+    private void OnPaletteClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Control { DataContext: ColorPaletteEntry entry })
-        {
-            return;
-        }
-
-        if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
-        {
-            _viewModel.StorePalette(entry.Index);
-        }
-        else
+        if (sender is Control { DataContext: ColorPaletteEntry entry })
         {
             _viewModel.SelectPalette(entry.Index);
         }
+    }
 
-        e.Handled = true;
+    /// <summary>The right button, or the menu key on a swatch.</summary>
+    private void OnPaletteContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is Control { DataContext: ColorPaletteEntry entry })
+        {
+            _viewModel.StorePalette(entry.Index);
+            e.Handled = true;
+        }
     }
 
     /// <summary>onCopyColor: the chosen format goes to the clipboard and the combo returns to its prompt.</summary>
@@ -190,7 +189,12 @@ public partial class ColorPickerWindow : Window
         }
     }
 
-    private void OnOkClick(object? sender, RoutedEventArgs e) => Close(accept: true);
+    private void OnOkClick(object? sender, RoutedEventArgs e)
+    {
+        // Enter in the box of the hex number comes here with the box still focused, and it gives its text when it loses that
+        OkButton.Focus();
+        Close(accept: true);
+    }
 
     private void OnCancelClick(object? sender, RoutedEventArgs e) => Close(accept: false);
 

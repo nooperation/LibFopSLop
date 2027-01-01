@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.GroupWindow"
@@ -83,7 +84,7 @@
                   IsVisible="{Binding IsGeneralTabSelected}" />
           <Button Classes="compact" Content="Leave group" Command="{Binding LeaveCommand}" Margin="0,0,6,4"
                   IsVisible="{Binding IsGeneralTabSelected}" />
-          <Button Classes="compact" Content="Close" IsDefault="True" IsCancel="True"
+          <Button Classes="compact" Content="Close" IsCancel="True"
                   Click="OnCloseClick" MinWidth="90" Margin="0,0,0,4" />
         </WrapPanel>
       </Grid>
@@ -621,7 +622,7 @@
           </Grid>
           <Border Grid.Row="3" Classes="section">
             <ListBox ItemsSource="{Binding GroupParcels}" SelectedItem="{Binding SelectedParcel, Mode=TwoWay}" Classes="roster"
-                     DoubleTapped="OnParcelTeleportClick"
+                     services:EnterOpensRow.On="True" DoubleTapped="OnParcelTeleportClick"
                      AutomationProperties.Name="Land of the group">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:LandHoldingRow">

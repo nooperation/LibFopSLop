@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.PathfindingWindow"
         x:DataType="vm:PathfindingViewModel"
@@ -108,7 +109,7 @@
         </DataTemplate>
       </Border.Resources>
       <ListBox x:Name="RowsList" ItemsSource="{Binding Rows}" Classes="roster" SelectionMode="Multiple"
-               SelectionChanged="OnSelectionChanged" DoubleTapped="OnRowsDoubleTapped"
+               SelectionChanged="OnSelectionChanged" services:EnterOpensRow.On="True" DoubleTapped="OnRowsDoubleTapped"
                AutomationProperties.Name="Pathfinding objects" AutomationProperties.HelpText="Double-click looks at the object.">
         <ListBox.Styles>
           <Style Selector="ListBoxItem">

@@ -1241,13 +1241,15 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Colours that go together** (`ReadableColors`, `ViewerThemeManager`): on `ViewerAccent` and `ViewerSuccessForeground` use `ViewerOnAccent` and
   `ViewerOnSuccess`, never white (`ReadableColorsTests`). Selected and unread rows, edges of fields, the own name and alert words are moved until they
   reach 4.5 to 1 (edges 3 to 1), whatever the user's palette says. A tile with a white letter comes from `ReadableColors.Tile` or `InitialBrushes`.
-- **Reading chat with the keyboard** (`ChatTranscriptView.Reading.cs`): Tab stops at a frame (`MessageReader`) on the newest message, or once on the
+- **Reading chat with the keyboard** (`ChatTranscriptView.Reading.cs`): Tab stops at a frame (`SpokenFrame`) on the newest message, or once on the
   first new one; Up, Down, Page Up, Page Down, Home and End move it, Enter opens the menu of the message with its links first, Ctrl+C copies it. Two
   frames take turns, as a screen reader always reads a focus that moves, but not always a name that changes. `SpokenMessage` has the words: links by
   their names, suspicious ones with a warning. New lines do not scroll the message away that is read.
 - **Links in a text** (`LinkText`): a text with links is a stop for Tab (not in the row of a list), Enter opens a menu with them.
 - **Painted texts** (maps, graphs) take their size from `TextSizes.Painted`. Counts in sentences come from `Counted.Of`.
 - **A title with buttons beside it** goes in a `TitleRowPanel`: with large text the buttons move below the title.
+- **Lists that act on a double-click** set `services:EnterOpensRow.On="True"`, or have their own KeyDown. "Close" is never the default button where
+  something can be typed.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.

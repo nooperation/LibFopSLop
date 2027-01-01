@@ -23,7 +23,7 @@
     </StackPanel>
 
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="8">
-      <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
+      <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
     </StackPanel>
 
     <TabControl x:Name="InventoryTabs" AutomationProperties.Name="Views of the inventory" SelectionChanged="OnTabSelectionChanged">

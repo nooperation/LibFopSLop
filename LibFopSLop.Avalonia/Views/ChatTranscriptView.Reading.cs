@@ -21,7 +21,7 @@ namespace LibFopSLop.Avalonia.Views
         private const double FrameRoom = 6;
         // The buttons that lie over the text at its top and bottom
         private const double ButtonRoom = 48;
-        private MessageReader _reader = null!;
+        private SpokenFrame _reader = null!;
         private ChatMessage? _readMessage;
         // The "New messages" line where reading has begun once
         private ChatMessage? _readUnseen;

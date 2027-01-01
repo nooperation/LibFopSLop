@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ObjectsWindow"
         x:DataType="vm:ObjectsViewModel"
@@ -92,7 +93,7 @@
 
     <Border Classes="panel" ClipToBounds="True">
       <ListBox x:Name="ObjectsList" ItemsSource="{Binding Objects}" Classes="roster" SelectionMode="Multiple"
-               SelectionChanged="OnSelectionChanged" ContextRequested="OnObjectsContextRequested" DoubleTapped="OnObjectsDoubleTapped"
+               SelectionChanged="OnSelectionChanged" ContextRequested="OnObjectsContextRequested" services:EnterOpensRow.On="True" DoubleTapped="OnObjectsDoubleTapped"
                AutomationProperties.Name="Objects found"
                AutomationProperties.HelpText="Double-click looks at the object. Right-click or Shift+F10 shows what else can be done.">
         <ListBox.Styles>

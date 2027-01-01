@@ -75,6 +75,16 @@ namespace LibFopSLop.Avalonia.Views
             e.Handled = true;
         }
 
+        /// <summary>A message, as from every list of people (llpanelpeople.cpp:1117).</summary>
+        private void OnFriendsDoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if (EnterOpensRow.RowOf<FriendViewModel>(e) is { } friend && DataContext is MainViewModel owner)
+            {
+                owner.OpenDirectMessage(friend.AgentId, friend.FormattedName);
+                e.Handled = true;
+            }
+        }
+
         /// <summary>menu_people_nearby_multiselect.xml for several friends: IM starts a conference, Offer Teleport asks them all.</summary>
         private void OpenSelectedFriendsMenu(MainViewModel owner, FriendViewModel[] friends)
         {

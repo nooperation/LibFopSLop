@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:models="using:LibFopSLop.Avalonia.Models"
@@ -1818,8 +1819,9 @@
                      ItemsSource="{Binding FilteredNearbyAvatars}"
                      Classes="roster"
                      ContextRequested="OnNearbyContextRequested"
+                     services:EnterOpensRow.On="True" DoubleTapped="OnNearbyDoubleTapped"
                      AutomationProperties.Name="Nearby people"
-                     AutomationProperties.HelpText="People currently tracked in this region and connected nearby regions, nearest first. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
+                     AutomationProperties.HelpText="People currently tracked in this region and connected nearby regions, nearest first. Enter or a double-click opens a message. Right-click a person, or press Shift+F10, for profile, messaging, teleport, and moderation actions.">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:RadarAvatarViewModel">
                   <Grid ColumnDefinitions="Auto,*,Auto" AutomationProperties.Name="{Binding AccessibleName}" Background="Transparent"

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.TeleportHistoryWindow"
         Title="Teleport history"
@@ -28,7 +29,7 @@
       <Button x:Name="ClearButton" Content="Clear history" Click="OnClearClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="90" />
     </WrapPanel>
-    <ListBox x:Name="EntryList" Classes="roster" DoubleTapped="OnEntryDoubleTapped" ContextRequested="OnEntryContextRequested"
+    <ListBox x:Name="EntryList" Classes="roster" services:EnterOpensRow.On="True" DoubleTapped="OnEntryDoubleTapped" ContextRequested="OnEntryContextRequested"
              AutomationProperties.Name="Visited places, newest first"
              AutomationProperties.HelpText="Select a place, then teleport there, show it on the map or copy its SLurl.">
       <ListBox.ItemTemplate>

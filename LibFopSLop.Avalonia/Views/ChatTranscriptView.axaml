@@ -24,8 +24,8 @@
                              ContextRequested="OnChatTranscriptContextRequested"
                              AutomationProperties.Name="{Binding TranscriptName}"
                              AutomationProperties.HelpText="Drag to select text across messages. Click a sender name to open that resident's profile. Right-click for sender actions." />
-        <controls:MessageReader x:Name="ReaderOne" Classes="messageReader" />
-        <controls:MessageReader x:Name="ReaderTwo" Classes="messageReader" IsVisible="False" />
+        <controls:SpokenFrame x:Name="ReaderOne" Classes="messageReader" />
+        <controls:SpokenFrame x:Name="ReaderTwo" Classes="messageReader" IsVisible="False" />
       </Panel>
     </ScrollViewer>
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8" Spacing="6">

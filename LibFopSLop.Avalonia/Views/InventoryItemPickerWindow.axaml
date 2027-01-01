@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         x:Class="LibFopSLop.Avalonia.Views.InventoryItemPickerWindow"
         Title="Pick inventory item"
         Width="760"
@@ -20,7 +21,7 @@
       <Button DockPanel.Dock="Left" Content="Refresh" Click="OnRefreshClick" AutomationProperties.Name="Refresh picker folder" />
       <TextBlock x:Name="PathText" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
     </DockPanel>
-    <ListBox x:Name="ItemList" Grid.Row="3" DoubleTapped="OnItemDoubleTapped"
+    <ListBox x:Name="ItemList" Grid.Row="3" services:EnterOpensRow.On="True" DoubleTapped="OnItemDoubleTapped"
              AutomationProperties.Name="Picker items" />
     <DockPanel Grid.Row="4">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">

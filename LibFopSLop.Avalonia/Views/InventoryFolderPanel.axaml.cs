@@ -2,7 +2,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -40,6 +42,8 @@ namespace LibFopSLop.Avalonia.Views
         public InventoryFolderPanel()
         {
             InitializeComponent();
+            // On the way down: the list has arrow keys of its own, which scroll the row away that has the focus
+            GalleryRowList.AddHandler(KeyDownEvent, OnTilesKeyDown, RoutingStrategies.Tunnel);
             DataContextChanged += (_, _) => AttachView(DataContext as InventoryFolderViewModel);
         }
 
@@ -495,10 +499,27 @@ namespace LibFopSLop.Avalonia.Views
 
             if (_view is not null && _focusTile is not null && _view.RowIndexOf(_focusTile) is var rowIndex and >= 0)
             {
+                var hasKeys = GalleryRowList.IsKeyboardFocusWithin;
                 GalleryRowList.ScrollIntoView(rowIndex);
+                if (hasKeys)
+                {
+                    // Once the rows it scrolled to are there
+                    var tile = _focusTile;
+                    Dispatcher.UIThread.Post(() => FocusTile(tile), DispatcherPriority.Loaded);
+                }
             }
 
             PushSelection();
+        }
+
+        /// <summary>While the keys are in the gallery they are on a tile, or a screen reader would not say which one was reached.</summary>
+        private void FocusTile(InventoryGalleryTileViewModel tile)
+        {
+            if (ReferenceEquals(_focusTile, tile))
+            {
+                var frame = GalleryRowList.GetVisualDescendants().OfType<SpokenFrame>().FirstOrDefault(frame => ReferenceEquals(frame.DataContext, tile));
+                (frame as Control ?? GalleryRowList).Focus(NavigationMethod.Directional);
+            }
         }
 
         private void ClearTileSelection()

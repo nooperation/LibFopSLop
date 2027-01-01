@@ -46,12 +46,9 @@
       </ScrollViewer>
       <WrapPanel x:Name="UploaderPanel" IsVisible="False" VerticalAlignment="Center">
         <TextBlock x:Name="UploaderPrefix" Classes="muted" />
-        <TextBlock x:Name="UploaderLink"
-                   Foreground="{DynamicResource ViewerAccent}"
-                   Cursor="Hand"
-                   Tapped="OnUploaderTapped"
-                   ContextRequested="OnUploaderContextRequested"
-                   AutomationProperties.HelpText="Click to open this resident's profile. Right-click for resident actions." />
+        <Button x:Name="UploaderLink" Classes="chatSender" Click="OnUploaderClick"
+                ContextRequested="OnUploaderContextRequested"
+                AutomationProperties.HelpText="Opens this resident's profile. Right-click, or press Shift+F10, for more." />
         <TextBlock x:Name="UploadDateText" Classes="muted" />
       </WrapPanel>
       <TextBlock x:Name="SaveStatus" Classes="muted" TextWrapping="Wrap" IsVisible="{Binding #SaveStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
