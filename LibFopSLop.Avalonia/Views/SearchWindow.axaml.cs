@@ -134,16 +134,6 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private void OnResultKeyDown(object? sender, KeyEventArgs e)
-        {
-            // The window's default button would search again
-            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && ResultsList.SelectedItem is SearchResultRow row && DataContext is SearchViewModel viewModel)
-            {
-                viewModel.OpenResult(row);
-                e.Handled = true;
-            }
-        }
-
         private void ShowPlace(DirectoryPlace place)
         {
             if (_owner is not null)

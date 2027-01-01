@@ -40,7 +40,7 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
-- **Things only a mouse could do** (KB1-KB5, all windows, 2027-01-01):
+- **Things only a mouse could do** (KB1-KB6, all windows, 2027-01-01):
   - KB1. 23 lists acted on a double-click only. Enter does the same now (`EnterOpensRow.On`), and `KeyboardRuleTests` asks it of every new list.
     Friends and nearby people had neither; both open a message now, as in llpanelpeople.cpp:1117 (not tried live: the rows are other people).
   - KB2. "Close" was the default button of six windows with text boxes, so Enter while typing closed them. In the colour picker Enter pressed OK
@@ -48,6 +48,10 @@ with a UI Automation client that listens as a screen reader does.
   - KB3. In the gallery of the inventory the focus stayed on the list, so no tile was read and the menu key did nothing. It is on the tile now.
     Trap: an `ItemsControl` with a virtualizing panel has arrow keys of its own, which come before the handler in the window's file and scroll the
     focused row away. The handler takes the keys on the way down.
+  - After a key opened another folder the focus was gone with the row. It goes to the folder one came from, else to the beginning.
+  - KB6. The Enter handlers of 13 more lists (Search, Gestures, Outfits, Experiences, object contents, inventory search, found settings…) and Space in the
+    resident picker never ran: a `ListBoxItem` takes Enter and Space to choose itself. They go through `EnterOpensRow` or the way down now. Tried with
+    the keys: attachments, groups, found settings, resident picker, folder view, colour picker. Not tried: gestures and outfits (they act at once).
   - KB4. The palette of the colour picker is made of buttons with the colour in words (`ColorWords`); the menu key keeps the current colour there.
   - KB5. The uploader in the picture viewer is a button. The title of the music and the notice about new notifications stay: World, Recent songs and the
     envelope do the same.

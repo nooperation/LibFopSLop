@@ -28,7 +28,6 @@
                SelectionMode="Multiple"
                SelectionChanged="OnRowsSelectionChanged"
                DoubleTapped="OnRowsDoubleTapped"
-               KeyDown="OnRowsKeyDown"
                ContextRequested="OnRowsContextRequested"
                AutomationProperties.Name="Folder contents"
                AutomationProperties.HelpText="Double-click or press Enter to open a folder or item. Backspace goes up one level, Alt+Left and Alt+Right go back and forward. Right-click a row for its actions.">

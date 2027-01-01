@@ -38,11 +38,15 @@ namespace LibFopSLop.Avalonia.Views
         private bool _syncingSelection;
         private bool _galleryActive;
         private InventoryFolderViewModel? _view;
+        /// <summary>A key is opening another folder from this pane, which takes away the row it was pressed on.</summary>
+        private Control? _keyPane;
+        private InventoryTreeNodeViewModel? _shownFolder;
 
         public InventoryFolderPanel()
         {
             InitializeComponent();
-            // On the way down: the list has arrow keys of its own, which scroll the row away that has the focus
+            // On the way down: the lists have arrow keys of their own. They would take Alt+Left, and scroll the row away that has the focus
+            FolderRows.AddHandler(KeyDownEvent, OnRowsKeyDown, RoutingStrategies.Tunnel);
             GalleryRowList.AddHandler(KeyDownEvent, OnTilesKeyDown, RoutingStrategies.Tunnel);
             DataContextChanged += (_, _) => AttachView(DataContext as InventoryFolderViewModel);
         }
@@ -131,6 +135,7 @@ namespace LibFopSLop.Avalonia.Views
 
             ClearTileSelection();
             _view = view;
+            _shownFolder = view?.Folder;
             if (_view is not null)
             {
                 _view.RootChanged += OnRootChanged;
@@ -184,6 +189,38 @@ namespace LibFopSLop.Avalonia.Views
             {
                 GalleryRowList.ScrollIntoView(0);
             }
+
+            var left = _shownFolder;
+            _shownFolder = _view?.Folder;
+            if (_keyPane is { } pane)
+            {
+                _keyPane = null;
+                Dispatcher.UIThread.Post(() => FocusPane(pane, left), DispatcherPriority.Loaded);
+            }
+        }
+
+        /// <summary>After a key opened another folder: on the folder it came from when that is in it, else at the beginning.</summary>
+        private void FocusPane(Control pane, InventoryTreeNodeViewModel? left)
+        {
+            if (pane == GalleryRowList)
+            {
+                GalleryRowList.Focus(NavigationMethod.Directional);
+                if (left is not null && _view?.TileFor(left) is { } tile && _view.RowIndexOf(tile) >= 0)
+                {
+                    SelectTiles([tile], tile, tile);
+                }
+
+                return;
+            }
+
+            var index = left is null ? -1 : FolderRows.Items.IndexOf(left);
+            if (index >= 0)
+            {
+                FolderRows.SelectedIndex = index;
+            }
+
+            FolderRows.ScrollIntoView(Math.Max(0, index));
+            (FolderRows.ContainerFromIndex(Math.Max(0, index)) ?? FolderRows).Focus(NavigationMethod.Directional);
         }
 
         private void OnRowsSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -368,7 +405,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (HandleNavigationKey(view, e))
+            if (HandleNavigationKey(view, GalleryRowList, e))
             {
                 return;
             }
@@ -381,6 +418,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && _focusTile is { } open)
             {
+                _keyPane = LeadsToFolder(open.Node) ? GalleryRowList : null;
                 Host?.ActivateFolderRow(view, open.Node);
                 e.Handled = true;
                 return;
@@ -574,23 +612,27 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (HandleNavigationKey(view, e) || e.KeyModifiers != KeyModifiers.None)
+            if (HandleNavigationKey(view, FolderRows, e) || e.KeyModifiers != KeyModifiers.None)
             {
                 return;
             }
 
             if (e.Key == Key.Enter && FolderRows.SelectedItem is InventoryTreeNodeViewModel row)
             {
+                _keyPane = LeadsToFolder(row) ? FolderRows : null;
                 Host?.ActivateFolderRow(view, row);
                 e.Handled = true;
             }
         }
 
+        private static bool LeadsToFolder(InventoryTreeNodeViewModel row) => row.Kind == InventoryNodeKind.Folder || row.IsFolderLink;
+
         /// <summary>Alt+Left/Right go back and forward, Backspace goes up (both panes).</summary>
-        private static bool HandleNavigationKey(InventoryFolderViewModel view, KeyEventArgs e)
+        private bool HandleNavigationKey(InventoryFolderViewModel view, Control pane, KeyEventArgs e)
         {
             if (e.KeyModifiers == KeyModifiers.Alt && e.Key is Key.Left or Key.Right)
             {
+                _keyPane = pane;
                 _ = e.Key == Key.Left ? view.GoBack() : view.GoForward();
                 e.Handled = true;
                 return true;
@@ -598,6 +640,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.Back)
             {
+                _keyPane = pane;
                 view.GoUp();
                 e.Handled = true;
                 return true;

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         xmlns:ctl="using:LibFopSLop.Avalonia.Controls"
         xmlns:scr="using:LibFopSLop.Avalonia.Scripting"
@@ -299,7 +300,7 @@
                     AutomationProperties.HelpText="Copies the selected item into its default inventory folder." />
           </StackPanel>
           <ListBox x:Name="EmbeddedList" ItemsSource="{Binding EmbeddedItems}" MaxHeight="140"
-                   DoubleTapped="OnEmbeddedDoubleTapped" KeyDown="OnEmbeddedKeyDown"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnEmbeddedDoubleTapped"
                    AutomationProperties.Name="Embedded items"
                    AutomationProperties.HelpText="Items embedded in the notecard. Enter or double-click opens one.">
             <ListBox.ItemTemplate>

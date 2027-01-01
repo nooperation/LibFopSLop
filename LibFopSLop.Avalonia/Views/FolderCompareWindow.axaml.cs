@@ -58,14 +58,6 @@ namespace LibFopSLop.Avalonia.Views
             KindBox.SelectionChanged += (_, _) => ShowRows();
             ItemList.SelectionChanged += (_, _) => ShowButton.IsEnabled = ItemList.SelectedItem is not null;
             ItemList.DoubleTapped += (_, _) => ShowSelected();
-            ItemList.KeyDown += (_, e) =>
-            {
-                if (e.Key == Key.Enter)
-                {
-                    e.Handled = true;
-                    ShowSelected();
-                }
-            };
             Opened += (_, _) => _ = CompareAsync();
             Closed += (_, _) => _closed.Cancel();
         }

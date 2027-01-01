@@ -187,15 +187,6 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnListDoubleTapped(object? sender, TappedEventArgs e) => await PlayAsync();
 
-        private async void OnListKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
-            {
-                e.Handled = true;
-                await PlayAsync();
-            }
-        }
-
         private async void OnActivateClick(object? sender, RoutedEventArgs e)
         {
             if (_owner is { } owner && Selected is { Count: > 0 } rows)

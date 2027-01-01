@@ -13,6 +13,8 @@ namespace LibFopSLop.Avalonia.Views
         public ResidentPickerWindow()
         {
             InitializeComponent();
+            // On the way down: a row takes Enter and Space to choose itself
+            ResidentList.AddHandler(KeyDownEvent, OnListKeyDown, RoutingStrategies.Tunnel);
         }
 
         public ResidentPickerWindow(ResidentPickerViewModel viewModel)
@@ -38,7 +40,8 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnListKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Space && ResidentList.SelectedItem is ResidentPickerRow row)
+            // The box in a row has its own Space
+            if (e.Key == Key.Space && e.Source is ListBoxItem && ResidentList.SelectedItem is ResidentPickerRow row)
             {
                 e.Handled = true;
                 row.IsChosen = row.IsChosen == false;

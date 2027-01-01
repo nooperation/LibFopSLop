@@ -258,9 +258,6 @@ namespace LibFopSLop.Avalonia.Views
         {
             switch (e.Key)
             {
-                case global::Avalonia.Input.Key.Enter:
-                    e.Handled = OpenSelected();
-                    break;
                 case global::Avalonia.Input.Key.F2 when RenameButton.IsEnabled:
                     e.Handled = true;
                     OnRenameClick(sender, e);

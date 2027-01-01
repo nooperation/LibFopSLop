@@ -164,12 +164,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnListKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter)
-            {
-                LookAtSelected();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.Delete)
+            if (e.Key == Key.Delete)
             {
                 HideSelected();
                 e.Handled = true;

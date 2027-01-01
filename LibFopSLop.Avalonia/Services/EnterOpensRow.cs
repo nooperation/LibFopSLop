@@ -7,8 +7,8 @@ using Avalonia.VisualTree;
 namespace LibFopSLop.Avalonia.Services
 {
     /// <summary>
-    /// For a list whose rows do something at a double-click: Enter on a row does the same. A list with its own KeyDown handler
-    /// does without it.
+    /// For a list whose rows do something at a double-click: Enter on a row does the same. A KeyDown handler on the list does
+    /// not get Enter or Space: the row takes them to choose itself, and arrow keys go to the list before it.
     /// </summary>
     public static class EnterOpensRow
     {

@@ -77,7 +77,7 @@
 
     <Panel>
     <TextBlock x:Name="NothingFound" Text="No setting has these words." Classes="muted" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
-    <ListBox x:Name="SearchResults" IsVisible="False" KeyDown="OnResultKeyDown" Tapped="OnResultTapped" AutomationProperties.Name="Settings found">
+    <ListBox x:Name="SearchResults" IsVisible="False" Tapped="OnResultTapped" AutomationProperties.Name="Settings found">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="services:PreferenceEntry">
           <StackPanel Spacing="1">

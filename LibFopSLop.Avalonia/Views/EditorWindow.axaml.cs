@@ -693,15 +693,6 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private void OnEmbeddedKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter && EmbeddedList.SelectedItem is NotecardEmbeddedRow row)
-            {
-                e.Handled = true;
-                _ = OpenEmbeddedAsync(row);
-            }
-        }
-
         /// <summary>LLViewerTextEditor::openEmbeddedItem (llviewertexteditor.cpp:1154-1192) per asset type.</summary>
         public async Task OpenEmbeddedAsync(NotecardEmbeddedRow row)
         {

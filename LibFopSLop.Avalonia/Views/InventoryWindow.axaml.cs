@@ -1516,12 +1516,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnSearchListKeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter)
-            {
-                e.Handled = true;
-                await ActivateSearchRowAsync();
-            }
-            else if (e.Key == Key.Delete && _viewModel is not null && ChosenSearchRows() is { Count: > 0 } rows)
+            if (e.Key == Key.Delete && _viewModel is not null && ChosenSearchRows() is { Count: > 0 } rows)
             {
                 e.Handled = true;
                 await _viewModel.TrashSearchRowsAsync(rows);

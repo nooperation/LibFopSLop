@@ -14,6 +14,8 @@ namespace LibFopSLop.Avalonia.Views
         public PreferencesWindow()
         {
             InitializeComponent();
+            // On the way down: a row takes Enter and Space to choose itself
+            SearchResults.AddHandler(KeyDownEvent, OnResultKeyDown, RoutingStrategies.Tunnel);
         }
 
         public PreferencesWindow(MainViewModel owner)

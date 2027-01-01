@@ -49,7 +49,7 @@
       </StackPanel>
     </StackPanel>
 
-    <ListBox ItemsSource="{Binding Rows}" Classes="roster" KeyDown="OnListKeyDown" x:Name="ResidentList"
+    <ListBox ItemsSource="{Binding Rows}" Classes="roster" x:Name="ResidentList"
              AutomationProperties.Name="Residents"
              AutomationProperties.HelpText="Press Space to choose or unchoose the selected resident.">
       <ListBox.ItemTemplate>

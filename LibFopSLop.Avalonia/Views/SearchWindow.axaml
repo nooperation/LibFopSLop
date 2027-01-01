@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.SearchWindow"
         x:DataType="vm:SearchViewModel"
@@ -88,8 +89,7 @@
              SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
              Classes="roster"
              ContextRequested="OnResultContextRequested"
-             DoubleTapped="OnResultDoubleTapped"
-             KeyDown="OnResultKeyDown"
+             services:EnterOpensRow.On="True" DoubleTapped="OnResultDoubleTapped"
              AutomationProperties.Name="Search results"
              AutomationProperties.HelpText="Choose a result. People use the standard resident right-click menu, or Shift+F10, for profile, messaging, teleport, friend, pay, and block actions. Enter or a double click opens a result.">
       <ListBox.ItemTemplate>

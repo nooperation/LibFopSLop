@@ -57,15 +57,6 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnListDoubleTapped(object? sender, TappedEventArgs e) => OpenSelected(sender);
 
-        private void OnListKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter)
-            {
-                OpenSelected(sender);
-                e.Handled = true;
-            }
-        }
-
         private void OnEventDoubleTapped(object? sender, TappedEventArgs e)
         {
             if (EventsList.SelectedItem is ExperienceEventItem entry)

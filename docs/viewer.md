@@ -1248,7 +1248,8 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Links in a text** (`LinkText`): a text with links is a stop for Tab (not in the row of a list), Enter opens a menu with them.
 - **Painted texts** (maps, graphs) take their size from `TextSizes.Painted`. Counts in sentences come from `Counted.Of`.
 - **A title with buttons beside it** goes in a `TitleRowPanel`: with large text the buttons move below the title.
-- **Lists that act on a double-click** set `services:EnterOpensRow.On="True"`, or have their own KeyDown. "Close" is never the default button where
+- **Lists that act on a double-click** set `services:EnterOpensRow.On="True"`. A KeyDown handler on a list never
+  gets Enter, Space or the arrow keys, which rows and lists take first; `AddHandler(…, RoutingStrategies.Tunnel)` does. "Close" is never the default button where
   something can be typed.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.

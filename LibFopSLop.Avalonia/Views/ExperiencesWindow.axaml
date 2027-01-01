@@ -44,35 +44,35 @@
             <Button Content="Next page" Command="{Binding NextPageCommand}" />
           </StackPanel>
           <ListBox x:Name="SearchList" ItemsSource="{Binding SearchResults}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Search results"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Search results"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>
     <TabItem Header="Allowed" AutomationProperties.Name="Experiences you allow">
         <DockPanel Margin="0,8,0,0">
           <ListBox x:Name="AllowedList" ItemsSource="{Binding Allowed}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Experiences you allow"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Experiences you allow"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>
     <TabItem Header="Blocked" AutomationProperties.Name="Experiences you block">
         <DockPanel Margin="0,8,0,0">
           <ListBox x:Name="BlockedList" ItemsSource="{Binding Blocked}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Experiences you block"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Experiences you block"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>
     <TabItem Header="Admin" AutomationProperties.Name="Experiences you administer">
         <DockPanel Margin="0,8,0,0">
           <ListBox x:Name="AdminList" ItemsSource="{Binding Admin}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Experiences you administer"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Experiences you administer"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>
     <TabItem Header="Contributor" AutomationProperties.Name="Experiences you contribute to">
         <DockPanel Margin="0,8,0,0">
           <ListBox x:Name="ContributorList" ItemsSource="{Binding Contributor}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Experiences you contribute to"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Experiences you contribute to"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>
@@ -83,7 +83,7 @@
                   ToolTip.Tip="Acquire a new experience; enabled only when the grid offers one, and it may charge"
                   AutomationProperties.Name="Acquire an experience" />
           <ListBox x:Name="OwnedList" ItemsSource="{Binding Owned}" SelectedItem="{Binding Selected}"
-                   DoubleTapped="OnListDoubleTapped" KeyDown="OnListKeyDown" AutomationProperties.Name="Experiences you own"
+                   services:EnterOpensRow.On="True" DoubleTapped="OnListDoubleTapped" AutomationProperties.Name="Experiences you own"
                    ItemTemplate="{StaticResource ExperienceRowTemplate}" />
         </DockPanel>
     </TabItem>

@@ -68,15 +68,6 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private void OnListKeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
-            {
-                WearSelected();
-                e.Handled = true;
-            }
-        }
-
         private void OnAddClick(object? sender, RoutedEventArgs e)
         {
             if (_viewModel?.Selected is { } outfit)

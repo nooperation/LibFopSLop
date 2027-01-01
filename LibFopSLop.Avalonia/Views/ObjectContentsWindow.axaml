@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ObjectContentsWindow"
         x:DataType="vm:ObjectContentsViewModel"
@@ -55,7 +56,7 @@
 
     <ListBox x:Name="ContentsList" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
              SelectionMode="Multiple" SelectionChanged="OnSelectionChanged"
-             DoubleTapped="OnItemDoubleTapped" KeyDown="OnItemsKeyDown"
+             services:EnterOpensRow.On="True" DoubleTapped="OnItemDoubleTapped" KeyDown="OnItemsKeyDown"
              AutomationProperties.Name="Object inventory items"
              AutomationProperties.HelpText="Enter opens an item, F2 renames, Delete removes.">
       <ListBox.ContextMenu>
