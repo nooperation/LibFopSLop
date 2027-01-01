@@ -40,6 +40,15 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Saying neither too much nor too little** (ST1-ST4, 2027-01-01). All windows of the menus were opened one after another while listening, in Dore.
+  - ST1. A folder that is read again after a change put "My Inventory: 7 items." over the result of what was done, and "Loading ..." was said each time.
+    Loading is told only for the chosen folder that somebody opened, and only after 0.7 seconds; the row tells the number of items.
+  - ST2. Why a list is empty and what to do about it ("Nobody yet. People appear here when they speak ...") stands in the status line from the beginning,
+    which was never said. A window says up to two such lines once, after its title and first control (`LiveRegions.OnOpened`).
+  - ST3. The group window was listened to tab by tab: one sentence each.
+  - ST4. When Enter on a folder switches the inventory to the single-folder view (a preference), the focus was lost with the tree. It goes to the chosen
+    row, and back to the tree.
+  - Not tried: a folder that takes longer than 0.7 seconds, and a real screen reader.
 - **Said once, and in the window in use** (SO1-SO5, 2027-01-01). Listened to signed in to Dore.
   - SO1. **Since AN1 most results were said twice**: the status line of a window had them, and the announcement in the status bar of the main window too.
     What a line of the window in use has just got is not announced again (`LiveRegions.IsSaying`).
@@ -50,7 +59,7 @@ with a UI Automation client that listens as a screen reader does.
   - SO4. Ctrl+X in the inventory said "Copied ..." before "Cut ...".
   - SO5. "Find in inventory" of the outfit takes the focus to the item, as TB6. New folder, rename, cut, paste and delete were tried with the keys: the focus
     is at the right row after each.
-  - Not tried: a real screen reader, the group window, mouselook, and a question that closes (SO2).
+  - Not tried: a real screen reader, mouselook, and a question that closes (SO2).
 - **Tabs by key, and buttons with nothing to do** (TB1-TB6, 2027-01-01).
   - TB1. Inside a tab there was no key to the next one: one had to go back to the row of tabs. Ctrl+Page Down and Ctrl+Page Up do it in every window,
     Ctrl+Tab in all but the main one, where it goes through the chats (`NextTab`). The focus goes to the head of the tab, and Tab leads into it. In the

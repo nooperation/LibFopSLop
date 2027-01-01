@@ -1911,8 +1911,31 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (node.IsFolder == true && node.IsLoaded == false && node.IsLoading == false)
             {
                 _ = LoadFolderAsync(node);
+                _ = TellIfSlowAsync(node);
             }
         }
+
+        /// <summary>
+        /// A row tells how many items it has, so that loading is no news unless one has to wait for it. Folders that are read again
+        /// after a change say nothing: what was done stays in the status line.
+        /// </summary>
+        private async Task TellIfSlowAsync(InventoryTreeNodeViewModel node)
+        {
+            await Task.Delay(SlowLoad).ConfigureAwait(true);
+            if (node.IsLoading && ReferenceEquals(node, SelectedNode))
+            {
+                TellLoading(node);
+            }
+        }
+
+        private void TellLoading(InventoryTreeNodeViewModel node)
+        {
+            _toldLoading = node;
+            Status = $"Loading {node.Name}…";
+        }
+
+        private static readonly TimeSpan SlowLoad = TimeSpan.FromMilliseconds(700);
+        private InventoryTreeNodeViewModel? _toldLoading;
 
         /// <summary>
         /// Reload after this viewer changed the folder: the cache is keyed on the folder version this tree last saw, which a
@@ -1948,7 +1971,6 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             node.IsLoading = true;
             ErrorMessage = string.Empty;
-            Status = $"Loading {node.Name}…";
             try
             {
                 if (refresh == false && _owner.InventoryCache.TryGetCachedFolder(node.Id, node.Source, node.Version, out var cachedItems, out var cachedLinks))
@@ -1956,7 +1978,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                     node.AddItems(cachedItems, ResolveCachedLinks(cachedLinks, node.Source), ItemPageSize, reset: true);
                     ApplyWornMarks(node);
                     ApplyFilter();
-                    Status = DescribeFolderContents(node);
                     return;
                 }
 
@@ -1969,14 +1990,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 node.AddItems(contents.Items, links, ItemPageSize, reset: true);
                 ApplyWornMarks(node);
                 ApplyFilter();
-                Status = DescribeFolderContents(node);
-                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception exception)
             {
+                _toldLoading = ReferenceEquals(_toldLoading, node) ? null : _toldLoading;
                 ErrorMessage = ErrorText.Describe(exception);
                 Status = $"Could not load {node.Name}.";
                 _owner.Announcer.Announce(ErrorMessage, AnnouncementPriority.Assertive);
@@ -1984,6 +2004,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             finally
             {
                 node.IsLoading = false;
+                if (ReferenceEquals(_toldLoading, node))
+                {
+                    _toldLoading = null;
+                    Status = DescribeFolderContents(node);
+                    _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+                }
             }
         }
 

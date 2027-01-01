@@ -115,6 +115,22 @@ namespace LibFopSLop.Avalonia.Views
             owner.InventoryThumbnailChanged += OnInventoryThumbnailChanged;
             DataContext = _viewModel;
             MainFolderPanel.Host = this;
+            _viewModel.PropertyChanged += (_, e) =>
+            {
+                // A key can switch the view: the one with the focus goes away, or is already gone
+                if (e.PropertyName == nameof(InventoryViewModel.IsSingleFolderMode) && IsActive
+                    && (InventoryTree.IsKeyboardFocusWithin || MainFolderPanel.IsKeyboardFocusWithin || FocusManager?.GetFocusedElement() is null))
+                {
+                    if (_viewModel.IsSingleFolderMode)
+                    {
+                        Dispatcher.UIThread.Post(MainFolderPanel.FocusRows, DispatcherPriority.Loaded);
+                    }
+                    else
+                    {
+                        ShowSelectedInTree();
+                    }
+                }
+            };
             InventoryTree.AddHandler(DoubleTappedEvent, OnTreeDoubleTappedTunnel, RoutingStrategies.Tunnel);
             Activated += (_, _) =>
             {

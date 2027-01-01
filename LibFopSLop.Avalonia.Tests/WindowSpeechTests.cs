@@ -26,6 +26,12 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void LinesSaidTogetherAreSentences()
+        {
+            Assert.Equal("Paid L$3. Nobody yet. Loading…", LiveRegions.Sentences(["Paid L$3", "Nobody yet.", "Loading…"]));
+        }
+
+        [Fact]
         public void TheStatusBarIsSilentWhileAnotherWindowIsInUse()
         {
             var culture = System.Globalization.CultureInfo.InvariantCulture;

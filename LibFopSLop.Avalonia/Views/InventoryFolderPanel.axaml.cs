@@ -204,6 +204,11 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
+        /// <summary>For the keyboard, when this view takes the place of the tree: on the chosen row, else at the beginning.</summary>
+        internal void FocusRows() => FocusPane(
+            _view?.ShowsList == false ? GalleryRowList : FolderRows,
+            FolderRows.SelectedItem as InventoryTreeNodeViewModel);
+
         /// <summary>After a key opened another folder: on the folder it came from when that is in it, else at the beginning.</summary>
         private void FocusPane(Control pane, InventoryTreeNodeViewModel? left)
         {

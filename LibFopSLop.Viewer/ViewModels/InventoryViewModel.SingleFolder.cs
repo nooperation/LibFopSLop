@@ -299,7 +299,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             SetSelection(folder, []);
-            Status = folder.IsLoaded ? DescribeFolderContents(folder) : $"Loading {folder.Name}…";
+            if (folder.IsLoaded)
+            {
+                Status = DescribeFolderContents(folder);
+            }
+            else
+            {
+                TellLoading(folder);
+            }
         }
 
         private void DisposeFolderView()

@@ -21,6 +21,8 @@ namespace LibFopSLop.Avalonia.Services
         private const long JustNow = 200;
         private static readonly AttachedProperty<long> s_changedAtProperty = AvaloniaProperty.RegisterAttached<Control, long>("LiveChangedAt", typeof(LiveRegions));
         private static readonly AttachedProperty<long> s_toldAtProperty = AvaloniaProperty.RegisterAttached<Control, long>("LiveToldAt", typeof(LiveRegions));
+        private const int MostAtOpening = 2;
+        private static readonly TimeSpan s_afterTitle = TimeSpan.FromMilliseconds(700);
         private static readonly TimeSpan s_together = TimeSpan.FromSeconds(1);
         private static readonly List<WeakReference<TextBlock>> s_changed = [];
         private static bool s_isStarted;
@@ -43,6 +45,7 @@ namespace LibFopSLop.Avalonia.Services
                     Connect(control);
                 }
             });
+            Window.WindowOpenedEvent.AddClassHandler<Window>(static (window, _) => OnOpened(window));
             TextBlock.TextProperty.Changed.AddClassHandler<TextBlock>(static (line, _) =>
             {
                 if (IsLive(line) && line.IsLoaded)
@@ -68,6 +71,37 @@ namespace LibFopSLop.Avalonia.Services
                 }
             });
         }
+
+        /// <summary>
+        /// A line that had its text from the beginning never changes, and is never told: why a list is empty, for example. It is said
+        /// once after the window and its first control.
+        /// </summary>
+        private static void OnOpened(Window window)
+        {
+            if (window is not MainWindow)
+            {
+                DispatcherTimer.RunOnce(
+                    () =>
+                    {
+                        if (window is { IsVisible: true, IsActive: true })
+                        {
+                            SayAside.Say(window, () => Sentences(Untold(window)));
+                        }
+                    },
+                    s_afterTitle);
+            }
+        }
+
+        /// <summary>One after the other, with a pause between those that have no full stop.</summary>
+        internal static string Sentences(IEnumerable<string> texts) =>
+            string.Join(" ", texts.Select(static text => text[^1] is '.' or '!' or '?' or ':' or '…' ? text : text + "."));
+
+        private static IEnumerable<string> Untold(Window window) => window.GetVisualDescendants().OfType<TextBlock>()
+            .Where(static line => IsLive(line) && line.IsEffectivelyVisible && string.IsNullOrWhiteSpace(line.Text) == false
+                && line.GetValue(s_changedAtProperty) == 0 && line.GetValue(s_toldAtProperty) == 0)
+            .Select(static line => line.Text!.Trim())
+            .Distinct()
+            .Take(MostAtOpening);
 
         /// <summary>Whether a line of the window in use has just got this text, so that it is being said.</summary>
         public static bool IsSaying(string text) => s_changed.Exists(other => other.TryGetTarget(out var line) && IsOfNow(line)
