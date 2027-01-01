@@ -110,8 +110,7 @@
             </ItemsControl.ItemsPanel>
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:RegionTerrainTexture">
-                <StackPanel Spacing="2" Margin="0,0,6,0" AutomationProperties.Name="{Binding Label}"
-                            ToolTip.Tip="{Binding TextureText}">
+                <StackPanel Spacing="2" Margin="0,0,6,0" AutomationProperties.Name="{Binding Label}">
                   <Border Width="80" Height="80" HorizontalAlignment="Left" BorderThickness="1"
                           BorderBrush="{DynamicResource ViewerPanelBorder}">
                     <Image Source="{Binding Swatch}" Stretch="UniformToFill" AutomationProperties.Name="{Binding Label}" />

@@ -50,12 +50,6 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (DataContext is ItemPropertiesViewModel viewModel)
             {
-                if (viewModel.AssetIdText == "Not reported")
-                {
-                    _owner?.Announcer.Announce("This item has no asset UUID yet.", AnnouncementPriority.Polite);
-                    return;
-                }
-
                 await CopyAsync(viewModel.AssetIdText, "Asset UUID copied to the clipboard.");
             }
         }

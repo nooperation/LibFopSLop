@@ -72,8 +72,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         // The id of a texture is only shown to someone who has it with full permissions, as Copy Asset UUID does
         private bool MayCopyAssetId(Guid assetId)
         {
-            const uint Full = (uint)(ObjectPermissionBits.Copy | ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer);
-            return InventoryCache.FindItems(InventorySource.Personal, item => item.AssetId == assetId && ((item.OwnerMask ?? 0) & Full) == Full).Count > 0
+            return InventoryCache.FindItems(InventorySource.Personal, item => item.AssetId == assetId && ShownAssetId.Allows(item.OwnerMask)).Count > 0
                 || InventoryCache.FindItems(InventorySource.Library, item => item.AssetId == assetId).Count > 0;
         }
 

@@ -189,6 +189,7 @@ namespace LibFopSLop.Avalonia.Views
                 if (await MaySaveAsync(client, viewer, request).ConfigureAwait(true))
                 {
                     window.OfferSaving(request.Name);
+                    window.OfferAssetId();
                 }
             }
             catch (Exception exception)

@@ -145,7 +145,6 @@ namespace LibFopSLop.Avalonia.Views
         private void ApplyImage(Bitmap image, Guid assetId)
         {
             _assetId = assetId;
-            CopyAssetButton.IsVisible = assetId != Guid.Empty;
             PictureScroll.IsVisible = true;
             LoadingPanel.IsVisible = false;
             ShowPicture(image);
@@ -231,8 +230,11 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            await CopyAsync(_itemId.ToString("D"));
+            await CopyAsync(_itemId.ToString("D"), "Item UUID copied to the clipboard.");
         }
+
+        /// <summary>Lets the id of the picture be copied: only for somebody who has it with full permissions, or knows it already.</summary>
+        public void OfferAssetId() => CopyAssetButton.IsVisible = _assetId != Guid.Empty;
 
         private async void OnCopyAssetIdClick(object? sender, RoutedEventArgs e)
         {
@@ -241,10 +243,10 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            await CopyAsync(_assetId.ToString("D"));
+            await CopyAsync(_assetId.ToString("D"), "Asset UUID copied to the clipboard.");
         }
 
-        private async Task CopyAsync(string text)
+        private async Task CopyAsync(string text, string done)
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
             if (clipboard is null)
@@ -255,10 +257,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await clipboard.SetTextAsync(text);
+                SaveStatus.Show(done);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // The picture remains usable when the clipboard is unavailable.
+                SaveStatus.Show($"It could not be copied. {ErrorText.Describe(exception)}");
             }
         }
 

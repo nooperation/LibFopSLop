@@ -86,5 +86,6 @@ public partial class MainWindow
             var image = await viewModel.Textures.GetTextureAsync(client, textureId, viewModel.SessionToken, maximumDimension: 0).ConfigureAwait(true);
             return new ImageViewerLoadResult(image, textureId, Error: image is null ? "The texture could not be loaded." : null);
         }).ConfigureAwait(true);
+        viewer.OfferAssetId();
     }
 }

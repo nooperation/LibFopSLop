@@ -53,12 +53,6 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (_viewModel.AssetIdText == "Not reported")
-            {
-                _owner?.Announcer.Announce("This animation has no asset UUID yet.", AnnouncementPriority.Polite);
-                return;
-            }
-
             await CopyAsync(_viewModel.AssetIdText, "Asset UUID copied to the clipboard.");
         }
 

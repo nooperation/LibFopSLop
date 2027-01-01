@@ -1,5 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
 
 namespace LibFopSLop.Avalonia.Tests;
@@ -14,8 +16,8 @@ public sealed class AssetIdsTests
         AssetIds.Show(box, id, mayCopy: false);
 
         Assert.Equal(string.Empty, box.Text);
-        Assert.Equal(AssetIds.HiddenText, box.PlaceholderText);
-        Assert.Equal(AssetIds.HiddenText, AutomationProperties.GetHelpText(box));
+        Assert.Equal(ShownAssetId.HiddenText, box.PlaceholderText);
+        Assert.Equal(ShownAssetId.HiddenText, AutomationProperties.GetHelpText(box));
         Assert.True(AssetIds.TryRead(box, out var read));
         Assert.Equal(id, read);
     }
@@ -46,5 +48,25 @@ public sealed class AssetIdsTests
         AssetIds.Show(box, Guid.NewGuid(), mayCopy: false);
         AssetIds.Clear(box);
         Assert.False(AssetIds.TryRead(box, out _));
+    }
+
+    [Fact]
+    public void AnOptionalPictureStaysWhileItsIdIsHiddenAndCanBeRemoved()
+    {
+        var field = new AssetIdField("Snapshot");
+        var id = Guid.NewGuid();
+        field.Show(id, mayShow: false);
+        Assert.Equal(string.Empty, field.Text);
+        Assert.Equal(ShownAssetId.HiddenText, field.Hint);
+        Assert.Equal(id, field.Read());
+
+        field.RemoveCommand.Execute(null);
+        Assert.Null(field.Hint);
+        Assert.Equal(Guid.Empty, field.Read());
+
+        field.Show(id, mayShow: true);
+        Assert.Equal(id.ToString(), field.Text);
+        field.Text = "no id";
+        Assert.Throws<InvalidOperationException>(() => field.Read());
     }
 }

@@ -102,7 +102,7 @@
               <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Animation name" />
               <TextBlock Text="Animation asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" PlaceholderText="{Binding SelectedStep.AssetIdHint}" AutomationProperties.HelpText="{Binding SelectedStep.AssetIdHint}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Animation asset UUID" />
             </StackPanel>
             <StackPanel Spacing="4" IsVisible="{Binding SelectedIsSound}">
@@ -111,7 +111,7 @@
               <TextBox Text="{Binding SelectedStep.Name, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Sound name" />
               <TextBlock Text="Sound asset UUID" />
-              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEditable}"
+              <TextBox Text="{Binding SelectedStep.AssetIdText, Mode=TwoWay}" PlaceholderText="{Binding SelectedStep.AssetIdHint}" AutomationProperties.HelpText="{Binding SelectedStep.AssetIdHint}" views:Facts.CanChange="{Binding IsEditable}"
                        AutomationProperties.Name="Sound asset UUID" />
               <WrapPanel Margin="0,4,0,0">
                 <Button Classes="compact" Content="Preview sound"

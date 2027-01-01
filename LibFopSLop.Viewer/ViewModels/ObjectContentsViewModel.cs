@@ -24,7 +24,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             Running = item.Running;
             Kind = InventoryText.AssetKind(details.Item.AssetType, details.Item.InventoryType);
             ItemIdText = details.Item.Id.ToString("D");
-            AssetIdText = details.AssetId is { } asset && asset != Guid.Empty ? asset.ToString("D") : "Not reported";
+            AssetIdText = ShownAssetId.Text(details.AssetId, ShownAssetId.RightsOf(details, selfId), isLibrary: false);
             CreatorText = details.CreatorId is { } creator && creator != Guid.Empty ? creator.ToString("D") : "Not reported";
             Description = details.Item.Description;
             var states = new List<string>(3);

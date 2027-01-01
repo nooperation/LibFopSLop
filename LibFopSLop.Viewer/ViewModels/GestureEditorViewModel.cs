@@ -127,6 +127,32 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
         }
 
+        /// <summary>An asset whose id is not shown, because this resident has it without full permissions; an id typed here takes its place.</summary>
+        public Guid HiddenAssetId { get; private set; }
+
+        public string? AssetIdHint => HiddenAssetId == Guid.Empty ? null : ShownAssetId.HiddenText;
+
+        /// <summary>The asset the step uses, or empty when there is none or the text is no id.</summary>
+        public Guid AssetId
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(AssetIdText))
+                {
+                    return HiddenAssetId;
+                }
+
+                return Guid.TryParse(AssetIdText.Trim(), out var id) ? id : Guid.Empty;
+            }
+        }
+
+        public void SetAsset(Guid assetId, bool mayShow)
+        {
+            HiddenAssetId = mayShow ? Guid.Empty : assetId;
+            OnPropertyChanged(nameof(AssetIdHint));
+            AssetIdText = mayShow ? assetId.ToString("D") : string.Empty;
+        }
+
         public string ChatText
         {
             get => _chatText;
@@ -161,16 +187,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         };
 
         /// <summary>Everything a user can change in the step, also when it is not valid yet.</summary>
-        internal string Content => $"{Kind}|{Flags}|{Name.Trim()}|{AssetIdText.Trim()}|{ChatText.Trim()}|{WaitSecondsText.Trim()}";
+        internal string Content => $"{Kind}|{Flags}|{Name.Trim()}|{AssetIdText.Trim()}|{HiddenAssetId}|{ChatText.Trim()}|{WaitSecondsText.Trim()}";
 
         public GestureStep ToStep()
         {
             return Kind switch
             {
                 GestureStepKind.Animation => new GestureAnimationStep(
-                    NameOr("Animation"), RequireAsset(AssetIdText, "Choose an animation."), Flags),
+                    NameOr("Animation"), RequireAsset("Choose an animation."), Flags),
                 GestureStepKind.Sound => new GestureSoundStep(
-                    NameOr("Sound"), RequireAsset(AssetIdText, "Choose a sound."), Flags),
+                    NameOr("Sound"), RequireAsset("Choose a sound."), Flags),
                 GestureStepKind.Chat => new GestureChatStep(RequireChat(ChatText), Flags),
                 GestureStepKind.Wait => new GestureWaitStep(WaitsForTime ? RequireWait(WaitSecondsText) : WaitOrZero(WaitSecondsText), Flags),
                 _ => throw new InvalidOperationException("Unknown gesture step kind."),
@@ -212,19 +238,14 @@ namespace LibFopSLop.Avalonia.ViewModels
             return line.Length == 0 ? throw new InvalidOperationException("Write what to say.") : line;
         }
 
-        private static Guid RequireAsset(string value, string missing)
+        private Guid RequireAsset(string missing)
         {
-            if (string.IsNullOrWhiteSpace(value))
+            if (AssetId != Guid.Empty)
             {
-                throw new InvalidOperationException(missing);
+                return AssetId;
             }
 
-            if (Guid.TryParse(value.Trim(), out var id) == false || id == Guid.Empty)
-            {
-                throw new InvalidOperationException("The asset UUID is not valid.");
-            }
-
-            return id;
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(AssetIdText) ? missing : "The asset UUID is not valid.");
         }
 
         /// <summary>The seconds do not count without the time box, so they need not be right.</summary>
@@ -379,8 +400,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>The selected step's animation, when it is a built-in one.</summary>
         public GestureAnimationChoice? SelectedBuiltIn
         {
-            get => SelectedStep is { IsAnimation: true } step && Guid.TryParse(step.AssetIdText, out var id)
-                ? BuiltInChoices.FirstOrDefault(choice => choice.Id == id)
+            get => SelectedStep is { IsAnimation: true } step
+                ? BuiltInChoices.FirstOrDefault(choice => choice.Id == step.AssetId)
                 : null;
             set
             {
@@ -397,7 +418,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (SelectedStep is { } step && (step.IsAnimation || step.IsSound) && IsEditable)
             {
                 step.Name = name;
-                step.AssetIdText = assetId.ToString("D");
+                step.SetAsset(assetId, MayShow(assetId));
                 OnPropertyChanged(nameof(SelectedBuiltIn));
             }
         }
@@ -568,7 +589,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Steps.Clear();
                 foreach (var step in gesture.Steps)
                 {
-                    Steps.Add(FromStep(step));
+                    Steps.Add(FromStep(step, MayShow));
                 }
 
                 SelectedStep = Steps.FirstOrDefault();
@@ -715,7 +736,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            if (Guid.TryParse(step.AssetIdText.Trim(), out var assetId) == false || assetId == Guid.Empty)
+            var assetId = step.AssetId;
+            if (assetId == Guid.Empty)
             {
                 ErrorMessage = "Enter a valid sound asset UUID before previewing.";
                 Status = "Sound preview unavailable.";
@@ -852,20 +874,21 @@ namespace LibFopSLop.Avalonia.ViewModels
             StopSoundPreviewCommand.RaiseCanExecuteChanged();
         }
 
-        private static GestureStepViewModel FromStep(GestureStep step)
+        private bool MayShow(Guid assetId) => IsLibrary || BuiltInAnimations.NameOf(assetId) is not null || _owner.MayShowAssetId(assetId);
+
+        internal static GestureStepViewModel FromStep(GestureStep step, Func<Guid, bool> mayShow)
         {
+            GestureStepViewModel WithAsset(string name, Guid assetId)
+            {
+                var row = new GestureStepViewModel(step.Kind, step.Flags) { Name = name };
+                row.SetAsset(assetId, mayShow(assetId));
+                return row;
+            }
+
             return step switch
             {
-                GestureAnimationStep animation => new GestureStepViewModel(step.Kind, step.Flags)
-                {
-                    Name = animation.AnimationName,
-                    AssetIdText = animation.AnimationAssetId.ToString("D"),
-                },
-                GestureSoundStep sound => new GestureStepViewModel(step.Kind, step.Flags)
-                {
-                    Name = sound.SoundName,
-                    AssetIdText = sound.SoundAssetId.ToString("D"),
-                },
+                GestureAnimationStep animation => WithAsset(animation.AnimationName, animation.AnimationAssetId),
+                GestureSoundStep sound => WithAsset(sound.SoundName, sound.SoundAssetId),
                 GestureChatStep chat => new GestureStepViewModel(step.Kind, step.Flags)
                 {
                     ChatText = chat.ChatText,

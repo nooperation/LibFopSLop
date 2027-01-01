@@ -1,4 +1,5 @@
 using LibFopSLop.Avalonia.Input;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.Views;
 using LibFopSLop.Client;
@@ -9,6 +10,37 @@ namespace LibFopSLop.Avalonia.Tests;
 
 public sealed class GestureWindowTests
 {
+    [Fact]
+    public void AStepKeepsAnAssetWhoseIdIsHidden()
+    {
+        var id = Guid.NewGuid();
+        var step = GestureEditorViewModel.FromStep(new GestureSoundStep("Bell", id, 0), static _ => false);
+        Assert.Equal(string.Empty, step.AssetIdText);
+        Assert.Equal(ShownAssetId.HiddenText, step.AssetIdHint);
+        Assert.Equal(id, Assert.IsType<GestureSoundStep>(step.ToStep()).SoundAssetId);
+
+        var typed = Guid.NewGuid();
+        step.AssetIdText = typed.ToString();
+        Assert.Equal(typed, Assert.IsType<GestureSoundStep>(step.ToStep()).SoundAssetId);
+
+        var shown = GestureEditorViewModel.FromStep(new GestureSoundStep("Bell", id, 0), static _ => true);
+        Assert.Equal(id.ToString(), shown.AssetIdText);
+        Assert.Null(shown.AssetIdHint);
+    }
+
+    [Theory]
+    [InlineData(ObjectPermissionBits.Copy | ObjectPermissionBits.Modify | ObjectPermissionBits.Transfer, false, true)]
+    [InlineData(ObjectPermissionBits.Copy | ObjectPermissionBits.Modify, false, false)]
+    [InlineData(ObjectPermissionBits.Copy, true, true)]
+    public void AnAssetIdTakesEveryPermission(ObjectPermissionBits rights, bool isLibrary, bool shown)
+    {
+        var id = Guid.NewGuid();
+        Assert.Equal(shown, ShownAssetId.MayCopy(id, (uint)rights, isLibrary));
+        Assert.Equal(shown ? id.ToString() : ShownAssetId.HiddenText, ShownAssetId.Text(id, (uint)rights, isLibrary));
+        Assert.Equal("Not reported", ShownAssetId.Text(null, (uint)rights, isLibrary));
+        Assert.False(ShownAssetId.MayCopy(id, null, false));
+    }
+
     [Fact]
     public void AnAnimationStepCanStartOrStop()
     {

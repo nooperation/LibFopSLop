@@ -121,7 +121,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         public string ItemIdText => _itemId.ToString("D");
-        public string AssetIdText => _details?.AssetId is { } asset && asset != Guid.Empty ? asset.ToString("D") : "Not reported";
+        public string AssetIdText => ShownAssetId.Text(_details?.AssetId, ShownAssetId.RightsOf(_details, _owner.SelfId), _source == InventorySource.Library);
+        public bool CanCopyAssetId => ShownAssetId.MayCopy(_details?.AssetId, ShownAssetId.RightsOf(_details, _owner.SelfId), _source == InventorySource.Library);
         public string KindText => _details is null
             ? "Loading…"
             : InventoryText.AssetKind(_details.Item.AssetType, _details.Item.InventoryType);
@@ -437,6 +438,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void NotifyDetailsChanged()
         {
             OnPropertyChanged(nameof(AssetIdText));
+            OnPropertyChanged(nameof(CanCopyAssetId));
             OnPropertyChanged(nameof(KindText));
             OnPropertyChanged(nameof(CreatorText));
             OnPropertyChanged(nameof(OwnerText));

@@ -1831,6 +1831,7 @@ namespace LibFopSLop.Avalonia.Services
                         createdAt = item.CreatedAt is { } seconds ? DateTimeOffset.FromUnixTimeSeconds(seconds) : (DateTimeOffset?)null,
                         creatorId = item.CreatorId,
                         ownerId = item.OwnerId,
+                        ownerMask = item.OwnerMask,
                     })
                     .ToArray(),
                 links = contents.Links

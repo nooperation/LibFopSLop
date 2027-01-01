@@ -21,7 +21,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         public int Index { get; }
         public string Label => Index switch { 0 => "1 (Low)", 3 => "4 (High)", _ => (Index + 1).ToString(CultureInfo.CurrentCulture) };
         public Guid TextureId { get; }
-        public string TextureText => TextureId == Guid.Empty ? "(none)" : TextureId.ToString("D");
         public Bitmap? Swatch { get => _swatch; set => SetProperty(ref _swatch, value); }
     }
 

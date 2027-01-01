@@ -1,17 +1,16 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
     /// <summary>
-    /// Text boxes for the id of a texture or material. Whoever knows an id can use the thing it belongs to, so an id that may
-    /// not be copied is not shown. The box stays empty and says why, and still gives the id back when values are applied.
+    /// Text boxes for the id of a texture or material. Whoever knows an id can use the thing it belongs to, so an id without
+    /// full permissions is not shown. The box stays empty and says why, and still gives the id back when values are applied.
     /// </summary>
     public static class AssetIds
     {
-        public const string HiddenText = "Hidden: you may not copy it";
-
         private static readonly AttachedProperty<Guid> s_hidden = AvaloniaProperty.RegisterAttached<TextBox, Guid>("Hidden", typeof(AssetIds));
 
         public static void Show(TextBox box, Guid id, bool mayCopy)
@@ -19,8 +18,8 @@ namespace LibFopSLop.Avalonia.Views
             var hide = mayCopy == false && id != Guid.Empty;
             box.SetValue(s_hidden, hide ? id : Guid.Empty);
             box.Text = hide ? string.Empty : id.ToString("D");
-            box.PlaceholderText = hide ? HiddenText : null;
-            AutomationProperties.SetHelpText(box, hide ? HiddenText : null);
+            box.PlaceholderText = hide ? ShownAssetId.HiddenText : null;
+            AutomationProperties.SetHelpText(box, hide ? ShownAssetId.HiddenText : null);
         }
 
         public static void Clear(TextBox box)

@@ -262,9 +262,12 @@
                 <TextBlock Text="Snapshot and landing point" Classes="sectionTitle" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Snapshot UUID" VerticalAlignment="Center" />
-                  <TextBox Text="{Binding SnapshotIdText, Mode=TwoWay}" Width="330"
+                  <TextBox Text="{Binding Snapshot.Text, Mode=TwoWay}" Width="330"
+                           PlaceholderText="{Binding Snapshot.Hint}" AutomationProperties.HelpText="{Binding Snapshot.Hint}"
                            views:Facts.CanChange="{Binding CanChangeParcelOptions}"
                            AutomationProperties.Name="Parcel snapshot UUID" />
+                  <Button Classes="compact" Content="None" Command="{Binding Snapshot.RemoveCommand}" IsVisible="{Binding CanChangeParcelOptions}"
+                          AutomationProperties.Name="None: no parcel snapshot" />
                 </StackPanel>
                 <TextBlock Text="{Binding LandingPointText, StringFormat='Landing point: {0}'}"
                            AutomationProperties.Name="{Binding LandingPointText, StringFormat='Landing point {0}'}" />
@@ -306,8 +309,12 @@
               <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MediaDescription, Mode=TwoWay}"
                        AutomationProperties.Name="Parcel media description" />
               <TextBlock Grid.Row="3" Text="Replacement texture" Classes="muted" VerticalAlignment="Center" />
-              <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MediaTextureIdText, Mode=TwoWay}"
-                       AutomationProperties.Name="Parcel media replacement texture UUID" />
+              <DockPanel Grid.Row="3" Grid.Column="1">
+                <Button DockPanel.Dock="Right" Classes="compact" Content="None" Command="{Binding MediaTexture.RemoveCommand}" IsVisible="{Binding CanChangeMedia}"
+                        Margin="8,0,0,0" AutomationProperties.Name="None: no replacement texture" />
+                <TextBox Text="{Binding MediaTexture.Text, Mode=TwoWay}" PlaceholderText="{Binding MediaTexture.Hint}"
+                         AutomationProperties.HelpText="{Binding MediaTexture.Hint}" AutomationProperties.Name="Parcel media replacement texture UUID" />
+              </DockPanel>
               <TextBlock Grid.Row="4" Text="Auto scale" Classes="muted" VerticalAlignment="Center" />
               <views:FactCheckBox Grid.Row="4" Grid.Column="1" Content="Scale the media to fit the parcel texture"
                         IsChecked="{Binding MediaAutoScale, Mode=TwoWay}" />

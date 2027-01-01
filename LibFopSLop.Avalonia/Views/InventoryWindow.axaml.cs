@@ -744,9 +744,11 @@ namespace LibFopSLop.Avalonia.Views
             };
             if (node.Item?.AssetId is { } assetId && assetId != Guid.Empty)
             {
-                copyItems.Add(CreateActionItem(
+                var copyAsset = CreateActionItem(
                     "Copy asset UUID",
-                    () => CopyToClipboard(assetId.ToString("D"), "Asset UUID copied to the clipboard.")));
+                    () => CopyToClipboard(assetId.ToString("D"), "Asset UUID copied to the clipboard."));
+                copyAsset.IsEnabled = ShownAssetId.MayCopy(assetId, node.Item.OwnerMask, node.Source == InventorySource.Library);
+                copyItems.Add(copyAsset);
             }
 
             if (node.Source == InventorySource.Library)

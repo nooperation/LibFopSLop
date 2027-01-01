@@ -53,7 +53,7 @@
             <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
             <WrapPanel Grid.Row="2" Grid.Column="1" Margin="0,0,0,4">
               <views:FactText Text="{Binding AssetIdText}" VerticalAlignment="Center" Margin="0,0,8,0" AutomationProperties.Name="{Binding AssetIdText, StringFormat='Asset UUID: {0}'}" />
-              <Button Classes="compact" Content="Copy" Click="OnCopyAssetIdClick"
+              <Button Classes="compact" Content="Copy" Click="OnCopyAssetIdClick" IsEnabled="{Binding CanCopyAssetId}"
                       AutomationProperties.Name="Copy asset UUID" />
             </WrapPanel>
             <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />

@@ -86,7 +86,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _mediaHomePage = string.Empty;
         private string _mediaType = string.Empty;
         private string _mediaDescription = string.Empty;
-        private string _mediaTextureIdText = string.Empty;
         private bool _mediaAutoScale;
         private string _mediaWidthText = "0";
         private string _mediaHeightText = "0";
@@ -110,7 +109,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _showInSearch;
         private bool _moderateContent;
         private bool _seeAvatars = true;
-        private string _snapshotIdText = string.Empty;
         private int _landingTypeIndex = 1;
         private Vector3 _landingLocation;
         private Vector3 _landingLookAt;
@@ -216,11 +214,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _mediaDescription, value);
         }
 
-        public string MediaTextureIdText
-        {
-            get => _mediaTextureIdText;
-            set => SetProperty(ref _mediaTextureIdText, value);
-        }
+        public AssetIdField MediaTexture { get; } = new("Replacement texture");
 
         public bool MediaAutoScale
         {
@@ -360,11 +354,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => SetProperty(ref _seeAvatars, value);
         }
 
-        public string SnapshotIdText
-        {
-            get => _snapshotIdText;
-            set => SetProperty(ref _snapshotIdText, value);
-        }
+        public AssetIdField Snapshot { get; } = new("Snapshot");
 
         public int LandingTypeIndex
         {
@@ -933,8 +923,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             ValidateText(MediaHomePage, "Media home page", 255);
             ValidateText(MediaType, "Media type", 255);
             ValidateText(MediaDescription, "Media description", 255);
-            var textureId = ParseOptionalId(MediaTextureIdText, "Replacement texture");
-            var snapshotId = ParseOptionalId(SnapshotIdText, "Snapshot");
+            var textureId = MediaTexture.Read();
+            var snapshotId = Snapshot.Read();
             var width = ParseDimension(MediaWidthText, "Media width");
             var height = ParseDimension(MediaHeightText, "Media height");
             var flags = _parcel.ParcelFlags;
@@ -983,7 +973,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             MediaHomePage = parcel.MediaUrl;
             MediaType = parcel.MediaType;
             MediaDescription = parcel.MediaDescription;
-            MediaTextureIdText = parcel.MediaId == Guid.Empty ? string.Empty : parcel.MediaId.ToString("D");
+            MediaTexture.Show(parcel.MediaId, _owner.MayShowAssetId(parcel.MediaId));
             MediaAutoScale = parcel.MediaAutoScale != 0;
             MediaWidthText = parcel.MediaWidth.ToString(CultureInfo.InvariantCulture);
             MediaHeightText = parcel.MediaHeight.ToString(CultureInfo.InvariantCulture);
@@ -1007,7 +997,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ShowInSearch = parcel.ShowsInSearch;
             ModerateContent = parcel.IsModeratePublish;
             SeeAvatars = parcel.SeeAvs ?? true;
-            SnapshotIdText = parcel.SnapshotId == Guid.Empty ? string.Empty : parcel.SnapshotId.ToString("D");
+            Snapshot.Show(parcel.SnapshotId, _owner.MayShowAssetId(parcel.SnapshotId));
             _landingLocation = parcel.UserLocation;
             _landingLookAt = parcel.UserLookAt;
             LandingTypeIndex = parcel.LandingType;
@@ -1098,21 +1088,6 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             return value;
-        }
-
-        private static Guid ParseOptionalId(string text, string label)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return Guid.Empty;
-            }
-
-            if (Guid.TryParseExact(text.Trim(), "D", out var id) == false || id == Guid.Empty)
-            {
-                throw new InvalidOperationException($"{label} must be a valid UUID or left empty.");
-            }
-
-            return id;
         }
 
         private static void ValidateText(string text, string label, int maximumBytes)
