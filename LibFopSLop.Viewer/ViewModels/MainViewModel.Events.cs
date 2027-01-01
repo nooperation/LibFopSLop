@@ -1009,7 +1009,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ?? GetOrCreateConferenceConversation(started.SessionId, null, select: false);
             if (conversation.Kind == ConversationKind.Conference)
             {
-                AddMessageTo(conversation, "System", Guid.Empty, "The conference session started.", ChatMessageKind.System, markUnread: false, isOwn: false);
+                AddMessageTo(conversation, "System", Guid.Empty, "The chat has started.", ChatMessageKind.System, markUnread: false, isOwn: false);
             }
             else
             {

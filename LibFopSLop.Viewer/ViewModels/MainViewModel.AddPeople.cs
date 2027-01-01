@@ -15,15 +15,19 @@ namespace LibFopSLop.Avalonia.ViewModels
             var friends = Friends
                 .OrderByDescending(friend => friend.Online)
                 .ThenBy(friend => friend.FormattedName, StringComparer.CurrentCultureIgnoreCase)
-                .Select(friend => new ResidentPickerEntry(friend.AgentId, friend.FormattedName, friend.Online ? "Friend, online" : "Friend, offline"));
+                .Select(friend => new ResidentPickerEntry(friend.AgentId, friend.FormattedName, friend.Online ? ResidentPickerEntry.OnlineFriend : ResidentPickerEntry.OfflineFriend));
             // Someone whose name @shownames hides can't be told apart in a list, so they are left out.
             var nearby = NearbyAvatars
                 .Where(avatar => IsFriend(avatar.AgentId) == false && RlvHidesName(avatar.AgentId) == false)
                 .OrderBy(avatar => avatar.FormattedName, StringComparer.CurrentCultureIgnoreCase)
-                .Select(avatar => new ResidentPickerEntry(avatar.AgentId, avatar.FormattedName, "Nearby"));
-            var recent = ListRecentPeople()
-                .Where(person => IsFriend(person.AgentId) == false && NearbyAvatars.Any(avatar => avatar.AgentId == person.AgentId) == false)
-                .Select(static person => new ResidentPickerEntry(person.AgentId, person.Name, "Recent"));
+                .Select(avatar => new ResidentPickerEntry(avatar.AgentId, avatar.FormattedName, ResidentPickerEntry.IsNearby));
+            // Who is written with comes before those who were only met
+            var recent = Conversations
+                .Where(chat => chat.Kind == ConversationKind.Direct && RlvHidesName(chat.TargetId) == false)
+                .OrderByDescending(static chat => chat.Messages.Count > 0 ? chat.Messages[^1].Timestamp : DateTimeOffset.MinValue)
+                .Select(static chat => new ResidentPickerEntry(chat.TargetId, chat.Title, ResidentPickerEntry.IsRecent))
+                .Concat(ListRecentPeople().Select(static person => new ResidentPickerEntry(person.AgentId, person.Name, ResidentPickerEntry.IsRecent)))
+                .Where(person => IsFriend(person.AgentId) == false && NearbyAvatars.Any(avatar => avatar.AgentId == person.AgentId) == false);
             var known = friends.Concat(nearby).Concat(recent).Where(entry => entry.AgentId != SelfId).ToArray();
             return new ResidentPickerViewModel(request with { Excluded = request.Excluded.Append(SelfId).ToHashSet() }, known, SearchResidentsForPickerAsync);
         }
@@ -60,7 +64,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var added = picked.Residents.Select(resident => resident.AgentId).ToArray();
             if (direct)
             {
-                await StartConferenceAsync([conversation.TargetId, .. added], null).ConfigureAwait(true);
+                await StartConferenceAsync([conversation.TargetId, .. added], ConferenceTitle.Of([conversation.Title, .. picked.Residents.Select(static resident => resident.Name)])).ConfigureAwait(true);
                 return;
             }
 
@@ -117,7 +121,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OpenDirectMessage(residents[0].AgentId, residents[0].Name, isKnown: true);
                     return;
                 default:
-                    await StartConferenceAsync(residents.Select(resident => resident.AgentId).ToArray(), null).ConfigureAwait(true);
+                    await StartConferenceAsync(residents.Select(resident => resident.AgentId).ToArray(), ConferenceTitle.Of(residents.Select(static resident => resident.Name))).ConfigureAwait(true);
                     return;
             }
         }

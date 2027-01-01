@@ -74,9 +74,10 @@ internal sealed class PhoneScreen : Panel
         _placePages = new PlacePages(GoTo, place => OpenMap(MapGoal.Of(_viewModel, place)), CopyLink, OpenPage);
         _itemPages = new ItemPages(viewModel, _cards, _placePages, _personPages, ShowPage, ClosePage, LeaveForPlace, _toast.Tell);
         _noticePages = new NoticePages(viewModel, _placePages, OpenGroup, ShowPage, ClosePage);
-        _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup, OpenPeople);
+        _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup, OpenPeople, chat => _ = AddPeopleAsync(chat));
         _questions = new PhoneQuestions(viewModel, voice, _cards, _itemPages, OpenProfile, ShowSelectedChat);
         _payments = new PhonePayments(viewModel, _cards, _toast.Tell);
+        viewModel.PickResidentsAsync = picker => PickPeopleAsync(picker);
         Background = PhoneStyle.Page;
         // The world goes behind the bars of the system, what is read and tapped does not
         TopLevel.SetAutoSafeAreaPadding(this, false);
@@ -393,7 +394,7 @@ internal sealed class PhoneScreen : Panel
         HomeTab.People => new PeoplePanel(_viewModel, _cards, null, _personPages, OpenGroupChat),
         HomeTab.Places => new PlacesPanel(_viewModel, _cards, null, _placePages, _toast.Expect, OpenMap, _music),
         HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenGestures, OpenThings, OpenPayments, OpenSettings, AskSignOut),
-        _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, OpenPeople, _noticePages.OpenReceived),
+        _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived),
     };
 
     public void OpenWorld()
@@ -641,7 +642,7 @@ internal sealed class PhoneScreen : Panel
         else if (_page.Child is not ChatList)
         {
             DropPages();
-            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, OpenPeople, _noticePages.OpenReceived));
+            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived));
         }
 
         _viewModel.SelectedConversation = chat;
@@ -709,7 +710,7 @@ internal sealed class PhoneScreen : Panel
         }
         else
         {
-            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, OpenPeople, _noticePages.OpenReceived));
+            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived));
         }
     }
 
@@ -885,6 +886,61 @@ internal sealed class PhoneScreen : Panel
         _toast.Expect();
         return chosen is null ? [] : [chosen];
     });
+
+    private async Task<ResidentPickerResult?> PickPeopleAsync(ResidentPickerViewModel picker, PickDetour? detour = null)
+    {
+        var answer = new TaskCompletionSource<ResidentPickerResult?>();
+        var page = new PeoplePickPanel(_viewModel, picker, ClosePage, result => answer.TrySetResult(result), detour);
+        ShowPage(page);
+        var picked = await answer.Task.ConfigureAwait(true);
+        if (_page.Child == page)
+        {
+            ClosePage();
+        }
+
+        _toast.Expect();
+        return picked;
+    }
+
+    /// <summary>A new message: to one person with a tap, or to several at once.</summary>
+    private async Task WriteToSomebodyAsync()
+    {
+        var wantsSeveral = false;
+        var picker = _viewModel.CreateResidentPicker(new ResidentPickerRequest("New message", string.Empty, "Write") { Maximum = 1 });
+        var picked = await PickPeopleAsync(picker, new PickDetour(PhoneIcons.People, "Several people", "One chat that all of them read", () =>
+        {
+            wantsSeveral = true;
+            ClosePage();
+        })).ConfigureAwait(true);
+        if (wantsSeveral)
+        {
+            picker = _viewModel.CreateResidentPicker(new ResidentPickerRequest("Several people", "Everybody you choose reads all that is said in the chat.", "Start the chat"));
+            picked = await PickPeopleAsync(picker).ConfigureAwait(true);
+        }
+
+        switch (picked)
+        {
+            case { Residents: [var person] }:
+                OpenChatWith(person.AgentId, person.Name);
+                break;
+            case { Residents: { Count: > 1 } people }:
+                await ShowStartedAsync(_viewModel.StartConversationWithAsync(people)).ConfigureAwait(true);
+                break;
+        }
+    }
+
+    /// <summary>With more people a chat with one person becomes a new one, which comes on the screen.</summary>
+    private Task AddPeopleAsync(ConversationViewModel chat) => ShowStartedAsync(_viewModel.AddPeopleToConversationAsync(chat));
+
+    private async Task ShowStartedAsync(Task starting)
+    {
+        ConversationViewModel[] before = [.. _viewModel.Conversations];
+        await starting.ConfigureAwait(true);
+        if (_viewModel.SelectedConversation is { Kind: ConversationKind.Conference } started && before.Contains(started) == false)
+        {
+            ShowChat(started);
+        }
+    }
 
     private void OpenOutfits() => ShowPage(new OutfitsPanel(_viewModel, _cards, () => ShowPage(new WornPanel(_viewModel, _cards, ClosePage)), ClosePage));
 

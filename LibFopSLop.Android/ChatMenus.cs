@@ -3,7 +3,7 @@ using LibFopSLop.Avalonia.ViewModels;
 namespace LibFopSLop.Phone;
 
 /// <summary>What can be done with a whole chat, the same from the list and from its title.</summary>
-internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action<ConversationViewModel> openPeople, Action<Guid, string> openGroup, Action openNearby)
+internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action<ConversationViewModel> openPeople, Action<Guid, string> openGroup, Action openNearby, Action<ConversationViewModel> addPeople)
 {
     /// <summary>A group was made quiet, or is not any more.</summary>
     public event Action? QuietChanged;
@@ -29,6 +29,11 @@ internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action
         if (chat.HasParticipants)
         {
             choices.Add(new CardChoice($"Who is here ({chat.ParticipantCount})", () => openPeople(chat)) { Icon = PhoneIcons.People });
+        }
+
+        if (chat.CanAddPeople)
+        {
+            choices.Add(new CardChoice(chat.Kind == ConversationKind.Direct ? "Start a chat with more people" : "Add people", () => addPeople(chat)) { Icon = PhoneIcons.AddPerson });
         }
 
         if (chat.Kind == ConversationKind.Group)

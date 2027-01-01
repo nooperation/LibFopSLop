@@ -399,6 +399,14 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH80 Choosing people.** `PeoplePickPanel` is the phone's page for the shared `ResidentPickerViewModel`: friends online, who was written with or met,
+  who is near, friends offline, and a search in all of Second Life. Where one person is wanted a tap is the answer; where several can be, rows have check
+  marks and a button below says what comes of it. It is behind "+" in Chats (before, that led to the People tab, where a second menu had to be gone
+  through), "Start a chat with more people"/"Add people" in the menu of a chat, and "Give to somebody" in the menu of an item
+  (`MainViewModel.GiveToSomebodyAsync`). Also on the desktop: people with a chat are offered, somebody found by a search and chosen stays in the list
+  (test), and a chat with several people is called after them (`ConferenceTitle`, tests). Seen on the Pixel on 2027-01-01: NopBot found, chosen and the
+  chat opened; a notecard given from its menu, which NopBot received; the menu and the list of people of a conference that the diagnostics started with
+  NopBot alone. Not seen: a chat started with several people or joined by more, which takes a third account.
 - [x] **PH79 Newest things, folders, emptying the Trash.** "Newest things" on top of "Your things" lists the last 200 that came in, from all folders
   but the Trash, with the folder each lies in (`OwnThings.Newest`, tests): what somebody gave is found without knowing where it went. Folders
   somebody made, and outfits, have the menu of PH78 (`MainViewModel.OwnFolders.cs`). Before one goes to the Trash a question says how much is in it and

@@ -59,6 +59,11 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
         }
         else
         {
+            if (InventoryGifts.CanGive(item))
+            {
+                choices.Add(new CardChoice("Give to somebody", () => _ = GiveAsync(item)) { Icon = PhoneIcons.Gift });
+            }
+
             if (OwnThings.CanRename(item))
             {
                 choices.Add(new CardChoice("Rename", () => AskName(item.Name, name => viewModel.RenameItemAsync(item, name), changed)) { Icon = PhoneIcons.Edit });
@@ -97,6 +102,22 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
     }
 
     public void EmptyTrash(Action changed) => _ = ChangeAsync("Trash", viewModel.EmptyTrashAsync, changed);
+
+    /// <summary>Not guarded as the others: while somebody is being picked, other things may be opened.</summary>
+    private async Task GiveAsync(InventoryItem item)
+    {
+        try
+        {
+            if (await viewModel.GiveToSomebodyAsync(item).ConfigureAwait(true) is { Length: > 0 } refusal)
+            {
+                tell(refusal);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            cards.Show(new PhoneCard(nameof(ItemPages), item.Name, ErrorText.Describe(exception), []) { IsMenu = true });
+        }
+    }
 
     private void AskName(string before, Func<string, Task> rename, Action changed)
     {

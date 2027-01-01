@@ -4,7 +4,13 @@ using LibFopSLop.Avalonia.Services;
 namespace LibFopSLop.Avalonia.ViewModels
 {
     /// <summary>A resident the picker can offer: the name shown and why they are in the list.</summary>
-    public sealed record ResidentPickerEntry(Guid AgentId, string Name, string Detail);
+    public sealed record ResidentPickerEntry(Guid AgentId, string Name, string Detail)
+    {
+        public const string OnlineFriend = "Friend, online";
+        public const string OfflineFriend = "Friend, offline";
+        public const string IsNearby = "Nearby";
+        public const string IsRecent = "Recent";
+    }
 
     /// <summary>One choice that applies to everyone picked, such as the role of a group invitation.</summary>
     public sealed record ResidentPickerOption(Guid Id, string Name);
@@ -89,6 +95,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         public ObservableCollection<ResidentPickerRow> Rows { get; } = [];
         public bool HasOptions => Request.Options.Count > 0;
         public bool CanAccept => _chosen.Count > 0;
+        public bool IsSearching => _isSearching;
         public bool CanSearch => _isSearching == false && Query.Trim().Length > 0;
 
         public string ChosenText => _chosen.Count == 0
@@ -174,7 +181,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ShowKnown()
         {
             var words = Query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            Show(_known.Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.CurrentCultureIgnoreCase))));
+            // Somebody found by a search and chosen stays in the list, to be taken out again
+            Show(_known.Concat(_chosen).Where(entry => words.All(word => entry.Name.Contains(word, StringComparison.CurrentCultureIgnoreCase))));
             Status = Rows.Count > 0 ? string.Empty
                 : words.Length == 0 ? "No friends or nearby residents to show. Type a name and search."
                 : "No friend or nearby resident matches. Search to look everywhere.";

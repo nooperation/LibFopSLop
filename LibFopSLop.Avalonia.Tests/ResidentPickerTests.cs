@@ -54,6 +54,22 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public async Task SomebodyFoundAndChosenCanBeTakenOutAgain()
+        {
+            var picker = Create(search: (_, _) => Task.FromResult<IReadOnlyList<(Guid Id, string Name)>>([(Guid.NewGuid(), "Stranger")]));
+            picker.Query = "stranger";
+            await picker.SearchAsync(CancellationToken.None);
+            picker.Rows[0].IsChosen = true;
+
+            picker.Query = string.Empty;
+
+            Assert.Equal([s_ann.Name, s_bob.Name, "Stranger"], picker.Rows.Select(row => row.Name));
+            Assert.True(picker.Rows[2].IsChosen);
+            picker.Rows[2].IsChosen = false;
+            Assert.False(picker.CanAccept);
+        }
+
+        [Fact]
         public async Task AResultForAnOlderQueryIsDropped()
         {
             var reply = new TaskCompletionSource<IReadOnlyList<(Guid Id, string Name)>>();

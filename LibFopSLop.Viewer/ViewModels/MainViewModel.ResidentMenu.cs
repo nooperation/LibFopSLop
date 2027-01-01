@@ -74,5 +74,36 @@ namespace LibFopSLop.Avalonia.ViewModels
                 await inventory.GiveItemsAsync(items, agentId, RlvContactName(agentId, name)).ConfigureAwait(true);
             }
         }
+
+        /// <summary>The other way round: the item is known, and somebody is picked for it.</summary>
+        /// <returns>Why it cannot be given, else empty: how it went is announced.</returns>
+        public async Task<string> GiveToSomebodyAsync(InventoryItem item)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+            if (PickResidentsAsync is not { } pick)
+            {
+                return string.Empty;
+            }
+
+            if (RlvAllowsGiving == false || RlvAllowsInventory == false)
+            {
+                return "A restriction does not let you give things now.";
+            }
+
+            using var inventory = new InventoryViewModel(this);
+            await inventory.RefreshOutfitAsync().ConfigureAwait(true);
+            if (inventory.CanGiveItem(item) == false)
+            {
+                return InventoryGifts.CanGive(item) ? $"You are wearing {item.Name}. Take it off first." : $"{item.Name} cannot be given away.";
+            }
+
+            var picker = CreateResidentPicker(new ResidentPickerRequest("Give to", $"Who gets {item.Name}? You are asked once more before it is sent.", "Give") { Maximum = 1 });
+            if (await pick(picker).ConfigureAwait(true) is { Residents: [var person, ..] })
+            {
+                await inventory.GiveItemsAsync([item], person.AgentId, RlvContactName(person.AgentId, person.Name)).ConfigureAwait(true);
+            }
+
+            return string.Empty;
+        }
     }
 }

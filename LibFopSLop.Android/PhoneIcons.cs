@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Layout;
 using Avalonia.Media;
 
@@ -40,6 +41,7 @@ internal static class PhoneIcons
     public static readonly Geometry Block = Of(Circle(12, 12, 8.5) + "M6,6 L18,18");
     public static readonly Geometry Touch = Of(Circle(12, 12, 3) + Circle(12, 12, 8.5));
     public static readonly Geometry Chosen = Of(Circle(12, 12, 8.5) + Circle(12, 12, 3) + Circle(12, 12, 1.2));
+    public static readonly Geometry Check = Of("M5,12.5 L10,17.5 L19,7");
     public static readonly Geometry NotChosen = Of(Circle(12, 12, 8.5));
     public static readonly Geometry Eye = Of("M2,12 C6,5.5 18,5.5 22,12 C18,18.5 6,18.5 2,12 Z " + Circle(12, 12, 3));
     public static readonly Geometry Bell = Of("M5,17 H19 C17.5,15.5 17,14 17,10.5 A5,5 0 0 0 7,10.5 C7,14 6.5,15.5 5,17 Z M10,20 H14");
@@ -79,6 +81,8 @@ internal static class PhoneIcons
         Height = size,
         Stretch = Stretch.None,
         RenderTransform = size == 24 ? null : new ScaleTransform(size / 24, size / 24),
+        // The lines are not laid out smaller, so they shrink towards the corner they start from
+        RenderTransformOrigin = RelativePoint.TopLeft,
         Stroke = brush ?? PhoneStyle.Ink,
         StrokeThickness = 2,
         StrokeLineCap = PenLineCap.Round,
