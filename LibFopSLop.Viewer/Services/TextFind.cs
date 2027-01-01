@@ -33,6 +33,30 @@ namespace LibFopSLop.Avalonia.Services
             }
         }
 
+        /// <summary>A glimpse on one line that has the first place in it, however long the text is.</summary>
+        public static string Around(string text, string wanted)
+        {
+            const int mostBefore = 30;
+            const int kept = 15;
+            ArgumentNullException.ThrowIfNull(text);
+            var line = text.ReplaceLineEndings(" ");
+            var at = IndexOf(line, wanted, out _);
+            if (at <= mostBefore)
+            {
+                return line;
+            }
+
+            // From the start of a word, if one starts soon enough
+            var from = line.IndexOf(' ', at - kept, kept);
+            from = from < 0 ? at - kept : from + 1;
+            if (char.IsLowSurrogate(line[from]))
+            {
+                from--;
+            }
+
+            return $"…{line[from..]}";
+        }
+
         private static int IndexOf(ReadOnlySpan<char> text, string wanted, out int length)
         {
             length = 0;

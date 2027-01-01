@@ -142,10 +142,12 @@ public sealed class FilmTests : IDisposable
             await Task.Delay(33);
         }
 
+        // Much longer than two seconds on a busy computer
+        var filmed = recorder.Elapsed.TotalSeconds;
         var result = await recorder.StopAsync();
         Assert.Null(result.Problem);
         Assert.Equal(60, result.Frames);
-        Assert.InRange(result.Duration.TotalSeconds, 1.8, 6);
+        Assert.InRange(result.Duration.TotalSeconds, 1.8, filmed + 0.5);
         using var sound = new MediaFoundationReader(result.Path);
         Assert.InRange(sound.TotalTime.TotalSeconds, result.Duration.TotalSeconds - 0.6, result.Duration.TotalSeconds + 0.3);
         // After the end nothing is taken any more

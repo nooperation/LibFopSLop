@@ -88,11 +88,10 @@ namespace LibFopSLop.Avalonia.Services
                 var time = DateTime.MinValue;
                 foreach (var line in ChatLogSearch.ReadLines(path))
                 {
-                    if (line.Length > TimeFormat.Length
-                        && DateTime.TryParseExact(line.AsSpan(0, TimeFormat.Length), TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var written))
+                    if (TryReadTime(line, out var written, out var words))
                     {
                         time = written;
-                        lines.Add((time, $"{line.AsSpan(11, 8)} {WithoutTime(line[(TimeFormat.Length + 1)..])}"));
+                        lines.Add((time, $"{line.AsSpan(11, 8)} {words}"));
                     }
                     else
                     {
@@ -105,6 +104,21 @@ namespace LibFopSLop.Avalonia.Services
             // Sorted stably, so the lines of a message stay together
             var ordered = day.Paths.Count > 1 ? lines.OrderBy(static line => line.Time) : lines.AsEnumerable();
             return [.. ordered.Skip(lines.Count - MaximumLines).Select(static line => line.Text)];
+        }
+
+        /// <summary>False for the next line of a message with several.</summary>
+        internal static bool TryReadTime(string line, out DateTime time, out string words)
+        {
+            words = string.Empty;
+            time = default;
+            if (line.Length <= TimeFormat.Length
+                || DateTime.TryParseExact(line.AsSpan(0, TimeFormat.Length), TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out time) == false)
+            {
+                return false;
+            }
+
+            words = WithoutTime(line[(TimeFormat.Length + 1)..]);
+            return true;
         }
 
         /// <summary>Our own lines have the time a second time, as the chat shows it: "[1:51 AM] Ann: hi".</summary>

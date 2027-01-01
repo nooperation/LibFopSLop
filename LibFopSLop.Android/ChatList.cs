@@ -26,7 +26,7 @@ internal sealed class ChatList : Decorator
     private string _nearby = string.Empty;
     private ConversationViewModel? _shown;
 
-    public ChatList(MainViewModel viewModel, CardStack cards, ChatMenus menus, Action? close, Action<ConversationViewModel> open, Action choosePerson, Action openNotices)
+    public ChatList(MainViewModel viewModel, CardStack cards, ChatMenus menus, Action? close, Action<ConversationViewModel> open, Action choosePerson, Action openNotices, Action search)
     {
         _viewModel = viewModel;
         _cards = cards;
@@ -43,7 +43,15 @@ internal sealed class ChatList : Decorator
         var content = new Panel();
         content.Children.Add(new PageScroller { Content = _list });
         content.Children.Add(add);
-        Child = PhoneStyle.PageOf("Chats", close, content);
+        var title = PhoneStyle.Line("Chats", size: close is null ? 24 : 20, isBold: true);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetHeadingLevel(title, 1);
+        var find = PhoneStyle.IconButton(PhoneIcons.Search, "Find a chat or a message", search);
+        DockPanel.SetDock(find, Dock.Right);
+        var head = new DockPanel();
+        head.Children.Add(find);
+        head.Children.Add(title);
+        Child = PhoneStyle.PageOf(head, close, content);
         AttachedToVisualTree += (_, _) =>
         {
             viewModel.Conversations.CollectionChanged += OnListChanged;
@@ -202,7 +210,7 @@ internal sealed class ChatList : Decorator
         return row;
     }
 
-    private static Border RoundPicture(global::Avalonia.Media.Geometry icon) =>
+    internal static Border RoundPicture(global::Avalonia.Media.Geometry icon) =>
         new() { Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Background = PhoneStyle.Raised, Child = PhoneIcons.Draw(icon) };
 
     private Button RowOf(ConversationViewModel chat)

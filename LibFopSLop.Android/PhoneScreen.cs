@@ -394,7 +394,7 @@ internal sealed class PhoneScreen : Panel
         HomeTab.People => new PeoplePanel(_viewModel, _cards, null, _personPages, OpenGroupChat),
         HomeTab.Places => new PlacesPanel(_viewModel, _cards, null, _placePages, _toast.Expect, OpenMap, _music),
         HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenGestures, OpenThings, OpenPayments, OpenSettings, AskSignOut),
-        _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived),
+        _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived, SearchChats),
     };
 
     public void OpenWorld()
@@ -642,7 +642,7 @@ internal sealed class PhoneScreen : Panel
         else if (_page.Child is not ChatList)
         {
             DropPages();
-            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived));
+            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived, SearchChats));
         }
 
         _viewModel.SelectedConversation = chat;
@@ -710,7 +710,7 @@ internal sealed class PhoneScreen : Panel
         }
         else
         {
-            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived));
+            ShowPage(new ChatList(_viewModel, _cards, _chatMenus, ClosePage, ShowChat, () => _ = WriteToSomebodyAsync(), _noticePages.OpenReceived, SearchChats));
         }
     }
 
@@ -940,6 +940,26 @@ internal sealed class PhoneScreen : Panel
         {
             ShowChat(started);
         }
+    }
+
+    private void SearchChats() => ShowPage(new ChatSearchPanel(_viewModel, ClosePage, new ChatSearchPages(ShowChat, OpenEarlierChat, OpenSavedMessage)));
+
+    private void OpenEarlierChat(ConversationLogEntry entry)
+    {
+        _ = _viewModel.OpenLoggedConversationAsync(entry);
+        // It may not be allowed, see RLV
+        if (_viewModel.SelectedConversation is { } chat && chat.TargetId == entry.ParticipantId)
+        {
+            ShowChat(chat);
+        }
+    }
+
+    private void OpenSavedMessage(SavedMessage message)
+    {
+        var (open, earlier) = _viewModel.FindSavedChat(message.Chat);
+        Action? openChat = open is not null ? () => ShowChat(open) : earlier is not null ? () => OpenEarlierChat(earlier) : null;
+        var isDirect = open?.Kind == ConversationKind.Direct || earlier?.Type == ConversationLogType.Direct;
+        ShowPage(new SavedChatPanel(_viewModel, open?.ShownTitle ?? earlier?.Name ?? message.Chat, message, isDirect, openChat, ClosePage));
     }
 
     private void OpenOutfits() => ShowPage(new OutfitsPanel(_viewModel, _cards, () => ShowPage(new WornPanel(_viewModel, _cards, ClosePage)), ClosePage));

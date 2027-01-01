@@ -33,7 +33,7 @@ internal sealed class ChatPanel : Decorator, IGoesBack
     /// <summary>Of 100 messages each, for one tap.</summary>
     private const int MostPagesAtOnce = 5;
 
-    private readonly ListBox _lines;
+    private readonly PageList _lines;
     private readonly TextBox _input;
     private readonly Button _add;
     private readonly Button _newest;
@@ -72,7 +72,7 @@ internal sealed class ChatPanel : Decorator, IGoesBack
         _places = places;
         _items = items;
         DataContext = viewModel;
-        _lines = new ListBox { Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
+        _lines = new PageList { Background = Brushes.Transparent, SelectionMode = SelectionMode.Single };
         AutomationProperties.SetName(_lines, "Messages");
         ScrollViewer.SetHorizontalScrollBarVisibility(_lines, ScrollBarVisibility.Disabled);
         _lines.ItemTemplate = new FuncDataTemplate<ChatMessage>((message, _) => Line(message));

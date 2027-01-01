@@ -86,6 +86,9 @@ namespace LibFopSLop.Avalonia.Services
             return true;
         }
 
+        /// <summary>A line such as "System: …", which nobody said.</summary>
+        internal static bool IsFromViewer(string text) => text.IndexOf(": ", StringComparison.Ordinal) is > 0 and var colon && IsViewerName(text.AsSpan(0, colon));
+
         /// <summary>How far into the line the words begin.</summary>
         public int TextStart(string line) => line.Length - Text.Length;
 

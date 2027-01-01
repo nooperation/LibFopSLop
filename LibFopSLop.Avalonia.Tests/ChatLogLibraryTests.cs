@@ -43,9 +43,31 @@ public sealed class ChatLogLibraryTests : IDisposable
     }
 
     [Fact]
+    public void MessagesAreFoundTheNewestFirst()
+    {
+        Write("2026-01-02 - ann.log", "2026-01-02 10:00:00 [10:00 AM] Ann (ann): meet me at the Café", "by the sea", "2026-01-02 10:01:00 System: The cafe is closed.");
+        Write("2026-02-03 - Nearby.log", "2026-02-03 10:00:00 Bob Sample: cafe?", "2026-02-03 11:00:00 Cleo drinks a cafe latte");
+        Write("2026-02-03 - Annie (ann).log", "2026-02-03 10:30:00 Annie (ann): no cafe today", "2026-02-03 10:31:00 Annie (ann): bye");
+
+        var finds = SavedMessages.Find(_folder, "CAFE", 10, CancellationToken.None);
+
+        Assert.False(finds.HasMore);
+        Assert.Equal(["Cleo drinks a cafe latte", "no cafe today", "cafe?", "meet me at the Café\nby the sea"], finds.Messages.Select(static message => message.Text));
+        Assert.Equal(["", "Annie (ann)", "Bob Sample", "Ann (ann)"], finds.Messages.Select(static message => message.Sender));
+        var few = SavedMessages.Find(_folder, "cafe", 2, CancellationToken.None);
+        Assert.True(few.HasMore);
+        Assert.Equal(finds.Messages.Take(2), few.Messages);
+
+        Assert.Equal([new DateOnly(2026, 1, 2), new DateOnly(2026, 2, 3)], SavedMessages.DaysOf(_folder, "Ann Resident"));
+        var day = SavedMessages.ReadDay(_folder, "ann", new DateOnly(2026, 1, 2));
+        Assert.Equal([finds.Messages[3], new SavedMessage("ann", new DateTime(2026, 1, 2, 10, 1, 0), "", "System: The cafe is closed.", true)], day);
+    }
+
+    [Fact]
     public void NoFolderHasNoChats()
     {
         Assert.Empty(ChatLogLibrary.List(Path.Combine(_folder, "absent")));
+        Assert.Empty(SavedMessages.Find(Path.Combine(_folder, "absent"), "hi", 10, CancellationToken.None).Messages);
     }
 
     [Fact]

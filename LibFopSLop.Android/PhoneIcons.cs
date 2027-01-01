@@ -38,6 +38,7 @@ internal static class PhoneIcons
     public static readonly Geometry Star = Of("M12,3.5 L14.6,9.2 L20.8,9.9 L16.2,14.1 L17.5,20.2 L12,17.1 L6.5,20.2 L7.8,14.1 L3.2,9.9 L9.4,9.2 Z");
     public static readonly Geometry Clock = Of(Circle(12, 12, 8.5) + "M12,7 V12 L15.5,14");
     public static readonly Geometry Next = Of("M9,6 L15,12 L9,18");
+    public static readonly Geometry Previous = Of("M15,6 L9,12 L15,18");
     public static readonly Geometry Block = Of(Circle(12, 12, 8.5) + "M6,6 L18,18");
     public static readonly Geometry Touch = Of(Circle(12, 12, 3) + Circle(12, 12, 8.5));
     public static readonly Geometry Chosen = Of(Circle(12, 12, 8.5) + Circle(12, 12, 3) + Circle(12, 12, 1.2));

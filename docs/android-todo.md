@@ -399,6 +399,13 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH81 Finding chats and what was said.** The magnifier on Chats opens `ChatSearchPanel`. With nothing typed it lists earlier chats that are closed
+  (from the log of conversations; groups only while one is a member, no conferences). Typed words find chats by name, and from two letters on the newest
+  100 messages in all saved chats, without regard to capitals and accents (`SavedMessages`, tests; read beside the screen's thread after a pause in
+  typing). A tap on a message opens its day (`SavedChatPanel`: to read only, at that line, with buttons to the days before and after, and one into the
+  chat). Lines of the viewer itself are not found. Message lists no longer give a screen reader the small buttons of the scroll bar (`PageList`).
+  Seen on the Pixel on 2027-01-01: NopBot's chat closed, listed, found by name and by words, a day opened at the line, the next day, the chat opened
+  again. Nearby chat was found too. Not seen: a group chat found, more than 100 messages, a folder with years of chats.
 - [x] **PH80 Choosing people.** `PeoplePickPanel` is the phone's page for the shared `ResidentPickerViewModel`: friends online, who was written with or met,
   who is near, friends offline, and a search in all of Second Life. Where one person is wanted a tap is the answer; where several can be, rows have check
   marks and a button below says what comes of it. It is behind "+" in Chats (before, that led to the People tab, where a second menu had to be gone

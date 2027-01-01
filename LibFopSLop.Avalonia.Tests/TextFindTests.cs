@@ -21,6 +21,13 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Theory]
+        [InlineData("see you at the café", "cafe", "see you at the café")]
+        [InlineData("first line\nsecond", "second", "first line second")]
+        [InlineData("a long story that goes on and on until the very end comes", "end", "…the very end comes")]
+        [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "b", "…aaaaaaaaaaaaaaab")]
+        public void AGlimpseHasThePlaceInIt(string text, string wanted, string glimpse) => Assert.Equal(glimpse, TextFind.Around(text, wanted));
+
+        [Theory]
         [InlineData("")]
         [InlineData("\u0301")]
         [InlineData("\u200D")]
