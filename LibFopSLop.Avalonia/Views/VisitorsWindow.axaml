@@ -17,7 +17,7 @@
         <ComboBoxItem Content="This region" />
         <ComboBoxItem Content="Everywhere I was" />
       </ComboBox>
-      <TextBox x:Name="FilterBox" PlaceholderText="Find a name" TextChanged="OnFilterTextChanged" AutomationProperties.Name="Find a visitor" />
+      <TextBox x:Name="FilterBox" services:SayAside.FoundIn="{Binding #VisitorList}" PlaceholderText="Find a name" TextChanged="OnFilterTextChanged" AutomationProperties.Name="Find a visitor" />
     </DockPanel>
     <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" AutomationProperties.LiveSetting="Off" />
     <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8" Margin="0,8,0,0">

@@ -66,6 +66,7 @@ public partial class App : Application
             EscapeCloses.Start();
             TypeToFind.Start();
             KeepPlace.Start();
+            LiveRegions.Start();
             MenuAtRow.Start();
             DockTabOrder.Start();
             NextWindow.Start();

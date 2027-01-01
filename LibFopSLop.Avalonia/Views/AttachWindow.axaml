@@ -22,7 +22,7 @@
                  FontSize="{DynamicResource Text12}"
                  TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,170">
-        <TextBox x:Name="SearchBox"
+        <TextBox x:Name="SearchBox" services:SayAside.FoundIn="{Binding #PointList}"
                  PlaceholderText="Search points or attached items"
                  TextChanged="OnSearchTextChanged"
                  AutomationProperties.Name="Search attachment points"

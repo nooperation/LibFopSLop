@@ -2,6 +2,7 @@ using System;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -24,6 +25,9 @@ namespace LibFopSLop.Avalonia.Views
             DataContext = model;
             AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
             Opened += (_, _) => QueryBox.Focus();
+            ResultList.SelectionChanged += (_, _) => SayAside.Say(QueryBox, () =>
+                model.Selected is { } entry ? SayAside.Row(entry.AccessibleName, model.SelectedIndex, model.Results.Count)
+                : model.Query.Length > 0 ? SayAside.Found(0) : string.Empty);
             Deactivated += (_, _) => CloseOnce();
         }
 

@@ -33,7 +33,7 @@
     </DockPanel>
     <Grid ColumnDefinitions="260,*" ColumnSpacing="14">
       <DockPanel>
-        <TextBox x:Name="FilterBox" DockPanel.Dock="Top" PlaceholderText="Find a name" TextChanged="OnFilterChanged" Margin="0,0,0,8" AutomationProperties.Name="Find a chat by name" />
+        <TextBox x:Name="FilterBox" services:SayAside.FoundIn="{Binding #ChatList}" DockPanel.Dock="Top" PlaceholderText="Find a name" TextChanged="OnFilterChanged" Margin="0,0,0,8" AutomationProperties.Name="Find a chat by name" />
         <ListBox x:Name="ChatList" Classes="roster" SelectionChanged="OnChatChanged" AutomationProperties.Name="Chats, the last one first">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="services:SavedChat">

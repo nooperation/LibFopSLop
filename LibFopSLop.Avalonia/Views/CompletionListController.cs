@@ -196,6 +196,7 @@ namespace LibFopSLop.Avalonia.Views
             Selected = 0;
             _scroll = 0;
             Render();
+            SaySelected();
             if (_popup.IsOpen == false)
             {
                 _popup.IsOpen = true;
@@ -247,6 +248,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
+            var before = Selected;
             Selected = Math.Clamp(index, 0, Count - 1);
             if (Selected < _scroll)
             {
@@ -258,7 +260,23 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             Render();
+            if (Selected != before)
+            {
+                SaySelected();
+            }
         }
+
+        /// <summary>The focus stays in the chat box.</summary>
+        private void SaySelected() => SayAside.Say(Box, () =>
+        {
+            if (IsOpen == false || Selected >= Count)
+            {
+                return string.Empty;
+            }
+
+            var (first, second) = RowAt(Selected);
+            return SayAside.Row(second.Length == 0 ? first : $"{first}, {second}", Selected, Count);
+        });
 
         private void ScrollBy(int rows)
         {

@@ -142,6 +142,11 @@ namespace LibFopSLop.Avalonia.Services
                 return JsonResponse(200, new { ok = true, action = "chatLinks", result = linkResult });
             }
 
+            if (action == "sampleQuestion")
+            {
+                return JsonResponse(200, new { ok = true, action, result = await Dispatcher.UIThread.InvokeAsync(() => ShowSampleQuestion(root)) });
+            }
+
             if (string.Equals(action, "urlRules", StringComparison.Ordinal) == true)
             {
                 // Address rules and questions (UF1): {add?: text, allow?, use?: Music|WebLink|RequestedPage} adds a rule as

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.DebugSettingsWindow"
         x:DataType="vm:DebugSettingsViewModel"
@@ -13,7 +14,7 @@
         AutomationProperties.Name="Debug settings">
   <DockPanel Margin="12">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
-      <TextBox Text="{Binding Filter}" Watermark="Search settings" AutomationProperties.Name="Search settings" />
+      <TextBox Text="{Binding Filter}" services:SayAside.FoundIn="{Binding #SettingsList}" Watermark="Search settings" AutomationProperties.Name="Search settings" />
       <CheckBox Content="Show changed settings only" IsChecked="{Binding ChangedOnly}" />
     </StackPanel>
     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">

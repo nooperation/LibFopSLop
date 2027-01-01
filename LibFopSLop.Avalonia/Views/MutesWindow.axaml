@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.MutesWindow"
         x:DataType="vm:MutesViewModel"
@@ -25,7 +26,7 @@
                  AutomationProperties.Name="Mute list error" />
     </StackPanel>
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,0,0,8">
-      <TextBox Text="{Binding Filter}" PlaceholderText="Filter by name" AutomationProperties.Name="Filter by name" />
+      <TextBox Text="{Binding Filter}" services:SayAside.FoundIn="{Binding #EntryList}" PlaceholderText="Filter by name" AutomationProperties.Name="Filter by name" />
       <ComboBox Grid.Column="1" SelectedIndex="{Binding SortIndex}" AutomationProperties.Name="Sort order">
         <ComboBoxItem Content="Sort by name" />
         <ComboBoxItem Content="Sort by kind" />

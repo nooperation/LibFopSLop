@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.KeysWindow"
         Title="Change keys"
@@ -14,7 +15,7 @@
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,8">
       <TextBlock Text="Choose an action, then Change, then press the new key. Entries of the main menu can have a key too. The arrow keys, Page Up, Page Down and Home always work as usual."
                  Classes="muted" TextWrapping="Wrap" />
-      <TextBox x:Name="SearchBox" PlaceholderText="Find an action or a key" TextChanged="OnSearchChanged" AutomationProperties.Name="Find an action or a key" />
+      <TextBox x:Name="SearchBox" services:SayAside.FoundIn="{Binding #ActionList}" PlaceholderText="Find an action or a key" TextChanged="OnSearchChanged" AutomationProperties.Name="Find an action or a key" />
       <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
     </StackPanel>
     <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,8,0,0">

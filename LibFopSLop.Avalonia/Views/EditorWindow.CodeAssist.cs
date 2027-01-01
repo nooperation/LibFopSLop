@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.Scripting;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -1237,6 +1238,8 @@ namespace LibFopSLop.Avalonia.Views
                 CompletionDetail.Text = item.Detail.Length > 0 ? item.Detail : item.Name;
                 CompletionDescription.Text = item.Description;
                 CompletionDescription.IsVisible = item.Description.Length > 0;
+                // The focus stays in the script
+                SayAside.Say(EditorText, () => CompletionPopup.IsOpen ? SayAside.Row(item.ToString(), CompletionList.SelectedIndex, CompletionList.ItemCount) : string.Empty);
             }
         }
 

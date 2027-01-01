@@ -11,7 +11,7 @@
   <StackPanel Margin="24" Spacing="12">
     <TextBlock Text="Pay Linden dollars" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="TargetText" TextWrapping="Wrap" FontWeight="SemiBold" />
-    <TextBlock x:Name="OwnerText" TextWrapping="Wrap" IsVisible="False" />
+    <TextBlock x:Name="OwnerText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" IsVisible="False" />
     <TextBlock x:Name="BalanceText" Classes="muted" />
     <TextBlock x:Name="StatusText" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
     <WrapPanel x:Name="QuickButtons" ItemSpacing="8" LineSpacing="8" IsVisible="False" />

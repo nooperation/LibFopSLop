@@ -44,7 +44,7 @@
           <Border Grid.Row="1" Classes="section">
             <DockPanel>
               <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,0,0,8">
-                <TextBox Text="{Binding FriendFilter.Text, Mode=TwoWay}" PlaceholderText="Filter friends"
+                <TextBox Text="{Binding FriendFilter.Text, Mode=TwoWay}" services:SayAside.FoundIn="{Binding #FriendsList}" PlaceholderText="Filter friends"
                          AutomationProperties.Name="Filter friends"
                          AutomationProperties.HelpText="Shows only friends whose names contain this text." />
                 <ComboBox Grid.Column="1" ItemsSource="{Binding FriendListChoices}" SelectedIndex="{Binding FriendListIndex, Mode=TwoWay}"
@@ -53,8 +53,7 @@
                 <Button x:Name="PeopleListButton" Grid.Column="2" Content="List…" Click="OnPeopleListClick" IsVisible="{Binding ShowsPeopleList}"
                         AutomationProperties.Name="Actions for this list" />
               </Grid>
-              <TextBlock DockPanel.Dock="Top" Text="No friend to show here." Classes="muted" IsVisible="{Binding FriendFilter.FindsNothing}"
-                         AutomationProperties.LiveSetting="Polite" />
+              <TextBlock DockPanel.Dock="Top" Text="No friend to show here." Classes="muted" IsVisible="{Binding FriendFilter.FindsNothing}" />
               <Grid DockPanel.Dock="Top" ColumnDefinitions="44,*,72,72,72" Margin="0,0,16,4">
                 <TextBlock Grid.Column="1" Text="Friend" Classes="muted" FontSize="{DynamicResource Text12}" />
                 <TextBlock Grid.Column="2" Text="Online" Classes="muted" FontSize="{DynamicResource Text12}"
@@ -136,11 +135,10 @@
                 <Button Content="Create a group…" Click="OnCreateGroupClick"
                         AutomationProperties.HelpText="Asks for a name and a charter. Creating a group costs a fee, which is asked about first." />
               </WrapPanel>
-              <TextBox DockPanel.Dock="Top" Text="{Binding GroupFilter.Text, Mode=TwoWay}" PlaceholderText="Filter groups"
+              <TextBox DockPanel.Dock="Top" Text="{Binding GroupFilter.Text, Mode=TwoWay}" services:SayAside.FoundIn="{Binding #GroupsList}" PlaceholderText="Filter groups"
                        Margin="0,0,0,8" AutomationProperties.Name="Filter groups"
                        AutomationProperties.HelpText="Shows only groups whose names contain this text." />
-              <TextBlock DockPanel.Dock="Top" Text="No group has this in the name." Classes="muted" IsVisible="{Binding GroupFilter.FindsNothing}"
-                         AutomationProperties.LiveSetting="Polite" />
+              <TextBlock DockPanel.Dock="Top" Text="No group has this in the name." Classes="muted" IsVisible="{Binding GroupFilter.FindsNothing}" />
               <Button DockPanel.Dock="Top"
                       Background="Transparent"
                       BorderThickness="0"

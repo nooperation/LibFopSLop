@@ -58,9 +58,11 @@
         <CheckBox Content="Mark in the world" IsChecked="{Binding MarkInWorld, Mode=TwoWay}"
                   ToolTip.Tip="Beacons on the nearest 128 objects of the list, also through walls." />
       </WrapPanel>
-      <TextBlock AutomationProperties.LiveSetting="Polite" Classes="muted">
-        <Run Text="{Binding CountSummary, Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Status, Mode=OneWay}" />
-      </TextBlock>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <TextBlock Text="{Binding CountSummary}" AutomationProperties.LiveSetting="Polite" Classes="muted" />
+        <!-- Counts up while names are read: not announced -->
+        <TextBlock Text="{Binding Status}" Classes="muted" />
+      </StackPanel>
     </StackPanel>
 
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">

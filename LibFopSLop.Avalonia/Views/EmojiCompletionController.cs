@@ -251,6 +251,7 @@ namespace LibFopSLop.Avalonia.Views
 
             _scroll = Math.Clamp(_selected - MaxVisible + 1, 0, Math.Max(0, _results.Count - MaxVisible));
             Render();
+            SaySelected();
             if (_popup.IsOpen == false)
             {
                 _popup.IsOpen = true;
@@ -275,10 +276,16 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     _scroll = _selected - MaxVisible + 1;
                 }
+
+                SaySelected();
             }
 
             Render();
         }
+
+        /// <summary>The focus stays in the chat box.</summary>
+        private void SaySelected() => SayAside.Say(_box, () =>
+            IsOpen && _selected < _results.Count ? SayAside.Row(_results[_selected].Emoji.Name.Trim(':').Replace('_', ' '), _selected, _results.Count) : string.Empty);
 
         private void ScrollBy(int rows)
         {

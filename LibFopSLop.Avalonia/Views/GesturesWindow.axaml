@@ -13,7 +13,7 @@
         AutomationProperties.Name="Gestures">
   <DockPanel Margin="14">
     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
-      <TextBox x:Name="FilterBox" PlaceholderText="Filter by name or trigger" AutomationProperties.Name="Filter" />
+      <TextBox x:Name="FilterBox" services:SayAside.FoundIn="{Binding #GestureList}" PlaceholderText="Filter by name or trigger" AutomationProperties.Name="Filter" />
       <CheckBox x:Name="ActiveOnlyBox" Grid.Column="1" Content="Active only" />
     </Grid>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">

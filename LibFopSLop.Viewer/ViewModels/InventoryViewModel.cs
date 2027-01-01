@@ -177,6 +177,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _status = "Loading inventory…";
         private string _outfitStatus = "Current outfit has not loaded yet.";
         private string _outfitFilterText = string.Empty;
+        private int _filterMatches;
         private int _outfitTypeFilterIndex;
         private string _filterText = string.Empty;
         private int _typeFilterIndex;
@@ -454,20 +455,22 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var text = FilterText.Trim();
-                if (text.Length > 0 && TypeFilterIndex > 0)
-                {
-                    return $"Filtering loaded items by \"{text}\" and {TypeFilters[TypeFilterIndex]}. Empty loaded folders are hidden.";
-                }
-
-                if (text.Length > 0)
-                {
-                    return $"Filtering loaded items by \"{text}\". Empty loaded folders are hidden.";
-                }
-
-                return TypeFilterIndex > 0
-                    ? $"Showing {TypeFilters[TypeFilterIndex]}. Empty loaded folders are hidden. Expand folders to load more items."
+                return text.Length > 0 || TypeFilterIndex > 0
+                    ? DescribeFilter(_filterMatches, text, TypeFilterIndex > 0 ? TypeFilters[TypeFilterIndex] : string.Empty)
                     : string.Empty;
             }
+        }
+
+        /// <summary>How much the filter found, and that it knows only the folders that were opened.</summary>
+        internal static string DescribeFilter(int found, string text, string type)
+        {
+            var what = (text.Length > 0, type.Length > 0) switch
+            {
+                (true, true) => $"with \"{text}\" ({type})",
+                (true, false) => $"with \"{text}\"",
+                _ => $"of the kind {type}",
+            };
+            return $"{(found == 0 ? "Nothing" : $"{found:N0} found")} {what} in the folders opened so far. The Search tab looks in all of them.";
         }
 
         public string ErrorMessage
@@ -4615,9 +4618,16 @@ namespace LibFopSLop.Avalonia.ViewModels
         private void ApplyFilter()
         {
             var filter = FilterText.Trim();
+            var before = _filterMatches;
+            _filterMatches = 0;
             foreach (var root in Roots)
             {
                 FilterNode(root, filter);
+            }
+
+            if (_filterMatches != before && HasFilter)
+            {
+                OnPropertyChanged(nameof(FilterStatus));
             }
         }
 
@@ -4649,6 +4659,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                         && node.TargetId == _linkFilterTargetId
                         && node.IsFolderLink == _linkFilterTargetIsFolder);
                 node.IsVisible = (filter.Length == 0 || selfTextMatch) && MatchesTypeFilter(node) && linkMatch;
+                _filterMatches += node.IsVisible ? 1 : 0;
                 return node.IsVisible;
             }
 
@@ -4672,6 +4683,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             // A folder whose contents have not loaded cannot be proven empty. Keep it reachable so the
             // user can expand it and let the type filter inspect the items.
             var unloadedForTypeFilter = TypeFilterIndex > 0 && node.IsLoaded == false;
+            _filterMatches += matchingEmptyFolder || folderTypeSelected ? 1 : 0;
             node.IsVisible = unfiltered || anyChildVisible || matchingEmptyFolder || folderTypeSelected || unloadedForTypeFilter;
             return node.IsVisible;
         }

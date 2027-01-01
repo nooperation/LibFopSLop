@@ -58,6 +58,43 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(wrong);
         }
 
+        /// <summary>Changes of status lines are told through a part of Avalonia that is not public; a new version may have renamed it.</summary>
+        [Fact]
+        public void StatusLinesCanBeMadeKnownToScreenReaders()
+        {
+            Assert.True(LiveRegions.IsPossible);
+        }
+
+        /// <summary>A text of runs never changes its text, and is not announced.</summary>
+        [Fact]
+        public void StatusLinesAreNotMadeOfRuns()
+        {
+            var silent = WindowFiles.All().SelectMany(static file => XDocument.Load(file).Descendants()
+                .Where(static element => element.Name.LocalName == "TextBlock" && element.Attribute("AutomationProperties.LiveSetting") is not null
+                    && element.Elements().Any(static part => part.Name.LocalName is "Run" or "TextBlock.Inlines"))
+                .Select(_ => Path.GetFileName(file)));
+            Assert.Empty(silent);
+        }
+
+        [Theory]
+        [InlineData(0, "Nothing found")]
+        [InlineData(1, "1 found")]
+        public void AFilterSaysHowMuchItFound(int count, string expected)
+        {
+            Assert.Equal(expected, SayAside.Found(count));
+        }
+
+        /// <summary>Without one Windows and a screen reader call it "Window".</summary>
+        [Fact]
+        public void EveryWindowHasATitle()
+        {
+            var untitled = WindowFiles.All()
+                .Where(static file => XDocument.Load(file).Root is { } root && root.Name.LocalName == "Window" && root.Attribute("Title") is null)
+                .Where(static file => File.ReadAllText(file + ".cs").Contains(" Title = ", StringComparison.Ordinal) == false)
+                .Select(Path.GetFileName);
+            Assert.Empty(untitled);
+        }
+
         [Fact]
         public void TheTextOfAQuestionIsJoinedWithoutGaps()
         {

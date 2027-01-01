@@ -1237,6 +1237,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   their size. The side panels of the main window widen up to 30 % of it and scroll when too little height is left (`RoomyScroller`).
 - **Live regions** (`AnnouncementService`, `LiveLines`): a text stays for 500 ms, and what arrives meanwhile follows as one text. Set nothing else in those
   two lines of the status bar, or a screen reader misses messages. A new status line needs `LiveSetting="Polite"`.
+  Use `Text`, not runs, and no progress that counts up. `LiveRegions` makes the lines known to Windows, which Avalonia does only for what a client has read:
+  a test client must not walk through the window before it listens. While the focus stays in a text box, `SayAside.Say` tells the chosen row, and
+  `services:SayAside.FoundIn` how much a filter found.
 - **Headings** come from the classes `heading` and `sectionTitle` (2) and `subheading` (3); the title of a window is set to 1 by hand.
 - **Colours that go together** (`ReadableColors`, `ViewerThemeManager`): on `ViewerAccent` and `ViewerSuccessForeground` use `ViewerOnAccent` and
   `ViewerOnSuccess`, never white (`ReadableColorsTests`). Selected and unread rows, edges of fields, the own name and alert words are moved until they
@@ -1528,7 +1531,8 @@ their value. Main groups:
   takes `tell` (list name, empty for all).
 - **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count` (one Request is a dialog with twelve buttons), optional `owner`, `object` and `text`; made-up chat
   or dialogs on this computer only, returns the lines shown; never test this with real messages), `rosterFilter` (`friends`, `groups` texts, `show` a list,
-  `putOn`/`takeOff` a list with `id`, `rename` with `to`, `delete`; returns the names shown and the lists), `gridStatus` (opens the window). Events: `flood`, `friend-presence`, `grid-status`.
+  `putOn`/`takeOff` a list with `id`, `rename` with `to`, `delete`; returns the names shown and the lists), `gridStatus` (opens the window),
+  `sampleQuestion` (`kind` pay, payObject, code, terms, disconnected or permission, `dialog`; opens that question with made-up contents, the answer goes nowhere). Events: `flood`, `friend-presence`, `grid-status`.
 - **Objects in a file:** `blueprint` (`save` path with `ids`; `open` path shows the window; `build` path with `x`, `y`, `z`
   builds there and returns the roots). Event: `blueprint`. Delete the objects afterwards.
 - **Full region, turning, animations in step:** `teleportRetry` (`actOut` a region name makes up the refusal; `start:true` with

@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:services="using:LibFopSLop.Avalonia.Services"
         xmlns:views="using:LibFopSLop.Avalonia.Views"
         x:Class="LibFopSLop.Avalonia.Views.KeptMessagesWindow"
         Title="Kept messages"
@@ -11,7 +12,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Kept messages">
   <DockPanel Margin="14">
-    <TextBox x:Name="FilterBox" DockPanel.Dock="Top" PlaceholderText="Text, sender or chat" TextChanged="OnFilterChanged" Margin="0,0,0,8"
+    <TextBox x:Name="FilterBox" services:SayAside.FoundIn="{Binding #MessageList}" DockPanel.Dock="Top" PlaceholderText="Text, sender or chat" TextChanged="OnFilterChanged" Margin="0,0,0,8"
              AutomationProperties.Name="Find in the kept messages" />
     <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,8,0,0">
       <TextBlock x:Name="StatusText" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />

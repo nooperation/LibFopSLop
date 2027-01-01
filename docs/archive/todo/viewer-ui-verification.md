@@ -40,6 +40,19 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **What is announced** (AN1-AN6, 2027-01-01). Heard with a UI Automation client that reads nothing beforehand, as a screen reader does.
+  - AN1. **Most status lines were silent.** Avalonia tells Windows about a change only of controls a client has looked at before, and nobody looks at a line
+    without the focus. The client of AX3 had read the whole window first, which hid it. `LiveRegions` makes the lines known when they appear. Needed a part
+    of Avalonia that is not public (`AutomationNode.GetOrCreate`, through reflection); a test fails if a new version has renamed it.
+  - AN2. Lines hidden at first, as all errors are, have no parent for Avalonia even after they are shown; they are connected again then, and told once. The
+    same error after it was hidden is told again, but not when it stays and is the same.
+  - AN3. In the quick switcher, the lists for emoji, gestures and names in chat, and the one for scripts the focus stays in the text box: the chosen row was
+    never said. `SayAside` says "Preferences, View menu, 1 of 2".
+  - AN4. Filters say how much they found (`SayAside.FoundIn`) in 12 windows. The inventory filter says that it knows only the folders opened so far.
+  - AN5. With the lines heard, progress was too much: "Notices of all groups" and "Find objects" count silently. One minute without doing anything was quiet.
+  - AN6. The notice after a lost connection was called "Window"; Escape closes it. The pay window tells who owns an object.
+  - The questions of WB4 were opened with made-up contents (`sampleQuestion`) and read through UI Automation: all right.
+  - Not tried: a real screen reader, the lists for gestures, names and scripts, the noise in a crowd.
 - **Where the keyboard begins, and what is said** (WB1-WB6, 2027-01-01). Found by opening 50 windows from the menus and pressing Tab in each.
   - WB1. Most windows opened without a focus: a screen reader said only the title, and the first key did nothing. `KeepPlace` begins at the first control.
   - WB2. Tab went to what is docked at the bottom or right first, often "Close" before everything. `DockTabOrder` goes through a `DockPanel` as it is read.

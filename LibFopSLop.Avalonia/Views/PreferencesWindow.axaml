@@ -49,7 +49,7 @@
   </Window.Resources>
   <DockPanel Margin="20">
     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-      <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="260" PlaceholderText="Find a setting" VerticalAlignment="Center"
+      <TextBox x:Name="SearchBox" services:SayAside.FoundIn="{Binding #SearchResults}" DockPanel.Dock="Right" Width="260" PlaceholderText="Find a setting" VerticalAlignment="Center"
                TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" AutomationProperties.Name="Find a setting"
                AutomationProperties.HelpText="Lists the settings of all pages that have these words. Enter goes to the first one." />
       <TextBlock Text="Preferences" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
@@ -76,7 +76,7 @@
     </StackPanel>
 
     <Panel>
-    <TextBlock x:Name="NothingFound" Text="No setting has these words." Classes="muted" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
+    <TextBlock x:Name="NothingFound" Text="No setting has these words." Classes="muted" IsVisible="False" />
     <ListBox x:Name="SearchResults" IsVisible="False" Tapped="OnResultTapped" AutomationProperties.Name="Settings found">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="services:PreferenceEntry">

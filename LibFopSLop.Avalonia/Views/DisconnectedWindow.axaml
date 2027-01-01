@@ -6,6 +6,7 @@
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource ViewerWindowBackground}"
+        Title="You have been disconnected"
         AutomationProperties.Name="You have been disconnected">
   <StackPanel Margin="24" Spacing="14">
     <TextBlock Text="You have been disconnected"
@@ -29,6 +30,7 @@
               AutomationProperties.HelpText="Signs in again with the same account and keeps the transcript." />
       <Button x:Name="KeepButton" Content="Keep chat open"
               IsDefault="True"
+              IsCancel="True"
               MinWidth="130"
               Click="OnKeepChatClick"
               AutomationProperties.HelpText="Closes this notice and leaves the transcript visible." />

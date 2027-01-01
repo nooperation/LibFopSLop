@@ -50,6 +50,15 @@ public sealed class InventoryMultiSelectionTests
         Assert.Same(folder.ItemNodes[2], Assert.Single(InventoryViewModel.ResolveTargets(set, folder.ItemNodes[2])));
     }
 
+    [Theory]
+    [InlineData(0, "hair", "", "Nothing with \"hair\" in the folders opened so far. The Search tab looks in all of them.")]
+    [InlineData(1, "hair", "Objects", "1 found with \"hair\" (Objects) in the folders opened so far. The Search tab looks in all of them.")]
+    [InlineData(12, "", "Objects", "12 found of the kind Objects in the folders opened so far. The Search tab looks in all of them.")]
+    public void TheFilterSaysHowMuchItFound(int found, string text, string type, string expected)
+    {
+        Assert.Equal(expected, InventoryViewModel.DescribeFilter(found, text, type));
+    }
+
     [Fact]
     public void AfterARemovalTheNextRowIsChosen()
     {
