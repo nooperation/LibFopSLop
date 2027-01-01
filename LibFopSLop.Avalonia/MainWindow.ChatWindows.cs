@@ -1,4 +1,6 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
@@ -11,8 +13,12 @@ public partial class MainWindow
 {
     private readonly List<ChatWindow> _chatWindows = [];
 
-    /// <summary>The window a question goes over: the chat window in use, which may be all that is open.</summary>
-    private Window DialogOwner => _chatWindows.Find(static window => window.IsActive) ?? (Window)this;
+    /// <summary>
+    /// The window a question goes over: the one in use, since the focus goes back to the owner afterwards. Not one that closes by
+    /// itself as soon as something was chosen in it, which would take the question with it.
+    /// </summary>
+    private Window DialogOwner => (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Windows
+        .FirstOrDefault(static window => window is { IsActive: true, IsVisible: true } and not (QuickSwitchWindow or MessagePopupWindow)) ?? this;
 
     /// <summary>Opens a conversation in its own window, or brings that window to the front.</summary>
     internal ChatWindow? OpenChatWindow(ConversationViewModel conversation)

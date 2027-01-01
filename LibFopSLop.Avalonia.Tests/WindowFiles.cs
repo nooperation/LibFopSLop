@@ -13,6 +13,13 @@ namespace LibFopSLop.Avalonia.Tests
                 .Append(Path.Combine(project, "MainWindow.axaml"));
         }
 
+        /// <summary>The code of the windows.</summary>
+        public static IEnumerable<string> AllCode()
+        {
+            var project = Path.Combine(FindRepositoryRoot(), "LibFopSLop.Avalonia");
+            return Directory.EnumerateFiles(Path.Combine(project, "Views"), "*.cs").Concat(Directory.EnumerateFiles(project, "MainWindow*.cs"));
+        }
+
         /// <summary>What the rows of every list and tree show.</summary>
         public static IEnumerable<(string File, string Type)> RowTypes() =>
             All().SelectMany(static file => RowTemplate().Matches(File.ReadAllText(file)).Select(match => (Path.GetFileName(file), match.Groups["type"].Value)));

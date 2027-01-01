@@ -16,6 +16,9 @@ namespace LibFopSLop.Avalonia.Views
         /// <summary>Opens a row: folders follow the single-folder double-click setting, items run their default action.</summary>
         void ActivateFolderRow(InventoryFolderViewModel view, InventoryTreeNodeViewModel row);
 
+        /// <summary>Copy, cut, paste, rename and delete for what is chosen.</summary>
+        bool HandleItemKey(KeyEventArgs e);
+
         /// <summary>Shows the row's context menu (the set menu when the row is part of a multi-selection).</summary>
         void OpenFolderRowMenu(InventoryTreeNodeViewModel row, Control target);
     }
@@ -407,7 +410,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (HandleNavigationKey(view, GalleryRowList, e))
+            if (HandleNavigationKey(view, GalleryRowList, e) || Host?.HandleItemKey(e) == true)
             {
                 return;
             }
@@ -630,7 +633,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (HandleNavigationKey(view, FolderRows, e) || e.KeyModifiers != KeyModifiers.None)
+            if (HandleNavigationKey(view, FolderRows, e) || Host?.HandleItemKey(e) == true || e.KeyModifiers != KeyModifiers.None)
             {
                 return;
             }

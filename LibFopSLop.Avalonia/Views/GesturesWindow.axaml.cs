@@ -259,7 +259,12 @@ namespace LibFopSLop.Avalonia.Views
                 rows.Count == 1 ? $"Move {rows[0].Name} to Trash?" : $"Move {rows.Count} gestures to Trash?",
                 "They become inactive and stay in Trash until you empty it."))
             {
+                var index = GestureList.SelectedIndex;
                 await RunAsync(() => owner.TrashGesturesAsync(rows.Select(static row => row.ItemId).ToArray()));
+                if (GestureList.SelectedItem is null)
+                {
+                    GestureList.ChooseNear(index);
+                }
             }
         }
 

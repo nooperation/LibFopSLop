@@ -179,8 +179,10 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (_owner is not null && Selected is { } entry)
             {
+                var index = EntryList.SelectedIndex;
                 _owner.RemoveTeleportHistoryEntry(entry);
                 Refresh();
+                EntryList.ChooseNear(index);
             }
         }
 

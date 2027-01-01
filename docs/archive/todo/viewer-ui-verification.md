@@ -40,6 +40,17 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Keeping the place** (KP1-KP6, 2027-01-01). All tried live with the keys sent by diagnostics, with folders, notes and stations of the test.
+  - KP1. Avalonia drops the focus when a row is removed or a button is disabled for a moment: a screen reader falls silent and Tab begins at the top.
+    `KeepPlace` gives it to the row that took the place (by item, then by words, then by the chosen row or the number), or back to the button for up to
+    10 s. It never goes to another button by itself; Tab goes on from where the control was. A list uses a row's control for another item, so "the same
+    control" is not "the same row".
+  - KP2. After a removal the next row is chosen (`ChooseNear`), in 14 windows. Not in the poses: choosing one puts the avatar in it.
+  - KP3. **Shift+F10 in the inventory tree opened the menu of the folder around the row**: `FindAncestorOfType` without `includeSelf`. "Move to Trash" there
+    meant the whole folder (it names it and asks). The Current Outfit list had the same line, but falls back to the chosen row.
+  - KP4. Delete works in the inventory tree, and Delete, F2, Ctrl+C, X and V in the folder views. In Trash, Delete deletes for good. Both ask first.
+  - KP5. A question went over the main window, so that the focus was in the nearby chat box afterwards. It goes over the window in use (`DialogOwner`).
+  - KP6. A menu asked for with the keyboard opens at the row (`MenuAtRow`), not at the mouse pointer.
 - **Type to find** (TF1, 2027-01-01). Typing the first letters goes to a row in every list, the inventory tree and the gallery, as the official lists do
   (llscrolllistctrl.cpp:2520-2613, llfolderview.cpp:1354-1478, 1.5 s between letters). The same letter again goes to the next row; accents and
   decorations in front of a name do not matter ("lovers" finds "[LOVERS LANE"). Avalonia's own text search moves the choice but not the focus.

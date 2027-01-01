@@ -1079,7 +1079,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var request = await new AbuseReportWindow(name, isObject).ShowDialog<AbuseReportRequest?>(this);
+        var request = await new AbuseReportWindow(name, isObject).ShowDialog<AbuseReportRequest?>(DialogOwner);
         if (request is not null)
         {
             // Object reports set object_id and leave abuser_id empty (llfloaterreporter.cpp
@@ -6058,7 +6058,7 @@ public partial class MainWindow : Window
                 MessageAllowed: request.IsObject || viewModel.RlvAllowsMessaging(request.TargetId),
                 AskOwner: request.IsObject ? token => viewModel.FindObjectOwnerNameAsync(request.TargetId, token) : null,
                 AskPrices: request.IsObject ? token => viewModel.GetPayChoicesAsync(request.TargetId, token) : null));
-            var result = await window.ShowDialog<PayWindowResult?>(this);
+            var result = await window.ShowDialog<PayWindowResult?>(DialogOwner);
             if (result is not null)
             {
                 // The official viewer names the object in the payment

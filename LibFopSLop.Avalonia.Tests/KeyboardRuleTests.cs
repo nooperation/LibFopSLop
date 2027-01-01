@@ -9,6 +9,9 @@ namespace LibFopSLop.Avalonia.Tests
         [GeneratedRegex(@"<ListBox\b[^>]*\bDoubleTapped=[^>]*>")]
         private static partial Regex OpenedByDoubleClick();
 
+        [GeneratedRegex(@"e\.Source as [\w.:]+\)\?\.FindAncestorOfType<(ListBoxItem|TreeViewItem)>\(\)")]
+        private static partial Regex RowAroundSource();
+
         [GeneratedRegex(@"<Button\b[^>]*Content=""Close""[^>]*>")]
         private static partial Regex CloseButton();
 
@@ -33,6 +36,15 @@ namespace LibFopSLop.Avalonia.Tests
                 var text = File.ReadAllText(file);
                 return Typing().IsMatch(text) && CloseButton().Matches(text).Any(static match => match.Value.Contains("IsDefault", StringComparison.Ordinal));
             }).Select(Path.GetFileName));
+        }
+
+        [Fact]
+        public void AKeyboardMenuIsForTheRowItself()
+        {
+            // With the keyboard the source is the row, and without includeSelf a tree gives the folder around it
+            var files = WindowFiles.AllCode().ToArray();
+            Assert.InRange(files.Length, 100, 1000);
+            Assert.Empty(files.Where(static file => RowAroundSource().IsMatch(File.ReadAllText(file))).Select(Path.GetFileName));
         }
 
         [Theory]

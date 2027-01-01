@@ -126,8 +126,13 @@ namespace LibFopSLop.Avalonia.Services
                 // key: a chord pressed in the control named by keyIn ("focused": where the focus is); leave: that control loses the focus
                 if (ReadString(root, "keyIn", string.Empty) is { Length: > 0 } typedIn)
                 {
-                    var control = typedIn == "focused" && target.FocusManager?.GetFocusedElement() is Control focused ? focused : RequireControl(target, typedIn);
-                    control.Focus();
+                    // Without a focus the window gets the keys
+                    var control = typedIn == "focused" ? target.FocusManager?.GetFocusedElement() as Control ?? target : RequireControl(target, typedIn);
+                    if (typedIn != "focused")
+                    {
+                        control.Focus();
+                    }
+
                     if (ReadString(root, "key", string.Empty) is { Length: > 0 } chord)
                     {
                         var gesture = KeyGesture.Parse(chord);

@@ -1253,6 +1253,9 @@ Few of these are in the official viewer. They change nothing for other people ex
   something can be typed.
 - **First letters** go to a row in every list and tree (`TypeToFind`, `TypeAhead`), by what a screen reader says for it. A row whose `AccessibleName`
   begins with something else than its name has a `FindText`.
+- **The focus** stays where it was when rows are removed or buttons disabled (`KeepPlace`). After a removal choose the next row with `ChooseNear`,
+  unless choosing does something. Find the row of an event with `FindAncestorOfType<…>(includeSelf: true)`: with the keyboard the row is the source.
+- **Questions** go over `DialogOwner`, the window in use: the focus goes back to the owner.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.

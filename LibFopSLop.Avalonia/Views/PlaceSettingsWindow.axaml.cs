@@ -135,8 +135,10 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (Chosen is { } place)
             {
+                var index = PlaceList.SelectedIndex;
                 _owner?.RemovePlaceSettings(place);
                 Fill(null);
+                PlaceList.ChooseNear(index);
             }
         }
 

@@ -100,7 +100,9 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var rules = selected.OfType<ListBoxItem>().Select(item => item.Tag).OfType<UrlRule>().ToArray();
+            var index = RulesList.SelectedIndex;
             _owner.RemoveUrlRules(rules);
+            RulesList.ChooseNear(index);
             StatusText.Text = rules.Length == 1 ? "Removed one rule." : $"Removed {rules.Length} rules.";
         }
 

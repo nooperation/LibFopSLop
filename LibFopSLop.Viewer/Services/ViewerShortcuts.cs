@@ -26,6 +26,7 @@ namespace LibFopSLop.Avalonia.Services
             new("Anywhere", "Enter", "In a list: do what a double-click on the row does."),
             new("Anywhere", "Shift+F10 / Menu key", "Open the menu of a right-click."),
             new("Anywhere", "Alt+Left / Alt+Right / Backspace", "In the single-folder view of the inventory: back, forward or up a folder."),
+            new("Anywhere", "F2 / Delete / Ctrl+C, X, V", "In the inventory: rename, move to Trash (asks first), copy, cut and paste."),
             new("Anywhere", "Alt+underlined letter", "Open a menu item without a mouse."),
             new("Anywhere", "Escape", "Close a dialog without taking the destructive action."),
 

@@ -110,7 +110,9 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (Selected is { } row)
             {
+                var index = RegionList.SelectedIndex;
                 _owner?.StopWatchingRegion(row.Region.Name);
+                RegionList.ChooseNear(index);
             }
         }
 

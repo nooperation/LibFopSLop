@@ -65,6 +65,8 @@ public partial class App : Application
             RoomForText.Start();
             EscapeCloses.Start();
             TypeToFind.Start();
+            KeepPlace.Start();
+            MenuAtRow.Start();
             NumberBoxNames.Start();
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);

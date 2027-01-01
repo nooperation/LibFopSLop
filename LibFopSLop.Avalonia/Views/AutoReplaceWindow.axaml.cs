@@ -179,7 +179,9 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (SelectedList is { } list && KeywordsBox.SelectedItem is string keyword && list.Replacements.Remove(keyword))
             {
+                var index = KeywordsBox.SelectedIndex;
                 RefreshLists(ListsBox.SelectedIndex);
+                KeywordsBox.ChooseNear(index);
             }
         }
 

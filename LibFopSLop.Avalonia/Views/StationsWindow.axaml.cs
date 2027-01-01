@@ -115,8 +115,10 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (Chosen is { } station)
             {
+                var index = StationList.SelectedIndex;
                 _owner?.RemoveMusicStation(station);
                 Fill(null);
+                StationList.ChooseNear(index);
             }
         }
 

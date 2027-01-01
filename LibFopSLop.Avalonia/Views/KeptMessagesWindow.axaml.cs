@@ -51,7 +51,13 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var rows = owner.FindKeptMessages(FilterBox.Text).Select(message => new KeptMessageRow(message, owner.KeptMessageSender(message))).ToArray();
+            var chosen = Selected().Select(static row => row.Message).ToHashSet();
             MessageList.ItemsSource = rows;
+            foreach (var row in rows.Where(row => chosen.Contains(row.Message)))
+            {
+                MessageList.SelectedItems?.Add(row);
+            }
+
             StatusText.Text = owner.KeptMessageCount == 0 ? "Right-click a chat message and choose Keep this message."
                 : rows.Length == owner.KeptMessageCount ? $"{rows.Length} kept"
                 : $"{rows.Length} of {owner.KeptMessageCount} kept";
@@ -88,7 +94,12 @@ namespace LibFopSLop.Avalonia.Views
             }
         }
 
-        private void OnRemoveClick(object? sender, RoutedEventArgs e) => _owner?.RemoveKeptMessages(Selected().Select(static row => row.Message));
+        private void OnRemoveClick(object? sender, RoutedEventArgs e)
+        {
+            var index = MessageList.SelectedIndex;
+            _owner?.RemoveKeptMessages(Selected().Select(static row => row.Message).ToArray());
+            MessageList.ChooseNear(index);
+        }
 
         private void OnMessageContextRequested(object? sender, ContextRequestedEventArgs e)
         {

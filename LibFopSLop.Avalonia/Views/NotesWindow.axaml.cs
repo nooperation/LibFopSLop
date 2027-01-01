@@ -166,7 +166,9 @@ namespace LibFopSLop.Avalonia.Views
             if (string.IsNullOrWhiteSpace(NoteBox.Text)
                 || await new ConfirmWindow("Delete note", $"Delete \"{owner.FindNotes(null).FirstOrDefault(note => note.Id == id)?.Title}\"?", "Delete", "Cancel").ShowDialog<bool>(this))
             {
+                var index = NoteRows.SelectedIndex;
                 owner.RemoveNote(id);
+                NoteRows.ChooseNear(index);
             }
         }
 

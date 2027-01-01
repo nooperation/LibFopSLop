@@ -793,6 +793,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             var purged = 0;
             var parents = new List<InventoryTreeNodeViewModel>();
+            var next = RowAfter(targets)?.Id;
             try
             {
                 foreach (var node in targets)
@@ -833,8 +834,19 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await ReloadFolderAsync(parent).ConfigureAwait(true);
                 }
 
+                SelectNext(next, parents);
                 Status = status;
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            }
+        }
+
+        /// <summary>Chooses the row next to those that are gone, unless the user has chosen something else meanwhile.</summary>
+        private void SelectNext(Guid? next, List<InventoryTreeNodeViewModel> parents)
+        {
+            if (next is not null && parents.Count > 0 && ReferenceEquals(SelectedNode, parents[0])
+                && parents[0].Children.FirstOrDefault(row => row.Id == next) is { } neighbour)
+            {
+                SelectedNode = neighbour;
             }
         }
 
@@ -2734,6 +2746,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var parents = new List<InventoryTreeNodeViewModel>();
+            var next = RowAfter(targets)?.Id;
             var moved = 0;
             try
             {
@@ -2793,12 +2806,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await ReloadFolderAsync(parent).ConfigureAwait(true);
                 }
 
+                SelectNext(next, parents);
                 Status = status;
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
 
             // The loop ends at the first failure
             return targets.Take(moved).ToList();
+        }
+
+        /// <summary>
+        /// The row that is chosen when these are gone: the next one in the same folder, else the one before, as in
+        /// LLFolderView::removeSelectedItems (llfolderview.cpp:810-831). Null when nothing is left there.
+        /// </summary>
+        internal static InventoryTreeNodeViewModel? RowAfter(IReadOnlyList<InventoryTreeNodeViewModel> removed)
+        {
+            if (removed.Count == 0 || removed[0].ParentFolder is not { } folder)
+            {
+                return null;
+            }
+
+            var gone = removed.ToHashSet();
+            var index = folder.Children.IndexOf(removed[0]);
+            bool Stays(InventoryTreeNodeViewModel row) => row is { IsVisible: true, IsPlaceholder: false, IsLoadMore: false } && gone.Contains(row) == false;
+            return folder.Children.Skip(index + 1).FirstOrDefault(Stays) ?? folder.Children.Take(Math.Max(index, 0)).LastOrDefault(Stays);
         }
 
         /// <summary>

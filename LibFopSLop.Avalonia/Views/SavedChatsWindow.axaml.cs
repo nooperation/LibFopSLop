@@ -281,7 +281,13 @@ namespace LibFopSLop.Avalonia.Views
                 }
             }
 
+            var index = ChatList.SelectedIndex;
+            var shown = ChatList.SelectedItem as SavedChat;
             await ListAsync(news);
+            if (shown is not null && ChatList.Items.OfType<SavedChat>().Any(other => other.Name == shown.Name) == false)
+            {
+                ChatList.ChooseNear(index);
+            }
         }
 
         private void OnSearchClick(object? sender, RoutedEventArgs e)

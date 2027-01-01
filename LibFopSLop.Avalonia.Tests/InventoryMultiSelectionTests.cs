@@ -51,6 +51,19 @@ public sealed class InventoryMultiSelectionTests
     }
 
     [Fact]
+    public void AfterARemovalTheNextRowIsChosen()
+    {
+        var (_, folder) = CreateTree();
+        var rows = folder.Children;
+
+        Assert.Same(rows[1], InventoryViewModel.RowAfter([rows[0]]));
+        Assert.Same(rows[2], InventoryViewModel.RowAfter([rows[0], rows[1]]));
+        Assert.Same(rows[1], InventoryViewModel.RowAfter([rows[2]]));
+        Assert.Null(InventoryViewModel.RowAfter([.. rows]));
+        Assert.Null(InventoryViewModel.RowAfter([]));
+    }
+
+    [Fact]
     public void TrashTakesItemsAndThumbnailsTakeNonRootFoldersToo()
     {
         var (root, folder) = CreateTree();

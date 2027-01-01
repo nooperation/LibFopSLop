@@ -40,7 +40,13 @@ namespace LibFopSLop.Avalonia.Views
         private void Refresh()
         {
             var rows = _owner?.HiddenObjects.Select(entry => new HiddenObjectRow(entry)).ToList() ?? [];
+            var chosen = ObjectList.SelectedItems?.OfType<HiddenObjectRow>().Select(static row => row.Entry.Id).ToHashSet() ?? [];
             ObjectList.ItemsSource = rows;
+            foreach (var row in rows.Where(row => chosen.Contains(row.Entry.Id)))
+            {
+                ObjectList.SelectedItems?.Add(row);
+            }
+
             StatusText.Text = rows.Count == 0
                 ? "Nothing is hidden. Right-click an object and choose Derender to hide it on your screen only."
                 : "These objects are hidden on your screen only.";
@@ -55,10 +61,13 @@ namespace LibFopSLop.Avalonia.Views
 
         private void OnShowClick(object? sender, RoutedEventArgs e)
         {
+            var index = ObjectList.SelectedIndex;
             foreach (var row in ObjectList.SelectedItems?.OfType<HiddenObjectRow>().ToArray() ?? [])
             {
                 _owner?.ShowHiddenObject(row.Entry.Id);
             }
+
+            ObjectList.ChooseNear(index);
         }
 
         private void OnShowAllClick(object? sender, RoutedEventArgs e)

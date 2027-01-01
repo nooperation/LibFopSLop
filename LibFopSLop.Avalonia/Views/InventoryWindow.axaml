@@ -105,6 +105,7 @@
                       SelectionMode="Multiple"
                       DoubleTapped="OnTreeDoubleTapped"
                       KeyDown="OnTreeKeyDown"
+                      SelectionChanged="OnTreeSelectionChanged"
                       ContextRequested="OnTreeContextRequested"
                       AutomationProperties.Name="Inventory folders and items"
                       AutomationProperties.HelpText="Use the arrow keys to move through folders. Right expands a folder and loads its items. Press Enter to open or toggle an item. Right-click a row for its actions.">

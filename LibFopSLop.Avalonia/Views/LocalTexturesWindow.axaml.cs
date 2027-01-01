@@ -66,8 +66,14 @@ namespace LibFopSLop.Avalonia.Views
         private void Refresh(Guid? select)
         {
             var rows = LocalTextureRegistry.Shared.Snapshot().Select(unit => new Row(unit)).ToArray();
+            var index = UnitList.SelectedIndex;
             UnitList.ItemsSource = rows;
-            UnitList.SelectedItem = rows.FirstOrDefault(row => row.Unit.TrackingId == select) ?? rows.LastOrDefault();
+            UnitList.SelectedItem = rows.FirstOrDefault(row => row.Unit.TrackingId == select);
+            if (UnitList.SelectedItem is null)
+            {
+                UnitList.ChooseNear(Math.Max(index, 0));
+            }
+
             RemoveButton.IsEnabled = rows.Length > 0;
             UseButton.IsEnabled = rows.Length > 0;
             if (rows.Length == 0)

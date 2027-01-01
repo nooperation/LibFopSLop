@@ -200,8 +200,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>()?.DataContext as InventoryTreeNodeViewModel
-                ?? (e.Source as TreeViewItem)?.DataContext as InventoryTreeNodeViewModel
+            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true)?.DataContext as InventoryTreeNodeViewModel
                 ?? _viewModel.SelectedNode;
             if (node is null)
             {
@@ -1287,8 +1286,7 @@ namespace LibFopSLop.Avalonia.Views
 
             // Resolve the row from the event source too: a double-click can arrive before the
             // two-way SelectedItem binding has processed the first click.
-            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>()?.DataContext as InventoryTreeNodeViewModel
-                ?? (e.Source as TreeViewItem)?.DataContext as InventoryTreeNodeViewModel
+            var node = (e.Source as Visual)?.FindAncestorOfType<TreeViewItem>(includeSelf: true)?.DataContext as InventoryTreeNodeViewModel
                 ?? _viewModel.SelectedNode;
             if (node is null || node.IsFolder == true)
             {
@@ -1299,48 +1297,52 @@ namespace LibFopSLop.Avalonia.Views
             await _viewModel.ActivateNodeAsync(node);
         }
 
+        /// <summary>The keys for what is chosen in the tree or in a folder view: copy, cut, paste, rename and move to Trash.</summary>
+        public bool HandleItemKey(KeyEventArgs e)
+        {
+            var command = (e.Key, e.KeyModifiers) switch
+            {
+                (Key.C, KeyModifiers.Control) => _viewModel?.CopyClipboardCommand,
+                (Key.X, KeyModifiers.Control) => _viewModel?.CutClipboardCommand,
+                (Key.V, KeyModifiers.Control) => _viewModel?.PasteCommand,
+                (Key.V, KeyModifiers.Control | KeyModifiers.Shift) => (ICommand?)_viewModel?.PasteLinkCommand,
+                (Key.F2, KeyModifiers.None) => _viewModel?.RenameSelectedCommand,
+                // Both ask first. What is in Trash already goes for good
+                (Key.Delete, KeyModifiers.None) when _viewModel?.TrashSelectedCommand.CanExecute(null) == true => _viewModel.TrashSelectedCommand,
+                (Key.Delete, KeyModifiers.None) => _viewModel?.PurgeSelectedCommand,
+                _ => null,
+            };
+            if (command?.CanExecute(null) != true)
+            {
+                return false;
+            }
+
+            e.Handled = true;
+            command.Execute(null);
+            return true;
+        }
+
+        /// <summary>A row that was chosen for the user, as a new folder is, gets the focus when the tree has it: the arrow keys go on from there.</summary>
+        private void OnTreeSelectionChanged(object? sender, SelectionChangedEventArgs e)
+        {
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    if (InventoryTree.SelectedItems.Count == 1 && FocusManager?.GetFocusedElement() is TreeViewItem focused && InventoryTree.IsKeyboardFocusWithin
+                        && InventoryTree.SelectedItem is { } chosen && ReferenceEquals(focused.DataContext, chosen) == false
+                        && InventoryTree.TreeContainerFromItem(chosen) is TreeViewItem { IsEffectivelyVisible: true } row)
+                    {
+                        row.Focus();
+                        row.BringIntoView();
+                    }
+                },
+                DispatcherPriority.Loaded);
+        }
+
         private async void OnTreeKeyDown(object? sender, KeyEventArgs e)
         {
-            if (_viewModel is null)
+            if (_viewModel is null || HandleItemKey(e))
             {
-                return;
-            }
-
-            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
-            {
-                if (e.Key == Key.C && _viewModel.CopyClipboardCommand.CanExecute(null) == true)
-                {
-                    _viewModel.CopyClipboardCommand.Execute(null);
-                    e.Handled = true;
-                    return;
-                }
-
-                if (e.Key == Key.X && _viewModel.CutClipboardCommand.CanExecute(null) == true)
-                {
-                    _viewModel.CutClipboardCommand.Execute(null);
-                    e.Handled = true;
-                    return;
-                }
-
-                if (e.Key == Key.V)
-                {
-                    var paste = e.KeyModifiers.HasFlag(KeyModifiers.Shift) == true
-                        ? _viewModel.PasteLinkCommand
-                        : _viewModel.PasteCommand;
-                    if (paste.CanExecute(null) == true)
-                    {
-                        paste.Execute(null);
-                        e.Handled = true;
-                    }
-
-                    return;
-                }
-            }
-
-            if (e.Key == Key.F2 && e.KeyModifiers == KeyModifiers.None && _viewModel.RenameSelectedCommand.CanExecute(null))
-            {
-                e.Handled = true;
-                _viewModel.RenameSelectedCommand.Execute(null);
                 return;
             }
 
@@ -1360,7 +1362,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            var entry = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>()?.DataContext as OutfitEntryViewModel
+            var entry = (e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.DataContext as OutfitEntryViewModel
                 ?? _viewModel.SelectedOutfitEntry;
             if (entry is null)
             {
