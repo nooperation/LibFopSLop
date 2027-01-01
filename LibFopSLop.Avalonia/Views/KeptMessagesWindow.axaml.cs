@@ -58,9 +58,9 @@ namespace LibFopSLop.Avalonia.Views
                 MessageList.SelectedItems?.Add(row);
             }
 
-            StatusText.Text = owner.KeptMessageCount == 0 ? "Right-click a chat message and choose Keep this message."
+            StatusText.Show(owner.KeptMessageCount == 0 ? "Right-click a chat message and choose Keep this message."
                 : rows.Length == owner.KeptMessageCount ? $"{rows.Length} kept"
-                : $"{rows.Length} of {owner.KeptMessageCount} kept";
+                : $"{rows.Length} of {owner.KeptMessageCount} kept");
             ShowActions();
         }
 
@@ -86,11 +86,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await clipboard.SetTextAsync(string.Join(Environment.NewLine, rows.Select(static row => row.Line)));
-                StatusText.Text = rows.Length == 1 ? "Copied one message." : $"Copied {rows.Length} messages.";
+                StatusText.Show(rows.Length == 1 ? "Copied one message." : $"Copied {rows.Length} messages.");
             }
             catch (Exception exception)
             {
-                StatusText.Text = $"Could not copy: {exception.Message}";
+                StatusText.Show($"Could not copy: {exception.Message}");
             }
         }
 

@@ -44,9 +44,9 @@ namespace LibFopSLop.Avalonia.Views
             var stations = _owner?.MusicStations ?? [];
             StationList.ItemsSource = stations;
             StationList.SelectedItem = chosen ?? stations.FirstOrDefault();
-            StatusText.Text = stations.Count == 0
+            StatusText.Show(stations.Count == 0
                 ? "Add a station by the address of its stream. It plays on wherever you go, until you stop it."
-                : "A station plays on wherever you go, until you stop it.";
+                : "A station plays on wherever you go, until you stop it.");
             UpdateButtons();
         }
 
@@ -71,20 +71,20 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            StatusText.Text = $"Connecting to {station.Name}…";
-            StatusText.Text = await music.PlayStationAsync(station) switch
+            StatusText.Show($"Connecting to {station.Name}…");
+            StatusText.Show(await music.PlayStationAsync(station) switch
             {
                 MusicState.Playing => $"Playing {station.Name}.",
                 MusicState.Blocked => $"{station.Name} is not played: its address is blocked.",
                 MusicState.Stopped => string.Empty,
                 _ => $"{station.Name} could not be played.",
-            };
+            });
         }
 
         private void OnStopClick(object? sender, RoutedEventArgs e)
         {
             _shell?.Music?.Stop();
-            StatusText.Text = "Stopped.";
+            StatusText.Show("Stopped.");
         }
 
         private void OnParcelClick(object? sender, RoutedEventArgs e)
@@ -100,7 +100,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (MusicStation.Create(NameBox.Text, AddressBox.Text) is not { } station)
             {
-                StatusText.Text = "That is not a web address. It begins with http:// or https://.";
+                StatusText.Show("That is not a web address. It begins with http:// or https://.");
                 AddressBox.Focus();
                 return;
             }

@@ -44,9 +44,9 @@ namespace LibFopSLop.Avalonia.Views
                 SongList.SelectedItems?.Add(row);
             }
 
-            StatusText.Text = rows.Length == 0
+            StatusText.Show(rows.Length == 0
                 ? "No songs yet. They appear here while the parcel music plays, if the station names them."
-                : $"{rows.Length} {(rows.Length == 1 ? "song" : "songs")} since the viewer started.";
+                : $"{rows.Length} {(rows.Length == 1 ? "song" : "songs")} since the viewer started.");
             CopyButton.IsEnabled = rows.Length > 0;
             ClearButton.IsEnabled = rows.Length > 0;
         }
@@ -74,11 +74,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await clipboard.SetTextAsync(string.Join(Environment.NewLine, rows.Select(static row => row.Song.Title)));
-                StatusText.Text = rows.Length == 1 ? "Copied one song." : $"Copied {rows.Length} songs.";
+                StatusText.Show(rows.Length == 1 ? "Copied one song." : $"Copied {rows.Length} songs.");
             }
             catch (Exception exception)
             {
-                StatusText.Text = $"Could not copy: {exception.Message}";
+                StatusText.Show($"Could not copy: {exception.Message}");
             }
         }
 

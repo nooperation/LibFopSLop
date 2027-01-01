@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client.Models;
 
@@ -31,7 +32,7 @@ public partial class LocalModelWindow : Window
     {
         _objectId = objectId;
         _objectName = objectName;
-        StatusText.Text = string.Empty;
+        StatusText.Show(string.Empty);
         Fill();
     }
 
@@ -44,12 +45,12 @@ public partial class LocalModelWindow : Window
         }
 
         ChooseButton.IsEnabled = false;
-        StatusText.Text = $"Reading {Path.GetFileName(path)}…";
+        StatusText.Show($"Reading {Path.GetFileName(path)}…");
         var problem = await _owner.PutLocalModelAsync(_objectId, _objectName, path);
         Fill();
         if (problem is not null)
         {
-            StatusText.Text = problem;
+            StatusText.Show(problem);
         }
     }
 
@@ -78,7 +79,7 @@ public partial class LocalModelWindow : Window
         _isFilling = false;
         if (use is not null)
         {
-            StatusText.Text = Describe(use);
+            StatusText.Show(Describe(use));
         }
     }
 
@@ -121,7 +122,7 @@ public partial class LocalModelWindow : Window
     private void OnRemoveClick(object? sender, RoutedEventArgs e)
     {
         _owner?.RemoveLocalModel(_objectId);
-        StatusText.Text = "The object looks as it is again.";
+        StatusText.Show("The object looks as it is again.");
     }
 
     private void OnChoiceChanged(object? sender, SelectionChangedEventArgs e) => Change();

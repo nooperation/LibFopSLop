@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 
@@ -128,11 +129,11 @@ namespace LibFopSLop.Avalonia.Views
                 }
             }
 
-            StatusText.Text = options.Enabled == false
+            StatusText.Show(options.Enabled == false
                 ? "Beacons hidden."
                 : categories == 0
                     ? "Choose at least one object category."
-                    : $"{categories} categor{(categories == 1 ? "y" : "ies")} armed; rescanning observed objects once per second.";
+                    : $"{categories} categor{(categories == 1 ? "y" : "ies")} armed; rescanning observed objects once per second.");
         }
     }
 }

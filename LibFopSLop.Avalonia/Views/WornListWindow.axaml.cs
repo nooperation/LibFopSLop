@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -37,7 +38,7 @@ namespace LibFopSLop.Avalonia.Views
             _agentId = agentId;
             _name = name;
             Title = $"What {name} wears";
-            StatusText.Text = "Reading…";
+            StatusText.Show("Reading…");
             RowList.ItemsSource = null;
             UpdateButtons();
             var rows = await model.LoadWornListAsync(agentId);
@@ -47,12 +48,12 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             RowList.ItemsSource = rows;
-            StatusText.Text = rows switch
+            StatusText.Show(rows switch
             {
                 null => $"{name} is not in view.",
                 [] => $"{name} wears no objects, or they are still loading. Clothing layers and HUDs cannot be seen.",
                 _ => $"{name} wears {rows.Count} object{(rows.Count == 1 ? string.Empty : "s")}. Clothing layers and HUDs cannot be seen.",
-            };
+            });
             UpdateButtons();
         }
 
@@ -81,7 +82,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var lines = RowList.Items.OfType<WornObjectRow>().Select(static row => $"{row.Place}\t{row.Name}\t{row.CreatorName}").ToArray();
             await clipboard.SetTextAsync(string.Join(Environment.NewLine, lines));
-            StatusText.Text = $"Copied {lines.Length} line{(lines.Length == 1 ? string.Empty : "s")}.";
+            StatusText.Show($"Copied {lines.Length} line{(lines.Length == 1 ? string.Empty : "s")}.");
         }
 
         private void OnRefreshClick(object? sender, RoutedEventArgs e) => _ = ShowAsync(_agentId, _name);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Services;
@@ -943,7 +944,7 @@ namespace LibFopSLop.Avalonia.Views
             if (value is null)
             {
                 FaceInfoText.Text = $"Face {face} could not be read.";
-                TextureStatusText.Text = "The simulator did not return the face.";
+                TextureStatusText.Show("The simulator did not return the face.");
                 return;
             }
 
@@ -951,7 +952,7 @@ namespace LibFopSLop.Avalonia.Views
             _faceValue = value;
             RefreshTextureFields(face, value);
             FaceInfoText.Text = $"Face {face} loaded.";
-            TextureStatusText.Text = "Face values loaded from the current object update.";
+            TextureStatusText.Show("Face values loaded from the current object update.");
             await LoadMapsAsync(face, value);
         }
 
@@ -988,16 +989,22 @@ namespace LibFopSLop.Avalonia.Views
         private async void OnApplyClick(object? sender, RoutedEventArgs e)
         {
             WorkOutSums();
-            if (_owner is null || _snapshot is null)
+            if (_owner is null)
             {
+                return;
+            }
+
+            if (_snapshot is null)
+            {
+                SetStatus("The object is not in view any more. Press Refresh to look for it again.");
                 return;
             }
 
             if (_canMove == false && _canModify == false)
             {
                 SetStatus(_rootIds.Count > 1
-                    ? "You need move or modify permission for every selected root."
-                    : "You do not have move or modify permission for this object.");
+                    ? "You may not move or change every one of these objects."
+                    : "You may not move or change this object.");
                 return;
             }
 
@@ -1008,7 +1015,14 @@ namespace LibFopSLop.Avalonia.Views
                 || ObjectTransformFields.TryParseScale(
                     ScaleXBox.Text, ScaleYBox.Text, ScaleZBox.Text, out var scale, out error) == false)
             {
-                SetStatus(error ?? "Enter valid transform values.");
+                // The message begins with the name of the field
+                TextBox[] fields = [PositionXBox, PositionYBox, PositionZBox, RotationXBox, RotationYBox, RotationZBox, ScaleXBox, ScaleYBox, ScaleZBox];
+                if (fields.FirstOrDefault(box => error?.StartsWith(AutomationProperties.GetName(box)?.Replace(" degrees", string.Empty) ?? "-", StringComparison.Ordinal) == true) is { } refused)
+                {
+                    GoTo(refused);
+                }
+
+                SetStatus(error ?? "Enter a position, a rotation and a size.");
                 return;
             }
 
@@ -1040,11 +1054,11 @@ namespace LibFopSLop.Avalonia.Views
                     if (batch.Success)
                     {
                         RefreshFromScene();
-                        SetStatus($"Applied the transform to {_rootIds.Count} roots.");
+                        SetStatus($"Position, rotation and size applied to {_rootIds.Count} objects.");
                     }
                     else
                     {
-                        SetStatus($"Could not apply the transform: {batch.Error}");
+                        SetStatus($"The position, rotation and size were not applied: {batch.Error}");
                     }
                 }
                 else
@@ -1059,11 +1073,11 @@ namespace LibFopSLop.Avalonia.Views
                     if (outcome.Success)
                     {
                         RefreshFromScene();
-                        SetStatus("Applied the transform.");
+                        SetStatus("Position, rotation and size applied.");
                     }
                     else
                     {
-                        SetStatus($"Could not apply the transform: {outcome.Error}");
+                        SetStatus($"The position, rotation and size were not applied: {outcome.Error}");
                     }
                 }
             }
@@ -1118,7 +1132,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadFloat(CopyTurnBox.Text, "turn", -360, 360, out var degrees, out var error) == false)
+            if (TryReadFloat(CopyTurnBox, "turn", -360, 360, out var degrees, out var error) == false)
             {
                 SetStatus(error ?? "The turn has to be a number of degrees.");
                 return;
@@ -1388,22 +1402,22 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             var twistMax = ObjectShapeParameterConversion.TwistMaxDegrees(baseline);
-            if (TryReadFloat(ShapeCutBeginBox.Text, "path cut begin", 0f, 0.98f, out var cutBegin, out var error) == false
-                || TryReadFloat(ShapeCutEndBox.Text, "path cut end", 0.02f, 1f, out var cutEnd, out error) == false
-                || TryReadFloat(ShapeSliceBeginBox.Text, "slice begin", 0f, 0.98f, out var sliceBegin, out error) == false
-                || TryReadFloat(ShapeSliceEndBox.Text, "slice end", 0.02f, 1f, out var sliceEnd, out error) == false
-                || TryReadFloat(ShapeHollowBox.Text, "hollow", 0f, 1f, out var hollow, out error) == false
-                || TryReadFloat(ShapeTwistBeginBox.Text, "twist begin", -twistMax, twistMax, out var twistBegin, out error) == false
-                || TryReadFloat(ShapeTwistBox.Text, "twist end", -twistMax, twistMax, out var twist, out error) == false
-                || TryReadFloat(ShapeTaperXBox.Text, "taper X", -1f, 1f, out var taperX, out error) == false
-                || TryReadFloat(ShapeTaperYBox.Text, "taper Y", -1f, 1f, out var taperY, out error) == false
-                || TryReadFloat(ShapeShearXBox.Text, "top shear X", -0.5f, 0.5f, out var shearX, out error) == false
-                || TryReadFloat(ShapeShearYBox.Text, "top shear Y", -0.5f, 0.5f, out var shearY, out error) == false
-                || TryReadFloat(ShapeHoleSizeXBox.Text, "hole size X", 0f, 1f, out var holeX, out error) == false
-                || TryReadFloat(ShapeHoleSizeYBox.Text, "hole size Y", 0f, 1f, out var holeY, out error) == false
-                || TryReadFloat(ShapeRevolutionsBox.Text, "revolutions", 1f, 4f, out var revolutions, out error) == false
-                || TryReadFloat(ShapeSkewBox.Text, "skew", -1f, 1f, out var skew, out error) == false
-                || TryReadFloat(ShapeRadiusOffsetBox.Text, "radius offset", -1f, 1f, out var radiusOffset, out error) == false)
+            if (TryReadFloat(ShapeCutBeginBox, "path cut begin", 0f, 0.98f, out var cutBegin, out var error) == false
+                || TryReadFloat(ShapeCutEndBox, "path cut end", 0.02f, 1f, out var cutEnd, out error) == false
+                || TryReadFloat(ShapeSliceBeginBox, "slice begin", 0f, 0.98f, out var sliceBegin, out error) == false
+                || TryReadFloat(ShapeSliceEndBox, "slice end", 0.02f, 1f, out var sliceEnd, out error) == false
+                || TryReadFloat(ShapeHollowBox, "hollow", 0f, 1f, out var hollow, out error) == false
+                || TryReadFloat(ShapeTwistBeginBox, "twist begin", -twistMax, twistMax, out var twistBegin, out error) == false
+                || TryReadFloat(ShapeTwistBox, "twist end", -twistMax, twistMax, out var twist, out error) == false
+                || TryReadFloat(ShapeTaperXBox, "taper X", -1f, 1f, out var taperX, out error) == false
+                || TryReadFloat(ShapeTaperYBox, "taper Y", -1f, 1f, out var taperY, out error) == false
+                || TryReadFloat(ShapeShearXBox, "top shear X", -0.5f, 0.5f, out var shearX, out error) == false
+                || TryReadFloat(ShapeShearYBox, "top shear Y", -0.5f, 0.5f, out var shearY, out error) == false
+                || TryReadFloat(ShapeHoleSizeXBox, "hole size X", 0f, 1f, out var holeX, out error) == false
+                || TryReadFloat(ShapeHoleSizeYBox, "hole size Y", 0f, 1f, out var holeY, out error) == false
+                || TryReadFloat(ShapeRevolutionsBox, "revolutions", 1f, 4f, out var revolutions, out error) == false
+                || TryReadFloat(ShapeSkewBox, "skew", -1f, 1f, out var skew, out error) == false
+                || TryReadFloat(ShapeRadiusOffsetBox, "radius offset", -1f, 1f, out var radiusOffset, out error) == false)
             {
                 SetStatus(error ?? "Enter valid shape parameter values.");
                 return;
@@ -1456,13 +1470,13 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadByte(LightRedBox.Text, "light red", out var red, out var error) == false
-                || TryReadByte(LightGreenBox.Text, "light green", out var green, out error) == false
-                || TryReadByte(LightBlueBox.Text, "light blue", out var blue, out error) == false
-                || TryReadByte(LightAlphaBox.Text, "light alpha", out var alpha, out error) == false
-                || TryReadFloat(LightRadiusBox.Text, "light radius", ObjectLight.MinimumRadius, ObjectLight.MaximumRadius, out var radius, out error) == false
-                || TryReadFloat(LightCutoffBox.Text, "light cutoff", ObjectLight.MinimumCutoff, ObjectLight.MaximumCutoff, out var cutoff, out error) == false
-                || TryReadFloat(LightFalloffBox.Text, "light falloff", ObjectLight.MinimumFalloff, ObjectLight.MaximumFalloff, out var falloff, out error) == false)
+            if (TryReadByte(LightRedBox, "light red", out var red, out var error) == false
+                || TryReadByte(LightGreenBox, "light green", out var green, out error) == false
+                || TryReadByte(LightBlueBox, "light blue", out var blue, out error) == false
+                || TryReadByte(LightAlphaBox, "light alpha", out var alpha, out error) == false
+                || TryReadFloat(LightRadiusBox, "light radius", ObjectLight.MinimumRadius, ObjectLight.MaximumRadius, out var radius, out error) == false
+                || TryReadFloat(LightCutoffBox, "light cutoff", ObjectLight.MinimumCutoff, ObjectLight.MaximumCutoff, out var cutoff, out error) == false
+                || TryReadFloat(LightFalloffBox, "light falloff", ObjectLight.MinimumFalloff, ObjectLight.MaximumFalloff, out var falloff, out error) == false)
             {
                 SetStatus(error ?? "Enter valid light values.");
                 return;
@@ -1513,14 +1527,14 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadFloat(FlexTensionBox.Text, "tension", 0, ObjectFlexible.MaximumTension, out var tension, out var error) == false
-                || TryReadFloat(FlexAirFrictionBox.Text, "air friction", 0, ObjectFlexible.MaximumAirFriction, out var airFriction, out error) == false
-                || TryReadFloat(FlexGravityBox.Text, "gravity", ObjectFlexible.MinimumGravity, ObjectFlexible.MaximumGravity, out var gravity, out error) == false
-                || TryReadFloat(FlexWindBox.Text, "wind sensitivity", 0, ObjectFlexible.MaximumWindSensitivity, out var wind, out error) == false
-                || TryReadFloat(FlexSoftnessBox.Text, "softness", 0, 3, out var softness, out error) == false
-                || TryReadFloat(FlexForceXBox.Text, "force X", -10, 10, out var forceX, out error) == false
-                || TryReadFloat(FlexForceYBox.Text, "force Y", -10, 10, out var forceY, out error) == false
-                || TryReadFloat(FlexForceZBox.Text, "force Z", -10, 10, out var forceZ, out error) == false)
+            if (TryReadFloat(FlexTensionBox, "tension", 0, ObjectFlexible.MaximumTension, out var tension, out var error) == false
+                || TryReadFloat(FlexAirFrictionBox, "air friction", 0, ObjectFlexible.MaximumAirFriction, out var airFriction, out error) == false
+                || TryReadFloat(FlexGravityBox, "gravity", ObjectFlexible.MinimumGravity, ObjectFlexible.MaximumGravity, out var gravity, out error) == false
+                || TryReadFloat(FlexWindBox, "wind sensitivity", 0, ObjectFlexible.MaximumWindSensitivity, out var wind, out error) == false
+                || TryReadFloat(FlexSoftnessBox, "softness", 0, 3, out var softness, out error) == false
+                || TryReadFloat(FlexForceXBox, "force X", -10, 10, out var forceX, out error) == false
+                || TryReadFloat(FlexForceYBox, "force Y", -10, 10, out var forceY, out error) == false
+                || TryReadFloat(FlexForceZBox, "force Z", -10, 10, out var forceZ, out error) == false)
             {
                 SetStatus(error ?? "Enter valid flexible-path values.");
                 return;
@@ -1582,21 +1596,21 @@ namespace LibFopSLop.Avalonia.Views
             string? error = null;
             if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
             {
-                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                MediaStatusText.Show(error ?? "Select an object and a face first.");
                 return;
             }
 
-            MediaStatusText.Text = "Loading media…";
+            MediaStatusText.Show("Loading media…");
             var media = await _owner.LoadObjectMediaAsync(_objectId);
             if (media is null)
             {
-                MediaStatusText.Text = "The region did not return the object's media.";
+                MediaStatusText.Show("The region did not return the object's media.");
                 return;
             }
 
             var entry = face < media.Faces.Count ? media.Faces[face] : ObjectMediaEntry.None;
             ShowMediaEntry(face, entry, media.Faces.Count);
-            MediaStatusText.Text = string.Empty;
+            MediaStatusText.Show(string.Empty);
         }
 
         private void ShowMediaEntry(int face, ObjectMediaEntry entry, int faceCount)
@@ -1621,7 +1635,7 @@ namespace LibFopSLop.Avalonia.Views
             string? error = null;
             if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
             {
-                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                MediaStatusText.Show(error ?? "Select an object and a face first.");
                 return;
             }
 
@@ -1629,7 +1643,7 @@ namespace LibFopSLop.Avalonia.Views
             var current = (MediaCurrentUrlBox.Text ?? string.Empty).Trim();
             if (home.Length == 0 && current.Length == 0)
             {
-                MediaStatusText.Text = "Enter a home URL, or use Remove media.";
+                MediaStatusText.Show("Enter a home URL, or use Remove media.");
                 return;
             }
 
@@ -1655,7 +1669,7 @@ namespace LibFopSLop.Avalonia.Views
             string? error = null;
             if (_owner is null || _objectId == Guid.Empty || TryReadFace(FaceBox.Text, out var face, out error) == false)
             {
-                MediaStatusText.Text = error ?? "Select an object and a face first.";
+                MediaStatusText.Show(error ?? "Select an object and a face first.");
                 return;
             }
 
@@ -1666,18 +1680,18 @@ namespace LibFopSLop.Avalonia.Views
         {
             ApplyMediaButton.IsEnabled = false;
             RemoveMediaButton.IsEnabled = false;
-            MediaStatusText.Text = "Sending media…";
+            MediaStatusText.Show("Sending media…");
             try
             {
                 var outcome = await _owner!.ApplyObjectMediaFaceAsync(_objectId, face, entry);
                 if (outcome.Success && outcome.Media is { } media)
                 {
                     ShowMediaEntry(face, face < media.Faces.Count ? media.Faces[face] : ObjectMediaEntry.None, media.Faces.Count);
-                    MediaStatusText.Text = $"{done} {face}; the region confirmed it (media version {media.Version}).";
+                    MediaStatusText.Show($"{done} {face}; the region confirmed it (media version {media.Version}).");
                 }
                 else
                 {
-                    MediaStatusText.Text = $"Could not update the media: {outcome.Error}";
+                    MediaStatusText.Show($"Could not update the media: {outcome.Error}");
                 }
             }
             finally
@@ -1718,16 +1732,16 @@ namespace LibFopSLop.Avalonia.Views
 
             if (TryReadFace(FaceBox.Text, out var face, out var error) == false
                 || TryReadGuid(TextureIdBox.Text, out var textureId, out error) == false
-                || TryReadByte(ColorRedBox.Text, "red", out var red, out error) == false
-                || TryReadByte(ColorGreenBox.Text, "green", out var green, out error) == false
-                || TryReadByte(ColorBlueBox.Text, "blue", out var blue, out error) == false
-                || TryReadFloat(TransparencyBox.Text, "transparency", 0, 100, out var transparency, out error) == false
-                || TryReadFloat(GlowBox.Text, "glow", 0, 1, out var glow, out error) == false
-                || TryReadFloat(OffsetSBox.Text, "offset S", -1, 1, out var offsetS, out error) == false
-                || TryReadFloat(OffsetTBox.Text, "offset T", -1, 1, out var offsetT, out error) == false
-                || TryReadFloat(ScaleSBox.Text, "scale S", -1000, 1000, out var scaleS, out error) == false
-                || TryReadFloat(ScaleTBox.Text, "scale T", -1000, 1000, out var scaleT, out error) == false
-                || TryReadFloat(TextureRotationBox.Text, "rotation", -360, 360, out var rotation, out error) == false)
+                || TryReadByte(ColorRedBox, "red", out var red, out error) == false
+                || TryReadByte(ColorGreenBox, "green", out var green, out error) == false
+                || TryReadByte(ColorBlueBox, "blue", out var blue, out error) == false
+                || TryReadFloat(TransparencyBox, "transparency", 0, 100, out var transparency, out error) == false
+                || TryReadFloat(GlowBox, "glow", 0, 1, out var glow, out error) == false
+                || TryReadFloat(OffsetSBox, "offset S", -1, 1, out var offsetS, out error) == false
+                || TryReadFloat(OffsetTBox, "offset T", -1, 1, out var offsetT, out error) == false
+                || TryReadFloat(ScaleSBox, "scale S", -1000, 1000, out var scaleS, out error) == false
+                || TryReadFloat(ScaleTBox, "scale T", -1000, 1000, out var scaleT, out error) == false
+                || TryReadFloat(TextureRotationBox, "rotation", -360, 360, out var rotation, out error) == false)
             {
                 SetStatus(error ?? "Enter valid face values.");
                 return;
@@ -1804,7 +1818,7 @@ namespace LibFopSLop.Avalonia.Views
                     _pbrMaterial = null;
                     _pbrLoadedFace = -1;
                     PbrFaceInfoText.Text = $"Face {face} has no base PBR material.";
-                    PbrStatusText.Text = "Overrides require a base material on this face.";
+                    PbrStatusText.Show("Overrides require a base material on this face.");
                     SetPbrEditable(false);
                     return;
                 }
@@ -1814,9 +1828,9 @@ namespace LibFopSLop.Avalonia.Views
                 RefreshPbrFields(loaded);
                 SetPbrEditable(_canModify);
                 PbrFaceInfoText.Text = $"Face {face} loaded ({(loaded.HasOverride ? "override" : "base material")}).";
-                PbrStatusText.Text = loaded.MaterialId == Guid.Empty || loaded.MaterialId == MaterialCodec.BlankAssetId
+                PbrStatusText.Show(loaded.MaterialId == Guid.Empty || loaded.MaterialId == MaterialCodec.BlankAssetId
                     ? "The face uses the default PBR material."
-                    : $"Base material {loaded.MaterialId:D}.";
+                    : $"Base material {loaded.MaterialId:D}.");
             }
             catch (Exception exception) when (exception is GridException or FormatException
                 or InvalidOperationException or HttpRequestException)
@@ -1824,7 +1838,7 @@ namespace LibFopSLop.Avalonia.Views
                 _pbrMaterial = null;
                 _pbrLoadedFace = -1;
                 PbrFaceInfoText.Text = $"PBR face {face} could not be loaded.";
-                PbrStatusText.Text = exception.Message;
+                PbrStatusText.Show(exception.Message);
                 SetPbrEditable(false);
             }
         }
@@ -1896,7 +1910,7 @@ namespace LibFopSLop.Avalonia.Views
                     {
                         SelectChoice(stateBox, PbrTextureState.Texture);
                         textureBox.Text = assetId.ToString("D");
-                        PbrStatusText.Text = $"Picked texture {assetId:D}.";
+                        PbrStatusText.Show($"Picked texture {assetId:D}.");
                     }
                 },
                 slot);
@@ -1920,7 +1934,7 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     SelectChoice(stateBox, PbrTextureState.Texture);
                     textureBox.Text = worldId.ToString("D");
-                    PbrStatusText.Text = "Picked a local texture; it is seen only in this viewer.";
+                    PbrStatusText.Show("Picked a local texture; it is seen only in this viewer.");
                 }
             });
             window.Show(this);
@@ -1952,7 +1966,7 @@ namespace LibFopSLop.Avalonia.Views
                 assetId =>
                 {
                     PbrMaterialIdBox.Text = assetId.ToString("D");
-                    PbrStatusText.Text = "Picked a base material; press Assign to apply it.";
+                    PbrStatusText.Show("Picked a base material; press Assign to apply it.");
                 },
                 CurrentName());
             window.Show(this);
@@ -1962,7 +1976,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (Guid.TryParse(PbrMaterialIdBox.Text, out var assetId) == false || assetId == Guid.Empty)
             {
-                PbrStatusText.Text = "Pick a material asset first.";
+                PbrStatusText.Show("Pick a material asset first.");
                 return;
             }
 
@@ -1982,7 +1996,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false && PbrEveryFaceCheck.IsChecked != true)
             {
-                PbrStatusText.Text = error ?? "Enter a valid face.";
+                PbrStatusText.Show(error ?? "Enter a valid face.");
                 return;
             }
 
@@ -1993,7 +2007,7 @@ namespace LibFopSLop.Avalonia.Views
                 await LoadPbrFaceAsync();
             }
 
-            PbrStatusText.Text = Describe(outcome, assetId == Guid.Empty ? "PBR material removal" : "PBR base material");
+            PbrStatusText.Show(Describe(outcome, assetId == Guid.Empty ? "PBR material removal" : "PBR base material"));
         }
 
         private async void OnPbrApplyClick(object? sender, RoutedEventArgs e)
@@ -2006,13 +2020,13 @@ namespace LibFopSLop.Avalonia.Views
 
             if (TryReadPbrMaterial(out var material, out var face, out var error) == false)
             {
-                PbrStatusText.Text = error ?? "Enter valid PBR values.";
+                PbrStatusText.Show(error ?? "Enter valid PBR values.");
                 return;
             }
 
             var targets = _rootIds.Count > 0 ? _rootIds : [_objectId];
             var outcome = await _owner.ApplyPbrFaceMaterialAsync(targets, face, material, _owner.SessionToken);
-            PbrStatusText.Text = Describe(outcome, "PBR override");
+            PbrStatusText.Show(Describe(outcome, "PBR override"));
             if (outcome.Success)
             {
                 // Show exactly what was sent; the simulator's override stream may arrive later.
@@ -2030,7 +2044,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (TryReadFace(PbrFaceBox.Text, out var face, out var error) == false)
             {
-                PbrStatusText.Text = error ?? "Enter a valid face.";
+                PbrStatusText.Show(error ?? "Enter a valid face.");
                 return;
             }
 
@@ -2041,7 +2055,7 @@ namespace LibFopSLop.Avalonia.Views
                 await LoadPbrFaceAsync();
             }
 
-            PbrStatusText.Text = Describe(outcome, "PBR override clear");
+            PbrStatusText.Show(Describe(outcome, "PBR override clear"));
         }
 
         private bool TryReadPbrMaterial(
@@ -2051,16 +2065,16 @@ namespace LibFopSLop.Avalonia.Views
         {
             material = PbrMaterialOverride.Default;
             if (TryReadFace(PbrFaceBox.Text, out face, out error) == false
-                || TryReadUnit(PbrRedBox.Text, "base color red", out var red, out error) == false
-                || TryReadUnit(PbrGreenBox.Text, "base color green", out var green, out error) == false
-                || TryReadUnit(PbrBlueBox.Text, "base color blue", out var blue, out error) == false
-                || TryReadUnit(PbrAlphaBox.Text, "base color alpha", out var alpha, out error) == false
-                || TryReadUnit(PbrMetallicBox.Text, "metallic", out var metallic, out error) == false
-                || TryReadUnit(PbrRoughnessBox.Text, "roughness", out var roughness, out error) == false
-                || TryReadUnit(PbrEmissiveRedBox.Text, "emissive red", out var emissiveRed, out error) == false
-                || TryReadUnit(PbrEmissiveGreenBox.Text, "emissive green", out var emissiveGreen, out error) == false
-                || TryReadUnit(PbrEmissiveBlueBox.Text, "emissive blue", out var emissiveBlue, out error) == false
-                || TryReadUnit(PbrCutoffBox.Text, "alpha cutoff", out var cutoff, out error) == false
+                || TryReadUnit(PbrRedBox, "base color red", out var red, out error) == false
+                || TryReadUnit(PbrGreenBox, "base color green", out var green, out error) == false
+                || TryReadUnit(PbrBlueBox, "base color blue", out var blue, out error) == false
+                || TryReadUnit(PbrAlphaBox, "base color alpha", out var alpha, out error) == false
+                || TryReadUnit(PbrMetallicBox, "metallic", out var metallic, out error) == false
+                || TryReadUnit(PbrRoughnessBox, "roughness", out var roughness, out error) == false
+                || TryReadUnit(PbrEmissiveRedBox, "emissive red", out var emissiveRed, out error) == false
+                || TryReadUnit(PbrEmissiveGreenBox, "emissive green", out var emissiveGreen, out error) == false
+                || TryReadUnit(PbrEmissiveBlueBox, "emissive blue", out var emissiveBlue, out error) == false
+                || TryReadUnit(PbrCutoffBox, "alpha cutoff", out var cutoff, out error) == false
                 || TryReadPbrTexture(
                     PbrBaseColorTextureStateBox, PbrBaseColorTextureBox, _pbrMaterial?.BaseColorTexture,
                     "base color texture", out var baseColorTexture, out error) == false
@@ -2132,9 +2146,9 @@ namespace LibFopSLop.Avalonia.Views
             return true;
         }
 
-        private static bool TryReadUnit(string? text, string label, out float value, out string? error)
+        private static bool TryReadUnit(TextBox box, string label, out float value, out string? error)
         {
-            return TryReadFloat(text, label, 0f, 1f, out value, out error);
+            return TryReadFloat(box, label, 0f, 1f, out value, out error);
         }
 
         private void SetPbrEditable(bool editable)
@@ -2210,7 +2224,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void SetStatus(string message)
         {
-            StatusText.Text = message;
+            StatusText.Show(message);
         }
 
         private static string Describe(MainViewModel.ObjectEditOutcome outcome, string label)
@@ -2272,10 +2286,18 @@ namespace LibFopSLop.Avalonia.Views
             return true;
         }
 
-        private static bool TryReadByte(string? text, string label, out byte value, out string? error)
+        /// <summary>To the field that was refused, with its text selected, so that the right value can be written at once.</summary>
+        private static void GoTo(TextBox box)
         {
-            if (byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) == false)
+            box.Focus(NavigationMethod.Directional);
+            box.SelectAll();
+        }
+
+        private static bool TryReadByte(TextBox box, string label, out byte value, out string? error)
+        {
+            if (byte.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value) == false)
             {
+                GoTo(box);
                 error = $"Enter a {label} value from 0 to 255.";
                 return false;
             }
@@ -2285,18 +2307,19 @@ namespace LibFopSLop.Avalonia.Views
         }
 
         private static bool TryReadFloat(
-            string? text,
+            TextBox box,
             string label,
             float minimum,
             float maximum,
             out float value,
             out string? error)
         {
-            if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) == false
+            if (float.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) == false
                 || float.IsFinite(value) == false
                 || value < minimum
                 || value > maximum)
             {
+                GoTo(box);
                 error = $"Enter a {label} value from {Format(minimum)} to {Format(maximum)}.";
                 return false;
             }

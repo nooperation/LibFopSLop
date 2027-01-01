@@ -39,9 +39,9 @@ namespace LibFopSLop.Avalonia.Views
             HitList.SelectionChanged += OnHitSelected;
             Opened += (_, _) => QueryBox.Focus();
             Closed += (_, _) => _search?.Cancel();
-            StatusText.Text = Directory.Exists(folder)
+            StatusText.Show(Directory.Exists(folder)
                 ? "Type a word or phrase and press Enter."
-                : "There are no saved chats. Turn on chat logging in Preferences to keep them.";
+                : "There are no saved chats. Turn on chat logging in Preferences to keep them.");
         }
 
         public string Folder => _folder;
@@ -56,7 +56,7 @@ namespace LibFopSLop.Avalonia.Views
 
             _search?.Cancel();
             var search = _search = new CancellationTokenSource();
-            StatusText.Text = "Searching…";
+            StatusText.Show("Searching…");
             HitList.ItemsSource = null;
             ContextBox.Text = string.Empty;
             try
@@ -72,11 +72,11 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 HitList.ItemsSource = result.Hits.Select(hit => new ChatLogHitRow(hit)).ToList();
-                StatusText.Text = result.Truncated
+                StatusText.Show(result.Truncated
                     ? $"The newest {result.Hits.Count} lines are shown; there are more. Add a word to narrow it down."
                     : result.Hits.Count == 0
                         ? $"Nothing found in {result.FilesRead} saved chats."
-                        : $"{result.Hits.Count} {(result.Hits.Count == 1 ? "line" : "lines")} found in {result.FilesRead} saved chats.";
+                        : $"{result.Hits.Count} {(result.Hits.Count == 1 ? "line" : "lines")} found in {result.FilesRead} saved chats.");
             }
             catch (OperationCanceledException)
             {
@@ -84,7 +84,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = "The saved chats could not be read: " + exception.Message;
+                StatusText.Show("The saved chats could not be read: " + exception.Message);
             }
         }
 

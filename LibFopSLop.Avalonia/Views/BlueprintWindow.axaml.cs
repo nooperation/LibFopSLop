@@ -40,7 +40,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (owner.PlaceInFront(_blueprint.Bounds().Size) is not { } place)
             {
-                StatusText.Text = "Sign in first.";
+                StatusText.Show("Sign in first.");
                 return;
             }
 
@@ -51,19 +51,19 @@ namespace LibFopSLop.Avalonia.Views
             Progress.Maximum = _blueprint.PartCount;
             Progress.Value = 0;
             Progress.IsVisible = true;
-            StatusText.Text = "Building…";
+            StatusText.Show("Building…");
             try
             {
                 var roots = await owner.BuildObjectsAsync(_blueprint, place, new Progress<BlueprintProgress>(ShowProgress), building.Token);
-                StatusText.Text = roots.Count == 1 ? "Built. It stands in front of you." : $"Built {roots.Count} objects. They stand in front of you.";
+                StatusText.Show(roots.Count == 1 ? "Built. It stands in front of you." : $"Built {roots.Count} objects. They stand in front of you.");
             }
             catch (OperationCanceledException)
             {
-                StatusText.Text = "Cancelled. What was built is in the Trash.";
+                StatusText.Show("Cancelled. What was built is in the Trash.");
             }
             catch (Exception exception)
             {
-                StatusText.Text = ErrorText.Describe(exception);
+                StatusText.Show(ErrorText.Describe(exception));
             }
             finally
             {
@@ -79,7 +79,7 @@ namespace LibFopSLop.Avalonia.Views
             Progress.Value = progress.Done;
             if (_building is { IsCancellationRequested: false })
             {
-                StatusText.Text = $"Building… {progress.Done} of {progress.Total} parts";
+                StatusText.Show($"Building… {progress.Done} of {progress.Total} parts");
             }
         }
 
@@ -87,7 +87,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (_building is { } building)
             {
-                StatusText.Text = "Stopping and clearing away…";
+                StatusText.Show("Stopping and clearing away…");
                 building.Cancel();
                 return;
             }

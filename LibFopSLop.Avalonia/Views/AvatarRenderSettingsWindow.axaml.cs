@@ -138,7 +138,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            SearchStatus.Text = "Searching...";
+            SearchStatus.Show("Searching...");
             try
             {
                 var matches = await _owner.SearchResidentsForPickerAsync(SearchBox.Text.Trim(), _closed.Token).ConfigureAwait(true);
@@ -148,14 +148,14 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 SearchResults.ItemsSource = matches.Select(match => new RenderExceptionRow(match.Id, match.Name, string.Empty)).ToArray();
-                SearchStatus.Text = matches.Count == 0 ? "No one found." : string.Empty;
+                SearchStatus.Show(matches.Count == 0 ? "No one found." : string.Empty);
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception error)
             {
-                SearchStatus.Text = ErrorText.Describe(error);
+                SearchStatus.Show(ErrorText.Describe(error));
             }
         }
 

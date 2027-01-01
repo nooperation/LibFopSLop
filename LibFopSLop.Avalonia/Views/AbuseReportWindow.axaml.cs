@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -50,7 +51,7 @@ namespace LibFopSLop.Avalonia.Views
             var summary = SummaryBox.Text?.Trim() ?? string.Empty;
             if (summary.Length == 0)
             {
-                ErrorText.Text = "Enter a short summary of the problem.";
+                ErrorText.Show("Enter a short summary of the problem.");
                 ErrorText.IsVisible = true;
                 SummaryBox.Focus();
                 return;

@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
 
@@ -60,8 +61,8 @@ namespace LibFopSLop.Avalonia.Views
             var changed = _rows.Count(static row => row.IsChanged);
             var bad = _rows.Count(static row => row.HasProblem);
             RenameButton.IsEnabled = changed > 0 && bad == 0;
-            StatusText.Text = (bad > 0 ? $"{(bad == 1 ? "1 new name" : $"{bad:N0} new names")} cannot be used. {_rows.First(static row => row.HasProblem).Problem}" : changed == 0 ? "Nothing changes yet." : $"{changed:N0} of {_rows.Count:N0} get another name.")
-                + (_leftOut > 0 ? $" {_leftOut:N0} left out: links, calling cards, system folders and what you may not change keep their names." : string.Empty);
+            StatusText.Show((bad > 0 ? $"{(bad == 1 ? "1 new name" : $"{bad:N0} new names")} cannot be used. {_rows.First(static row => row.HasProblem).Problem}" : changed == 0 ? "Nothing changes yet." : $"{changed:N0} of {_rows.Count:N0} get another name.")
+                + (_leftOut > 0 ? $" {_leftOut:N0} left out: links, calling cards, system folders and what you may not change keep their names." : string.Empty));
         }
 
         private async void OnRenameClick(object? sender, RoutedEventArgs e)
@@ -79,7 +80,7 @@ namespace LibFopSLop.Avalonia.Views
             {
                 if (_isRenaming)
                 {
-                    StatusText.Text = $"Renaming, {done:N0} of {rows.Count:N0}…";
+                    StatusText.Show($"Renaming, {done:N0} of {rows.Count:N0}…");
                 }
             }), _closed.Token);
             _isRenaming = false;
@@ -91,7 +92,7 @@ namespace LibFopSLop.Avalonia.Views
 
             CloseButton.Content = "Close";
             ShowPreview();
-            StatusText.Text = $"Renamed {renamed:N0} of {rows.Count:N0}. {error}";
+            StatusText.Show($"Renamed {renamed:N0} of {rows.Count:N0}. {error}");
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();

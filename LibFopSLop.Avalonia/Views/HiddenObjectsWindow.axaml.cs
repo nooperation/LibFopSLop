@@ -47,9 +47,9 @@ namespace LibFopSLop.Avalonia.Views
                 ObjectList.SelectedItems?.Add(row);
             }
 
-            StatusText.Text = rows.Count == 0
+            StatusText.Show(rows.Count == 0
                 ? "Nothing is hidden. Right-click an object and choose Derender to hide it on your screen only."
-                : "These objects are hidden on your screen only.";
+                : "These objects are hidden on your screen only.");
             UpdateButtons();
         }
 

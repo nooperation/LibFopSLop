@@ -165,7 +165,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             Store.Enabled = EnabledBox.IsChecked == true;
-            StatusText.Text = Store.Enabled && Store.Sets.Count == 0 ? "Make or import a set first." : string.Empty;
+            StatusText.Show(Store.Enabled && Store.Sets.Count == 0 ? "Make or import a set first." : string.Empty);
             _owner.ApplyAnimationOverrideChange();
         }
 
@@ -200,7 +200,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (Store.Find(name) is { } other && ReferenceEquals(other, set) == false)
             {
-                StatusText.Text = $"There is a set called {other.Name} already.";
+                StatusText.Show($"There is a set called {other.Name} already.");
                 return;
             }
 
@@ -267,20 +267,20 @@ namespace LibFopSLop.Avalonia.Views
         private async Task ImportAsync(string name, Func<Task<IReadOnlyList<string>>> import)
         {
             ImportButton.IsEnabled = false;
-            StatusText.Text = $"Reading {name}…";
+            StatusText.Show($"Reading {name}…");
             try
             {
                 var problems = await import();
-                StatusText.Text = problems.Count switch
+                StatusText.Show(problems.Count switch
                 {
                     0 => $"Read {name}.",
                     <= 3 => $"Read {name}. {string.Join(' ', problems)}",
                     _ => $"Read {name}. {string.Join(' ', problems.Take(3))} And {problems.Count - 3} more like these.",
-                };
+                });
             }
             catch (Exception exception)
             {
-                StatusText.Text = $"{name} could not be read: {ErrorText.Describe(exception)}";
+                StatusText.Show($"{name} could not be read: {ErrorText.Describe(exception)}");
             }
             finally
             {

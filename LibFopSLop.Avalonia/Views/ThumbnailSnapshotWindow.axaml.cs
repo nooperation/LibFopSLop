@@ -61,19 +61,19 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (_viewport?.Invoke() is not { } viewport)
             {
-                Status.Text = "The 3D view is not available.";
+                Status.Show("The 3D view is not available.");
                 return false;
             }
 
             _busy = true;
             UpdateEnabled();
-            Status.Text = "Rendering…";
+            Status.Show("Rendering…");
             try
             {
                 var capture = await viewport.CaptureSnapshotAsync(new WorldSnapshotOptions(SnapshotSide, SnapshotSide), TimeSpan.FromSeconds(20));
                 if (capture is null)
                 {
-                    Status.Text = "The 3D view did not render a snapshot. Make sure the world is showing.";
+                    Status.Show("The 3D view did not render a snapshot. Make sure the world is showing.");
                     return false;
                 }
 
@@ -86,12 +86,12 @@ namespace LibFopSLop.Avalonia.Views
                     previous?.Dispose();
                 }
 
-                Status.Text = string.Empty;
+                Status.Show(string.Empty);
                 return true;
             }
             catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
             {
-                Status.Text = exception.Message;
+                Status.Show(exception.Message);
                 return false;
             }
             finally
@@ -110,11 +110,11 @@ namespace LibFopSLop.Avalonia.Views
 
             _busy = true;
             UpdateEnabled();
-            Status.Text = "Uploading…";
+            Status.Show("Uploading…");
             try
             {
                 var uploaded = await _thumbnail.UploadSnapshotAsync(capture.Width, capture.Height, capture.RgbaPixelsBottomUp);
-                Status.Text = uploaded ? string.Empty : _thumbnail.Status;
+                Status.Show(uploaded ? string.Empty : _thumbnail.Status);
                 if (uploaded)
                 {
                     Close();

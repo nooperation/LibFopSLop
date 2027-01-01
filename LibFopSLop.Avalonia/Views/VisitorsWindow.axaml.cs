@@ -135,11 +135,11 @@ namespace LibFopSLop.Avalonia.Views
             {
                 // With a byte order mark, without which Excel reads the names wrong
                 File.WriteAllText(path, VisitorLog.ToCsv(_shown), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-                StatusText.Text = $"Saved as {System.IO.Path.GetFileName(path)}.";
+                StatusText.Show($"Saved as {System.IO.Path.GetFileName(path)}.");
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = $"The file could not be saved: {exception.Message}";
+                StatusText.Show($"The file could not be saved: {exception.Message}");
             }
         }
 

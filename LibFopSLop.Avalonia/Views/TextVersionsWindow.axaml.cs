@@ -53,9 +53,9 @@ namespace LibFopSLop.Avalonia.Views
             Title = $"Earlier versions of {item.ItemName}";
             var rows = item.ListVersions().Select(static version => Describe(version)).ToArray();
             VersionList.ItemsSource = rows;
-            StatusText.Text = item.KeepsVersions == false ? "Notecards with items inside are not kept."
+            StatusText.Show(item.KeepsVersions == false ? "Notecards with items inside are not kept."
                 : rows.Length == 0 ? "None yet. The viewer keeps the text each time you save it here, on this computer only."
-                : "Choose a version to see what is different from the text in the editor.";
+                : "Choose a version to see what is different from the text in the editor.");
         }
 
         private static TextVersionRow Describe(TextVersion version)
@@ -80,7 +80,7 @@ namespace LibFopSLop.Avalonia.Views
                 LineList.ItemsSource = null;
                 if (VersionList.SelectedItem is not null)
                 {
-                    StatusText.Text = "This version could not be read.";
+                    StatusText.Show("This version could not be read.");
                 }
 
                 return;
@@ -89,9 +89,9 @@ namespace LibFopSLop.Avalonia.Views
             var lines = TextComparison.Compare(_text, item.Text);
             var removed = lines.Count(static line => line.Change == LineChange.Removed);
             var added = lines.Count(static line => line.Change == LineChange.Added);
-            StatusText.Text = removed + added == 0
+            StatusText.Show(removed + added == 0
                 ? "The same as the text in the editor."
-                : $"Since then {Count(added)} came (+) and {Count(removed)} went (−).";
+                : $"Since then {Count(added)} came (+) and {Count(removed)} went (−).");
             LineList.ItemsSource = (AllBox.IsChecked == true ? lines : TextComparison.Fold(lines)).Select(static line => new ComparedLineRow(line)).ToArray();
             DiagnosticsHub.Record("text-versions", StatusText.Text, new { item.ItemId, versions = VersionList.ItemCount, removed, added });
         }
@@ -108,11 +108,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await clipboard.SetTextAsync(_text);
-                StatusText.Text = "Copied the text of this version.";
+                StatusText.Show("Copied the text of this version.");
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.ExternalException)
             {
-                StatusText.Text = "The clipboard is busy. Try again.";
+                StatusText.Show("The clipboard is busy. Try again.");
             }
         }
 

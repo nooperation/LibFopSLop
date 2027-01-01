@@ -59,9 +59,9 @@ namespace LibFopSLop.Avalonia.Views
             MoveBox.Value = Selected?.MoveSeconds;
             StayBox.Value = Selected?.StaySeconds;
             _filling = false;
-            StatusText.Text = count == 0 ? (isHeld ? string.Empty : "Choose a pose for yourself in the other window first.")
+            StatusText.Show(count == 0 ? (isHeld ? string.Empty : "Choose a pose for yourself in the other window first.")
                 : count == 1 ? "A pose that stays."
-                : $"{count} poses, {PoseAnimation.DurationOf(Steps, BackBox.IsChecked == true):0.##} seconds.";
+                : $"{count} poses, {PoseAnimation.DurationOf(Steps, BackBox.IsChecked == true):0.##} seconds.");
         }
 
         private AvatarPoseHold? CopyOfPose() => _owner?.PoseHoldOf(_owner.SelfId)?.Copy();
@@ -154,7 +154,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (InvalidDataException exception)
             {
-                StatusText.Text = exception.Message;
+                StatusText.Show(exception.Message);
             }
         }
 

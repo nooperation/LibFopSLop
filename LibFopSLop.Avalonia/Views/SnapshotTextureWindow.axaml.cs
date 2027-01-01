@@ -49,7 +49,7 @@ namespace LibFopSLop.Avalonia.Views
             CancelButton.IsEnabled = _busy == false;
             if (cost is null)
             {
-                Status.Text = "The grid has not said yet what an upload costs.";
+                Status.Show("The grid has not said yet what an upload costs.");
             }
         }
 
@@ -62,7 +62,7 @@ namespace LibFopSLop.Avalonia.Views
 
             _busy = true;
             ShowCost();
-            Status.Text = "Uploading…";
+            Status.Show("Uploading…");
             var (width, height) = TextureSize;
             var error = await _owner!.SaveSnapshotToInventoryAsync(_capture!, _place!, NameBox.Text ?? string.Empty, width, height, CutBox.IsChecked == true);
             _busy = false;
@@ -73,7 +73,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             ShowCost();
-            Status.Text = error;
+            Status.Show(error);
         }
     }
 }

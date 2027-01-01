@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Avalonia.World;
 using LibFopSLop.Client;
@@ -62,7 +63,7 @@ namespace LibFopSLop.Avalonia.Views
 
             _mapsLoaded = false;
             ApplyMapsButton.IsEnabled = false;
-            MapsStatusText.Text = "Reading the maps…";
+            MapsStatusText.Show("Reading the maps…");
             var maps = await _owner!.LoadFaceMapsAsync(objectId, surface);
             if (objectId != _objectId || face != _loadedFace)
             {
@@ -71,7 +72,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (maps is null)
             {
-                MapsStatusText.Text = "The region did not say which maps the face has.";
+                MapsStatusText.Show("The region did not say which maps the face has.");
                 return;
             }
 
@@ -101,11 +102,11 @@ namespace LibFopSLop.Avalonia.Views
             _mapsLoaded = true;
             _mapsShown = (_objectId, face, MapsText());
             ApplyMapsButton.IsEnabled = _canModify;
-            MapsStatusText.Text = _owner.Client?.Objects.GetPbrMaterialFaces(_objectId).Any(row => row.Face == face) == true
+            MapsStatusText.Show(_owner.Client?.Objects.GetPbrMaterialFaces(_objectId).Any(row => row.Face == face) == true
                 ? "This face has a PBR material, which hides these maps in viewers that show PBR."
                 : maps.HasAlpha
                     ? string.Empty
-                    : "The texture has no alpha channel, so there is no transparency mode to choose.";
+                    : "The texture has no alpha channel, so there is no transparency mode to choose.");
         }
 
         private async void OnApplyMapsClick(object? sender, RoutedEventArgs e)
@@ -150,23 +151,23 @@ namespace LibFopSLop.Avalonia.Views
             const float most = 10000;
             var shown = ShownRepeats(_faceValue?.TexGen ?? 0);
             if (TryReadGuid(NormalMapBox.Text, out var normal, out error) == false
-                || TryReadFloat(NormalRepeatXBox.Text, "normal map repeats S", -most, most, out var normalX, out error) == false
-                || TryReadFloat(NormalRepeatYBox.Text, "normal map repeats T", -most, most, out var normalY, out error) == false
-                || TryReadFloat(NormalOffsetXBox.Text, "normal map offset S", -1, 1, out var normalOffsetX, out error) == false
-                || TryReadFloat(NormalOffsetYBox.Text, "normal map offset T", -1, 1, out var normalOffsetY, out error) == false
-                || TryReadFloat(NormalRotationBox.Text, "normal map rotation", -360, 360, out var normalRotation, out error) == false
+                || TryReadFloat(NormalRepeatXBox, "normal map scale S", -most, most, out var normalX, out error) == false
+                || TryReadFloat(NormalRepeatYBox, "normal map scale T", -most, most, out var normalY, out error) == false
+                || TryReadFloat(NormalOffsetXBox, "normal map offset S", -1, 1, out var normalOffsetX, out error) == false
+                || TryReadFloat(NormalOffsetYBox, "normal map offset T", -1, 1, out var normalOffsetY, out error) == false
+                || TryReadFloat(NormalRotationBox, "normal map rotation", -360, 360, out var normalRotation, out error) == false
                 || TryReadGuid(SpecularMapBox.Text, out var specular, out error) == false
-                || TryReadFloat(SpecularRepeatXBox.Text, "shine map repeats S", -most, most, out var specularX, out error) == false
-                || TryReadFloat(SpecularRepeatYBox.Text, "shine map repeats T", -most, most, out var specularY, out error) == false
-                || TryReadFloat(SpecularOffsetXBox.Text, "shine map offset S", -1, 1, out var specularOffsetX, out error) == false
-                || TryReadFloat(SpecularOffsetYBox.Text, "shine map offset T", -1, 1, out var specularOffsetY, out error) == false
-                || TryReadFloat(SpecularRotationBox.Text, "shine map rotation", -360, 360, out var specularRotation, out error) == false
-                || TryReadByte(SpecularRedBox.Text, "shine red", out var red, out error) == false
-                || TryReadByte(SpecularGreenBox.Text, "shine green", out var green, out error) == false
-                || TryReadByte(SpecularBlueBox.Text, "shine blue", out var blue, out error) == false
-                || TryReadByte(GlossinessBox.Text, "glossiness", out var glossiness, out error) == false
-                || TryReadByte(EnvironmentBox.Text, "environment", out var environment, out error) == false
-                || TryReadByte(AlphaCutoffBox.Text, "mask cutoff", out var cutoff, out error) == false)
+                || TryReadFloat(SpecularRepeatXBox, "shine map scale S", -most, most, out var specularX, out error) == false
+                || TryReadFloat(SpecularRepeatYBox, "shine map scale T", -most, most, out var specularY, out error) == false
+                || TryReadFloat(SpecularOffsetXBox, "shine map offset S", -1, 1, out var specularOffsetX, out error) == false
+                || TryReadFloat(SpecularOffsetYBox, "shine map offset T", -1, 1, out var specularOffsetY, out error) == false
+                || TryReadFloat(SpecularRotationBox, "shine map rotation", -360, 360, out var specularRotation, out error) == false
+                || TryReadByte(SpecularRedBox, "shine red", out var red, out error) == false
+                || TryReadByte(SpecularGreenBox, "shine green", out var green, out error) == false
+                || TryReadByte(SpecularBlueBox, "shine blue", out var blue, out error) == false
+                || TryReadByte(GlossinessBox, "glossiness", out var glossiness, out error) == false
+                || TryReadByte(EnvironmentBox, "environment", out var environment, out error) == false
+                || TryReadByte(AlphaCutoffBox, "mask cutoff", out var cutoff, out error) == false)
             {
                 return false;
             }

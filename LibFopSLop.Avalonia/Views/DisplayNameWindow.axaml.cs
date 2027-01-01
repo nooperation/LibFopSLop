@@ -46,12 +46,12 @@ namespace LibFopSLop.Avalonia.Views
         private async Task LoadAsync()
         {
             SetEditable(false);
-            StatusText.Text = "Loading your display name…";
+            StatusText.Show("Loading your display name…");
             try
             {
                 if (_viewModel?.Client is not { } client)
                 {
-                    StatusText.Text = "Not connected.";
+                    StatusText.Show("Not connected.");
                     return;
                 }
 
@@ -61,11 +61,11 @@ namespace LibFopSLop.Avalonia.Views
                 _lockedOut = DisplayNameForm.IsLockedOut(info.Name.NextUpdate, TrueTime.UtcNow);
                 if (_lockedOut)
                 {
-                    LockoutText.Text = DisplayNameForm.LockoutText(info.Name.NextUpdate!.Value);
+                    LockoutText.Show(DisplayNameForm.LockoutText(info.Name.NextUpdate!.Value));
                     LockoutText.IsVisible = true;
                 }
 
-                StatusText.Text = info.CanSet ? string.Empty : "This region does not offer display name changes.";
+                StatusText.Show(info.CanSet ? string.Empty : "This region does not offer display name changes.");
                 // The official lockout disables both boxes and Save; Reset can still enable Save.
                 NameBox.IsEnabled = _lockedOut == false;
                 ConfirmBox.IsEnabled = _lockedOut == false;
@@ -78,7 +78,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is GridException or InvalidOperationException)
             {
-                StatusText.Text = "Could not read your display name.";
+                StatusText.Show("Could not read your display name.");
             }
         }
 
@@ -133,14 +133,14 @@ namespace LibFopSLop.Avalonia.Views
             var check = DisplayNameForm.Check(name, ConfirmBox.Text, current.Username);
             if (check.Kind == DisplayNameSaveKind.Invalid)
             {
-                StatusText.Text = check.Error;
+                StatusText.Show(check.Error);
                 Record(current, check.Kind, name, null);
                 return null;
             }
 
             _saving = true;
             SetEditable(false);
-            StatusText.Text = "Saving…";
+            StatusText.Show("Saving…");
             DisplayNameChangeResult result;
             try
             {
@@ -161,7 +161,7 @@ namespace LibFopSLop.Avalonia.Views
                 _saving = false;
             }
 
-            StatusText.Text = DisplayNameForm.Describe(result, check.Kind == DisplayNameSaveKind.Reset ? current.Username : name, current.NextUpdate);
+            StatusText.Show(DisplayNameForm.Describe(result, check.Kind == DisplayNameSaveKind.Reset ? current.Username : name, current.NextUpdate));
             if (result.Outcome == DisplayNameChangeOutcome.Confirmed)
             {
                 NameBox.Text = string.Empty;

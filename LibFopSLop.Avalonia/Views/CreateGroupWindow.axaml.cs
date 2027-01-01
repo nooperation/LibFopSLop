@@ -42,7 +42,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (owner.Client is not { } client || owner.IsConnected == false)
             {
-                StatusText.Text = "Not connected.";
+                StatusText.Show("Not connected.");
                 return;
             }
 
@@ -50,7 +50,7 @@ namespace LibFopSLop.Avalonia.Views
             var charter = (CharterBox.Text ?? string.Empty).ReplaceLineEndings("\n");
             if (GroupCreationForm.Check(name, charter, IsModerate, owner.Groups.Count, client.Groups.MembershipLimit, Cost, owner.Balance) is { } problem)
             {
-                StatusText.Text = problem;
+                StatusText.Show(problem);
                 return;
             }
 
@@ -58,7 +58,7 @@ namespace LibFopSLop.Avalonia.Views
             _isSending = true;
             Fields.IsEnabled = false;
             CreateButton.IsEnabled = false;
-            StatusText.Text = string.Empty;
+            StatusText.Show(string.Empty);
             try
             {
                 var confirm = new ConfirmWindow("Create a group?", GroupCreationForm.Question(name, Cost, owner.Balance), Cost is { } cost ? $"Create group for L${cost}" : "Create group", "Cancel");
@@ -77,7 +77,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private async Task SendAsync(MainViewModel owner, SecondLifeClient client, string name, string charter)
         {
-            StatusText.Text = "Creating the group…";
+            StatusText.Show("Creating the group…");
             GroupCreationResult result;
             try
             {
@@ -94,13 +94,13 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (GroupException error) when (error.Code == "GroupCreationTimeout")
             {
-                StatusText.Text = "The grid did not answer. The group may exist all the same: look at your groups and your balance before you try again.";
+                StatusText.Show("The grid did not answer. The group may exist all the same: look at your groups and your balance before you try again.");
                 owner.RefreshBalance();
                 return;
             }
             catch (Exception exception)
             {
-                StatusText.Text = $"The group was not created: {ErrorText.Describe(exception)}";
+                StatusText.Show($"The group was not created: {ErrorText.Describe(exception)}");
                 return;
             }
 
@@ -108,7 +108,7 @@ namespace LibFopSLop.Avalonia.Views
             owner.RefreshBalance();
             if (result.Success == false)
             {
-                StatusText.Text = result.Message.Length == 0 ? "The grid refused to create the group." : $"The group was not created: {result.Message}";
+                StatusText.Show(result.Message.Length == 0 ? "The grid refused to create the group." : $"The group was not created: {result.Message}");
                 return;
             }
 

@@ -74,7 +74,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (_viewport?.Invoke() is not { } viewport)
             {
-                StatusText.Text = "The world view is not open.";
+                StatusText.Show("The world view is not open.");
                 return;
             }
 
@@ -90,9 +90,9 @@ namespace LibFopSLop.Avalonia.Views
                 var started = Stopwatch.GetTimestamp();
                 _measured = await Task.Run(() => HeavyObjects.Measure(scene, textures, hidden, camera, drawDistance, factor));
                 var triangles = _measured.Sum(static item => (long)item.Triangles);
-                StatusText.Text = string.Create(
+                StatusText.Show(string.Create(
                     CultureInfo.CurrentCulture,
-                    $"{_measured.Count:N0} objects with {triangles:N0} triangles. All textures loaded now take {HeavyObjectRow.Megabytes(textures.Values.Sum())}.");
+                    $"{_measured.Count:N0} objects with {triangles:N0} triangles. All textures loaded now take {HeavyObjectRow.Megabytes(textures.Values.Sum())}."));
                 DiagnosticsHub.Record("heavy-objects", "Objects measured.", new
                 {
                     objects = _measured.Count,

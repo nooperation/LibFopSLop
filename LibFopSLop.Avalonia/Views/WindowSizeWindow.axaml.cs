@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -37,7 +38,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (WindowSizePresets.TryParse(SizeBox.Text, out var width, out var height) == false)
             {
-                StatusText.Text = "Enter a size such as 1280 x 720.";
+                StatusText.Show("Enter a size such as 1280 x 720.");
                 return;
             }
 

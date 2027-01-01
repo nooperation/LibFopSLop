@@ -148,10 +148,10 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadOptional(PhysicsGravityBox.Text, "gravity", -1, 28, out var gravity, out var error) == false
-                || TryReadOptional(PhysicsFrictionBox.Text, "friction", 0, 255, out var friction, out error) == false
-                || TryReadOptional(PhysicsDensityBox.Text, "density", 1, 22587, out var density, out error) == false
-                || TryReadOptional(PhysicsRestitutionBox.Text, "restitution", 0, 1, out var restitution, out error) == false)
+            if (TryReadOptional(PhysicsGravityBox, "gravity", -1, 28, out var gravity, out var error) == false
+                || TryReadOptional(PhysicsFrictionBox, "friction", 0, 255, out var friction, out error) == false
+                || TryReadOptional(PhysicsDensityBox, "density", 1, 22587, out var density, out error) == false
+                || TryReadOptional(PhysicsRestitutionBox, "restitution", 0, 1, out var restitution, out error) == false)
             {
                 SetStatus(error ?? "Enter valid physics values.");
                 return;
@@ -206,9 +206,9 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadFloat(ProjectorFovBox.Text, "field of view", 0, ProjectorMostFov, out var fov, out var error) == false
-                || TryReadFloat(ProjectorFocusBox.Text, "focus", -ProjectorMostFocus, ProjectorMostFocus, out var focus, out error) == false
-                || TryReadFloat(ProjectorAmbianceBox.Text, "ambiance", 0, 1, out var ambiance, out error) == false)
+            if (TryReadFloat(ProjectorFovBox, "field of view", 0, ProjectorMostFov, out var fov, out var error) == false
+                || TryReadFloat(ProjectorFocusBox, "focus", -ProjectorMostFocus, ProjectorMostFocus, out var focus, out error) == false
+                || TryReadFloat(ProjectorAmbianceBox, "ambiance", 0, 1, out var ambiance, out error) == false)
             {
                 SetStatus(error ?? "Enter valid projector values.");
                 return;
@@ -259,8 +259,8 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            if (TryReadFloat(ProbeAmbianceBox.Text, "ambiance", 0, ObjectReflectionProbe.MaximumAmbiance, out var ambiance, out var error) == false
-                || TryReadFloat(ProbeNearClipBox.Text, "near clip", 0, ObjectReflectionProbe.MaximumClipDistance, out var nearClip, out error) == false)
+            if (TryReadFloat(ProbeAmbianceBox, "ambiance", 0, ObjectReflectionProbe.MaximumAmbiance, out var ambiance, out var error) == false
+                || TryReadFloat(ProbeNearClipBox, "near clip", 0, ObjectReflectionProbe.MaximumClipDistance, out var nearClip, out error) == false)
             {
                 SetStatus(error ?? "Enter valid probe values.");
                 return;
@@ -408,16 +408,16 @@ namespace LibFopSLop.Avalonia.Views
             return true;
         }
 
-        private static bool TryReadOptional(string? text, string label, float minimum, float maximum, out float? value, out string? error)
+        private static bool TryReadOptional(TextBox box, string label, float minimum, float maximum, out float? value, out string? error)
         {
             value = null;
             error = null;
-            if (string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrWhiteSpace(box.Text))
             {
                 return true;
             }
 
-            if (TryReadFloat(text, label, minimum, maximum, out var read, out error) == false)
+            if (TryReadFloat(box, label, minimum, maximum, out var read, out error) == false)
             {
                 return false;
             }

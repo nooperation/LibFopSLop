@@ -171,7 +171,7 @@ namespace LibFopSLop.Avalonia.Views
             if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
             {
                 await clipboard.SetTextAsync(slurl);
-                StatusText.Text = $"Copied {slurl}";
+                StatusText.Show($"Copied {slurl}");
             }
         }
 

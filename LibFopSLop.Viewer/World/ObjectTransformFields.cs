@@ -71,7 +71,7 @@ namespace LibFopSLop.Avalonia.World
             out string? error,
             ObjectPositionSpace space = ObjectPositionSpace.Region)
         {
-            if (TryParseFinite(x, y, z, "position", out position, out error) == false)
+            if (TryParseFinite(x, y, z, "Position", out position, out error) == false)
             {
                 return false;
             }
@@ -87,38 +87,31 @@ namespace LibFopSLop.Avalonia.World
                 return true;
             }
 
-            if (position.X is < 0 or > 256 || position.Y is < 0 or > 256 || position.Z is < 0 or > 4096)
-            {
-                error = "Position X/Y must be 0-256 and Z must be 0-4096.";
-                return false;
-            }
-
-            error = null;
-            return true;
+            error = Outside("Position X", position.X, 0, 256) ?? Outside("Position Y", position.Y, 0, 256) ?? Outside("Position Z", position.Z, 0, 4096);
+            return error is null;
         }
 
         public static bool TryParseRotation(string? x, string? y, string? z, out Vector3 degrees, out string? error)
         {
-            return TryParseFinite(x, y, z, "rotation", out degrees, out error);
+            return TryParseFinite(x, y, z, "Rotation", out degrees, out error);
         }
 
         public static bool TryParseScale(string? x, string? y, string? z, out Vector3 scale, out string? error)
         {
-            if (TryParseFinite(x, y, z, "scale", out scale, out error) == false)
+            if (TryParseFinite(x, y, z, "Size", out scale, out error) == false)
             {
                 return false;
             }
 
-            if (scale.X is < 0.01f or > 64
-                || scale.Y is < 0.01f or > 64
-                || scale.Z is < 0.01f or > 64)
-            {
-                error = "Each scale axis must be between 0.01 and 64 meters.";
-                return false;
-            }
+            error = Outside("Size X", scale.X, 0.01f, 64) ?? Outside("Size Y", scale.Y, 0.01f, 64) ?? Outside("Size Z", scale.Z, 0.01f, 64);
+            return error is null;
+        }
 
-            error = null;
-            return true;
+        private static string? Outside(string name, float value, float least, float most)
+        {
+            return value < least || value > most
+                ? string.Create(CultureInfo.InvariantCulture, $"{name} has to be from {least} to {most} metres.")
+                : null;
         }
 
         private static bool TryParseFinite(
@@ -130,18 +123,21 @@ namespace LibFopSLop.Avalonia.World
             out string? error)
         {
             value = Vector3.Zero;
-            if (float.TryParse(x, NumberStyles.Float, CultureInfo.InvariantCulture, out var px) == false
-                || float.TryParse(y, NumberStyles.Float, CultureInfo.InvariantCulture, out var py) == false
-                || float.TryParse(z, NumberStyles.Float, CultureInfo.InvariantCulture, out var pz) == false
-                || float.IsFinite(px) == false
-                || float.IsFinite(py) == false
-                || float.IsFinite(pz) == false)
+            ReadOnlySpan<string?> texts = [x, y, z];
+            for (var axis = 0; axis < 3; axis++)
             {
-                error = $"Enter a finite {label} X, Y and Z.";
-                return false;
+                if (float.TryParse(texts[axis], NumberStyles.Float, CultureInfo.InvariantCulture, out var number) == false
+                    || float.IsFinite(number) == false)
+                {
+                    error = string.IsNullOrWhiteSpace(texts[axis])
+                        ? $"{label} {"XYZ"[axis]} is empty."
+                        : $"{label} {"XYZ"[axis]} has to be a number.";
+                    return false;
+                }
+
+                value[axis] = number;
             }
 
-            value = new Vector3(px, py, pz);
             error = null;
             return true;
         }

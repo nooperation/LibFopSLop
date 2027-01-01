@@ -70,13 +70,13 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 var contents = await askContents(_closed.Token);
-                ContentsStatus.Text = contents switch
+                ContentsStatus.Show(contents switch
                 {
                     null => "The object does not tell what is inside.",
                     { Count: 0 } => "Nothing that you would get.",
                     { Count: 1 } => "1 item",
                     _ => $"{contents.Count:N0} items",
-                };
+                });
                 ContentsList.ItemsSource = contents;
                 ContentsList.IsVisible = contents is { Count: > 0 };
             }

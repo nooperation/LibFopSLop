@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -56,13 +57,13 @@ namespace LibFopSLop.Avalonia.Views
             IdBox.Text = id.ToString("D");
             IdBox.SelectAll();
             _found.Clear();
-            StatusText.Text = "Looking…";
+            StatusText.Show("Looking…");
             await owner.LookUpIdAsync(id, Add, lookup.Token);
             if (lookup.IsCancellationRequested == false)
             {
-                StatusText.Text = _found.Count == 0
+                StatusText.Show(_found.Count == 0
                     ? "Nothing here or on the grid is known by this ID. It may be an object in another region, or something that is private."
-                    : string.Empty;
+                    : string.Empty);
             }
 
             void Add(FoundId found)
@@ -100,7 +101,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             else
             {
-                StatusText.Text = "That is no ID. One looks like 12345678-1234-1234-1234-123456789abc.";
+                StatusText.Show("That is no ID. One looks like 12345678-1234-1234-1234-123456789abc.");
             }
         }
 

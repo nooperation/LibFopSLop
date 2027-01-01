@@ -3,6 +3,8 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
@@ -23,6 +25,8 @@ namespace LibFopSLop.Avalonia.Services
         private static readonly AttachedProperty<long> s_toldAtProperty = AvaloniaProperty.RegisterAttached<Control, long>("LiveToldAt", typeof(LiveRegions));
         private const int MostAtOpening = 2;
         private static readonly TimeSpan s_afterTitle = TimeSpan.FromMilliseconds(700);
+        private static readonly TimeSpan s_answerTime = TimeSpan.FromSeconds(1);
+        private static long s_lastCommand;
         private static readonly TimeSpan s_together = TimeSpan.FromSeconds(1);
         private static readonly List<WeakReference<TextBlock>> s_changed = [];
         private static bool s_isStarted;
@@ -45,6 +49,11 @@ namespace LibFopSLop.Avalonia.Services
                     Connect(control);
                 }
             });
+            InputElement.KeyDownEvent.AddClassHandler<Window>(static (_, e) => OnKey(e), RoutingStrategies.Tunnel, handledEventsToo: true);
+            InputElement.PointerReleasedEvent.AddClassHandler<Window>(static (_, _) => s_lastCommand = Environment.TickCount64, RoutingStrategies.Tunnel, handledEventsToo: true);
+            // A screen reader presses a button without a key. Here on the button itself, which comes before what the button does
+            Button.ClickEvent.AddClassHandler<Button>(static (_, _) => s_lastCommand = Environment.TickCount64, RoutingStrategies.Bubble, handledEventsToo: true);
+            MenuItem.ClickEvent.AddClassHandler<MenuItem>(static (_, _) => s_lastCommand = Environment.TickCount64, RoutingStrategies.Bubble, handledEventsToo: true);
             Window.WindowOpenedEvent.AddClassHandler<Window>(static (window, _) => OnOpened(window));
             TextBlock.TextProperty.Changed.AddClassHandler<TextBlock>(static (line, _) =>
             {
@@ -70,6 +79,36 @@ namespace LibFopSLop.Avalonia.Services
                     Dispatcher.UIThread.Post(() => Tell(control), DispatcherPriority.Background);
                 }
             });
+        }
+
+        /// <summary>Writing and moving about ask for no answer; a pressed button and a key for an action do.</summary>
+        private static void OnKey(KeyEventArgs e)
+        {
+            var isWriting = e.Source is TextBox;
+            if (e.Key is Key.Enter
+                || (e.Key is Key.Space or Key.Delete && isWriting == false)
+                || e.Key is >= Key.F1 and <= Key.F12
+                || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt)) is KeyModifiers.Control or KeyModifiers.Alt)
+            {
+                s_lastCommand = Environment.TickCount64;
+            }
+        }
+
+        /// <summary>
+        /// Puts a text in a status line. The same text again is no change, which nobody would hear: who presses a button a second
+        /// time has to be told that it is still so. Not for what a clock writes there again and again.
+        /// </summary>
+        public static void Show(this TextBlock line, string? text)
+        {
+            if (string.Equals(line.Text, text, StringComparison.Ordinal) == false)
+            {
+                line.Text = text;
+            }
+            else if (s_isStarted && string.IsNullOrWhiteSpace(text) == false && IsLive(line) && Environment.TickCount64 - s_lastCommand < s_answerTime.TotalMilliseconds)
+            {
+                line.SetValue(s_changedAtProperty, Environment.TickCount64);
+                Dispatcher.UIThread.Post(() => Tell(line), DispatcherPriority.Background);
+            }
         }
 
         /// <summary>

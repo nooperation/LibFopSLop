@@ -43,7 +43,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _isLoading = true;
-            StatusText.Text = "Asking for the grid status…";
+            StatusText.Show("Asking for the grid status…");
             try
             {
                 var entries = await GridStatus.ReadAsync(_closed.Token);
@@ -57,12 +57,12 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 var current = entries.Count(static entry => entry.IsOver == false && entry.State != "Scheduled");
-                StatusText.Text = current switch
+                StatusText.Show(current switch
                 {
                     0 => "Nothing is reported right now.",
                     1 => "1 report is current.",
                     _ => $"{current} reports are current.",
-                };
+                });
                 DiagnosticsHub.Record("grid-status", StatusText.Text, new { entries = entries.Count, current, first = entries.Take(5).Select(static entry => new { entry.Title, entry.State, entry.Updated }).ToArray() });
             }
             catch (OperationCanceledException) when (_closed.IsCancellationRequested)
@@ -70,7 +70,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception)
             {
-                StatusText.Text = "The status page cannot be read. Try \"Open in browser\".";
+                StatusText.Show("The status page cannot be read. Try \"Open in browser\".");
                 DiagnosticsHub.Record("grid-status", "Grid status failed.", new { error = exception.Message });
             }
             finally

@@ -51,14 +51,14 @@ namespace LibFopSLop.Avalonia.Views
             var to = ToBox.Text ?? string.Empty;
             if (SnapshotSharing.AreRecipients(to) == false)
             {
-                Status.Text = "Write a valid email address. Put commas between several.";
+                Status.Show("Write a valid email address. Put commas between several.");
                 ToBox.Focus();
                 return;
             }
 
             _busy = true;
             SendButton.IsEnabled = CancelButton.IsEnabled = false;
-            Status.Text = "Sending…";
+            Status.Show("Sending…");
             var jpeg = await Task.Run(() => SnapshotEncoder.Encode(_capture!, SnapshotFormat.Jpeg, _quality));
             var error = await _owner!.EmailSnapshotAsync(
                 jpeg,
@@ -76,7 +76,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             SendButton.IsEnabled = CancelButton.IsEnabled = true;
-            Status.Text = error;
+            Status.Show(error);
         }
     }
 }

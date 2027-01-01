@@ -106,10 +106,10 @@ namespace LibFopSLop.Avalonia.Views
             _filling = true;
             SecondsBox.Value = chosen >= 0 ? (decimal)_points[chosen].Seconds : null;
             _filling = false;
-            StatusText.Text = _problem
+            StatusText.Show(_problem
                 ?? (playing ? "Stop gives the camera back to you."
                     : _points.Count < 2 ? "Add at least two views."
-                    : $"Takes {new CameraPath(_points, LoopBox.IsChecked == true).Duration:0.#} s.");
+                    : $"Takes {new CameraPath(_points, LoopBox.IsChecked == true).Duration:0.#} s."));
             _problem = null;
         }
 

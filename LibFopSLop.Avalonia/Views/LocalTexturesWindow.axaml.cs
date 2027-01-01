@@ -57,7 +57,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             Refresh(last?.TrackingId);
-            StatusText.Text = error ?? (last is null ? string.Empty : $"Added {last.ShortName}.");
+            StatusText.Show(error ?? (last is null ? string.Empty : $"Added {last.ShortName}."));
             return error;
         }
 
@@ -78,7 +78,7 @@ namespace LibFopSLop.Avalonia.Views
             UseButton.IsEnabled = rows.Length > 0;
             if (rows.Length == 0)
             {
-                StatusText.Text = "No files yet. Choose Add… to pick one or more images.";
+                StatusText.Show("No files yet. Choose Add… to pick one or more images.");
             }
         }
 
@@ -104,7 +104,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (UnitList.SelectedItem is Row row && _owner?.RemoveLocalTexture(row.Unit.TrackingId) == true)
             {
-                StatusText.Text = $"Removed {row.Unit.ShortName}.";
+                StatusText.Show($"Removed {row.Unit.ShortName}.");
             }
         }
 

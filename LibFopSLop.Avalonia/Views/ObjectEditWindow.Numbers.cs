@@ -192,7 +192,7 @@ namespace LibFopSLop.Avalonia.Views
 
             WorkOutSums();
             if (TryReadFace(FaceBox.Text, out var face, out var error) == false
-                || TryReadFloat(RepeatsPerMeterBox.Text, "repeats per metre", 0.01f, 100, out var repeats, out error) == false)
+                || TryReadFloat(RepeatsPerMeterBox, "repeats per metre", 0.01f, 100, out var repeats, out error) == false)
             {
                 SetStatus(error ?? "Enter how often the texture repeats in a metre.");
                 return;

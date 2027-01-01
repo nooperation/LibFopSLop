@@ -40,6 +40,14 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **The same answer twice, and refused numbers** (RN1-RN3, 2027-01-01). Found in the object editor, in Dore with a worn object.
+  - RN1. Who pressed a button again and got the same answer heard nothing, since the text of the status line did not change. Status lines are written with
+    `LiveRegions.Show`, which tells an unchanged text again within a second of a command: a button, Enter, Space or Delete outside a text field, a function
+    key, Ctrl or Alt with a key. Writing and clocks repeat nothing. A screen reader presses buttons without a key, so the click itself counts.
+  - RN2. "Enter a finite position X, Y and Z" did not say which field was wrong. A refusal names it and its limits ("Size Z has to be from 0.01 to 64
+    metres."), and the focus goes to that field with its text selected, on all tabs of the editor.
+  - RN3. Apply did nothing and said nothing when the object was out of view; it says so. "Transform" and "roots" are gone from the messages.
+  - Heard: a refusal twice after two presses of Enter, and after two presses of a button. Not tried: the fields of the other tabs, and a real screen reader.
 - **Saying neither too much nor too little** (ST1-ST4, 2027-01-01). All windows of the menus were opened one after another while listening, in Dore.
   - ST1. A folder that is read again after a change put "My Inventory: 7 items." over the result of what was done, and "Loading ..." was said each time.
     Loading is told only for the chosen folder that somebody opened, and only after 0.7 seconds; the row tells the number of items.

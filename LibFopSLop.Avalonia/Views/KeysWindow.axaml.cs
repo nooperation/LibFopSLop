@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Input;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -81,7 +82,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _waitingFor = action;
-            StatusText.Text = $"Press the new key for \"{action.Name}\". Escape leaves it as it is.";
+            StatusText.Show($"Press the new key for \"{action.Name}\". Escape leaves it as it is.");
         }
 
         private void StopWaiting()
@@ -89,7 +90,7 @@ namespace LibFopSLop.Avalonia.Views
             if (_waitingFor is not null)
             {
                 _waitingFor = null;
-                StatusText.Text = string.Empty;
+                StatusText.Show(string.Empty);
             }
         }
 
@@ -126,7 +127,7 @@ namespace LibFopSLop.Avalonia.Views
             var chord = new KeyChord(e.Key, e.KeyModifiers);
             if (KeyMap.IsAllowed(chord, action.IsHeld) is { } problem)
             {
-                StatusText.Text = $"{problem} Press another key for \"{action.Name}\", or Escape.";
+                StatusText.Show($"{problem} Press another key for \"{action.Name}\", or Escape.");
                 return;
             }
 
@@ -145,8 +146,8 @@ namespace LibFopSLop.Avalonia.Views
             main.ApplyOwnKeys(main.OwnKeys);
             ShowRows(action.Id);
             var names = _actions.Where(other => losers.Contains(other.Id)).Select(static other => $"\"{other.Name}\"");
-            StatusText.Text = (chord is null ? $"\"{action.Name}\" has no key now." : $"\"{action.Name}\" is {chord} now.")
-                + (losers.Count == 0 ? string.Empty : $" {string.Join(" and ", names)} had this key and has none now.");
+            StatusText.Show((chord is null ? $"\"{action.Name}\" has no key now." : $"\"{action.Name}\" is {chord} now.")
+                + (losers.Count == 0 ? string.Empty : $" {string.Join(" and ", names)} had this key and has none now."));
         }
 
         private void OnSearchChanged(object? sender, TextChangedEventArgs e) => ShowRows(Selected?.Id);
@@ -183,7 +184,7 @@ namespace LibFopSLop.Avalonia.Views
 
             main.ApplyOwnKeys(main.OwnKeys);
             ShowRows(Selected?.Id);
-            StatusText.Text = "Z walks forwards, Q turns left, S and D stay. Shift+A rolls the camera, and W leaves the free camera.";
+            StatusText.Show("Z walks forwards, Q turns left, S and D stay. Shift+A rolls the camera, and W leaves the free camera.");
         }
 
         private void OnResetClick(object? sender, RoutedEventArgs e)
@@ -196,7 +197,7 @@ namespace LibFopSLop.Avalonia.Views
             main.OwnKeys.Reset();
             main.ApplyOwnKeys(main.OwnKeys);
             ShowRows(Selected?.Id);
-            StatusText.Text = "Every action has its usual key again.";
+            StatusText.Show("Every action has its usual key again.");
         }
 
         private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();

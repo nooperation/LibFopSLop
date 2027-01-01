@@ -157,15 +157,15 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _busy = true;
-            StatusText.Text = working ?? string.Empty;
+            StatusText.Show(working ?? string.Empty);
             UpdateButtons();
             try
             {
-                StatusText.Text = await action();
+                StatusText.Show(await action());
             }
             catch (Exception exception)
             {
-                StatusText.Text = ErrorText.Describe(exception);
+                StatusText.Show(ErrorText.Describe(exception));
             }
             finally
             {
@@ -273,7 +273,7 @@ namespace LibFopSLop.Avalonia.Views
             if (Selected is [var row] && Clipboard is { } clipboard)
             {
                 await clipboard.SetTextAsync(row.ItemId.ToString());
-                StatusText.Text = "Item UUID copied.";
+                StatusText.Show("Item UUID copied.");
             }
         }
 

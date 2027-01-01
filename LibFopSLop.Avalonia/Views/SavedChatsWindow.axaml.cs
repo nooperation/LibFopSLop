@@ -30,7 +30,7 @@ namespace LibFopSLop.Avalonia.Views
             LineList.KeyDown += OnLineKeyDown;
             if (sources.Count == 0)
             {
-                StatusText.Text = "Before you sign in, only the chats of accounts saved on this computer can be read here, and there is none.";
+                StatusText.Show("Before you sign in, only the chats of accounts saved on this computer can be read here, and there is none.");
                 SearchButton.IsEnabled = false;
                 return;
             }
@@ -58,7 +58,7 @@ namespace LibFopSLop.Avalonia.Views
             ChatList.SelectedItem = chat;
             if (chat is null)
             {
-                StatusText.Text = $"No chat with {account} is saved on this computer.";
+                StatusText.Show($"No chat with {account} is saved on this computer.");
             }
             else
             {
@@ -83,7 +83,7 @@ namespace LibFopSLop.Avalonia.Views
             var listing = ++_listing;
             _chats = [];
             ShowChats();
-            StatusText.Text = "Looking…";
+            StatusText.Show("Looking…");
             try
             {
                 var chats = await Task.Run(() =>
@@ -98,15 +98,15 @@ namespace LibFopSLop.Avalonia.Views
 
                 _chats = chats;
                 ShowChats();
-                StatusText.Text = news + (chats.Count == 0
+                StatusText.Show(news + (chats.Count == 0
                     ? "There are no saved chats. They are kept when \"Log conversations to disk\" is on in Preferences."
-                    : $"{chats.Count} {(chats.Count == 1 ? "chat" : "chats")}. They are in {source.Folder}.");
+                    : $"{chats.Count} {(chats.Count == 1 ? "chat" : "chats")}. They are in {source.Folder}."));
                 ChooseWanted();
                 DiagnosticsHub.Record("saved-chats", "Listed.", new { chats = chats.Count, days = chats.Sum(static chat => chat.Days.Count) });
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = "The saved chats could not be read: " + exception.Message;
+                StatusText.Show("The saved chats could not be read: " + exception.Message);
             }
         }
 
@@ -193,11 +193,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await clipboard.SetTextAsync(string.Join(Environment.NewLine, copied));
-                StatusText.Text = copied.Length == 1 ? "Copied one line." : $"Copied {copied.Length} lines.";
+                StatusText.Show(copied.Length == 1 ? "Copied one line." : $"Copied {copied.Length} lines.");
             }
             catch (Exception exception)
             {
-                StatusText.Text = $"Could not copy: {exception.Message}";
+                StatusText.Show($"Could not copy: {exception.Message}");
             }
         }
 
@@ -247,7 +247,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = "The saved chats could not be read: " + exception.Message;
+                StatusText.Show("The saved chats could not be read: " + exception.Message);
                 return [];
             }
         }
@@ -265,7 +265,7 @@ namespace LibFopSLop.Avalonia.Views
                 return;
             }
 
-            StatusText.Text = "Deleting…";
+            StatusText.Show("Deleting…");
             var left = await ChatLogService.DeleteAsync(paths);
             DiagnosticsHub.Record("saved-chats", "Deleted.", new { files = paths.Count - left.Count, left = left.Count });
             var news = left.Count == 0 ? "Deleted. " : $"{left.Count} of {paths.Count} files could not be deleted; another program may have them open. ";

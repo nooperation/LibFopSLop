@@ -701,7 +701,7 @@ namespace LibFopSLop.Avalonia.Views
             HideHover();
             RenameBox.Text = word;
             var uses = ScriptCodeAssist.WordOccurrences(text, word, Mask(text)).Count;
-            RenameHint.Text = $"Renames {uses} {(uses == 1 ? "use" : "uses")} · Enter to apply, Esc to cancel";
+            RenameHint.Show($"Renames {uses} {(uses == 1 ? "use" : "uses")} · Enter to apply, Esc to cancel");
             ShowPopup(RenamePopup, rect);
             Dispatcher.UIThread.Post(() =>
             {

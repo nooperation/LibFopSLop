@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -47,7 +48,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var generation = ++_loadGeneration;
             var selected = SelectedRows().Select(static row => row.ObjectId).ToHashSet();
-            StatusText.Text = "Reading object properties…";
+            StatusText.Show("Reading object properties…");
             RowList.ItemsSource = null;
             UpdateButtons();
             var rows = await _owner.LoadObjectInspectRowsAsync(_rootIds);
@@ -57,9 +58,9 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             RowList.ItemsSource = rows;
-            StatusText.Text = rows.Count == 1
+            StatusText.Show(rows.Count == 1
                 ? "1 prim."
-                : $"{rows.Count} prims in {_rootIds.Count} selected object{(_rootIds.Count == 1 ? string.Empty : "s")}.";
+                : $"{rows.Count} prims in {_rootIds.Count} selected object{(_rootIds.Count == 1 ? string.Empty : "s")}.");
             for (var index = 0; index < rows.Count; index++)
             {
                 if (selected.Contains(rows[index].ObjectId))
@@ -121,7 +122,7 @@ namespace LibFopSLop.Avalonia.Views
             var result = await owner.RenamePartsAsync(
                 rows.Select(static row => row.ObjectId).ToArray(), pattern, new Progress<int>(done => StatusText.Text = $"Renaming part {done + 1} of {rows.Length}…"));
             await LoadAsync();
-            StatusText.Text = result;
+            StatusText.Show(result);
         }
 
         private async void OnCopyClick(object? sender, RoutedEventArgs e)
@@ -133,7 +134,7 @@ namespace LibFopSLop.Avalonia.Views
 
             var lines = RowList.Items.OfType<ObjectInspectRow>().Select(static row => $"{row.LinkNumber}\t{row.Name}").ToArray();
             await clipboard.SetTextAsync(string.Join(Environment.NewLine, lines));
-            StatusText.Text = $"Copied {lines.Length} line{(lines.Length == 1 ? string.Empty : "s")}.";
+            StatusText.Show($"Copied {lines.Length} line{(lines.Length == 1 ? string.Empty : "s")}.");
         }
 
         private void OnOwnerClick(object? sender, RoutedEventArgs e)

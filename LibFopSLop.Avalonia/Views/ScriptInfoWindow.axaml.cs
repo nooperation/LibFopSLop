@@ -43,12 +43,12 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             ParcelRefresh.IsEnabled = false;
-            ParcelStatus.Text = "Retrieving information...";
+            ParcelStatus.Show("Retrieving information...");
             ParcelGrid.ItemsSource = null;
             try
             {
                 var view = await _owner.LoadParcelScriptInfoAsync(CancellationTokenSource.CreateLinkedTokenSource(_closed.Token, _owner.SessionToken).Token).ConfigureAwait(true);
-                ParcelStatus.Text = view.Rows.Count == 0 && view.ParcelsListed.Length == 0 ? "You do not have permission to examine this parcel" : string.Empty;
+                ParcelStatus.Show(view.Rows.Count == 0 && view.ParcelsListed.Length == 0 ? "You do not have permission to examine this parcel" : string.Empty);
                 ParcelsListed.Text = view.ParcelsListed;
                 ParcelMemory.Text = view.MemoryUsed;
                 ParcelUrls.Text = view.UrlsUsed;
@@ -60,7 +60,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception error)
             {
-                ParcelStatus.Text = $"Error requesting information: {ErrorText.Describe(error)}";
+                ParcelStatus.Show($"Error requesting information: {ErrorText.Describe(error)}");
                 DiagnosticsHub.Record("script-info", "Parcel script info failed.", new { error = error.GetType().Name, error.Message });
             }
 
@@ -75,12 +75,12 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             AvatarRefresh.IsEnabled = false;
-            AvatarStatus.Text = "Retrieving information...";
+            AvatarStatus.Show("Retrieving information...");
             AvatarGrid.ItemsSource = null;
             try
             {
                 var view = await _owner.LoadMyScriptInfoAsync(CancellationTokenSource.CreateLinkedTokenSource(_closed.Token, _owner.SessionToken).Token).ConfigureAwait(true);
-                AvatarStatus.Text = view.Rows.Count == 0 ? "No scripted attachments." : string.Empty;
+                AvatarStatus.Show(view.Rows.Count == 0 ? "No scripted attachments." : string.Empty);
                 AvatarMemory.Text = view.MemoryUsed;
                 AvatarUrls.Text = view.UrlsUsed;
                 AvatarGrid.ItemsSource = view.Rows;
@@ -91,7 +91,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception error)
             {
-                AvatarStatus.Text = $"Error requesting information: {ErrorText.Describe(error)}";
+                AvatarStatus.Show($"Error requesting information: {ErrorText.Describe(error)}");
                 DiagnosticsHub.Record("script-info", "Attachment script info failed.", new { error = error.GetType().Name, error.Message });
             }
 

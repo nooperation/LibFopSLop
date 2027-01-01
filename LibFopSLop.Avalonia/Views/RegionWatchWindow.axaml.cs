@@ -77,11 +77,11 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             AddButton.IsEnabled = false;
-            StatusText.Text = "Asking the map…";
+            StatusText.Show("Asking the map…");
             try
             {
                 var problem = await owner.WatchRegionAsync(name);
-                StatusText.Text = problem ?? string.Empty;
+                StatusText.Show(problem ?? string.Empty);
                 if (problem is null)
                 {
                     NameBox.Text = string.Empty;

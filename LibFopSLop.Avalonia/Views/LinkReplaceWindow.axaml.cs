@@ -69,15 +69,15 @@ namespace LibFopSLop.Avalonia.Views
             var found = InventoryLinkReplacer.FindLinks(_owner.InventoryCache, _source.Id).Count;
             if (_source.Id == Guid.Empty)
             {
-                StatusText.Text = "Select an item in inventory, then press Use selected.";
+                StatusText.Show("Select an item in inventory, then press Use selected.");
             }
             else if (_source.Id == _target.Id)
             {
-                StatusText.Text = "The two items are the same.";
+                StatusText.Show("The two items are the same.");
             }
             else
             {
-                StatusText.Text = $"{found} link{(found == 1 ? string.Empty : "s")} found in loaded folders.";
+                StatusText.Show($"{found} link{(found == 1 ? string.Empty : "s")} found in loaded folders.");
             }
 
             StartButton.IsEnabled = _work is null && found > 0 && _target.Id != Guid.Empty && _source.Id != _target.Id;
@@ -102,7 +102,7 @@ namespace LibFopSLop.Avalonia.Views
                     _work.Token);
                 _work = null;
                 UpdateState();
-                StatusText.Text = $"Loaded {fetched} folder{(fetched == 1 ? string.Empty : "s")}. " + StatusText.Text;
+                StatusText.Show($"Loaded {fetched} folder{(fetched == 1 ? string.Empty : "s")}. " + StatusText.Text);
             }
             catch (OperationCanceledException)
             {
@@ -141,16 +141,16 @@ namespace LibFopSLop.Avalonia.Views
                     _work.Token);
                 _work = null;
                 UpdateState();
-                StatusText.Text = $"Replaced {result.Replaced} of {result.Found} links"
+                StatusText.Show($"Replaced {result.Replaced} of {result.Found} links"
                     + (result.Skipped > 0 ? $"; {result.Skipped} in the current outfit left alone" : string.Empty)
-                    + (result.Failed > 0 ? $"; {result.Failed} failed" : string.Empty) + ".";
+                    + (result.Failed > 0 ? $"; {result.Failed} failed" : string.Empty) + ".");
             }
             catch (OperationCanceledException)
             {
             }
             catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
             {
-                StatusText.Text = exception.Message;
+                StatusText.Show(exception.Message);
             }
             finally
             {

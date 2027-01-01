@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -34,7 +35,7 @@ namespace LibFopSLop.Avalonia.Views
             var value = ValueBox.Text?.Trim() ?? string.Empty;
             if (!_allowEmpty && value.Length == 0)
             {
-                ErrorText.Text = "Enter a value.";
+                ErrorText.Show("Enter a value.");
                 ErrorText.IsVisible = true;
                 ValueBox.Focus();
                 return;

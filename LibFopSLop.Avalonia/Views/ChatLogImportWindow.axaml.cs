@@ -45,13 +45,13 @@ namespace LibFopSLop.Avalonia.Views
 
         private async Task FindAsync()
         {
-            StatusText.Text = "Looking for other viewers…";
+            StatusText.Show("Looking for other viewers…");
             var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             var rows = (await Task.Run(() => ChatLogImport.Find(roaming))).Select(source => new ChatLogSourceRow(source)).ToList();
             SourceList.ItemsSource = rows;
-            StatusText.Text = rows.Count == 0
+            StatusText.Show(rows.Count == 0
                 ? "No chats of another viewer were found. Choose the folder they are in."
-                : "Choose an account, or another folder.";
+                : "Choose an account, or another folder.");
             var self = ResidentNameMatch.AccountName(_owner?.Settings.PathAccountName ?? string.Empty);
             SourceList.SelectedItem = rows.FirstOrDefault(row => ResidentNameMatch.AccountName(row.Source.Account.Replace('_', ' ')) == self);
         }
@@ -76,7 +76,7 @@ namespace LibFopSLop.Avalonia.Views
             var folder = FolderBox.Text?.Trim() ?? string.Empty;
             if (ChatLogImport.Files(folder).Count == 0)
             {
-                StatusText.Text = folder.Length == 0 ? "Choose a folder first." : "There are no chats in this folder.";
+                StatusText.Show(folder.Length == 0 ? "Choose a folder first." : "There are no chats in this folder.");
                 return;
             }
 
@@ -84,11 +84,11 @@ namespace LibFopSLop.Avalonia.Views
             CopyButton.IsEnabled = false;
             BrowseButton.IsEnabled = false;
             Progress.IsVisible = true;
-            StatusText.Text = "Copying…";
+            StatusText.Show("Copying…");
             try
             {
                 var progress = new Progress<(int Done, int All)>(at => (Progress.Maximum, Progress.Value) = (at.All, at.Done));
-                StatusText.Text = Describe(await owner.ImportChatLogsAsync(folder, progress, copy.Token));
+                StatusText.Show(Describe(await owner.ImportChatLogsAsync(folder, progress, copy.Token)));
             }
             catch (OperationCanceledException)
             {
@@ -96,7 +96,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = "The chats could not be copied: " + exception.Message;
+                StatusText.Show("The chats could not be copied: " + exception.Message);
             }
             finally
             {

@@ -169,7 +169,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                Status.Text = exception.Message;
+                Status.Show(exception.Message);
             }
         }
 
@@ -179,7 +179,7 @@ namespace LibFopSLop.Avalonia.Views
             _secondsLeft = seconds;
             _timer.IsEnabled = seconds > 0;
             TimerButton.Content = seconds > 0 ? $"Stop ({seconds})" : $"In {TimerSeconds} seconds";
-            Status.Text = seconds > 0 ? $"The picture is taken in {seconds} seconds." : string.Empty;
+            Status.Show(seconds > 0 ? $"The picture is taken in {seconds} seconds." : string.Empty);
         }
 
         private async Task CountDownAsync()
@@ -244,13 +244,13 @@ namespace LibFopSLop.Avalonia.Views
 
             if (_viewport?.Invoke() is not { } viewport)
             {
-                Status.Text = "The 3D view is not open.";
+                Status.Show("The 3D view is not open.");
                 return null;
             }
 
             if (viewport.IsEffectivelyVisible == false)
             {
-                Status.Text = "The 3D view is not showing. Open the World tab, then press Refresh preview.";
+                Status.Show("The 3D view is not showing. Open the World tab, then press Refresh preview.");
                 return null;
             }
 
@@ -262,7 +262,7 @@ namespace LibFopSLop.Avalonia.Views
             var height = Math.Clamp(size.Height, 16, limit);
             _busy = true;
             UpdateEnabled();
-            Status.Text = $"Rendering {width} × {height}…";
+            Status.Show($"Rendering {width} × {height}…");
             try
             {
                 var started = Stopwatch.GetTimestamp();
@@ -274,7 +274,7 @@ namespace LibFopSLop.Avalonia.Views
                         TimeSpan.FromSeconds(20));
                 if (capture is null)
                 {
-                    Status.Text = "The 3D view did not render a snapshot. Make sure the world is showing.";
+                    Status.Show("The 3D view did not render a snapshot. Make sure the world is showing.");
                     return null;
                 }
 
@@ -292,13 +292,13 @@ namespace LibFopSLop.Avalonia.Views
                 var clamped = width != size.Width || height != size.Height
                     ? $" (limited to {limit} pixels a side)"
                     : string.Empty;
-                Status.Text = $"Snapshot {capture.Width} × {capture.Height}{clamped}, {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms.";
+                Status.Show($"Snapshot {capture.Width} × {capture.Height}{clamped}, {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms.");
                 DiagnosticsHub.Record("snapshot", "Snapshot rendered.", new { width = capture.Width, height = capture.Height, ui = IncludeInterface.IsChecked == true, hud = IncludeHud.IsChecked == true });
                 return capture;
             }
             catch (Exception exception) when (exception is NotSupportedException or InvalidOperationException)
             {
-                Status.Text = exception.Message;
+                Status.Show(exception.Message);
                 return null;
             }
             finally
@@ -318,13 +318,13 @@ namespace LibFopSLop.Avalonia.Views
 
             if (_owner is not { IsConnected: true })
             {
-                Status.Text = "Sign in to Second Life first.";
+                Status.Show("Sign in to Second Life first.");
                 return;
             }
 
             if (await create(capture, place).ShowDialog<string?>(this) is { } done)
             {
-                Status.Text = done;
+                Status.Show(done);
             }
         }
 
@@ -341,13 +341,13 @@ namespace LibFopSLop.Avalonia.Views
                 await clipboard.SetBitmapAsync(bitmap);
                 // Hands the pixels to the system now, so the picture outlives this window
                 await clipboard.FlushAsync();
-                Status.Text = $"Copied {capture.Width} × {capture.Height}.";
+                Status.Show($"Copied {capture.Width} × {capture.Height}.");
                 DiagnosticsHub.Record("snapshot", "Snapshot copied.", new { capture.Width, capture.Height });
             }
             catch (Exception exception) when (exception is InvalidOperationException or TimeoutException or System.Runtime.InteropServices.COMException)
             {
                 // Another program holds the clipboard
-                Status.Text = "Could not copy the snapshot: " + exception.Message;
+                Status.Show("Could not copy the snapshot: " + exception.Message);
             }
         }
 
@@ -385,12 +385,12 @@ namespace LibFopSLop.Avalonia.Views
                 await using var stream = await file.OpenWriteAsync();
                 stream.SetLength(0);
                 await stream.WriteAsync(bytes);
-                Status.Text = $"Saved {file.Name} ({bytes.Length / 1024} KB).";
+                Status.Show($"Saved {file.Name} ({bytes.Length / 1024} KB).");
                 DiagnosticsHub.Record("snapshot", "Snapshot saved.", new { format = format.ToString(), bytes = bytes.Length, capture.Width, capture.Height });
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                Status.Text = "Could not save the snapshot: " + exception.Message;
+                Status.Show("Could not save the snapshot: " + exception.Message);
             }
         }
     }

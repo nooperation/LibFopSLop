@@ -243,12 +243,12 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     await using var stream = await file.OpenWriteAsync();
                     SavePicture(stream);
-                    SaveStatus.Text = $"Saved as {file.Name}.";
+                    SaveStatus.Show($"Saved as {file.Name}.");
                 }
             }
             catch (Exception exception)
             {
-                SaveStatus.Text = $"The picture was not saved. {ErrorText.Describe(exception)}";
+                SaveStatus.Show($"The picture was not saved. {ErrorText.Describe(exception)}");
             }
         }
 
@@ -273,11 +273,11 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 await global::Avalonia.Input.Platform.ClipboardExtensions.SetBitmapAsync(clipboard, picture);
-                SaveStatus.Text = "Copied.";
+                SaveStatus.Show("Copied.");
             }
             catch (Exception exception)
             {
-                SaveStatus.Text = $"The picture was not copied. {ErrorText.Describe(exception)}";
+                SaveStatus.Show($"The picture was not copied. {ErrorText.Describe(exception)}");
             }
         }
 

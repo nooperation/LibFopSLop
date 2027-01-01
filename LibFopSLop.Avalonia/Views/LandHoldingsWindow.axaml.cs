@@ -34,30 +34,30 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _isLoading = true;
-            StatusText.Text = "Asking for your land…";
+            StatusText.Show("Asking for your land…");
             GroupList.ItemsSource = owner.Groups.Where(static group => group.Contribution > 0).OrderBy(static group => group.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
             try
             {
                 var balance = await client.Money.GetBalanceAsync(owner.SessionToken);
-                AllowanceText.Text = $"You may hold {balance.LandCredit:N0} m² and use {balance.LandCommitted:N0} m², which leaves {balance.LandCredit - balance.LandCommitted:N0} m².";
+                AllowanceText.Show($"You may hold {balance.LandCredit:N0} m² and use {balance.LandCommitted:N0} m², which leaves {balance.LandCredit - balance.LandCommitted:N0} m².");
                 var places = await client.Parcels.QueryOwnedPlacesAsync(owner.SessionToken);
                 var rows = places.Select(LandHoldingRow.From).OfType<LandHoldingRow>().OrderBy(static row => row.Entry.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
                 ParcelList.ItemsSource = rows;
-                StatusText.Text = rows.Length switch
+                StatusText.Show(rows.Length switch
                 {
                     0 => "You own no land.",
                     1 => "1 parcel.",
                     _ => $"{rows.Length} parcels, {places.Sum(static place => (long)place.ActualArea):N0} m² together.",
-                };
+                });
                 DiagnosticsHub.Record("land-holdings", "Land holdings read.", new { parcels = rows.Length, balance.LandCredit, balance.LandCommitted, text = StatusText.Text });
             }
             catch (OperationCanceledException)
             {
-                StatusText.Text = "The connection was closed.";
+                StatusText.Show("The connection was closed.");
             }
             catch (Exception exception)
             {
-                StatusText.Text = ErrorText.Describe(exception);
+                StatusText.Show(ErrorText.Describe(exception));
                 DiagnosticsHub.Record("land-holdings", "Land holdings failed.", new { error = exception.Message });
             }
             finally

@@ -104,6 +104,17 @@ public sealed class ObjectTransformFieldsTests
     }
 
     [Fact]
+    public void ARefusalBeginsWithTheNameOfTheField()
+    {
+        ObjectTransformFields.TryParsePosition("1", "2x", "3", out _, out var text);
+        ObjectTransformFields.TryParseRotation("1", "2", " ", out _, out var empty);
+        ObjectTransformFields.TryParseScale("1", "2", "65", out _, out var large);
+        Assert.Equal("Position Y has to be a number.", text);
+        Assert.Equal("Rotation Z is empty.", empty);
+        Assert.Equal("Size Z has to be from 0.01 to 64 metres.", large);
+    }
+
+    [Fact]
     public void RotationAcceptsAnyFiniteDegreesButNotText()
     {
         Assert.True(ObjectTransformFields.TryParseRotation("-1080", "720", "33.3", out _, out _));

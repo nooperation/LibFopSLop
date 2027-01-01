@@ -228,7 +228,7 @@ namespace LibFopSLop.Avalonia.Views
             ResultCount = total;
             RowList.ItemsSource = rows;
             PreviewIcon.Text = total == 0 ? char.ConvertFromUtf32(0x1F6D1) : string.Empty;
-            PreviewText.Text = total == 0 ? "No emoji match." : filter.Length > 0 ? $"{total} match{(total == 1 ? string.Empty : "es")}" : string.Empty;
+            PreviewText.Show(total == 0 ? "No emoji match." : filter.Length > 0 ? $"{total} match{(total == 1 ? string.Empty : "es")}" : string.Empty);
             DiagnosticsHub.Record("emoji-picker", "Emoji picker rebuilt.", new { group = _selected.Label, filter, matches = total, rows = rows.Count, tabs = _tabs.Count });
         }
 
@@ -378,7 +378,7 @@ namespace LibFopSLop.Avalonia.Views
             if (sender is Control { Tag: EmojiCell cell })
             {
                 PreviewIcon.Text = cell.Character;
-                PreviewText.Text = cell.ShortCode;
+                PreviewText.Show(cell.ShortCode);
             }
         }
 

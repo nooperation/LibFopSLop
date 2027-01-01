@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using LibFopSLop.Avalonia.Models;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Protocol.Http;
 
@@ -47,7 +48,7 @@ namespace LibFopSLop.Avalonia.Views
             var name = NameBox.Text?.Trim() ?? string.Empty;
             if (ClassifiedPlace.NameProblem(name) is { } problem)
             {
-                ProblemText.Text = problem;
+                ProblemText.Show(problem);
                 ProblemText.IsVisible = true;
                 NameBox.Focus();
                 return;

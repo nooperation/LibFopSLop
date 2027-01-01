@@ -84,7 +84,7 @@ namespace LibFopSLop.Avalonia.Views
             ChangeButton.IsEnabled = Chosen is not null && hasValues;
             ParcelButton.IsEnabled = here is not null && hasValues;
             RegionButton.IsEnabled = here is not null && hasValues;
-            StatusText.Text = here is { } place ? $"You are on {place.Parcel} in {place.Region}." : "Where you are is not known, or a restriction hides it.";
+            StatusText.Show(here is { } place ? $"You are on {place.Parcel} in {place.Region}." : "Where you are is not known, or a restriction hides it.");
         }
 
         private void OnCheckChanged(object? sender, RoutedEventArgs e) => UpdateButtons();

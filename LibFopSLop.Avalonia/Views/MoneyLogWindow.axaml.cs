@@ -54,10 +54,10 @@ namespace LibFopSLop.Avalonia.Views
             _shown = _owner.FindPayments(since, FilterBox.Text);
             PaymentList.ItemsSource = _shown.Select(static entry => new MoneyLogRow(entry)).ToArray();
             var (received, paid) = MoneyLog.Totals(_shown);
-            TotalsText.Text = _shown.Count == 0
+            TotalsText.Show(_shown.Count == 0
                 ? "No payments."
-                : string.Create(CultureInfo.CurrentCulture, $"Received L${received:N0}, paid L${paid:N0}");
-            StatusText.Text = "Seen by this viewer only";
+                : string.Create(CultureInfo.CurrentCulture, $"Received L${received:N0}, paid L${paid:N0}"));
+            StatusText.Show("Seen by this viewer only");
             CopyButton.IsEnabled = _shown.Count > 0;
             ClearButton.IsEnabled = _owner.FindPayments(null, null).Count > 0;
         }
@@ -67,7 +67,7 @@ namespace LibFopSLop.Avalonia.Views
             if (Clipboard is { } clipboard)
             {
                 await clipboard.SetTextAsync(MoneyLog.ToCsv(_shown));
-                StatusText.Text = $"Copied {_shown.Count} payment{(_shown.Count == 1 ? string.Empty : "s")}.";
+                StatusText.Show($"Copied {_shown.Count} payment{(_shown.Count == 1 ? string.Empty : "s")}.");
             }
         }
 

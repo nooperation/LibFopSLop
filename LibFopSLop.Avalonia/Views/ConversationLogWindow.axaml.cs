@@ -298,17 +298,17 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     if (_isSaving)
                     {
-                        StatusText.Text = $"Reading the chat with {entry.Name}: {read} messages…";
+                        StatusText.Show($"Reading the chat with {entry.Name}: {read} messages…");
                     }
                 });
                 var saved = await _owner.SaveGridTranscriptAsync(entry.ParticipantId, path, progress, _closed.Token);
                 _isSaving = false;
-                StatusText.Text = $"{saved} messages with {entry.Name} saved to {path}.";
+                StatusText.Show($"{saved} messages with {entry.Name} saved to {path}.");
             }
             catch (Exception exception)
             {
                 _isSaving = false;
-                StatusText.Text = $"The chat was not saved. {ErrorText.Describe(exception)}";
+                StatusText.Show($"The chat was not saved. {ErrorText.Describe(exception)}");
             }
 
             UpdateButtons();

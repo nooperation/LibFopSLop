@@ -74,14 +74,14 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (_owner?.Client is not { } client)
             {
-                StatusText.Text = "Not connected.";
+                StatusText.Show("Not connected.");
                 return;
             }
 
             var skeleton = client.Inventory.GetSkeleton();
             if (skeleton is null)
             {
-                StatusText.Text = "Inventory has not loaded yet.";
+                StatusText.Show("Inventory has not loaded yet.");
                 return;
             }
 
@@ -102,7 +102,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _busy = true;
-            StatusText.Text = $"Loading {name}…";
+            StatusText.Show($"Loading {name}…");
             try
             {
                 var contents = await client.Inventory.FetchFolderAsync(folderId);
@@ -142,7 +142,7 @@ namespace LibFopSLop.Avalonia.Views
                 or ObjectException or HttpRequestException)
             {
                 ItemList.ItemsSource = Array.Empty<PickerRow>();
-                StatusText.Text = exception.Message;
+                StatusText.Show(exception.Message);
                 DiagnosticsHub.Record("inventory-picker", "Picker folder load failed.", new
                 {
                     kind = _kind.ToString(),
@@ -168,7 +168,7 @@ namespace LibFopSLop.Avalonia.Views
         private void Show(IReadOnlyList<PickerRow> rows, string status)
         {
             ItemList.ItemsSource = rows;
-            StatusText.Text = status;
+            StatusText.Show(status);
             if (rows.Count > 0)
             {
                 ItemList.SelectedIndex = 0;
@@ -229,7 +229,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (parentId == Guid.Empty)
             {
-                StatusText.Text = "Already at the top of inventory.";
+                StatusText.Show("Already at the top of inventory.");
                 return;
             }
 
@@ -262,7 +262,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if (ItemList.SelectedItem is not PickerRow row)
             {
-                StatusText.Text = "Select an item or folder.";
+                StatusText.Show("Select an item or folder.");
                 return;
             }
 

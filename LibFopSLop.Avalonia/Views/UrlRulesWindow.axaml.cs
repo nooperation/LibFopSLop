@@ -64,7 +64,7 @@ namespace LibFopSLop.Avalonia.Views
             RemoveButton.IsEnabled = false;
             if (_owner.Settings.UrlRules.Count == 0)
             {
-                StatusText.Text = "No rules yet. You are asked about every address.";
+                StatusText.Show("No rules yet. You are asked about every address.");
             }
         }
 
@@ -83,13 +83,13 @@ namespace LibFopSLop.Avalonia.Views
             var action = Actions[Math.Clamp(ActionBox.SelectedIndex, 0, Actions.Length - 1)];
             if (UrlRules.Parse(PatternBox.Text, action.Allow, action.Use) is not { } rule)
             {
-                StatusText.Text = "Enter a domain such as example.com, or a full address that starts with http:// or https://.";
+                StatusText.Show("Enter a domain such as example.com, or a full address that starts with http:// or https://.");
                 return;
             }
 
             _owner.AddUrlRule(rule);
             PatternBox.Text = string.Empty;
-            StatusText.Text = "Added. " + Describe(rule) + ".";
+            StatusText.Show("Added. " + Describe(rule) + ".");
         }
 
         private void OnRemove(object? sender, RoutedEventArgs e)
@@ -103,7 +103,7 @@ namespace LibFopSLop.Avalonia.Views
             var index = RulesList.SelectedIndex;
             _owner.RemoveUrlRules(rules);
             RulesList.ChooseNear(index);
-            StatusText.Text = rules.Length == 1 ? "Removed one rule." : $"Removed {rules.Length} rules.";
+            StatusText.Show(rules.Length == 1 ? "Removed one rule." : $"Removed {rules.Length} rules.");
         }
 
         private void OnClose(object? sender, RoutedEventArgs e) => Close();

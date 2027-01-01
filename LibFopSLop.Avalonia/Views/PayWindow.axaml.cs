@@ -50,7 +50,7 @@ namespace LibFopSLop.Avalonia.Views
                 AmountPanel.IsVisible = false;
                 PayButton.IsVisible = false;
                 StatusText.IsVisible = true;
-                StatusText.Text = "Asking the object for its prices…";
+                StatusText.Show("Asking the object for its prices…");
                 Opened += async (_, _) => await ShowPricesAsync(askPrices);
                 if (request.AskOwner is { } askOwner)
                 {
@@ -71,7 +71,7 @@ namespace LibFopSLop.Avalonia.Views
             try
             {
                 _ownerName = await askOwner(_closed.Token);
-                OwnerText.Text = $"The money goes to the owner, {_ownerName}.";
+                OwnerText.Show($"The money goes to the owner, {_ownerName}.");
                 OwnerText.IsVisible = _ownerName.Length > 0;
             }
             catch (OperationCanceledException)
@@ -91,7 +91,7 @@ namespace LibFopSLop.Avalonia.Views
                 }
 
                 StatusText.IsVisible = choices.IsEmpty || choices == PayChoices.Unknown;
-                StatusText.Text = choices.IsEmpty ? "This object does not take money now." : "The object did not tell its price. You can type an amount.";
+                StatusText.Show(choices.IsEmpty ? "This object does not take money now." : "The object did not tell its price. You can type an amount.");
                 Show(choices);
                 FocusAmount();
             }
@@ -133,7 +133,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void ShowError(string text)
         {
-            ErrorText.Text = text;
+            ErrorText.Show(text);
             ErrorText.IsVisible = true;
         }
 

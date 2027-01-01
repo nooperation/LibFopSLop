@@ -52,7 +52,7 @@ namespace LibFopSLop.Avalonia.Views
             var here = _owner?.GroupTagPlaceHere;
             ParcelButton.IsEnabled = here is not null;
             RegionButton.IsEnabled = here is not null;
-            StatusText.Text = here is { } place ? $"You are on {place.Parcel} in {place.Region}." : "Where you are is not known, or a restriction hides it.";
+            StatusText.Show(here is { } place ? $"You are on {place.Parcel} in {place.Region}." : "Where you are is not known, or a restriction hides it.");
         }
 
         private void OnSelectionChanged(object? sender, SelectionChangedEventArgs e) => UpdateButtons();

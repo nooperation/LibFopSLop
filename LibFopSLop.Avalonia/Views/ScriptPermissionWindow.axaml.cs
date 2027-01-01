@@ -80,7 +80,7 @@ namespace LibFopSLop.Avalonia.Views
         public void SetWaiting(int count)
         {
             WaitingPanel.IsVisible = count > 0;
-            WaitingText.Text = count == 1 ? "1 more object asks for permissions." : $"{count} more objects ask for permissions.";
+            WaitingText.Show(count == 1 ? "1 more object asks for permissions." : $"{count} more objects ask for permissions.");
         }
 
         private void OnShowAllClick(object? sender, RoutedEventArgs e) => ShowAllRequested?.Invoke(this, EventArgs.Empty);
@@ -105,7 +105,7 @@ namespace LibFopSLop.Avalonia.Views
 
             if (granted == ScriptPermissions.None)
             {
-                ErrorText.Text = "Select at least one permission, or choose Deny.";
+                ErrorText.Show("Select at least one permission, or choose Deny.");
                 ErrorText.IsVisible = true;
                 return;
             }

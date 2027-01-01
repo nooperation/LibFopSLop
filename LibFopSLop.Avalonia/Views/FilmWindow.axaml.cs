@@ -80,13 +80,13 @@ namespace LibFopSLop.Avalonia.Views
             {
                 var left = film.Dropped > 0 ? $", {film.Dropped} pictures left out because this computer is too slow for them" : string.Empty;
                 var lapse = film.Options.IsLapse ? $", {film.Frames} pictures so far, which play for {film.Frames / (double)film.Options.FramesPerSecond:0.0} seconds" : string.Empty;
-                StatusText.Text = $"Filming, {film.Options.Width} × {film.Options.Height}{lapse}{left}.";
+                StatusText.Show($"Filming, {film.Options.Width} × {film.Options.Height}{lapse}{left}.");
             }
             else
             {
-                StatusText.Text = _problem ?? (_main.LastFilm is { } last
+                StatusText.Show(_problem ?? (_main.LastFilm is { } last
                     ? last.Problem ?? $"Saved as {Path.GetFileName(last.Path)}, {last.Length}."
-                    : string.Empty);
+                    : string.Empty));
             }
 
             StatusText.IsVisible = StatusText.Text.Length > 0;
@@ -135,7 +135,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = exception.Message;
+                StatusText.Show(exception.Message);
                 StatusText.IsVisible = true;
             }
         }

@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -70,7 +71,7 @@ namespace LibFopSLop.Avalonia.Views
 
             _stopping = true;
             UpdateButtons();
-            StatusText.Text = await owner.StopPlayingAnimationAsync(playing);
+            StatusText.Show(await owner.StopPlayingAnimationAsync(playing));
             _stopping = false;
             Fill();
             UpdateButtons();
@@ -81,7 +82,7 @@ namespace LibFopSLop.Avalonia.Views
             if (Selected is { } playing && Clipboard is { } clipboard)
             {
                 await clipboard.SetTextAsync(playing.AnimationId.ToString());
-                StatusText.Text = "UUID copied.";
+                StatusText.Show("UUID copied.");
             }
         }
 

@@ -73,7 +73,7 @@ namespace LibFopSLop.Avalonia.Views
             }
 
             _isReading = true;
-            StatusText.Text = "Reading the folders…";
+            StatusText.Show("Reading the folders…");
             try
             {
                 var (first, firstUnread) = await _inventory.ReadForComparisonAsync(_first, _closed.Token);
@@ -93,9 +93,9 @@ namespace LibFopSLop.Avalonia.Views
                 KindBox.SelectedIndex = chosen >= 0 ? chosen : _rows.Count > 0 ? (int)_rows[0].Kind : 0;
                 ShowRows();
                 var unread = firstUnread + secondUnread;
-                StatusText.Text = unread > 0
+                StatusText.Show(unread > 0
                     ? $"{(unread == 1 ? "1 folder" : $"{unread:N0} folders")} could not be read, so the lists are not complete."
-                    : _rows.All(static row => row.Kind == FolderDifference.Both) ? "Both have the same things." : "Folders inside count too. Links count as what they lead to.";
+                    : _rows.All(static row => row.Kind == FolderDifference.Both) ? "Both have the same things." : "Folders inside count too. Links count as what they lead to.");
                 DiagnosticsHub.Record("folder-compare", "Folders compared.", new
                 {
                     first = first.Count,
@@ -143,7 +143,7 @@ namespace LibFopSLop.Avalonia.Views
             if (Clipboard is { } clipboard && ItemList.ItemsSource is IEnumerable<FolderCompareRow> rows)
             {
                 await clipboard.SetTextAsync(string.Join(Environment.NewLine, rows));
-                StatusText.Text = "The list was copied to the clipboard.";
+                StatusText.Show("The list was copied to the clipboard.");
             }
         }
 

@@ -174,10 +174,10 @@ namespace LibFopSLop.Avalonia.Views
             BothBox.IsVisible = Joint is { } side && PoseJoints.OtherSide(side) is not null;
             KeepButton.IsEnabled = hold is not null && (hold.Turns.Count > 0 || hold.Height != 0f);
             DeleteButton.IsEnabled = PoseList.SelectedItem is PoseRow { IsOwn: true };
-            StatusText.Text = Person is not { } person ? string.Empty
+            StatusText.Show(Person is not { } person ? string.Empty
                 : hold is null ? "Choose a pose, or hold the avatar as it is now."
                 : person.Id == _owner?.SelfId ? "You are held. Others see you move as before."
-                : $"{person.Name} is held on your screen.";
+                : $"{person.Name} is held on your screen.");
         }
 
         private AvatarPoseHold? HoldPerson(bool asItIs)
@@ -316,7 +316,7 @@ namespace LibFopSLop.Avalonia.Views
             Update();
             if (hold.IsFrozen)
             {
-                StatusText.Text = "Only the joints you turned are kept, not how the avatar was standing.";
+                StatusText.Show("Only the joints you turned are kept, not how the avatar was standing.");
             }
         }
 
@@ -342,7 +342,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                StatusText.Text = $"The poses could not be saved: {exception.Message}";
+                StatusText.Show($"The poses could not be saved: {exception.Message}");
             }
         }
 

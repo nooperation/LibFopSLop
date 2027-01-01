@@ -356,7 +356,7 @@ namespace LibFopSLop.Avalonia.Views
 
         private void Status(string text)
         {
-            StatusText.Text = text;
+            StatusText.Show(text);
         }
     }
 }

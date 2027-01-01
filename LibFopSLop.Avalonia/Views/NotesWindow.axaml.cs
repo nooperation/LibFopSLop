@@ -147,7 +147,7 @@ namespace LibFopSLop.Avalonia.Views
             }
             else
             {
-                StatusText.Text = "Where you are is not known, or a restriction hides it.";
+                StatusText.Show("Where you are is not known, or a restriction hides it.");
             }
         }
 
@@ -184,7 +184,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             if ((NoteRows.SelectedItem as NoteRow)?.Note.Place is { } place && _owner is { } owner)
             {
-                StatusText.Text = await owner.ShowPlaceOnMapAsync(place.Region, place.X, place.Y, place.Z) ?? string.Empty;
+                StatusText.Show(await owner.ShowPlaceOnMapAsync(place.Region, place.X, place.Y, place.Z) ?? string.Empty);
             }
         }
 

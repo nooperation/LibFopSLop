@@ -99,12 +99,12 @@ namespace LibFopSLop.Avalonia.Views
                     ? test
                     : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 var path = AccountShortcut.Create(folder, account, program);
-                ShortcutText.Text = $"Made \"{System.IO.Path.GetFileNameWithoutExtension(path)}\".";
+                ShortcutText.Show($"Made \"{System.IO.Path.GetFileNameWithoutExtension(path)}\".");
                 DiagnosticsHub.Record("shortcut", "Made.", new { path });
             }
             catch (System.IO.IOException exception)
             {
-                ShortcutText.Text = exception.Message;
+                ShortcutText.Show(exception.Message);
             }
 
             ShortcutText.IsVisible = true;

@@ -119,7 +119,7 @@ namespace LibFopSLop.Avalonia.Views
             var text = TextAnswer.Text ?? string.Empty;
             if (Encoding.UTF8.GetByteCount(text) > 250)
             {
-                ErrorText.Text = "The answer is longer than 250 bytes. Shorten it and try again.";
+                ErrorText.Show("The answer is longer than 250 bytes. Shorten it and try again.");
                 ErrorText.IsVisible = true;
                 return;
             }
