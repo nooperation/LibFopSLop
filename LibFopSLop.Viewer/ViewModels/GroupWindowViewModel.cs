@@ -817,8 +817,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Enrollment = profile.Settings.OpenEnrollment
                     ? $"Open enrollment; joining fee L${profile.Settings.EnrollmentFee:N0}."
                     : $"Invitation only; joining fee L${profile.Settings.EnrollmentFee:N0}.";
-                Status = "Group information loaded.";
-                _owner.Announcer.Announce($"Group information for {profile.Name} loaded.", AnnouncementPriority.Polite);
+                Status = $"Group information for {profile.Name} loaded.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
             {
@@ -1586,8 +1586,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Notices.Add(new GroupNoticeRow(notice));
             }
 
-            Status = Counted.Of(Notices.Count, "group notice") + ".";
-            _owner.Announcer.Announce($"{Counted.Of(Notices.Count, "group notice")} loaded.", AnnouncementPriority.Polite);
+            Status = $"{Counted.Of(Notices.Count, "group notice")} loaded.";
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
         }
 
         private void ResetNoticeAttachment(bool hasAttachment)

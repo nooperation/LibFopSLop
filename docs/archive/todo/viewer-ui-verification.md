@@ -40,6 +40,17 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Said once, and in the window in use** (SO1-SO5, 2027-01-01). Listened to signed in to Dore.
+  - SO1. **Since AN1 most results were said twice**: the status line of a window had them, and the announcement in the status bar of the main window too.
+    What a line of the window in use has just got is not announced again (`LiveRegions.IsSaying`).
+  - SO2. Announcements are said in the window in use (`WindowVoice`): a screen reader need not listen to a window behind it. The status bar shows them as
+    before, but is a live region only while no other window of the viewer is in use. What is said as a question closes is said again in the next window.
+  - SO3. The profile, the group window and mouselook had one text in the window and a slightly different one announced. The number of members stood in two
+    live lines.
+  - SO4. Ctrl+X in the inventory said "Copied ..." before "Cut ...".
+  - SO5. "Find in inventory" of the outfit takes the focus to the item, as TB6. New folder, rename, cut, paste and delete were tried with the keys: the focus
+    is at the right row after each.
+  - Not tried: a real screen reader, the group window, mouselook, and a question that closes (SO2).
 - **Tabs by key, and buttons with nothing to do** (TB1-TB6, 2027-01-01).
   - TB1. Inside a tab there was no key to the next one: one had to go back to the row of tabs. Ctrl+Page Down and Ctrl+Page Up do it in every window,
     Ctrl+Tab in all but the main one, where it goes through the chats (`NextTab`). The focus goes to the head of the tab, and Tab leads into it. In the

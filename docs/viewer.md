@@ -1241,6 +1241,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   a test client must not walk through the window before it listens. While the focus stays in a text box, `SayAside.Say` tells the chosen row, and
   `services:SayAside.FoundIn` how much a filter found.
 - **Tabs** change with Ctrl+Page Down and Ctrl+Page Up in every window (`NextTab`). A button that needs a chosen row is disabled without one.
+- **Announcements** are said in the window in use (`WindowVoice`), and not at all when one of its live lines has just got the same text. Give `Announce` the very
+  text of the status line, or it is heard twice; and put a text in one live line of a window only.
 - **Windows nobody here asked for** (`Interruption`): open them with `Interruption.Show`, and choose their first control with `BeginAt`, not in `Opened`:
   they must not take the keyboard from who is writing or walking. Before one that stops all else, wait for `UntilFreeAsync`.
 - **Headings** come from the classes `heading` and `sectionTitle` (2) and `subheading` (3); the title of a window is set to 1 by hand.

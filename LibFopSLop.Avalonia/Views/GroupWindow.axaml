@@ -227,7 +227,8 @@
                          Margin="0,0,6,6"
                          AutomationProperties.Name="Filter group members"
                          AutomationProperties.HelpText="Filters the member list by name, title, or online status." />
-                <TextBlock Text="{Binding MembersStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" VerticalAlignment="Center"
+                <!-- The line at the top says the same -->
+                <TextBlock Text="{Binding MembersStatus}" Classes="muted" VerticalAlignment="Center"
                            TextWrapping="Wrap" Margin="4,0,0,6" />
                 <TextBlock Text="{Binding MemberFilterStatus}" Classes="muted" VerticalAlignment="Center"
                            IsVisible="{Binding HasMemberFilter}"

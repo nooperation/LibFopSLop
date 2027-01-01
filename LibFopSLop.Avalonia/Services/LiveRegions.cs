@@ -21,6 +21,8 @@ namespace LibFopSLop.Avalonia.Services
         private const long JustNow = 200;
         private static readonly AttachedProperty<long> s_changedAtProperty = AvaloniaProperty.RegisterAttached<Control, long>("LiveChangedAt", typeof(LiveRegions));
         private static readonly AttachedProperty<long> s_toldAtProperty = AvaloniaProperty.RegisterAttached<Control, long>("LiveToldAt", typeof(LiveRegions));
+        private static readonly TimeSpan s_together = TimeSpan.FromSeconds(1);
+        private static readonly List<WeakReference<TextBlock>> s_changed = [];
         private static bool s_isStarted;
 
         /// <summary>Whether this version of Avalonia still has what this needs.</summary>
@@ -46,6 +48,8 @@ namespace LibFopSLop.Avalonia.Services
                 if (IsLive(line) && line.IsLoaded)
                 {
                     line.SetValue(s_changedAtProperty, Environment.TickCount64);
+                    s_changed.RemoveAll(other => other.TryGetTarget(out var target) == false || ReferenceEquals(target, line) || IsOfNow(target) == false);
+                    s_changed.Add(new WeakReference<TextBlock>(line));
                     // Of a connected line Avalonia tells the change itself
                     if (IsConnected(line) == false)
                     {
@@ -64,6 +68,13 @@ namespace LibFopSLop.Avalonia.Services
                 }
             });
         }
+
+        /// <summary>Whether a line of the window in use has just got this text, so that it is being said.</summary>
+        public static bool IsSaying(string text) => s_changed.Exists(other => other.TryGetTarget(out var line) && IsOfNow(line)
+            && line.IsEffectivelyVisible && TopLevel.GetTopLevel(line) is Window { IsActive: true }
+            && string.Equals(line.Text?.Replace('\r', ' ').Replace('\n', ' ').Trim(), text, StringComparison.Ordinal));
+
+        private static bool IsOfNow(TextBlock line) => Environment.TickCount64 - line.GetValue(s_changedAtProperty) < s_together.TotalMilliseconds;
 
         private static bool IsLive(Control control) => AutomationProperties.GetLiveSetting(control) != AutomationLiveSetting.Off;
 

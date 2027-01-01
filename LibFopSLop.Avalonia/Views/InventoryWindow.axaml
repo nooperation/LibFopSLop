@@ -89,10 +89,10 @@
                       Content="Show all"
                       Command="{Binding ClearLinkFilterCommand}"
                       AutomationProperties.Name="Show all, not only links" />
+              <!-- The status line says the same -->
               <TextBlock Text="{Binding LinkFilterStatus}"
                          VerticalAlignment="Center"
-                         TextWrapping="Wrap"
-                         AutomationProperties.LiveSetting="Polite" />
+                         TextWrapping="Wrap" />
             </DockPanel>
           </Border>
 

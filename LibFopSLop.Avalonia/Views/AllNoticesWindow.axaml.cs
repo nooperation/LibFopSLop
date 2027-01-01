@@ -20,14 +20,6 @@ namespace LibFopSLop.Avalonia.Views
         {
             _notices = new AllNoticesViewModel(owner);
             DataContext = _notices;
-            // Each group that answers changes the line, which is too much to listen to
-            _notices.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName == nameof(AllNoticesViewModel.Status) && _notices.IsReading == false)
-                {
-                    SayAside.Say(this, _notices.Status);
-                }
-            };
             Closed += (_, _) => _notices.Dispose();
             _ = _notices.ReadAsync();
         }

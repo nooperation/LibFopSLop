@@ -1387,10 +1387,11 @@ namespace LibFopSLop.Avalonia.Views
             menu.Items.Add(new Separator());
             menu.Items.Add(CreateActionItem(
                 "Find in inventory",
-                () =>
+                async () =>
                 {
                     InventoryTabs.SelectedIndex = 0;
-                    _ = _viewModel.ShowOutfitEntryInInventoryAsync(entry);
+                    await _viewModel.ShowOutfitEntryInInventoryAsync(entry);
+                    ShowSelectedInTree();
                 }));
             menu.Open(OutfitList);
             e.Handled = true;

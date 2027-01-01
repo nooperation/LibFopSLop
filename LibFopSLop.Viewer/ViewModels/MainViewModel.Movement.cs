@@ -981,14 +981,14 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _mouselookPitch = Math.Clamp(MathF.Asin(Math.Clamp(heading.Z / length, -1f, 1f)), -MaximumMouselookPitch, MaximumMouselookPitch);
                 _mouselookLookTimestamp = 0;
                 UpdateMouselookLookAt(client);
-                MovementStatus = "Mouselook.";
-                Announcer.Announce("Mouselook. Press Escape or M to return to third person.", AnnouncementPriority.Polite);
+                MovementStatus = "Mouselook. Press Escape or M to return to third person.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
             }
             else
             {
                 ClearLookAt(client);
-                MovementStatus = "Third person.";
-                Announcer.Announce("Third-person camera.", AnnouncementPriority.Polite);
+                MovementStatus = "Third-person camera.";
+                Announcer.Announce(MovementStatus, AnnouncementPriority.Polite);
             }
         }
 

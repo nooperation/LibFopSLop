@@ -12,6 +12,13 @@ namespace LibFopSLop.Avalonia.Services
         Assertive,
     }
 
+    public enum WindowSpeech
+    {
+        None,
+        Said,
+        SaidByItsStatusLine,
+    }
+
     /// <param name="IsChat">A line of chat being read out, rather than what the viewer itself has to say.</param>
     public sealed record Announcement(string Text, AnnouncementPriority Priority, bool IsChat = false);
 
@@ -28,6 +35,7 @@ namespace LibFopSLop.Avalonia.Services
         private readonly LiveLines _polite;
         private readonly LiveLines _urgent;
         private bool _disposed;
+        private bool _isOtherWindowInUse;
         // SpeakCompleted may come on another thread
         private readonly Lock _speechGate = new();
         private readonly SpeechQueue _speech = new();
@@ -57,6 +65,22 @@ namespace LibFopSLop.Avalonia.Services
 
         public event EventHandler<Announcement>? Announced;
 
+        /// <summary>
+        /// Says a text in the window in use when that is not the main one. Most of what is announced is also put in the status line
+        /// of a window, before or after, and would be heard twice.
+        /// </summary>
+        public Func<string, AnnouncementPriority, WindowSpeech>? SayInWindow { get; set; }
+
+        /// <summary>Does something once the current work of the window is done.</summary>
+        internal Action<Action> Later { get; init; } = static action => Dispatcher.UIThread.Post(action, DispatcherPriority.Background);
+
+        /// <summary>The status bar is silent then: <see cref="SayInWindow"/> says it where the keyboard is.</summary>
+        public bool IsOtherWindowInUse
+        {
+            get => _isOtherWindowInUse;
+            set => SetProperty(ref _isOtherWindowInUse, value);
+        }
+
         /// <param name="aloud">What the voice says instead of <paramref name="text"/>.</param>
         public void Announce(string text, AnnouncementPriority priority = AnnouncementPriority.Polite, string? aloud = null)
         {
@@ -66,13 +90,34 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var normalized = NormalizeForSpeech(text);
-            (priority == AnnouncementPriority.Assertive ? _urgent : _polite).Add(normalized);
+            SayAgain(normalized, priority);
 
             Announced?.Invoke(this, new Announcement(normalized, priority, aloud is not null));
             if (_settings.SelfVoicing == true)
             {
                 Speak(SpokenText.For(aloud is null ? normalized : NormalizeForSpeech(aloud)), priority);
             }
+        }
+
+        /// <summary>Only for a screen reader: not by the voice, and not to those who listen to <see cref="Announced"/>.</summary>
+        public void SayAgain(string text, AnnouncementPriority priority)
+        {
+            var lines = priority == AnnouncementPriority.Assertive ? _urgent : _polite;
+            if (SayInWindow is not { } say)
+            {
+                lines.Add(text);
+                return;
+            }
+
+            // After the status line of the window got its text
+            Later(
+                () =>
+                {
+                    if (_disposed == false && say(text, priority) != WindowSpeech.SaidByItsStatusLine)
+                    {
+                        lines.Add(text);
+                    }
+                });
         }
 
         /// <summary>Takes the last urgent text off the status bar once it no longer holds, such as why a sign-in failed.</summary>

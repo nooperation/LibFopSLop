@@ -74,6 +74,7 @@ public partial class App : Application
             NextWindow.Start();
             NumberBoxNames.Start();
             var announcer = new AnnouncementService(settings);
+            WindowVoice.Start(announcer);
             var viewModel = new MainViewModel(settings, announcer);
             ViewerCaches.Register(viewModel);
             var window = new MainWindow { DataContext = viewModel };

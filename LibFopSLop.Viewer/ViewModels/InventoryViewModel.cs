@@ -4310,7 +4310,11 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            CopyNodesToClipboard(targets);
+            if (PutOnClipboard(targets) == 0)
+            {
+                return;
+            }
+
             _cutNodes = targets;
             RaiseClipboardCommands();
             Status = targets.Count == 1 ? $"Cut {targets[0].Name}." : $"Cut {targets.Count} items.";
@@ -4319,6 +4323,21 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>Copies one or several rows (LLFolderView::copy over the selection) to the inventory clipboard.</summary>
         public void CopyNodesToClipboard(IReadOnlyList<InventoryTreeNodeViewModel> nodes)
+        {
+            var count = PutOnClipboard(nodes);
+            if (count == 0)
+            {
+                return;
+            }
+
+            Status = count == 1
+                ? $"Copied {_clipboard[0].Name} to the inventory clipboard."
+                : $"Copied {count} items to the inventory clipboard.";
+            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+        }
+
+        /// <summary>How many were put there; with none it keeps what it had.</summary>
+        private int PutOnClipboard(IReadOnlyList<InventoryTreeNodeViewModel> nodes)
         {
             _cutNodes = [];
             var entries = new List<InventoryClipboardEntry>(nodes.Count);
@@ -4339,17 +4358,13 @@ namespace LibFopSLop.Avalonia.ViewModels
                 entries.Add(new InventoryClipboardEntry(node.Source, targetId, node.Name, isFolder));
             }
 
-            if (entries.Count == 0)
+            if (entries.Count > 0)
             {
-                return;
+                _clipboard = entries;
+                RaiseClipboardCommands();
             }
 
-            _clipboard = entries;
-            RaiseClipboardCommands();
-            Status = entries.Count == 1
-                ? $"Copied {entries[0].Name} to the inventory clipboard."
-                : $"Copied {entries.Count} items to the inventory clipboard.";
-            _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
+            return entries.Count;
         }
 
         private InventoryTreeNodeViewModel? GetPasteDestination()

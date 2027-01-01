@@ -724,8 +724,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 _firstLifeImageId = document?.FlImageId ?? legacy?.FirstLifeImageId ?? Guid.Empty;
                 await LoadImagesAsync(client, _avatarImageId, _firstLifeImageId, token).ConfigureAwait(true);
 
-                Status = "Profile loaded.";
-                _owner.Announcer.Announce($"Profile for {DisplayName} loaded.", AnnouncementPriority.Polite);
+                Status = $"Profile for {DisplayName} loaded.";
+                _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
                 SelectedGroup = ProfileGroups.FirstOrDefault();
                 SelectedPick = ProfilePicks.FirstOrDefault();
                 _ = Classifieds.LoadAsync();

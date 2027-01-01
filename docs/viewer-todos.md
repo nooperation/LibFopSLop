@@ -160,8 +160,8 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
 
 - [ ] **IW6. A page question once came while a text was begun.** One of 14 tries (2027-01-01, `Interruption.UntilFreeAsync`); the other 13 waited as they
       should, and what differed is not known. If it happens again, record the active window and the focused control in `IsBusy`.
-- [ ] **AN7. Announcements with a real screen reader.** Whether NVDA or Narrator says lines of the main window while another window of the viewer is in
-      front is not known; only the events were checked. Needs a person with one.
+- [ ] **AN7. Announcements with a real screen reader.** Only the events for Windows were checked; whether NVDA or Narrator says all of them, and in a good
+      order, needs a person with one.
 
 ## Known capability gaps
 
