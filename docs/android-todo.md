@@ -399,6 +399,17 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH70 Gestures.** There was no way to play one on the phone. "Gestures" under "You" and in the menu of the 3D world lists them
+  (`GesturesPanel`), those in use first with their chat word and what they do (`GestureSummary`, tests), above all what they say aloud. A tap
+  plays or stops; in the world the page closes, so that one sees it. What one not in use does is not known, so it asks first. Seen on
+  the Pixel in Dore on 2026-12-31 with "wave", from text only and in the world. Found on the way, on the desktop too: a gesture's line for an object
+  (`/934 ...`) was said aloud with its number (`GestureClient`, test `GestureChatForAnObjectGoesToItsChannel`); played on the phone,
+  nothing of it came in nearby chat. Not tried: saying yes to one not in use. Not there: taking one out of use, editing.
+- [x] **PH69 The list of chats, and places to discover.** The second line of a chat was often something the viewer wrote ("You are signed in as").
+  Now it is what somebody said last, with "You:" for own words (`ChatPreview`, tests); "Nearby" says how many people are near until
+  somebody speaks there. "Destination Guide" under "Places" opens secondlife.com/destinations in the browser. Its pages link to
+  `maps.secondlife.com`, whose page has a button into the app (see PH66). The row was seen, but not tapped on the phone, as it leaves the app.
+  Text only, signed in, 2026-12-31: 355-374 MB; 428 MB after leaving the world.
 - [x] **PH68 Taking pictures.** "Take a picture" is the first row of the menu in the 3D world. The view is drawn once more, as many dots as the
   screen has, without names, HUD and buttons (`WorldViewport.CaptureSnapshotAsync`), and shown on a page (`PhotoPanel`) with "Save" and
   "Share"; left without either, it is gone. Saved ones go to `Pictures/FopSLop Viewer` through `MediaStore`, shared ones through a

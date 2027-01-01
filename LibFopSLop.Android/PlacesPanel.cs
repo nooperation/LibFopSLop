@@ -15,6 +15,7 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
     private const int MostRecent = 20;
 
     private const int LongestDescription = 400;
+    private static readonly Uri s_guide = new("https://secondlife.com/destinations");
     private const string Searching = "Searching…";
 
     private readonly MainViewModel _viewModel;
@@ -139,6 +140,8 @@ internal sealed class PlacesPanel : Decorator, IGoesBack
 
             _list.Children.Add(PhoneStyle.Row(PhoneIcons.Map, "Map", "Look around and choose a place", _openMap));
             _list.Children.Add(PhoneStyle.Row(PhoneIcons.Home, "Home", "Where your home is set", AskHome));
+            // The web page of each place there has a button that leads back into the app
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Open, "Destination Guide", "Places to discover, in the browser", () => _pages.OpenPage(s_guide)));
         }
         else if (Written(wanted) is { } written)
         {

@@ -1182,6 +1182,8 @@ settings.
 ## Gestures, settings and material assets
 
 - **Gestures of the login reply** are named by the item or by a link to it in Current Outfit; follow the link (`llgesturemgr.cpp:255`).
+- **Gesture chat** goes through the same channel prefix as typed lines: `/5 open` is sent as `open` on channel 5, `//open` on the last
+  channel named (`sendChatFromViewer`, `stripChannelNumber`, `llfloaterimnearbychat.cpp:908`). Sent as it stands, people nearby read it.
 - **Gesture end:** a gesture whose steps are over still plays until its animations end (`mWaitingAtEnd`, `llgesturemgr.cpp`).
 - **Gesture save:** create the item first (asset type 21, **inventory type 20** — sending 21 for both is rejected),
   then POST `{item_id}` (+ `task_id` in-world) to `UpdateGestureAgentInventory` and upload the bytes

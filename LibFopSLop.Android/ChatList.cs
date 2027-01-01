@@ -22,6 +22,8 @@ internal sealed class ChatList : Decorator
     private readonly StackPanel _list = new();
     private readonly List<ConversationViewModel> _followed = [];
     private bool _isWaiting;
+    // What the row of nearby chat says while nobody has said anything there
+    private string _nearby = string.Empty;
     private ConversationViewModel? _shown;
 
     public ChatList(MainViewModel viewModel, CardStack cards, ChatMenus menus, Action? close, Action<ConversationViewModel> open, Action choosePerson, Action openNotices)
@@ -45,6 +47,7 @@ internal sealed class ChatList : Decorator
         AttachedToVisualTree += (_, _) =>
         {
             viewModel.Conversations.CollectionChanged += OnListChanged;
+            viewModel.NearbyAvatars.CollectionChanged += OnNearbyChanged;
             cards.AsideChanged += FillSoon;
             menus.QuietChanged += FillSoon;
             viewModel.ChatLinkLabelsChanged += OnNamesCame;
@@ -54,6 +57,7 @@ internal sealed class ChatList : Decorator
         DetachedFromVisualTree += (_, _) =>
         {
             viewModel.Conversations.CollectionChanged -= OnListChanged;
+            viewModel.NearbyAvatars.CollectionChanged -= OnNearbyChanged;
             cards.AsideChanged -= FillSoon;
             menus.QuietChanged -= FillSoon;
             viewModel.ChatLinkLabelsChanged -= OnNamesCame;
@@ -79,6 +83,22 @@ internal sealed class ChatList : Decorator
     }
 
     private void OnListChanged(object? sender, NotifyCollectionChangedEventArgs e) => FillSoon();
+
+    /// <summary>People come and go, and are put in another order, all the time in a busy place.</summary>
+    private void OnNearbyChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_nearby.Length > 0 && _nearby != WhoIsNearby())
+        {
+            FillSoon();
+        }
+    }
+
+    private string WhoIsNearby() => _viewModel.NearbyAvatars.Count(person => person.AgentId != _viewModel.SelfId) switch
+    {
+        0 => "Nobody else is near you",
+        1 => "1 person near you",
+        var count => $"{count} people near you",
+    };
 
     private void OnChatChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -123,6 +143,7 @@ internal sealed class ChatList : Decorator
     private void Fill()
     {
         Unfollow();
+        _nearby = string.Empty;
         _list.Children.Clear();
         if (_cards.Aside is { Count: > 0 } aside)
         {
@@ -186,10 +207,19 @@ internal sealed class ChatList : Decorator
 
     private Button RowOf(ConversationViewModel chat)
     {
-        var last = chat.Messages.Count > 0 ? chat.Messages[^1] : null;
-        var said = last is null ? string.Empty : MessageParts.Text(last.MessageText, last.Links, _viewModel.ChatLinkNames);
-        var preview = last is null ? "No messages yet" : last.SenderLabel.Length > 0 && last.SenderKind != ChatSenderKind.System && chat.Kind != ConversationKind.Direct ? $"{last.SenderLabel}: {said}" : said;
-        preview = preview.ReplaceLineEndings(" ");
+        var said = ChatPreview.Of(chat.Messages, _viewModel.SelfName, withNames: chat.Kind != ConversationKind.Direct, _viewModel.ChatLinkNames);
+        if (chat.Kind == ConversationKind.Nearby && said?.Message.IsHistory == true)
+        {
+            // Said another day, and maybe in another place
+            said = null;
+        }
+
+        // Only the viewer has written there so far: nearby that is no news, elsewhere it may be
+        var last = said?.Message ?? (chat.Kind != ConversationKind.Nearby && chat.Messages.Count > 0 ? chat.Messages[^1] : null);
+        var preview = said?.Text
+            ?? (chat.Kind == ConversationKind.Nearby ? _nearby = WhoIsNearby()
+            : last is null ? "No messages yet"
+            : MessageParts.Text(last.MessageText, last.Links, _viewModel.ChatLinkNames).ReplaceLineEndings(" "));
         var end = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         if (last is not null)
         {

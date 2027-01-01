@@ -387,7 +387,7 @@ internal sealed class PhoneScreen : Panel
     {
         HomeTab.People => new PeoplePanel(_viewModel, _cards, null, _personPages, OpenGroupChat),
         HomeTab.Places => new PlacesPanel(_viewModel, _cards, null, _placePages, _toast.Expect, OpenMap, _music),
-        HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenThings, OpenSettings, AskSignOut),
+        HomeTab.You => new YouPanel(_viewModel, () => OpenProfile(_viewModel.SelfId, _viewModel.SelfName), OpenOutfits, OpenGestures, OpenThings, OpenSettings, AskSignOut),
         _ => new ChatList(_viewModel, _cards, _chatMenus, null, ShowChat, OpenPeople, _noticePages.OpenReceived),
     };
 
@@ -874,6 +874,8 @@ internal sealed class PhoneScreen : Panel
 
     private void OpenOutfits() => ShowPage(new OutfitsPanel(_viewModel, _cards, () => ShowPage(new WornPanel(_viewModel, _cards, ClosePage)), ClosePage));
 
+    private void OpenGestures() => ShowPage(new GesturesPanel(_viewModel, _cards, _toast.Tell, _worldLayer is null ? null : ClosePage, ClosePage));
+
     private void OpenThings() => ShowPage(new ThingsPanel(_viewModel, _itemPages, ClosePage));
 
     internal void OpenSettings() => ShowPage(new SettingsPanel(_viewModel, _cards, ClosePage, OpenBlocked));
@@ -900,6 +902,7 @@ internal sealed class PhoneScreen : Panel
             new CardChoice("Camera behind me", () => _viewModel.RenderCamera.ResetView()) { Icon = PhoneIcons.Undo },
             .. _voice.IsOn ? [new CardChoice("Voice", OpenVoice) { Icon = PhoneIcons.Headset }] : Array.Empty<CardChoice>(),
             .. MusicMenu.For(_music).Select(static entry => new CardChoice(entry.Title, entry.Act) { Icon = entry.Icon }),
+            new CardChoice("Gestures", OpenGestures) { Icon = PhoneIcons.Play },
             new CardChoice("Outfits", OpenOutfits) { Icon = PhoneIcons.Hanger },
             new CardChoice("Your things", OpenThings) { Icon = PhoneIcons.Folder },
             new CardChoice("Leave the 3D world", CloseWorld) { Icon = PhoneIcons.Back },

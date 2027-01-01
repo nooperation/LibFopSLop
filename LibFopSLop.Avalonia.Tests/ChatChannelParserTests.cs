@@ -1,4 +1,4 @@
-using LibFopSLop.Avalonia.Services;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Tests
 {

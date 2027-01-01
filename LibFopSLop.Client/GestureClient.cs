@@ -642,9 +642,11 @@ namespace LibFopSLop.Client
 
                         break;
                     case GestureChatStep chat:
-                        if (string.IsNullOrWhiteSpace(chat.ChatText) == false)
+                        // "/5 open" is for the objects that listen on that channel (sendChatFromViewer, llfloaterimnearbychat.cpp)
+                        var words = _client.Chat.StripChannel(chat.ChatText, out var channel);
+                        if (string.IsNullOrWhiteSpace(words) == false)
                         {
-                            await _client.Chat.SendNearbyAsync(chat.ChatText, NearbyChatKind.Normal, cancellationToken).ConfigureAwait(false);
+                            await _client.Chat.SendNearbyAsync(words, NearbyChatKind.Normal, channel, cancellationToken).ConfigureAwait(false);
                         }
 
                         break;

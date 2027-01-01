@@ -163,6 +163,33 @@ namespace LibFopSLop.Tests
         }
 
         [Fact]
+        public async Task GestureChatForAnObjectGoesToItsChannel()
+        {
+            using var deadline = Watchdog();
+            var token = deadline.Token;
+            using var grid = new NameGrid(GridFixture.Agent, "fixturebot");
+            await using var client = grid.CreateClient(enableDisplayNames: false);
+            try
+            {
+                await grid.ConnectAsync(client, token);
+                // A channel without words is nothing to say, and does not end the gesture
+                var gesture = CreateGesture(new GestureChatStep("/5 Hi"), new GestureChatStep("/7"), new GestureChatStep("//Hi"), new GestureChatStep("Hi"));
+                var playback = client.Gestures.PlayAsync(gesture, cancellationToken: token);
+                foreach (var expected in new[] { "03004869000105000000", "03004869000107000000", "03004869000100000000" })
+                {
+                    var sent = await grid.Simulator.ExpectAsync(MessageId.ChatFromViewer, token);
+                    Assert.Equal(expected, Convert.ToHexString(sent.Body[32..]));
+                }
+
+                await playback.WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
+            finally
+            {
+                grid.Simulator.ClosePeer();
+            }
+        }
+
+        [Fact]
         public async Task StoppingAGestureEndsItsStepsAndItsAnimations()
         {
             using var deadline = Watchdog();

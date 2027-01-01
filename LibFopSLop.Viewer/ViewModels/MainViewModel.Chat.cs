@@ -14,8 +14,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private DateTimeOffset _nextTypingSignal = DateTimeOffset.MinValue;
         private DateTimeOffset _typingStopAt = DateTimeOffset.MinValue;
         private bool _typingSent;
-        // sLastSpecialChatChannel: the viewer's session-local channel reused by the "//text" form.
-        private int _lastSpecialChatChannel;
         private ConversationViewModel? _typingConversation;
         private string _worldChatText = string.Empty;
         private bool _worldChatOpen;
@@ -407,7 +405,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var gestureTriggered = false;
             if (conversation.Kind == ConversationKind.Nearby)
             {
-                text = ChatChannelParser.Strip(text, ref _lastSpecialChatChannel, out channel);
+                text = _session.Client?.Chat.StripChannel(text, out channel) ?? text;
                 if (text.Length == 0)
                 {
                     return true;

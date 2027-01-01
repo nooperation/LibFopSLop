@@ -365,6 +365,12 @@ namespace LibFopSLop.Client
         }
 
         /// <summary>Queues reliable channel-zero speech locally; it does not confirm reception or display.</summary>
+        // The channel that "//" speaks on again, whether a typed line or a gesture named it (sLastSpecialChatChannel)
+        private int _lastSpecialChannel;
+
+        /// <summary>Takes the channel off the start of a line, see <see cref="ChatChannelParser"/>.</summary>
+        public string StripChannel(string text, out int channel) => ChatChannelParser.Strip(text, ref _lastSpecialChannel, out channel);
+
         public Task SendNearbyAsync(string text, CancellationToken cancellationToken = default)
         {
             return SendNearbyAsync(text, NearbyChatKind.Normal, cancellationToken);

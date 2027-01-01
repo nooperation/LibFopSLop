@@ -1,6 +1,6 @@
 using System.Globalization;
 
-namespace LibFopSLop.Avalonia.Services
+namespace LibFopSLop.Client
 {
     /// <summary>
     /// LLFloaterIMNearbyChat::stripChannelNumber (llfloaterimnearbychat.cpp:908-958): a leading
