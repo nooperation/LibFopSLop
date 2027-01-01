@@ -172,7 +172,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             lock (_avatarStateLock)
             {
                 RestoreCachedTerrain();
-                RestoreKnownRegions();
+                _worldSettlingKnownObjects = RestoreKnownRegions();
             }
 
             // The own avatar's clothes were not put together either

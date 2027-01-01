@@ -89,6 +89,9 @@ namespace LibFopSLop.Avalonia.ViewModels
         private long _worldSettlingStartedTimestamp;
         private long _worldSettlingStableTimestamp;
         private int _worldSettlingObjectCount = -1;
+        private int _worldSettlingKnownObjects;
+        private long _worldSettlingStaticRevision;
+        private DispatcherTimer? _worldSettlingTimer;
         private bool _keepChatOpenAfterDisconnect;
         private Protocol.Wire.SimParcelProperties? _currentParcel;
         private static readonly bool s_testDisconnectEnabled =
@@ -241,7 +244,6 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var stepStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     UpdateWorldState();
-                    UpdateWorldSettling();
                     // The Beacons window categories rescan the observed set once per tick; this is
                     // a no-op unless the window has a category enabled.
                     RefreshCategoryBeacons();
@@ -802,6 +804,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     // coalesced object flush a larger slice so login does not crawl at 8 ms / 40 ms.
                     _session.ObjectFlushBudgetMilliseconds = value ? 24 : 8;
                     _worldTextureAssets.IsSettling = value;
+                    SetWorldSettlingTimer(value);
                 }
             }
         }
@@ -1136,6 +1139,8 @@ namespace LibFopSLop.Avalonia.ViewModels
             _worldSettlingStartedTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             _worldSettlingStableTimestamp = _worldSettlingStartedTimestamp;
             _worldSettlingObjectCount = -1;
+            _worldSettlingKnownObjects = 0;
+            RenderScene.ShownStaticRevision = -1;
             WorldSettlingText = $"Entering {RegionName}…";
             IsWorldSettling = true;
         }
@@ -1145,6 +1150,23 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>The user would rather watch the region come in than wait for it.</summary>
         public void EndWorldSettling() => IsWorldSettling = false;
+
+        private void SetWorldSettlingTimer(bool isSettling)
+        {
+            if (isSettling == false)
+            {
+                _worldSettlingTimer?.Stop();
+                return;
+            }
+
+            if (_worldSettlingTimer is null)
+            {
+                _worldSettlingTimer = new DispatcherTimer(DispatcherPriority.Default) { Interval = WorldSettling.Pace };
+                _worldSettlingTimer.Tick += (_, _) => UpdateWorldSettling();
+            }
+
+            _worldSettlingTimer.Start();
+        }
 
         private void UpdateWorldSettling()
         {
@@ -1164,15 +1186,18 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (objects != _worldSettlingObjectCount)
             {
                 _worldSettlingObjectCount = objects;
+                _worldSettlingStaticRevision = RenderScene.StaticRevision;
                 _worldSettlingStableTimestamp = now;
             }
 
             WorldSettlingText = $"Entering {RegionName}… {objects:N0} objects";
-            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStartedTimestamp, now).TotalSeconds;
-            var stable = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStableTimestamp, now).TotalSeconds;
-            // Reveal once the object stream has paused, but do not hold the cover indefinitely
-            // when a region keeps sending updates.
-            if (elapsed >= LongestWorldSettling.TotalSeconds || (elapsed >= 1.5 && stable >= 1.5))
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStartedTimestamp, now);
+            var quiet = System.Diagnostics.Stopwatch.GetElapsedTime(_worldSettlingStableTimestamp, now);
+            // Some of those kept are not for the scene, or went meanwhile
+            var isBuiltFromMemory = _worldSettlingKnownObjects > 0
+                && objects >= _worldSettlingKnownObjects / 2
+                && RenderScene.ShownStaticRevision >= _worldSettlingStaticRevision;
+            if (WorldSettling.IsOver(elapsed, quiet, LongestWorldSettling, isBuiltFromMemory))
             {
                 IsWorldSettling = false;
             }

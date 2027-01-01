@@ -707,7 +707,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         }
 
         /// <summary>Puts back what the session already knew of the new surroundings when the scene was cleared.</summary>
-        private void RestoreKnownRegions()
+        private int RestoreKnownRegions()
         {
             var objects = _session.RequeueObservedObjects();
             foreach (var neighbor in _neighborWaterHeights.Keys.ToArray())
@@ -716,6 +716,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             DiagnosticsHub.Record("region", "Known objects queued for the new scene.", new { objects, neighbors = _neighborWaterHeights.Count });
+            return objects;
         }
 
         private void HandleRegionEntered(RegionEnteredEvent entered)

@@ -136,6 +136,10 @@ namespace LibFopSLop.Avalonia.Controls
         // region whose mesh takes several seconds to build is not rebuilt back-to-back while its
         // textures stream in; structural and camera rebuilds still refresh it sooner.
         private const double TextureRebuildSeconds = 30.0;
+
+        /// <summary>Under the arrival cover a build waits for the objects to pause this long, and at most the other.</summary>
+        private const double SettlingQuietSeconds = 0.2;
+        private const double SettlingLongestHoldSeconds = 1.0;
         // Worn flexible prims (hair, skirts) live in the avatar overlay, which is cheap enough to rebuild at
         // close to the viewer's per-frame flexible update rate.
         private const double AvatarFlexibleRebuildSeconds = 0.05;
@@ -6751,6 +6755,7 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             ProcessStaticCellUploads(api);
+            NoteShownStaticRevision();
             RetireRebasedStaticCells(api);
             var releaseSplitMark = Stopwatch.GetTimestamp();
             _staticStageSplitTicks[2] += releaseSplitMark - cellSplitMark;
@@ -8787,6 +8792,21 @@ namespace LibFopSLop.Avalonia.Controls
                     ? Math.Max(rebuildInterval, 20.0)
                     : Math.Min(rebuildInterval, MinimumStationaryRebuildSeconds);
             }
+            if (IsSettling && structureChanged)
+            {
+                // Nothing is seen yet. A build begun with the first objects holds hardly any and puts the one with all of them off.
+                // A large region sends with pauses, and there a build is not to follow the other.
+                var lastChange = Math.Max(_lastRevisionAdvanceTimestamp, _staticChangeFirstSeenTimestamp);
+                if (Stopwatch.GetElapsedTime(lastChange, now).TotalSeconds >= Math.Max(SettlingQuietSeconds, lastBuildSeconds))
+                {
+                    rebuildInterval = 0;
+                }
+                else if (Stopwatch.GetElapsedTime(_staticChangeFirstSeenTimestamp, now).TotalSeconds < SettlingLongestHoldSeconds)
+                {
+                    return;
+                }
+            }
+
             // Camera moves used to bypass this gate entirely: a 2-3 s region rebuild then ran
             // back-to-back for as long as the camera kept moving, pinning the render thread. Apply
             // the same completion-anchored interval (scaled by the last build cost) to camera LOD
@@ -19354,6 +19374,21 @@ namespace LibFopSLop.Avalonia.Controls
             else
             {
                 _staticCellCache.BufferPool.DropAfterRest(Environment.TickCount64);
+            }
+        }
+
+        /// <summary>Tells the arrival cover which state of the scene can be drawn by now.</summary>
+        private void NoteShownStaticRevision()
+        {
+            // Read first: a finished build is pending before its revision is noted
+            var revision = Volatile.Read(ref _preparedStaticRevision);
+            if (IsSettling
+                && Volatile.Read(ref _pendingStaticBuild) is null
+                && _staticUpload is null
+                && _pendingStaticCellOrder.Count == 0
+                && Scene is { } scene)
+            {
+                scene.ShownStaticRevision = revision;
             }
         }
 

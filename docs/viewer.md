@@ -1899,7 +1899,7 @@ their value. Main groups:
   one scene object's llSetText until its next update, e.g. on the fixture HUD prims), `debugChat` (`object`, `text`, optional `name`, `owner`: one chat-type-6 message through
   the nearby-chat path, owned by the agent or the fixture's self avatar by default; `/status` `renderer.scriptDebug`
   lists Script Debug tabs, live icons and the DIP rectangles drawn last frame, `script-debug` events record each
-  drop/route), `nameTagDepth`, `particles`, `particleView` (`enabled`: those outside the view are left out; `cover`: how many times over particles may cover the picture, 0 for no limit, 3 on phones), `spawnEffect`, `freezeTime`, `renderScale` (`scale` 0.5 to 1; `pixelsPerPoint`: the limit on dense screens, 2 on phones, 0 for none), `workBudget` (`capacity`, `lowPriority`, `pacing` off|sleep|frame with `burst` and `rest` in ms),
+  drop/route), `nameTagDepth`, `particles`, `spawnEffect`, `freezeTime`, `renderScale` (`scale` 0.5 to 1; `pixelsPerPoint`: the limit on dense screens, 2 on phones, 0 for none), `workBudget` (`capacity`, `lowPriority`, `pacing` off|sleep|frame with `burst` and `rest` in ms),
   `dynamicResolution`, `frameCap`, `renderPump`, `jpeg2000Decoder`.
 - **Overlays:** `beacon`, `showBeacons`, `beaconCategories`, `skyBeacons`, `banLines` (`displayMode` 0 hide, 1 on
   collision, 2 on proximity sets ShowBanLines and returns; otherwise injects walls), `propertyLines`,
@@ -1908,7 +1908,7 @@ their value. Main groups:
   Ctrl+Shift+R: main-view scene batches drawn through mirrored GL_LINES index twins over a grey clear, sky and
   occlusion off; impostor cards and particles stay filled; twins exist only while on, reported in `/status`
   renderer `wireframeBuffers`/`wireframeLineBytes`), `attachedLights`/`attachedParticles` (`enabled`; Advanced
-  Rendering Attached Lights/Particles; `/status` `renderer.attachedEffects`), `particleView` (`enabled`: particles outside the view
+  Rendering Attached Lights/Particles; `/status` `renderer.attachedEffects`), `particleView` (`cover`: how many times over particles may cover the picture, 0 for no limit, 3 on phones; `enabled`: particles outside the view
   are left out of the frame, on; `renderer.frameLoop.particlesOutsideView`), `nameTags` (`near` alone: avatars too far away for a tag are not measured, on; `mode` 0 Off, 1 On, 2 Show
   briefly; `/status` renderer `nameTagMode`/`nameTagsDrawn`/`briefNameTagTimers`), `physicsShapes` (`enabled`; Develop physics shapes view: nearby
   prims' physics representations coloured by object cost; shape types, costs and mesh decompositions are fetched

@@ -378,6 +378,18 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH85 The 3D world opens at once.** "3D world" from text only hid the world for about 3.5 s although all 5,588 objects of Dore were there after 0.6 s:
+  - The cover (PH18) waited for 1.5 s without a new object and looked once a second. It looks every 100 ms now (`WorldSettling`), and where the objects
+    come from what the app knows already it goes as soon as their geometry can be drawn (`WorldScene.ShownStaticRevision`).
+  - The first build began with the first objects, and the one with all of them had to keep a second's distance from it. Under the cover a
+    build waits for the objects to pause for 0.2 s (or as long as the last build took), one second at most.
+  - Trees and grass were grey cards for 4 s more: a texture waited for the detail scan to size it, and was asked for by a job that runs once a second.
+    The end of each scan asks for them now, and plant textures are not held back at all.
+  - Pixel 7 Pro, "Light", 2027-01-01, same textures in the cache: covered 0.6-1.8 s, and the first picture after it has everything, with its textures.
+    Arriving by teleport: Dore 3 s, Ahern the 10 s allowed (it goes on sending). The desktop shares all of it; only its tests were run.
+  - Looked at and left: 440 methods of `WorldViewport` are compiled when the 3D world first opens, as the phone refuses the code compiled ahead (see
+    PH35). That is 200 ms on the main thread, once. It comes from Avalonia's `Visual`, which holds `RenderOptions` and nullable sizes: nothing derived from it
+    has a layout crossgen takes for fixed, with any of its switches. Only a renderer that is no control would help (`AvaloniaObject` and `StyledElement` are fine).
 - [x] **PH84 Clouds of loading avatars.** Where several people arrive at once, as in Ahern, their white clouds cost more than all else: 180 puffs each,
   every one drawn over those behind it, 12-15 times the whole picture from 3.5 m away. `WorldParticleCover` measures how many times over the particles
   cover the picture, and above three times (`ParticleCoverLimit`, phones only) the sources that cover most draw fewer, each as solid as those it stands for. It
@@ -624,7 +636,7 @@ unless it says otherwise.
     the app ended at its start with "MVID mismatch"; the target `CompileAllAheadTogether` throws the old ones away.
   - Code that reads a field more than 4 KB into an object cannot be precompiled if the class holds a struct of another library.
     One such struct in `MainViewModel` cost 405 methods at each start, one in `ClientSession` 34: both are in a `StrongBox` now, and
-    `LargeClassLayoutTests` watches the two classes. `WorldViewport` has the same trouble through its base class: open, 3D world only.
+    `LargeClassLayoutTests` watches the two classes. `WorldViewport` has the same trouble through its base class: left so, see PH85.
 - [x] **PH34 Giving and wearing single things.** The menu of a person has "Give something" (`GivePickedItemsAsync`, `ThingsPanel` with a
   `ThingChoice`): one picks from one's things, what may not be given is grey, and the view model asks once more and warns of what cannot
   be copied. The card of a garment, body part or object says "Wear it" (added to what is worn; a body part takes the place of the other)

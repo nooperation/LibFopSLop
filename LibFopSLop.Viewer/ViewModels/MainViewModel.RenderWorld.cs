@@ -10576,7 +10576,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         /// <summary>
         /// Lite mode: true when the texture's first load was left for the scene to queue once a built mesh
         /// references it. Never for ids that are not fetched by id (standard bump codes, the alpha ramps, the
-        /// default avatar image): the deferred load goes straight to the texture service.
+        /// default avatar image): the deferred load goes straight to the texture service. Nor for plants.
         /// </summary>
         private bool TryDeferLiteTexture(Guid textureId)
         {
@@ -10585,6 +10585,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 && WorldStandardBumpMaps.TryGetCode(textureId, out _) == false
                 && IsAlphaRampTexture(textureId) == false
                 && textureId != SecondLifeAvatarTextureIds.DefaultAvatar
+                // A few for all plants of a region, and until they come each leaf is a grey card
+                && WorldFoliageSpecies.IsFoliageTexture(textureId) == false
                 && RenderScene.DeferTextureUntilReferenced(textureId) == true;
         }
 
@@ -11030,6 +11032,12 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (_textureDemandPositions.Count > objects.Count)
             {
                 ForgetUnscannedPositions(objectsByLocalId);
+            }
+
+            // Those that waited for this scan to size them, or came into use during it, need not wait for the next second too
+            if (IsWorldResting == false && (_liteDemandWaiting.Count > 0 || RenderScene.HasTextureReloadRequests))
+            {
+                DrainTextureReloadRequests(client);
             }
 
             static long TicksToMilliseconds(long ticks)

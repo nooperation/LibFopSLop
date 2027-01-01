@@ -778,6 +778,15 @@ namespace LibFopSLop.Avalonia.World
             }
         }
 
+        /// <summary>The <see cref="StaticRevision"/> whose geometry the view can draw. Kept up to date under the arrival cover only.</summary>
+        public long ShownStaticRevision
+        {
+            get => Interlocked.Read(ref _shownStaticRevision);
+            set => Interlocked.Exchange(ref _shownStaticRevision, value);
+        }
+
+        private long _shownStaticRevision = -1;
+
         public (long Revision, long Generation, long AvatarGeometryVersion, long TextureRevision, long ObjectTransformVersion) CaptureVersion()
         {
             lock (_gate)
@@ -1165,6 +1174,17 @@ namespace LibFopSLop.Avalonia.World
                 if (_reloadableTextureIds.Contains(textureId) == true && _textureReloadRequests.Add(textureId) == true)
                 {
                     Interlocked.Increment(ref _textureReloadsRequested);
+                }
+            }
+        }
+
+        public bool HasTextureReloadRequests
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _textureReloadRequests.Count > 0;
                 }
             }
         }
