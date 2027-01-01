@@ -198,6 +198,11 @@ namespace LibFopSLop.Avalonia.Services
 
             Set(resources, "ListBoxBackground", palette.PanelBackground);
             Set(resources, "ListBoxForeground", palette.Foreground);
+            // The theme makes the chosen tab the paler one
+            Set(resources, "TabItemHeaderForeground", palette.MutedForeground);
+            Set(resources, "TabItemHeaderForegroundPointerOver", palette.Foreground);
+            Set(resources, "TabItemHeaderForegroundPressed", palette.Foreground);
+            Set(resources, "TabItemHeaderForegroundSelected", palette.Foreground);
             Set(resources, "ListBoxItemForeground", palette.Foreground);
             Set(resources, "ListBoxItemForegroundPointerOver", palette.Foreground);
             Set(resources, "ListBoxItemBackgroundPointerOver", palette.ControlHoverBackground);

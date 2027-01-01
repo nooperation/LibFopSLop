@@ -37,6 +37,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public Guid PickId { get; }
         public string Name => _name;
+        public string FindText => Name;
+
         public string AccessibleName => $"Pick {Name}";
 
         public void ApplyName(string name)

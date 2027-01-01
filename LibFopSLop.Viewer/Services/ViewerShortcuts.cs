@@ -22,6 +22,10 @@ namespace LibFopSLop.Avalonia.Services
             new("Anywhere", "Tab / Shift+Tab", "Move between controls and panels."),
             new("Anywhere", "Arrow keys", "Move through lists and read messages in the transcript."),
             new("Anywhere", "Page Up / Page Down", "Scroll the focused list."),
+            new("Anywhere", "First letters", "In a list or a tree: go to the next row that begins with them."),
+            new("Anywhere", "Enter", "In a list: do what a double-click on the row does."),
+            new("Anywhere", "Shift+F10 / Menu key", "Open the menu of a right-click."),
+            new("Anywhere", "Alt+Left / Alt+Right / Backspace", "In the single-folder view of the inventory: back, forward or up a folder."),
             new("Anywhere", "Alt+underlined letter", "Open a menu item without a mouse."),
             new("Anywhere", "Escape", "Close a dialog without taking the destructive action."),
 

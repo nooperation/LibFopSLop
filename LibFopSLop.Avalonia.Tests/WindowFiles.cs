@@ -1,7 +1,9 @@
+using System.Text.RegularExpressions;
+
 namespace LibFopSLop.Avalonia.Tests
 {
     /// <summary>The files the windows are written in, for rules that hold for all of them.</summary>
-    internal static class WindowFiles
+    internal static partial class WindowFiles
     {
         public static IEnumerable<string> All()
         {
@@ -10,6 +12,13 @@ namespace LibFopSLop.Avalonia.Tests
                 .Concat(Directory.EnumerateFiles(Path.Combine(project, "Styles"), "*.axaml"))
                 .Append(Path.Combine(project, "MainWindow.axaml"));
         }
+
+        /// <summary>What the rows of every list and tree show.</summary>
+        public static IEnumerable<(string File, string Type)> RowTypes() =>
+            All().SelectMany(static file => RowTemplate().Matches(File.ReadAllText(file)).Select(match => (Path.GetFileName(file), match.Groups["type"].Value)));
+
+        [GeneratedRegex(@"<(?<list>ListBox|TreeView)\b(?:(?!</\k<list>>).)*?<\w*DataTemplate[^>]*DataType=""(?:\w+:)?(?<type>\w+)""", RegexOptions.Singleline)]
+        private static partial Regex RowTemplate();
 
         private static string FindRepositoryRoot()
         {

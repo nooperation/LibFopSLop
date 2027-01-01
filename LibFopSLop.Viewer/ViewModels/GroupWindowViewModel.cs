@@ -151,6 +151,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string Sender => Notice.SenderName;
         public string SentText => Notice.SentAt.ToLocalTime().ToString("g");
         public string AttachmentText => Notice.HasAttachment ? "Has attachment" : string.Empty;
+        public string FindText => Notice.Subject;
+
         public string AccessibleName => $"Notice {Notice.Subject}, from {Notice.SenderName}, {SentText}{(Notice.HasAttachment ? ", with attachment" : string.Empty)}";
     }
 

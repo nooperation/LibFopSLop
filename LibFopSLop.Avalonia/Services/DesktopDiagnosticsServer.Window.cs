@@ -137,6 +137,22 @@ namespace LibFopSLop.Avalonia.Services
                         done.Add($"{typedIn}: pressed {chord}, now in {now?.Name ?? now?.GetType().Name}: {(now is null ? null : global::Avalonia.Automation.AutomationProperties.GetName(now))}");
                     }
 
+                    // letters: typed there one by one, as on a keyboard whose keys nothing else took
+                    foreach (var letter in ReadString(root, "letters", string.Empty))
+                    {
+                        var at = target.FocusManager?.GetFocusedElement() as Control ?? control;
+                        var press = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = letter == ' ' ? Key.Space : Key.None, Source = at };
+                        at.RaiseEvent(press);
+                        if (press.Handled == false)
+                        {
+                            at.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = letter.ToString(), Source = at });
+                        }
+
+                        await Task.Delay(60).ConfigureAwait(true);
+                        var now = target.FocusManager?.GetFocusedElement() as Control;
+                        done.Add($"typed {letter}, now in {now?.Name ?? now?.GetType().Name}: {(now is null ? null : global::Avalonia.Automation.AutomationProperties.GetName(now))}");
+                    }
+
                     if (ReadFlag(root, "leave"))
                     {
                         target.FocusManager?.Focus(null);

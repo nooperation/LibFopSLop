@@ -9,6 +9,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 {
     public sealed record ProfileClassifiedRow(Guid ClassifiedId, string Name)
     {
+        public string FindText => Name;
+
         public string AccessibleName => $"Classified ad {Name}";
     }
 

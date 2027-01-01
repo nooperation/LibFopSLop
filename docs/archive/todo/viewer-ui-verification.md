@@ -40,6 +40,11 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Type to find** (TF1, 2027-01-01). Typing the first letters goes to a row in every list, the inventory tree and the gallery, as the official lists do
+  (llscrolllistctrl.cpp:2520-2613, llfolderview.cpp:1354-1478, 1.5 s between letters). The same letter again goes to the next row; accents and
+  decorations in front of a name do not matter ("lovers" finds "[LOVERS LANE"). Avalonia's own text search moves the choice but not the focus.
+  Tried live: inventory tree, list and gallery, found settings, resident picker. The letters were sent to the focused row by diagnostics, not by a keyboard.
+- **The chosen tab** (TB1) was paler than the others in 11 windows (#626A73 beside #1E1E1E): the theme has it so. Now the chosen one is the darker.
 - **Things only a mouse could do** (KB1-KB6, all windows, 2027-01-01):
   - KB1. 23 lists acted on a double-click only. Enter does the same now (`EnterOpensRow.On`), and `KeyboardRuleTests` asks it of every new list.
     Friends and nearby people had neither; both open a message now, as in llpanelpeople.cpp:1117 (not tried live: the rows are other people).

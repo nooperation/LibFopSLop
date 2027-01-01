@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -48,6 +49,7 @@ namespace LibFopSLop.Avalonia.Views
             // On the way down: the lists have arrow keys of their own. They would take Alt+Left, and scroll the row away that has the focus
             FolderRows.AddHandler(KeyDownEvent, OnRowsKeyDown, RoutingStrategies.Tunnel);
             GalleryRowList.AddHandler(KeyDownEvent, OnTilesKeyDown, RoutingStrategies.Tunnel);
+            GalleryRowList.AddHandler(TextInputEvent, OnTilesTextInput);
             DataContextChanged += (_, _) => AttachView(DataContext as InventoryFolderViewModel);
         }
 
@@ -459,6 +461,22 @@ namespace LibFopSLop.Avalonia.Views
             else
             {
                 SelectTiles([target], target, target);
+            }
+        }
+
+        /// <summary>Typing the first letters goes to a tile, as <see cref="TypeToFind"/> does in lists.</summary>
+        private void OnTilesTextInput(object? sender, TextInputEventArgs e)
+        {
+            if (_view is { } view && e.Handled == false)
+            {
+                var tiles = view.VisibleTiles;
+                var current = _focusTile is null ? -1 : IndexOf(tiles, _focusTile);
+                var found = TypeToFind.In(GalleryRowList).Find(e.Text ?? string.Empty, [.. tiles.Select(static tile => TypeAhead.TextOf(tile.Node))], current, DateTime.UtcNow);
+                if (found >= 0)
+                {
+                    e.Handled = true;
+                    SelectTiles([tiles[found]], tiles[found], tiles[found]);
+                }
             }
         }
 
