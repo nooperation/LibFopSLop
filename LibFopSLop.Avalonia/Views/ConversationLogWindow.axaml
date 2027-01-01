@@ -12,7 +12,7 @@
         AutomationProperties.Name="Conversation log">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-      <TextBlock Text="Conversation log" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Conversation log" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Conversation log status" />
@@ -43,7 +43,7 @@
           <StackPanel Spacing="1">
             <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
                        AutomationProperties.Name="{Binding AccessibleName}" />
-            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

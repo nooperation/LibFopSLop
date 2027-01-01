@@ -12,7 +12,6 @@
         MinWidth="760"
         MinHeight="480"
         WindowStartupLocation="CenterScreen"
-        FontSize="{Binding UiFontSize}"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="FopSLop Viewer main window"
         Activated="OnWindowActivated"
@@ -48,7 +47,7 @@
       <!-- Runs the frame thread priority policy on the composition thread (Services/FrameThreadPolicy.cs). -->
       <controls:RenderThreadPriorityHook />
     </Panel>
-    <Menu x:Name="MainMenu" DockPanel.Dock="Top" IsVisible="{Binding UiControlsVisible}" AutomationProperties.Name="Main menu">
+    <Menu x:Name="MainMenu" DockPanel.Dock="Top" Height="NaN" MinHeight="40" IsVisible="{Binding UiControlsVisible}" AutomationProperties.Name="Main menu">
       <MenuItem Header="_File">
         <MenuItem Header="_Disconnect" Command="{Binding DisconnectCommand}" InputGesture="Ctrl+D" />
         <MenuItem Header="_Simulate disconnect (test)" Command="{Binding SimulateDisconnectCommand}"
@@ -510,13 +509,14 @@
             BorderThickness="0,1,0,0"
             Padding="10,4">
       <Grid ColumnDefinitions="*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="14">
+        <DockPanel HorizontalSpacing="14" Margin="0,0,14,0">
+          <TextBlock DockPanel.Dock="Right" Text="{Binding UnreadSummary}" Classes="muted" VerticalAlignment="Center"
+                     AutomationProperties.Name="{Binding UnreadSummary, StringFormat='Unread: {0}'}" />
           <TextBlock Text="{Binding StatusDetail}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                     ToolTip.Tip="{Binding StatusDetail}"
                      AutomationProperties.AutomationId="StatusDetail"
                      AutomationProperties.Name="{Binding StatusDetail, StringFormat='Status: {0}'}" />
-          <TextBlock Text="{Binding UnreadSummary}" Classes="muted" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                     AutomationProperties.Name="{Binding UnreadSummary, StringFormat='Unread: {0}'}" />
-        </StackPanel>
+        </DockPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Border IsVisible="{Binding IsFollowingResident}"
                   Background="{DynamicResource ViewerChatBackground}"
@@ -542,6 +542,7 @@
             </StackPanel>
           </Border>
           <TextBlock Text="{Binding Announcer.UrgentLiveText}"
+                     ToolTip.Tip="{Binding Announcer.UrgentLiveText}"
                      Foreground="{DynamicResource ViewerErrorForeground}"
                      AutomationProperties.LiveSetting="Assertive"
                      TextWrapping="NoWrap"
@@ -549,6 +550,7 @@
                      MaxWidth="220"
                      VerticalAlignment="Center" />
           <TextBlock Text="{Binding Announcer.LiveText}"
+                     ToolTip.Tip="{Binding Announcer.LiveText}"
                      Classes="muted"
                      AutomationProperties.LiveSetting="Polite"
                      TextWrapping="NoWrap"
@@ -578,11 +580,12 @@
 
       <Grid x:Name="MainColumns" IsVisible="{Binding ShowMain}" ColumnDefinitions="270,5,*,5,280">
         <Border Grid.Column="0" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding ChatsPanelVisible}">
+          <controls:RoomyScroller>
           <DockPanel Margin="8">
             <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
               <StackPanel Spacing="4">
                 <TextBlock Text="Chats" Classes="heading" AutomationProperties.HeadingLevel="2" />
-                <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding UnreadSummary}" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
               </StackPanel>
               <Button Grid.Column="1" Classes="compact" Content="New…" Click="OnNewConversationClick"
                       VerticalAlignment="Top"
@@ -591,7 +594,7 @@
             </Grid>
             <StackPanel DockPanel.Dock="Bottom" Spacing="6" Margin="0,8,0,0">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="People and world" Classes="subheading" VerticalAlignment="Center" />
+                <TextBlock Text="People and world" Classes="subheading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="3" />
                 <Button Grid.Column="1" x:Name="ChooseSideButtons" Classes="compact" Content="⋯" Click="OnSideButtonsClick" Padding="6,0" MinHeight="22"
                         ToolTip.Tip="Choose these buttons" AutomationProperties.Name="Choose these buttons" />
               </Grid>
@@ -695,7 +698,7 @@
                     </Border>
                     <StackPanel Grid.Column="1" Spacing="1">
                       <TextBlock Text="{Binding ShownTitle}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <Border Grid.Column="2"
                             IsVisible="{Binding HasUnread}"
@@ -704,16 +707,17 @@
                             Padding="6,1"
                             VerticalAlignment="Center"
                             Margin="6,0,0,0">
-                      <TextBlock Text="{Binding UnreadCount}" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                      <TextBlock Text="{Binding UnreadCount}" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
                   </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>
             </ListBox>
           </DockPanel>
+          </controls:RoomyScroller>
         </Border>
 
-        <GridSplitter Grid.Column="1" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding ChatsPanelVisible}" />
+        <GridSplitter Grid.Column="1" AutomationProperties.Name="Resize the chat list" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding ChatsPanelVisible}" />
 
         <TabControl Grid.Column="2"
                     x:Name="CenterTabs"
@@ -755,7 +759,7 @@
                     <TextBlock Text="{Binding SelectedConversation.ShownTitle}" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
-                               FontSize="11" VerticalAlignment="Center" />
+                               FontSize="{DynamicResource Text12}" VerticalAlignment="Center" />
                   </StackPanel>
                   <ToggleButton Grid.Column="1" Classes="compact"
                                 Content="{Binding SelectedConversation.ParticipantsButtonText}"
@@ -797,7 +801,7 @@
                   <TextBox x:Name="TranscriptFindBox"
                            Text="{Binding SelectedConversation.FilterText, Mode=TwoWay}"
                            PlaceholderText="Find in chat (Escape clears)"
-                           FontSize="12"
+                           FontSize="{DynamicResource Text12}"
                            AutomationProperties.Name="Find in transcript"
                            AutomationProperties.HelpText="Filters the messages in the selected chat. Escape clears the filter and closes the find box."
                            KeyDown="OnTranscriptFilterKeyDown" />
@@ -882,7 +886,7 @@
                   </Button>
                   <Button Grid.Column="2"
                           Content="😊"
-                          FontSize="16"
+                          FontSize="{DynamicResource Text16}"
                           MinWidth="38"
                           VerticalAlignment="Stretch"
                           Click="OnChatEmojiClick"
@@ -925,7 +929,7 @@
               <TextBlock Text="HUD-only view: the world is not loaded. View, HUD-only world view switches back."
                          IsVisible="{Binding WorldHudOnly}"
                          Foreground="#99DDE7F0"
-                         FontSize="12"
+                         FontSize="{DynamicResource Text12}"
                          Margin="10,8"
                          HorizontalAlignment="Left"
                          VerticalAlignment="Bottom"
@@ -934,7 +938,7 @@
               <TextBlock Text="+"
                          IsVisible="{Binding IsMouselook}"
                          Foreground="#E6FFFFFF"
-                         FontSize="22"
+                         FontSize="{DynamicResource Text22}"
                          FontWeight="Bold"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
@@ -944,7 +948,7 @@
                          Text="+"
                          IsVisible="False"
                          Foreground="#E6FFFFFF"
-                         FontSize="22"
+                         FontSize="{DynamicResource Text22}"
                          FontWeight="Bold"
                          HorizontalAlignment="Center"
                          VerticalAlignment="Center"
@@ -965,7 +969,7 @@
                              AutomationProperties.LiveSetting="Polite" />
                   <TextBlock Text="{Binding FailureDetail, ElementName=WorldViewport}"
                              Foreground="#DDE7F0"
-                             FontSize="12"
+                             FontSize="{DynamicResource Text12}"
                              TextWrapping="Wrap" />
                   <Button Name="RetryGraphicsButton" Content="Try again" Click="OnRetryGraphicsClick" HorizontalAlignment="Left" Margin="0,4,0,0" />
                 </StackPanel>
@@ -1060,7 +1064,7 @@
                   <StackPanel Spacing="3">
                     <TextBlock Text="Camera view"
                                Foreground="#9FB3C8"
-                               FontSize="11"
+                               FontSize="{DynamicResource Text12}"
                                FontWeight="SemiBold"
                                Margin="0,0,0,2" />
                     <ComboBox ItemsSource="{Binding CameraViewNames}"
@@ -1082,7 +1086,7 @@
                             HorizontalAlignment="Stretch" Margin="0,0,0,6"
                             ToolTip.Tip="Buttons to turn, move and zoom the camera"
                             AutomationProperties.Name="Open camera controls" />
-                    <TextBlock Foreground="#9FB3C8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,2"
+                    <TextBlock Foreground="#9FB3C8" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" Margin="0,0,0,2"
                                Text="{Binding HoverHeight, StringFormat='Hover height {0:0.00} m'}" />
                     <Slider x:Name="HoverHeightSlider" Minimum="-3" Maximum="3" SmallChange="0.01" LargeChange="0.1"
                             Value="{Binding HoverHeight, Mode=TwoWay}"
@@ -1116,7 +1120,7 @@
                             AutomationProperties.Name="Open my environments" />
                     <TextBlock Text="Build"
                                Foreground="#9FB3C8"
-                               FontSize="11"
+                               FontSize="{DynamicResource Text12}"
                                FontWeight="SemiBold"
                                Margin="0,0,0,2" />
                     <CheckBox Content="Move/rotate gizmo"
@@ -1207,7 +1211,7 @@
                     <Separator Margin="0,6" />
                     <TextBlock Text="Selection &amp; highlights"
                                Foreground="#9FB3C8"
-                               FontSize="11"
+                               FontSize="{DynamicResource Text12}"
                                FontWeight="SemiBold"
                                Margin="0,0,0,2" />
                     <CheckBox Content="Hidden selection"
@@ -1279,7 +1283,7 @@
                     <Separator Margin="0,6" />
                     <TextBlock Text="Parcel overlays"
                                Foreground="#9FB3C8"
-                               FontSize="11"
+                               FontSize="{DynamicResource Text12}"
                                FontWeight="SemiBold"
                                Margin="0,0,0,2" />
                     <CheckBox Content="Property lines"
@@ -1334,7 +1338,7 @@
                       AutomationProperties.LiveSetting="Polite">
                 <TextBlock Text="{Binding SelectedObjectText, ElementName=WorldViewport}"
                            Foreground="White"
-                           FontSize="12"
+                           FontSize="{DynamicResource Text12}"
                            AutomationProperties.Name="Selected world object" />
               </Border>
               <Border IsVisible="{Binding ManipulatorReadoutVisible, ElementName=WorldViewport}"
@@ -1347,7 +1351,7 @@
                       AutomationProperties.LiveSetting="Polite">
                 <TextBlock Text="{Binding ManipulatorReadoutText, ElementName=WorldViewport}"
                            Foreground="White"
-                           FontSize="12"
+                           FontSize="{DynamicResource Text12}"
                            FontFamily="Consolas"
                            AutomationProperties.Name="Move axes position" />
               </Border>
@@ -1362,7 +1366,7 @@
                       AutomationProperties.LiveSetting="Polite">
                 <TextBlock Text="{Binding PerformanceText, ElementName=WorldViewport}"
                            Foreground="#DDE7F0"
-                           FontSize="11"
+                           FontSize="{DynamicResource Text12}"
                            TextWrapping="Wrap"
                            AutomationProperties.Name="Renderer performance details" />
               </Border>
@@ -1380,7 +1384,7 @@
                 </Border.IsVisible>
                 <TextBlock Text="{Binding StatusText, ElementName=WorldViewport}"
                            Foreground="#DDE7F0"
-                           FontSize="11"
+                           FontSize="{DynamicResource Text12}"
                            AutomationProperties.Name="3D renderer status" />
               </Border>
               <Border IsVisible="{Binding IsWorldSettling}"
@@ -1394,12 +1398,12 @@
                             Spacing="8">
                   <TextBlock Text="{Binding WorldSettlingText}"
                              Foreground="White"
-                             FontSize="18"
+                             FontSize="{DynamicResource Text18}"
                              FontWeight="SemiBold"
                              HorizontalAlignment="Center" />
                   <TextBlock Text="Streaming region content…"
                              Foreground="#B8C7D6"
-                             FontSize="12"
+                             FontSize="{DynamicResource Text12}"
                              HorizontalAlignment="Center" />
                 </StackPanel>
               </Border>
@@ -1416,7 +1420,7 @@
                         MaxWidth="380">
                   <TextBlock x:Name="HoverTipText"
                              Foreground="#F2F5F8"
-                             FontSize="12"
+                             FontSize="{DynamicResource Text12}"
                              TextWrapping="Wrap"
                              AutomationProperties.Name="Hover tooltip" />
                 </Border>
@@ -1436,7 +1440,7 @@
                   <TextBlock Text="{Binding FocusedMedia.Text}"
                              VerticalAlignment="Center"
                              TextTrimming="CharacterEllipsis"
-                             FontSize="12"
+                             FontSize="{DynamicResource Text12}"
                              AutomationProperties.Name="Media address" />
                   <Button Grid.Column="1"
                           Content="Open in browser"
@@ -1520,7 +1524,7 @@
                              Classes.accent="{Binding IsWorldChatPrivate}"
                              MaxWidth="180"
                              TextTrimming="CharacterEllipsis"
-                             FontSize="11"
+                             FontSize="{DynamicResource Text12}"
                              VerticalAlignment="Center"
                              Margin="2,0,0,0" />
                   <TextBox x:Name="WorldChatComposer"
@@ -1618,15 +1622,16 @@
           <TextBlock Text="{Binding ConnectionSilenceText}" TextWrapping="Wrap" AutomationProperties.Name="Connection" />
         </Border>
 
-        <GridSplitter Grid.Column="3" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding PeoplePanelVisible}" />
+        <GridSplitter Grid.Column="3" AutomationProperties.Name="Resize the list of people" Background="{DynamicResource ViewerPanelBorder}" ResizeDirection="Columns" IsVisible="{Binding PeoplePanelVisible}" />
 
         <Border Grid.Column="4" Classes="panel" Margin="8" CornerRadius="8" IsVisible="{Binding PeoplePanelVisible}">
+          <controls:RoomyScroller>
           <DockPanel Margin="8">
             <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
               <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="Nearby people" Classes="heading" VerticalAlignment="Center" AutomationProperties.HeadingLevel="2" />
+                <TextBlock Text="Nearby people" Classes="heading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="2" />
                 <ComboBox Grid.Column="1" ItemsSource="{Binding NearbySortNames}" SelectedIndex="{Binding NearbySort, Mode=TwoWay}"
-                          FontSize="12" MinHeight="26" Padding="8,2" VerticalAlignment="Center"
+                          FontSize="{DynamicResource Text12}" MinHeight="26" Padding="8,2" VerticalAlignment="Center"
                           ToolTip.Tip="Order of the list"
                           AutomationProperties.Name="Order of nearby people" />
               </Grid>
@@ -1648,13 +1653,13 @@
               </Grid>
               <TextBlock Text="{Binding NearbyFilterStatus}"
                          Classes="muted"
-                         FontSize="12"
+                         FontSize="{DynamicResource Text12}"
                          TextWrapping="Wrap"
                          IsVisible="{Binding NearbyStatusVisible}"
                          AutomationProperties.LiveSetting="Polite" />
               <TextBlock Text="{Binding NearbyRegionsSummary}"
                          Classes="muted"
-                         FontSize="12"
+                         FontSize="{DynamicResource Text12}"
                          TextWrapping="Wrap"
                          AutomationProperties.AutomationId="NearbyRegionsSummary"
                          AutomationProperties.LiveSetting="Polite" />
@@ -1663,11 +1668,10 @@
             <Border DockPanel.Dock="Top"
                     CornerRadius="6"
                     ClipToBounds="True"
-                    Height="220"
                     Margin="0,0,0,8"
                     IsVisible="{Binding LocalMapVisible}"
                     AutomationProperties.Name="Local map">
-              <Grid Height="220">
+              <Grid>
                 <controls:MapTileView x:Name="LocalMapView"
                                       Height="220"
                                       HorizontalAlignment="Stretch"
@@ -1697,7 +1701,7 @@
                           AutomationProperties.HelpText="Shows a smaller area around the map centre at a larger scale." />
                   <TextBlock Text="{Binding LocalMapZoomText}"
                              Classes="muted"
-                             FontSize="11"
+                             FontSize="{DynamicResource Text12}"
                              HorizontalAlignment="Center"
                              AutomationProperties.AutomationId="LocalMapZoomStatus" />
                   <Button Classes="compact" Content="−"
@@ -1725,7 +1729,7 @@
               <StackPanel Spacing="3">
                 <TextBlock Text="{Binding MovementStatus}"
                            Classes="muted"
-                           FontSize="11"
+                           FontSize="{DynamicResource Text12}"
                            TextWrapping="Wrap"
                            AutomationProperties.AutomationId="MovementStatus"
                            AutomationProperties.LiveSetting="Polite"
@@ -1734,50 +1738,50 @@
                       RowDefinitions="Auto,Auto"
                       HorizontalAlignment="Center"
                       VerticalAlignment="Center">
-                  <controls:HoldButton Grid.Row="0" Grid.Column="0" Content="↺" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="0" Grid.Column="0" Content="↺" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="TurnLeft"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to turn left"
                                        AutomationProperties.HelpText="Press and hold to keep turning left, then release to stop." />
-                  <controls:HoldButton Grid.Row="0" Grid.Column="1" Content="↑" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="0" Grid.Column="1" Content="↑" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="Forward"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move forward"
                                        AutomationProperties.HelpText="Press and hold to keep moving forward, then release to stop." />
-                  <controls:HoldButton Grid.Row="0" Grid.Column="2" Content="↻" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="0" Grid.Column="2" Content="↻" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="TurnRight"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to turn right"
                                        AutomationProperties.HelpText="Press and hold to keep turning right, then release to stop." />
-                  <controls:HoldButton Grid.Row="1" Grid.Column="0" Content="←" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="1" Grid.Column="0" Content="←" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="StrafeLeft"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move left"
                                        AutomationProperties.HelpText="Press and hold to keep moving left, then release to stop." />
-                  <controls:HoldButton Grid.Row="1" Grid.Column="1" Content="↓" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="1" Grid.Column="1" Content="↓" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="Backward"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move backward"
                                        AutomationProperties.HelpText="Press and hold to keep moving backward, then release to stop." />
-                  <controls:HoldButton Grid.Row="1" Grid.Column="2" Content="→" Width="36" Height="32"
-                                       FontSize="16" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="1" Grid.Column="2" Content="→" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text16}" Padding="0" Margin="2"
                                        Movement="StrafeRight"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move right"
                                        AutomationProperties.HelpText="Press and hold to keep moving right, then release to stop." />
-                  <controls:HoldButton Grid.Row="0" Grid.Column="3" Content="▲" Width="36" Height="32"
-                                       FontSize="14" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="0" Grid.Column="3" Content="▲" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text14}" Padding="0" Margin="2"
                                        Movement="Up"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move up"
                                        AutomationProperties.HelpText="Hold to climb while flying, swim upward in water, or jump on land." />
-                  <controls:HoldButton Grid.Row="1" Grid.Column="3" Content="▼" Width="36" Height="32"
-                                       FontSize="14" Padding="0" Margin="2"
+                  <controls:HoldButton Grid.Row="1" Grid.Column="3" Content="▼" MinWidth="36" MinHeight="32"
+                                       FontSize="{DynamicResource Text14}" Padding="0" Margin="2"
                                        Movement="Down"
                                        HoldStarted="OnMovementHoldStarted" HoldEnded="OnMovementHoldEnded"
                                        AutomationProperties.Name="Hold to move down"
@@ -1846,7 +1850,7 @@
                                  IsVisible="{Binding HasLabelBrush}" AutomationProperties.AccessibilityView="Raw" />
                         <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                       </Grid>
-                      <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding DistanceAndRegionText}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <!-- The speaker indicator (LLOutputMonitorCtrl): grey in voice, green while speaking, red when muted by you. -->
                     <Ellipse Grid.Column="2" Width="12" Height="12" Margin="6,0,2,0" VerticalAlignment="Center"
@@ -1860,6 +1864,7 @@
               </ListBox.ItemTemplate>
             </ListBox>
           </DockPanel>
+          </controls:RoomyScroller>
         </Border>
       </Grid>
     </Grid>

@@ -12,7 +12,7 @@
         AutomationProperties.Name="Animation overrider">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
-      <TextBlock Text="Animation overrider" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Animation overrider" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Classes="muted" TextWrapping="Wrap"
                  Text="Plays your own stands, walks and sits instead of the built-in ones. Everyone sees them. Turn off an animation overrider that you wear, or the two will compete." />
       <StackPanel Orientation="Horizontal" Spacing="8">

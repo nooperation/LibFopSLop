@@ -28,7 +28,7 @@
         <DataTemplate x:DataType="views:ChatLogSourceRow">
           <StackPanel>
             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

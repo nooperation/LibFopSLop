@@ -1174,6 +1174,14 @@ public partial class MainWindow : Window
 
         Dispatcher.UIThread.Post(() =>
         {
+            // Of two, the one saved last would undo the other
+            if (OwnedWindows.OfType<PreferencesWindow>().FirstOrDefault() is { } open)
+            {
+                open.LookFor(searched);
+                open.Activate();
+                return;
+            }
+
             var window = new PreferencesWindow(_viewModel);
             window.LookFor(searched);
             window.ShowDialog(this);

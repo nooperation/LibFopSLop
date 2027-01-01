@@ -46,7 +46,7 @@ namespace LibFopSLop.Avalonia.Views
             for (var row = 0; row < MaxVisible; row++)
             {
                 var index = row;
-                _rowEmoji[row] = new TextBlock { FontSize = 18, Width = 30, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center };
+                _rowEmoji[row] = new TextBlock { MinWidth = 30, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center }.InSize(18);
                 _rowBefore[row] = new Run();
                 _rowMatch[row] = new Run { FontWeight = FontWeight.Bold };
                 _rowAfter[row] = new Run();
@@ -69,7 +69,7 @@ namespace LibFopSLop.Avalonia.Views
                 stack.Children.Add(border);
             }
 
-            _footer = new TextBlock { FontSize = 10, Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(4, 2, 4, 0) };
+            _footer = new TextBlock { Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(4, 2, 4, 0) }.InSize(12);
             stack.Children.Add(_footer);
             var frame = new Border
             {

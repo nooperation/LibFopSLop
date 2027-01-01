@@ -16,10 +16,13 @@
       <Setter Property="BorderBrush" Value="#9DBAD3" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="2" />
-      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontSize" Value="{DynamicResource Text13}" />
       <Setter Property="Padding" Value="8,3" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button TextBlock">
+      <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
     <Style Selector="Button:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="#527FA8" />
@@ -59,24 +62,24 @@
     </StackPanel>
 
     <Grid Grid.Row="2" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
-      <WrapPanel x:Name="ButtonsPanel" Grid.Row="0" Orientation="Horizontal" />
+      <StackPanel x:Name="ButtonsPanel" Grid.Row="0" Spacing="4" />
 
       <DockPanel Grid.Row="1" LastChildFill="False">
         <Button x:Name="SubmitButton"
                 DockPanel.Dock="Left"
                 Content="Submit"
-                Width="70"
-                Height="20"
-                FontSize="11"
+                MinWidth="70"
+                MinHeight="28"
+                FontSize="{DynamicResource Text12}"
                 IsVisible="False"
                 Click="OnSubmitClick"
                 AutomationProperties.Name="Submit text answer" />
         <Button x:Name="IgnoreButton"
                 DockPanel.Dock="Right"
                 Content="Ignore"
-                Height="20"
+                MinHeight="28"
                 MinWidth="52"
-                FontSize="11"
+                FontSize="{DynamicResource Text12}"
                 Margin="6,0,0,0"
                 Click="OnIgnoreClick"
                 AutomationProperties.Name="Ignore this dialog"
@@ -84,9 +87,9 @@
         <Button x:Name="MuteButton"
                 DockPanel.Dock="Right"
                 Content="Block"
-                Height="20"
+                MinHeight="28"
                 MinWidth="60"
-                FontSize="11"
+                FontSize="{DynamicResource Text12}"
                 Margin="6,0,0,0"
                 Click="OnMuteClick"
                 AutomationProperties.Name="Block this object"

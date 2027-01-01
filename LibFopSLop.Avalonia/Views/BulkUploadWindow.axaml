@@ -11,7 +11,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Bulk upload">
   <StackPanel Margin="24" Spacing="10">
-    <TextBlock Text="Bulk upload" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Bulk upload" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock Text="{Binding CountText}" IsVisible="{Binding !IsFinished}" AutomationProperties.Name="Number of items to upload" />
     <StackPanel Spacing="6" IsVisible="{Binding ShowLargeTextureOptions}">
       <TextBlock Text="By default, one or more selected textures will be scaled to 2048px." Classes="warning" TextWrapping="Wrap" />

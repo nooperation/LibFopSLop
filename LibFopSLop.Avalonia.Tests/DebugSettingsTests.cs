@@ -52,7 +52,7 @@ namespace LibFopSLop.Avalonia.Tests
             scale.ResetTo(settings);
             scale.Refresh(settings);
             Assert.False(scale.IsChanged);
-            Assert.Equal(1.0, settings.UiScale);
+            Assert.Equal(0, settings.UiScale);
         }
 
         [Fact]

@@ -2,6 +2,25 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
+## Accessibility of all windows (AX1-AX4, AX6, AX7, done 2027-01-01)
+
+User request: easy to use, and accessible for people who see little or nothing. Checked offline with the fixture, with pictures at 100 % and 200 % and
+with a UI Automation client that listens as a screen reader does.
+
+- **AX1. Text size.** "Text size" changed only what was inherited from the main window; 270 sizes in 93 window files were numbers. They are resources
+  now (`TextSizes`), the smallest is 12, and the usual choice is the one of Windows. Fixed widths, heights and columns grow too (`RoomForText`), and
+  so do the windows. The main window at 200 % had cut off its menu and laid its side buttons over the status bar. Not chosen: one scale transform
+  over each window, which would also enlarge pictures and the 3D view.
+- **AX2.** Section titles are headings through their style classes: 1 the window, 2 a section, 3 a part of it.
+- **AX3.** 19 status lines are live regions. Measured with the client: of lines that arrive together it heard the last one twice and the others never,
+  because it asks for the text after the change. `LiveLines` keeps each text for 500 ms and then says the waiting ones as one.
+- **AX4.** Pictures, progress bars, tab strips and the separators of the main window have names; the inner buttons of sliders and scroll bars are
+  hidden from a screen reader.
+- **AX6.** Escape closes every window but the main one and a chat (`EscapeCloses`); 15 had forgotten it. A dialog's own handling goes first.
+- **AX7.** Script dialogs: buttons 28 high, long labels end with "…" and are whole in the hint. Found on the way: the rows were upside down. The
+  official viewer begins at the bottom for old scripts (`lltoastnotifypanel.cpp:201`), three in a row.
+- Two quick presses of Ctrl+, opened two Preferences windows, and the one saved last undid the other.
+
 ## Link safety, address rules, guarded parcel music, text alerts (LS1-LS4, UF1-UF3, TA1, RV1, done 2026-12-24)
 
 User request: protection against phishing links and against addresses that log who fetches them. Behaviour is in

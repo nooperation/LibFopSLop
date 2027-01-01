@@ -12,7 +12,7 @@
         AutomationProperties.Name="Object details">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-      <TextBlock Text="Object details" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Object details" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="StatusText" Classes="muted" TextWrapping="Wrap"
                  AutomationProperties.LiveSetting="Polite"
                  AutomationProperties.Name="Object details status" />

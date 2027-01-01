@@ -7,6 +7,14 @@ namespace LibFopSLop.Avalonia.Services
     {
         public bool IsMaximized { get; init; }
 
+        /// <summary>The text size the window had this size for.</summary>
+        public double Text { get; init; } = 1;
+
+        /// <summary>As large as it has to be for another text size, to show as much as before.</summary>
+        public WindowPlacement ForText(double text) => text == Text || Text <= 0
+            ? this
+            : this with { Width = Math.Round(Width * text / Text), Height = Math.Round(Height * text / Text), Text = text };
+
         // Enough of the title bar to take hold of
         private const int Grip = 80;
         private const int GripHeight = 30;

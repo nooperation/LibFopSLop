@@ -13,7 +13,7 @@
         AutomationProperties.Name="Mute list">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-      <TextBlock Text="Mute list" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Mute list" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Text="Server-side mutes apply to every viewer that uses this account."
                  Classes="muted" TextWrapping="Wrap" />
       <TextBlock Text="{Binding Status}" Classes="muted"
@@ -54,7 +54,7 @@
         <CheckBox Content="Particles" IsChecked="{Binding BlocksParticles}" />
         <CheckBox Content="Object sounds" IsChecked="{Binding BlocksObjectSounds}" />
       </WrapPanel>
-      <TextBlock Classes="muted" FontSize="12" TextWrapping="Wrap"
+      <TextBlock Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap"
                  Text="The avatar of a resident on this list is never drawn. Clearing the last box unmutes the resident." />
     </StackPanel>
     <ListBox x:Name="EntryList"
@@ -69,7 +69,7 @@
           <StackPanel Spacing="1">
             <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
                        AutomationProperties.Name="{Binding AccessibleName}" />
-            <TextBlock Text="{Binding Details}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding Details}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

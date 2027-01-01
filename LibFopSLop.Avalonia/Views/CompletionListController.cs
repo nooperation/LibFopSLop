@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -51,7 +52,7 @@ namespace LibFopSLop.Avalonia.Views
                 stack.Children.Add(border);
             }
 
-            _footer = new TextBlock { FontSize = 10, Opacity = 0.7, Margin = new Thickness(4, 2, 4, 0) };
+            _footer = new TextBlock { Opacity = 0.7, Margin = new Thickness(4, 2, 4, 0) }.InSize(12);
             stack.Children.Add(_footer);
             var frame = new Border
             {

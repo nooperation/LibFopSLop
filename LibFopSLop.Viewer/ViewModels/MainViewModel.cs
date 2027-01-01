@@ -1067,6 +1067,14 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public double UiFontSize => Math.Round(14 * _settings.EffectiveUiScale);
 
+        /// <summary>Another text size was chosen in Windows, and not here.</summary>
+        internal void NoteTextSize()
+        {
+            OnPropertyChanged(nameof(UiFontSize));
+            OnPropertyChanged(nameof(ChatFontSize));
+            OnPropertyChanged(nameof(WorldChatFontSize));
+        }
+
         /// <summary>The size of the transcript and the boxes chat is typed in.</summary>
         public double ChatFontSize => _settings.ChatFontSize > 0 ? _settings.ChatFontSize : UiFontSize;
 

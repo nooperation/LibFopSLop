@@ -50,6 +50,8 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal object ActOutFlood(FloodKind kind, int count, Guid owner, Guid sameObject)
         {
             var before = _nearbyConversation.Messages.Count;
+            // A single one is there to be looked at: as many buttons as a dialog can have, some with the longest words
+            string[] buttons = count == 1 ? [.. Enumerable.Range(1, 12).Select(static number => number % 3 == 0 ? $"Twenty-four letters, {number}" : $"Choice {number}")] : ["OK"];
             for (var index = 0; index < count; index++)
             {
                 if (kind == FloodKind.ObjectChat)
@@ -60,7 +62,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var objectId = sameObject == Guid.Empty ? Guid.NewGuid() : sameObject;
                     HandleScriptDialog(new ScriptDialogRequestEvent(new ScriptDialogRequest(
-                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", $"Dialog {index + 1}", -1, Guid.Empty, ["OK"], [owner], TrueTime.UtcNow.AddMinutes(1))));
+                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", $"Dialog {index + 1}", -1, Guid.Empty, buttons, [owner], TrueTime.UtcNow.AddMinutes(1))));
                 }
             }
 

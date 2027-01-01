@@ -19,7 +19,7 @@
       <ComboBox x:Name="PeriodBox" Grid.Column="1" ItemsSource="{Binding Periods}" SelectedIndex="{Binding Period, Mode=TwoWay}" MinWidth="190" AutomationProperties.Name="From when" />
       <Button x:Name="ReadButton" Grid.Column="2" Content="Read again" Click="OnReadClick" IsEnabled="{Binding CanRead}" />
     </Grid>
-    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" />
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Top" Text="{Binding Status}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,8" />
     <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8" Margin="0,8,0,0">
       <Button x:Name="ItemButton" Content="{Binding ItemText}" IsVisible="{Binding HasItem}" Click="OnItemClick"
               AutomationProperties.HelpText="Asks first whether you want the item." />
@@ -32,7 +32,7 @@
           <DataTemplate x:DataType="services:GroupNoticeEntry">
             <StackPanel>
               <TextBlock Text="{Binding Subject}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
-              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
             </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>

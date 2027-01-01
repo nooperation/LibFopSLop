@@ -4,7 +4,7 @@
              xmlns:views="using:LibFopSLop.Avalonia.Views"
              x:Class="LibFopSLop.Avalonia.Views.EnvironmentFieldTabs"
              x:DataType="vm:EnvironmentFieldSet">
-  <TabControl x:Name="Tabs" ItemsSource="{Binding Tabs}" IsEnabled="{Binding IsEditable}">
+  <TabControl x:Name="Tabs" AutomationProperties.Name="Parts of the environment" ItemsSource="{Binding Tabs}" IsEnabled="{Binding IsEditable}">
     <TabControl.ItemTemplate>
       <DataTemplate x:DataType="vm:EnvironmentEditorTab">
         <TextBlock Text="{Binding Header}" />

@@ -20,7 +20,7 @@
       <Border x:Name="PreviewArea" Grid.Row="1" Background="#2E323A" ClipToBounds="True" Cursor="SizeAll"
               PointerPressed="OnPreviewPressed" PointerMoved="OnPreviewMoved"
               AutomationProperties.Name="Model preview" ToolTip.Tip="Drag to turn the model">
-        <Image x:Name="PreviewImage" Stretch="Fill" />
+        <Image x:Name="PreviewImage" Stretch="Fill" AutomationProperties.AccessibilityView="Raw" />
       </Border>
       <StackPanel Grid.Row="2" Margin="0,8,0,0" Spacing="2">
         <TextBlock x:Name="TrianglesText" Text="{Binding TrianglesText}" TextWrapping="Wrap" />

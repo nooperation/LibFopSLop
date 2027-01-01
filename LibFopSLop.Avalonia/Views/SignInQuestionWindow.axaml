@@ -9,7 +9,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Sign in">
   <StackPanel Margin="24" Spacing="14">
-    <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+    <TextBlock x:Name="HeadingText" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" TextWrapping="Wrap"
                AutomationProperties.HeadingLevel="1" />
     <ScrollViewer MaxHeight="320">
       <SelectableTextBlock x:Name="MessageText" TextWrapping="Wrap" AutomationProperties.Name="Message from Second Life" />

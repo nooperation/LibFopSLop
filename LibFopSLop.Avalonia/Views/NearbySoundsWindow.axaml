@@ -44,7 +44,7 @@
                        AutomationProperties.AccessibilityView="Raw" />
             <StackPanel Grid.Column="1">
               <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Grid>
         </DataTemplate>

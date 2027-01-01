@@ -35,7 +35,7 @@
       <Button x:Name="CopyButton" Content="Copy list" Click="OnCopyClick" />
       <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />
     </StackPanel>
-    <TabControl x:Name="Tabs">
+    <TabControl x:Name="Tabs" AutomationProperties.Name="Restrictions, exceptions and messages">
       <TabItem Header="{Binding Restrictions.Count, StringFormat='Restrictions ({0})'}">
         <ListBox x:Name="RestrictionList" ItemsSource="{Binding Restrictions}" AutomationProperties.Name="Restrictions in force" />
       </TabItem>

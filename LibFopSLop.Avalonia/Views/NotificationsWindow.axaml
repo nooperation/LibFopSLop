@@ -20,10 +20,10 @@
             <StackPanel Grid.Column="0" Spacing="1">
               <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                          Classes.caution="{Binding IsCaution}" />
-              <TextBlock Text="{Binding Sender}" IsVisible="{Binding HasSender}" Classes="muted" FontSize="12"
+              <TextBlock Text="{Binding Sender}" IsVisible="{Binding HasSender}" Classes="muted" FontSize="{DynamicResource Text12}"
                          TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <TextBlock Grid.Column="1" Text="{Binding TimeText}" Classes="muted" FontSize="12"
+            <TextBlock Grid.Column="1" Text="{Binding TimeText}" Classes="muted" FontSize="{DynamicResource Text12}"
                        VerticalAlignment="Top" Margin="8,2,8,0" />
             <Button Grid.Column="2" Classes="compact" VerticalAlignment="Top"
                     Content="{Binding IsExpanded, Converter={x:Static views:NotificationsWindow.ExpandLabel}}"
@@ -37,7 +37,7 @@
                      IsVisible="{Binding !IsExpanded}" />
           <!-- LLNotificationListItem notice text: links, untrusted (llnotificationlistitem.cpp:80-82). -->
           <SelectableTextBlock views:LinkText.WrittenAt="{Binding ReceivedAt}" views:LinkText.Text="{Binding Message}" TextWrapping="Wrap" IsVisible="{Binding IsExpanded}" />
-          <TextBlock Text="{Binding FeeText}" IsVisible="{Binding IsInvitation}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding FeeText}" IsVisible="{Binding IsInvitation}" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
           <WrapPanel IsVisible="{Binding IsOffer}">
             <Button Classes="compact" Content="{Binding OfferAcceptLabel}" Margin="0,4,6,0" IsVisible="{Binding CanAcceptOffer}"
                     Command="{Binding #Root.History.AcceptOfferCommand}" CommandParameter="{Binding}"

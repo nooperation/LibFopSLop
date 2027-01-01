@@ -86,7 +86,7 @@ namespace LibFopSLop.Avalonia.Views
                 Spacing = 8,
                 Children =
                 {
-                    new TextBlock { Text = item.DisplayName, FontSize = 18, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
+                    new TextBlock { Text = item.DisplayName, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }.InSize(18),
                     new TextBlock { Text = item.Summary, Classes = { "muted" } },
                     new TextBlock { Text = "Name" },
                     _name,

@@ -13,7 +13,7 @@
         AutomationProperties.Name="Attachments browser">
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
-      <TextBlock Text="Attachments" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Attachments" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Text="Find attachments worn by nearby avatars. Filter by you or others, a specific avatar, distance, or name."
                  Classes="muted" TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,Auto">
@@ -86,14 +86,14 @@
               <WrapPanel>
                 <Button Classes="chatSender"
                         Command="{Binding ProfileCommand}"
-                        FontSize="12"
+                        FontSize="{DynamicResource Text12}"
                         MaxWidth="210"
                         VerticalAlignment="Center"
                         AutomationProperties.Name="{Binding AvatarName, StringFormat='Open profile of {0}'}">
                   <TextBlock Text="{Binding AvatarName}" TextTrimming="CharacterEllipsis" />
                 </Button>
-                <TextBlock Text="{Binding PointText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
-                <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="12" Margin="10,0,0,0" />
+                <TextBlock Text="{Binding PointText}" Classes="muted" FontSize="{DynamicResource Text12}" Margin="10,0,0,0" />
+                <TextBlock Text="{Binding DistanceText}" Classes="muted" FontSize="{DynamicResource Text12}" Margin="10,0,0,0" />
               </WrapPanel>
             </StackPanel>
           </DataTemplate>

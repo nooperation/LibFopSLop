@@ -29,6 +29,6 @@
       <TextBlock Grid.Column="1" Grid.Row="1" x:Name="ServerText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
       <TextBlock Grid.Column="1" Grid.Row="2" x:Name="ServerCause" Classes="muted" TextWrapping="Wrap" />
     </Grid>
-    <TextBlock x:Name="DetailText" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+    <TextBlock x:Name="DetailText" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
   </StackPanel>
 </Window>

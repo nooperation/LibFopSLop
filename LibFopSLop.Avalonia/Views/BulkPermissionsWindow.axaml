@@ -9,7 +9,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Adjust content permissions">
   <StackPanel Margin="20" Spacing="10">
-    <TextBlock x:Name="HeadingText" Text="Adjust content permissions" FontSize="19" FontWeight="SemiBold"
+    <TextBlock x:Name="HeadingText" Text="Adjust content permissions" FontSize="{DynamicResource Text20}" FontWeight="SemiBold"
                TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
     <TextBlock Text="Change permissions on these kinds of items inside the selected objects:" TextWrapping="Wrap" />
     <WrapPanel x:Name="TypePanel" AutomationProperties.Name="Item types" />

@@ -11,7 +11,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Create a group">
   <DockPanel Margin="20">
-    <TextBlock DockPanel.Dock="Top" Text="Create a group" FontSize="22" FontWeight="SemiBold"
+    <TextBlock DockPanel.Dock="Top" Text="Create a group" FontSize="{DynamicResource Text22}" FontWeight="SemiBold"
                Margin="0,0,0,12" AutomationProperties.HeadingLevel="1" />
     <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">

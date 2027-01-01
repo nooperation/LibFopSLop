@@ -11,15 +11,56 @@ public sealed partial class MainWindow
     private const double UsualPeopleWidth = 280;
     private double _chatsWidth = UsualChatsWidth;
     private double _peopleWidth = UsualPeopleWidth;
+    // The text size the widths belong to
+    private double _sidePanelText = 1;
 
     private void RestoreSidePanels(ViewerSettings settings)
     {
-        _chatsWidth = SidePanelWidth(settings.ChatsPanelWidth, UsualChatsWidth, Width);
-        _peopleWidth = SidePanelWidth(settings.PeoplePanelWidth, UsualPeopleWidth, Width);
+        _sidePanelText = TextSizes.Applied;
+        _chatsWidth = SidePanelWidth(settings.ChatsPanelWidth, UsualWidth(UsualChatsWidth, _sidePanelText, Width), Width);
+        _peopleWidth = SidePanelWidth(settings.PeoplePanelWidth, UsualWidth(UsualPeopleWidth, _sidePanelText, Width), Width);
         MainColumns.ColumnDefinitions[0].Width = new GridLength(_chatsWidth);
         MainColumns.ColumnDefinitions[4].Width = new GridLength(_peopleWidth);
         ApplySidePanels();
         ApplySideButtons();
+        SideButtonGrid.SizeChanged += (_, _) => ArrangeSideButtons();
+    }
+
+    /// <summary>Wider for large text, but the middle keeps the larger part of the window.</summary>
+    internal static double UsualWidth(double usual, double text, double window) => Math.Max(usual, Math.Min(usual * text, window * 0.3));
+
+    /// <summary>Another text size was chosen: the panels follow in proportion.</summary>
+    internal void FitSidePanelsToText()
+    {
+        var text = TextSizes.Applied;
+        if (text == _sidePanelText)
+        {
+            return;
+        }
+
+        var change = text / _sidePanelText;
+        _sidePanelText = text;
+        foreach (var (column, usual) in new[] { (0, UsualChatsWidth), (4, UsualPeopleWidth) })
+        {
+            ref var width = ref (column == 0 ? ref _chatsWidth : ref _peopleWidth);
+            var definition = MainColumns.ColumnDefinitions[column];
+            var before = definition.Width.Value > 0 ? definition.Width.Value : width;
+            // Somebody may have made it narrower or wider than usual
+            width = Math.Clamp(before * change, Math.Min(before, usual), Math.Max(Math.Max(before, usual), Bounds.Width * 0.3));
+            if (definition.Width.Value > 0)
+            {
+                definition.Width = new GridLength(width);
+            }
+        }
+
+        ArrangeSideButtons();
+    }
+
+    /// <summary>One under the other where two beside each other would cut off their words.</summary>
+    private void ArrangeSideButtons()
+    {
+        const double NarrowestPair = 200;
+        SideButtonGrid.Columns = SideButtonGrid.Bounds.Width < NarrowestPair * TextSizes.Applied ? 1 : 2;
     }
 
     /// <summary>A remembered width, unless it is none or would leave too little for the middle.</summary>

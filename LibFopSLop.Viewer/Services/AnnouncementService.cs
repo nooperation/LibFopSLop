@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Speech.Synthesis;
+using Avalonia.Threading;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Services
@@ -24,8 +25,8 @@ namespace LibFopSLop.Avalonia.Services
         private SpeechSynthesizer? _synthesizer;
         private string _liveText = string.Empty;
         private string _urgentLiveText = string.Empty;
-        private char _liveSuffix = '​';
-        private char _urgentSuffix = '​';
+        private readonly LiveLines _polite;
+        private readonly LiveLines _urgent;
         private bool _disposed;
         // SpeakCompleted may come on another thread
         private readonly Lock _speechGate = new();
@@ -36,6 +37,8 @@ namespace LibFopSLop.Avalonia.Services
         public AnnouncementService(ViewerSettings settings)
         {
             _settings = settings;
+            _polite = new LiveLines(text => LiveText = text, static (action, time) => DispatcherTimer.RunOnce(action, time));
+            _urgent = new LiveLines(text => UrgentLiveText = text, static (action, time) => DispatcherTimer.RunOnce(action, time));
         }
 
         /// <summary>Bound to a visible TextBlock whose LiveSetting is Polite.</summary>
@@ -63,16 +66,7 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             var normalized = NormalizeForSpeech(text);
-            if (priority == AnnouncementPriority.Assertive)
-            {
-                _urgentSuffix = _urgentSuffix == '​' ? '‌' : '​';
-                UrgentLiveText = normalized + _urgentSuffix;
-            }
-            else
-            {
-                _liveSuffix = _liveSuffix == '​' ? '‌' : '​';
-                LiveText = normalized + _liveSuffix;
-            }
+            (priority == AnnouncementPriority.Assertive ? _urgent : _polite).Add(normalized);
 
             Announced?.Invoke(this, new Announcement(normalized, priority, aloud is not null));
             if (_settings.SelfVoicing == true)
@@ -82,7 +76,7 @@ namespace LibFopSLop.Avalonia.Services
         }
 
         /// <summary>Takes the last urgent text off the status bar once it no longer holds, such as why a sign-in failed.</summary>
-        public void ClearUrgent() => UrgentLiveText = string.Empty;
+        public void ClearUrgent() => _urgent.Clear();
 
         internal object SpeechDiagnostics
         {

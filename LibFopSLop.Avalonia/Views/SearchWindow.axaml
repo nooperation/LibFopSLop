@@ -13,7 +13,7 @@
         AutomationProperties.Name="Directory search">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
-      <TextBlock Text="Search directory" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Search directory" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <Grid ColumnDefinitions="Auto,*,Auto,Auto">
         <ComboBox ItemsSource="{Binding Categories}"
                   SelectedIndex="{Binding CategoryIndex}"
@@ -118,7 +118,7 @@
             <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
               <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
                          AutomationProperties.Name="{Binding AccessibleName}" />
-              <TextBlock Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" Classes="muted" FontSize="12" />
+              <TextBlock Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>
           </Grid>
         </DataTemplate>

@@ -36,7 +36,7 @@
             <DataTemplate x:DataType="views:NoteRow">
               <StackPanel>
                 <TextBlock Text="{Binding Note.Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
-                <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
               </StackPanel>
             </DataTemplate>
           </ListBox.ItemTemplate>

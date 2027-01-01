@@ -36,11 +36,11 @@
                 AutomationProperties.Name="{Binding AccessibleName}"
                 AutomationProperties.HelpText="{Binding Value}" />
         <StackPanel Grid.Column="3" Spacing="1" VerticalAlignment="Center">
-          <TextBlock Text="{Binding HelpText}" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding HelpText}" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
           <TextBlock Text="{Binding InvalidText}"
                      IsVisible="{Binding HasInvalidText}"
                      Classes="error"
-                     FontSize="11"
+                     FontSize="{DynamicResource Text12}"
                      TextWrapping="Wrap"
                      AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
@@ -52,7 +52,7 @@
       <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="260" PlaceholderText="Find a setting" VerticalAlignment="Center"
                TextChanged="OnSearchTextChanged" KeyDown="OnSearchKeyDown" AutomationProperties.Name="Find a setting"
                AutomationProperties.HelpText="Lists the settings of all pages that have these words. Enter goes to the first one." />
-      <TextBlock Text="Preferences" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Preferences" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     </DockPanel>
 
     <StackPanel DockPanel.Dock="Bottom"
@@ -82,7 +82,7 @@
         <DataTemplate x:DataType="services:PreferenceEntry">
           <StackPanel Spacing="1">
             <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding Page}" Classes="muted" FontSize="11" />
+            <TextBlock Text="{Binding Page}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>
@@ -99,7 +99,7 @@
             <TextBlock Text="Each theme keeps its own chat and interface colours. Choose Custom to use the editable custom palette, or edit a built-in palette on the Chat colours tab."
                        Classes="muted"
                        TextWrapping="Wrap"
-                       FontSize="12" />
+                       FontSize="{DynamicResource Text12}" />
             <CheckBox Content="Another theme at night" IsChecked="{Binding ThemeByClock}"
                       AutomationProperties.HelpText="By the clock of this computer." />
             <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding ThemeByClock}" Margin="24,0,0,0">
@@ -180,7 +180,7 @@
                              ShowButtonSpinner="False" AutomationProperties.Name="Port for Visual Studio Code" />
             </StackPanel>
             <TextBlock Text="Only programs on this computer can connect, and only while a script or object is open in Visual Studio Code."
-                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -290,7 +290,7 @@
             <TextBlock Text="The test button uses the last saved settings. Select Save first to hear unsaved changes."
                        Classes="muted"
                        TextWrapping="Wrap"
-                       FontSize="12" />
+                       FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -916,7 +916,7 @@
               <ComboBox ItemsSource="{Binding KeepChatsOptions}" SelectedIndex="{Binding KeepChatsIndex}" MinWidth="130" AutomationProperties.Name="Keep saved chats" />
             </StackPanel>
             <TextBlock Text="From the next sign-in, every saved chat in the log folder that is older is deleted for good."
-                       IsVisible="{Binding DeletesOldChats}" Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       IsVisible="{Binding DeletesOldChats}" Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
             <TextBlock Text="Log folder" FontWeight="SemiBold" />
             <TextBox Text="{Binding ChatLogDirectory}"
                      AutomationProperties.Name="Chat log folder"
@@ -929,7 +929,7 @@
       <TabItem Header="Privacy" AutomationProperties.Name="Privacy preferences">
         <ScrollViewer>
           <StackPanel Margin="8,8,20,8" Spacing="10">
-            <TextBlock Text="{Binding PrivacyStatus}" Classes="muted" TextWrapping="Wrap"
+            <TextBlock Text="{Binding PrivacyStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap"
                        IsVisible="{Binding PrivacyStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <CheckBox Content="Show my profile info in Search results" IsChecked="{Binding ShowInSearch}"
                       IsEnabled="{Binding CanEditShowInSearch}"
@@ -1026,7 +1026,7 @@
             <TextBlock Text="Connected nearby regions show live dots with resident names on the maps. Regions you are not connected to still use anonymous estimate dots, which can be toggled on the world map."
                        Classes="muted"
                        TextWrapping="Wrap"
-                       FontSize="12" />
+                       FontSize="{DynamicResource Text12}" />
             <Separator Margin="0,6" />
             <TextBlock Text="Simulator bandwidth" FontWeight="SemiBold" />
             <TextBlock Text="Total Kbps requested from the simulator. Texture and asset traffic keep most of the allocation; the rest covers movement, chat and land updates. Applies at the next login."
@@ -1044,13 +1044,13 @@
                         AutomationProperties.Name="Warn me when the viewer has used this much data in a month" />
             </StackPanel>
             <TextBlock Text="Warns at four fifths of it and again when it is used up. The Statistics window in the View menu shows what was used."
-                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
             <StackPanel Orientation="Horizontal" Spacing="8">
               <TextBlock Text="Save data on this connection" VerticalAlignment="Center" />
               <ComboBox ItemsSource="{Binding SaveDataOptions}" SelectedIndex="{Binding SaveDataIndex}" MinWidth="140" AutomationProperties.Name="Save data on this connection" />
             </StackPanel>
             <TextBlock Text="Loads the textures of the world less sharp. HUDs stay sharp. Whether a connection is metered, such as a phone's, is a setting of Windows."
-                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
             <Separator Margin="0,6" />
             <TextBlock Text="Port" FontWeight="SemiBold" />
             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -1060,7 +1060,7 @@
                              ShowButtonSpinner="False" IsEnabled="{Binding ConnectionPortEnabled}" AutomationProperties.Name="Local port" />
             </StackPanel>
             <TextBlock Text="Only needed for a strict firewall or router. Applies at the next sign-in. A second viewer on this computer takes the next free port."
-                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
             <Separator Margin="0,6" />
             <TextBlock Text="Proxy" FontWeight="SemiBold" />
             <CheckBox Content="Connect through a SOCKS 5 proxy" IsChecked="{Binding SocksProxyEnabled}"
@@ -1086,7 +1086,7 @@
                          AutomationProperties.Name="Proxy status" AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
             <TextBlock Text="Applies at the next sign-in. Voice always connects directly, so voice services still see your own address."
-                       Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                       Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -1179,7 +1179,7 @@
                       AutomationProperties.Name="Data sent to scripts"
                       AutomationProperties.HelpText="The last game control message sent: controller axes and buttons, then the values for the current mode. Refreshes four times a second while open.">
               <StackPanel Spacing="6">
-                <TextBlock Text="{Binding DataOutputStatus}" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DataOutputStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
                 <ItemsControl ItemsSource="{Binding DataOutput}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:GameControlDataRow">

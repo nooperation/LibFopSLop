@@ -13,8 +13,8 @@
         AutomationProperties.Name="Edit object">
   <DockPanel Margin="18">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,10">
-      <TextBlock Text="Edit object" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
-      <TextBlock x:Name="TargetText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+      <TextBlock Text="Edit object" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock x:Name="TargetText" FontSize="{DynamicResource Text16}" FontWeight="SemiBold" TextWrapping="Wrap" />
       <TextBlock x:Name="InfoText" Classes="muted" TextWrapping="Wrap" />
       <TextBlock x:Name="DistanceText" TextWrapping="Wrap" IsVisible="False" AutomationProperties.Name="Distance between the two objects" />
       <DockPanel>
@@ -427,7 +427,7 @@
                   <Button x:Name="ReplaceTextureButton" Content="Replace in whole object" Click="OnReplaceTextureClick"
                           ToolTip.Tip="Puts the texture above on every face of the whole object that has the same texture as this face now. Colours and how the texture lies stay." />
                 </WrapPanel>
-                <TextBlock x:Name="TextureStatusText" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock x:Name="TextureStatusText" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
             <!-- LLPanelFace's Bumpiness (normal) and Shininess (specular) parts and the alpha mode, stored as one material a face. -->
@@ -623,7 +623,7 @@
                   <Button Content="Clear override" Click="OnPbrClearClick" AutomationProperties.Name="Clear PBR override" />
                   <Button Content="Refresh face" Click="OnPbrLoadClick" AutomationProperties.Name="Refresh PBR face" />
                 </StackPanel>
-                <TextBlock x:Name="PbrStatusText" Classes="muted" TextWrapping="Wrap" />
+                <TextBlock x:Name="PbrStatusText" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
                 <TextBlock Text="Overrides require a base PBR material on the face. Inherit leaves the base texture, None clears it, Texture uses the UUID." Classes="muted" TextWrapping="Wrap" />
               </StackPanel>
             </Border>

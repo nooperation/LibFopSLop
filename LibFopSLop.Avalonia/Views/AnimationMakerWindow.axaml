@@ -48,7 +48,7 @@
         <DataTemplate x:DataType="vm:AnimationStep">
           <StackPanel>
             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding TimeText}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding TimeText}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

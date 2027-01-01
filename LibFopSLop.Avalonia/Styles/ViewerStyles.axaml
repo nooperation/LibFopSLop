@@ -4,6 +4,7 @@
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
+    <Setter Property="FontSize" Value="{DynamicResource Text14}" />
   </Style>
   <Style Selector="TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
@@ -19,23 +20,31 @@
   <Style Selector="ListBoxItem">
     <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
   </Style>
+  <!-- A screen reader jumps from heading to heading: 1 is the title of a window -->
   <Style Selector="TextBlock.heading">
-    <Setter Property="FontSize" Value="18" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="2" />
+    <Setter Property="FontSize" Value="{DynamicResource Text18}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
   </Style>
   <Style Selector="TextBlock.subheading">
-    <Setter Property="FontSize" Value="14" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="3" />
+    <Setter Property="FontSize" Value="{DynamicResource Text14}" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
   <Style Selector="TextBlock.sectionTitle">
-    <Setter Property="FontSize" Value="15" />
+    <Setter Property="AutomationProperties.HeadingLevel" Value="2" />
+    <Setter Property="FontSize" Value="{DynamicResource Text15}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerAccent}" />
   </Style>
+  <!-- The parts inside a slider or a scroll bar that only a mouse uses: a screen reader met them as buttons without a name -->
+  <Style Selector="Slider /template/ RepeatButton, ScrollBar /template/ RepeatButton, Slider /template/ Thumb, ScrollBar /template/ Thumb">
+    <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+  </Style>
   <Style Selector="TextBlock.readOnlyText">
-    <Setter Property="FontSize" Value="14" />
-    <Setter Property="LineHeight" Value="20" />
+    <Setter Property="FontSize" Value="{DynamicResource Text14}" />
+    <Setter Property="LineHeight" Value="{DynamicResource LineOfText14}" />
     <Setter Property="TextWrapping" Value="Wrap" />
   </Style>
   <Style Selector="TextBlock.muted">
@@ -85,7 +94,7 @@
     <Setter Property="Padding" Value="14,8" />
     <Setter Property="Margin" Value="0,0,4,0" />
     <Setter Property="MinHeight" Value="36" />
-    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontSize" Value="{DynamicResource Text13}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
     <Setter Property="Background" Value="Transparent" />
@@ -109,7 +118,7 @@
   <Style Selector="Button.chip">
     <Setter Property="Padding" Value="6,2" />
     <Setter Property="MinHeight" Value="24" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource Text12}" />
   </Style>
   <Style Selector="ListBox.chat">
     <Setter Property="Background" Value="{DynamicResource ViewerChatBackground}" />
@@ -130,7 +139,7 @@
   <Style Selector="ListBox.condensed ListBoxItem">
     <Setter Property="Padding" Value="5,1" />
     <Setter Property="MinHeight" Value="20" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource Text12}" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
   </Style>

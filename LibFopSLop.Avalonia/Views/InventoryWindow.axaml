@@ -14,7 +14,7 @@
         AutomationProperties.Name="Inventory browser">
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,10">
-      <TextBlock Text="Inventory" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Inventory" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Text="{Binding Status}" Classes="muted"
                  AutomationProperties.LiveSetting="Polite" />
       <TextBlock Text="{Binding ErrorMessage}" IsVisible="{Binding HasError}" Classes="error"
@@ -26,7 +26,7 @@
       <Button Content="Close" IsDefault="True" IsCancel="True" Click="OnCloseClick" MinWidth="100" />
     </StackPanel>
 
-    <TabControl x:Name="InventoryTabs" SelectionChanged="OnTabSelectionChanged">
+    <TabControl x:Name="InventoryTabs" AutomationProperties.Name="Views of the inventory" SelectionChanged="OnTabSelectionChanged">
       <TabItem Header="Inventory" AutomationProperties.Name="Inventory tree">
         <DockPanel Margin="0,8,0,0">
           <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -68,7 +68,7 @@
                     ToolTip.Tip="Favourite stars and colour, and what double-click does to an attachment" />
             <TextBlock Text="{Binding FilterStatus}"
                        Classes="muted"
-                       FontSize="12"
+                       FontSize="{DynamicResource Text12}"
                        IsVisible="{Binding HasFilter}"
                        VerticalAlignment="Center"
                        TextWrapping="Wrap"
@@ -131,7 +131,7 @@
                       <TextBlock Text="{Binding Glyph}"
                                  Foreground="White"
                                  FontWeight="Bold"
-                                 FontSize="12"
+                                 FontSize="{DynamicResource Text12}"
                                  HorizontalAlignment="Center"
                                  VerticalAlignment="Center" />
                     </Border>
@@ -139,10 +139,10 @@
                       <TextBlock Text="{Binding Name}"
                                  Classes.favoriteName="{Binding IsFavoriteHighlighted}"
                                  FontWeight="SemiBold"
-                                 FontSize="13"
+                                 FontSize="{DynamicResource Text13}"
                                  TextTrimming="CharacterEllipsis"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="Protected" IsVisible="{Binding IsProtected}" Classes="muted" FontSize="11" Margin="6,0,0,0"
+                      <TextBlock Text="Protected" IsVisible="{Binding IsProtected}" Classes="muted" FontSize="{DynamicResource Text12}" Margin="6,0,0,0"
                                  VerticalAlignment="Center" ToolTip.Tip="Cannot be moved or deleted" />
                       <Border IsVisible="{Binding IsLink}"
                               Background="{DynamicResource ViewerAccent}"
@@ -153,18 +153,18 @@
                               ToolTip.Tip="Inventory link">
                         <TextBlock Text="Link ↗"
                                    Foreground="White"
-                                   FontSize="10"
+                                   FontSize="{DynamicResource Text12}"
                                    FontWeight="SemiBold" />
                       </Border>
                       <TextBlock Text="{Binding SecondaryText}"
                                  Classes="muted"
-                                 FontSize="11"
+                                 FontSize="{DynamicResource Text12}"
                                  Margin="8,0,0,0"
                                  TextTrimming="CharacterEllipsis" />
                       <TextBlock Text="{Binding PermissionTagsText}"
                                  IsVisible="{Binding HasPermissionTags}"
                                  Foreground="{DynamicResource ViewerWarningForeground}"
-                                 FontSize="11"
+                                 FontSize="{DynamicResource Text12}"
                                  FontWeight="SemiBold"
                                  Margin="6,0,0,0" />
                     </WrapPanel>
@@ -172,7 +172,7 @@
                     <TextBlock Text="{Binding FavoriteMark}"
                                IsVisible="{Binding HasFavoriteMark}"
                                Foreground="{DynamicResource ViewerWarningForeground}"
-                               FontSize="14"
+                               FontSize="{DynamicResource Text14}"
                                VerticalAlignment="Center"
                                Margin="8,0,0,0"
                                ToolTip.Tip="Favorite" />
@@ -182,7 +182,7 @@
                             Padding="6,2"
                             VerticalAlignment="Center"
                             Margin="8,0,0,0">
-                      <TextBlock Text="Worn" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                      <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
                     </StackPanel>
                   </Grid>
@@ -218,7 +218,7 @@
             <CheckBox DockPanel.Dock="Right" Content="Also in Trash" IsChecked="{Binding SearchesTrash, Mode=TwoWay}" Margin="8,0" />
             <CheckBox DockPanel.Dock="Right" Content="Only favourites" IsChecked="{Binding SearchesFavorites, Mode=TwoWay}" Margin="8,0,0,0"
                       ToolTip.Tip="Items and folders with a star. Right-click one for Add to Favorites" />
-            <TextBlock Text="{Binding SearchStatus}" Classes="muted" FontSize="12" VerticalAlignment="Center"
+            <TextBlock Text="{Binding SearchStatus}" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Center"
                        AutomationProperties.LiveSetting="Polite" />
           </DockPanel>
           <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,2">
@@ -269,19 +269,19 @@
                 <DataTemplate x:DataType="vm:InventoryTreeNodeViewModel">
                   <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,1,16,1">
                     <Border Width="20" Height="20" CornerRadius="4" Background="{Binding GlyphBrush}" VerticalAlignment="Center">
-                      <TextBlock Text="{Binding Glyph}" Foreground="White" FontWeight="Bold" FontSize="11"
+                      <TextBlock Text="{Binding Glyph}" Foreground="White" FontWeight="Bold" FontSize="{DynamicResource Text12}"
                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                     <StackPanel Grid.Column="1" Margin="7,0,8,0">
-                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding FolderPathText}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding SearchNote}" IsVisible="{Binding HasSearchNote}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource Text13}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding FolderPathText}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding SearchNote}" IsVisible="{Binding HasSearchNote}" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <Border Grid.Column="2" IsVisible="{Binding IsWorn}" Background="{DynamicResource ViewerSuccessForeground}"
                             CornerRadius="4" Padding="6,2" VerticalAlignment="Center" Margin="0,0,8,0">
-                      <TextBlock Text="Worn" Foreground="White" FontSize="11" FontWeight="SemiBold" />
+                      <TextBlock Text="Worn" Foreground="White" FontSize="{DynamicResource Text12}" FontWeight="SemiBold" />
                     </Border>
-                    <TextBlock Grid.Column="3" Text="{Binding CreatedText}" Classes="muted" FontSize="11" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="{Binding CreatedText}" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Center" />
                   </Grid>
                 </DataTemplate>
               </ListBox.ItemTemplate>
@@ -311,7 +311,7 @@
               </Grid>
               <TextBlock Text="{Binding OutfitFilterStatus}"
                          Classes="muted"
-                         FontSize="12"
+                         FontSize="{DynamicResource Text12}"
                          IsVisible="{Binding HasOutfitFilter}"
                          TextWrapping="Wrap"
                          AutomationProperties.LiveSetting="Polite" />
@@ -335,15 +335,15 @@
                       <Border Width="20" Height="20" CornerRadius="4"
                               Background="{Binding GlyphBrush}" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Glyph}" Foreground="White" FontWeight="Bold"
-                                   FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                   FontSize="{DynamicResource Text12}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                       </Border>
                       <WrapPanel Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="{DynamicResource Text13}"
                                    TextTrimming="CharacterEllipsis"
                                    AutomationProperties.Name="{Binding AccessibleName}" />
-                        <TextBlock Text="{Binding KindText}" Classes="muted" FontSize="11"
+                        <TextBlock Text="{Binding KindText}" Classes="muted" FontSize="{DynamicResource Text12}"
                                    Margin="7,0,0,0" />
-                        <TextBlock Text="{Binding WornDetail}" Classes="muted" FontSize="11"
+                        <TextBlock Text="{Binding WornDetail}" Classes="muted" FontSize="{DynamicResource Text12}"
                                    Margin="7,0,0,0" IsVisible="{Binding HasWornDetail}" />
                       </WrapPanel>
                     </Grid>
@@ -371,7 +371,7 @@
                 <TextBlock Text="To replace a worn item, select the replacement in the Inventory tab, return here, select the worn item, and choose Replace."
                            Classes="muted"
                            TextWrapping="Wrap"
-                           FontSize="12" />
+                           FontSize="{DynamicResource Text12}" />
               </StackPanel>
             </ScrollViewer>
           </Border>

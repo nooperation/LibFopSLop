@@ -12,7 +12,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Classified ad editor">
   <DockPanel Margin="20">
-    <TextBlock x:Name="HeadingText" DockPanel.Dock="Top" Text="Classified ad" FontSize="22" FontWeight="SemiBold"
+    <TextBlock x:Name="HeadingText" DockPanel.Dock="Top" Text="Classified ad" FontSize="{DynamicResource Text22}" FontWeight="SemiBold"
                Margin="0,0,0,12" AutomationProperties.HeadingLevel="1" />
     <StackPanel DockPanel.Dock="Bottom" Spacing="8" Margin="0,12,0,0">
       <TextBlock x:Name="ProblemText" Classes="error" TextWrapping="Wrap" IsVisible="False"

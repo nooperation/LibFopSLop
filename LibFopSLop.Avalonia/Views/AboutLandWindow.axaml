@@ -16,7 +16,7 @@
   <DockPanel Margin="18">
     <Border DockPanel.Dock="Top" Classes="section" Margin="0,0,0,12">
       <StackPanel Spacing="4">
-        <TextBlock Text="{Binding ParcelName}" FontSize="24" FontWeight="SemiBold"
+        <TextBlock Text="{Binding ParcelName}" FontSize="{DynamicResource Text24}" FontWeight="SemiBold"
                    TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
         <WrapPanel Orientation="Horizontal">
           <TextBlock Text="{Binding RegionName}" Classes="muted" Margin="0,0,16,0" />
@@ -128,7 +128,7 @@
       <TabItem Header="Covenant" AutomationProperties.Name="Covenant tab">
         <Grid Margin="0,14,0,0" RowDefinitions="Auto,Auto,*" RowSpacing="8">
           <TextBlock Text="{Binding CovenantSummary}" Classes="sectionTitle" />
-          <TextBlock Grid.Row="1" Text="{Binding CovenantStatus}" Classes="muted" TextWrapping="Wrap" />
+          <TextBlock Grid.Row="1" Text="{Binding CovenantStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
           <Border Grid.Row="2" Classes="section">
             <SelectableTextBlock Text="{Binding CovenantText}" Classes="readOnlyText"
                                  TextWrapping="Wrap"
@@ -328,7 +328,7 @@
                         AutomationProperties.Name="Loop parcel media" />
               <TextBlock Grid.Row="7" Grid.Column="1"
                          Text="Objects using the replacement texture show this media after playback starts."
-                         Classes="muted" FontSize="12" TextWrapping="Wrap" />
+                         Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
             </Grid>
           </Border>
         </ScrollViewer>
@@ -343,7 +343,7 @@
                 <TextBox Text="{Binding MusicUrl, Mode=TwoWay}"
                          AutomationProperties.Name="Parcel music URL" />
                 <TextBlock Text="The play and stop buttons in the main toolbar use this stream."
-                           Classes="muted" FontSize="12" TextWrapping="Wrap" />
+                           Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
             <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
@@ -403,7 +403,7 @@
                 <NumericUpDown Value="{Binding PassHours, Mode=TwoWay}" Minimum="0" Maximum="24" Increment="0.25" FormatString="0.##" Width="120"
                                IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass hours" />
               </StackPanel>
-              <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="12" />
+              <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>
           </Border>
           <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,*" ColumnSpacing="12">
@@ -461,7 +461,7 @@
                   <StackPanel Spacing="1">
                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
                                AutomationProperties.Name="{Binding AccessibleName}" />
-                    <TextBlock Text="{Binding StatusText}" Classes="muted" FontSize="12" />
+                    <TextBlock Text="{Binding StatusText}" AutomationProperties.LiveSetting="Polite" Classes="muted" FontSize="{DynamicResource Text12}" />
                   </StackPanel>
                 </DataTemplate>
               </ListBox.ItemTemplate>

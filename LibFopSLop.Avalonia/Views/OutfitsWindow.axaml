@@ -52,8 +52,8 @@
           <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" AutomationProperties.Name="{Binding AccessibleName}">
             <Border Width="72" Height="72" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource ViewerControlBackground}">
               <Panel>
-                <TextBlock Text="👕" FontSize="30" IsVisible="{Binding HasNoPicture}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                <Image Source="{Binding Picture}" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality" />
+                <TextBlock Text="👕" FontSize="{DynamicResource Text30}" IsVisible="{Binding HasNoPicture}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <Image Source="{Binding Picture}" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw" RenderOptions.BitmapInterpolationMode="HighQuality" />
               </Panel>
             </Border>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">

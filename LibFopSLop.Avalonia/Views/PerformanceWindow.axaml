@@ -17,7 +17,7 @@
         AutomationProperties.Name="Performance">
   <DockPanel Margin="14">
     <StackPanel DockPanel.Dock="Top" Spacing="8">
-      <TextBlock x:Name="FrameText" FontSize="18" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+      <TextBlock x:Name="FrameText" FontSize="{DynamicResource Text18}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
       <TextBlock Text="Where the frame time goes (CPU, last 180 frames; grey is time spent waiting between frames)" Classes="muted" TextWrapping="Wrap" />
       <controls:FrameStageGraph x:Name="StageGraph" AutomationProperties.Name="Frame time by stage" />
       <TextBlock x:Name="StageText" Classes="muted" TextWrapping="Wrap" />

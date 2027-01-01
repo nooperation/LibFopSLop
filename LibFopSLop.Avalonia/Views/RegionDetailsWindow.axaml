@@ -20,7 +20,7 @@
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="70" />
       </StackPanel>
     </StackPanel>
-    <TabControl x:Name="Tabs">
+    <TabControl x:Name="Tabs" AutomationProperties.Name="Region details">
       <TabItem Header="Region">
         <ScrollViewer AllowAutoHide="False">
         <StackPanel Spacing="4" Margin="0,8,8,0">
@@ -114,7 +114,7 @@
                             ToolTip.Tip="{Binding TextureText}">
                   <Border Width="80" Height="80" HorizontalAlignment="Left" BorderThickness="1"
                           BorderBrush="{DynamicResource ViewerPanelBorder}">
-                    <Image Source="{Binding Swatch}" Stretch="UniformToFill" />
+                    <Image Source="{Binding Swatch}" Stretch="UniformToFill" AutomationProperties.Name="{Binding Label}" />
                   </Border>
                   <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
                 </StackPanel>

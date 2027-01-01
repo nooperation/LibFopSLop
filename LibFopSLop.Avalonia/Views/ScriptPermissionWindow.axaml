@@ -9,7 +9,7 @@
         AutomationProperties.Name="Script permission request">
   <DockPanel Margin="24">
     <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
-      <TextBlock x:Name="HeadingText" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"
+      <TextBlock x:Name="HeadingText" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" TextWrapping="Wrap"
                  AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="SenderText" Classes="muted" TextWrapping="Wrap" />
       <TextBlock x:Name="OwnNameText" FontWeight="SemiBold" TextWrapping="Wrap" IsVisible="False" />

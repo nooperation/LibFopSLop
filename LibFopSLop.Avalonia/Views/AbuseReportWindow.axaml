@@ -9,7 +9,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Report abuse">
   <StackPanel Margin="24" Spacing="12">
-    <TextBlock Text="Report abuse" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Report abuse" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="TargetText" TextWrapping="Wrap" FontWeight="SemiBold" />
     <TextBlock Text="Category" FontWeight="SemiBold" />
     <ComboBox x:Name="CategoryBox" HorizontalAlignment="Stretch"

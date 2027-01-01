@@ -14,7 +14,7 @@
   <Window.DataTemplates>
     <DataTemplate x:DataType="vm:ParticleNumber">
       <Grid ColumnDefinitions="*,120" RowDefinitions="Auto,Auto" Margin="0,0,0,6">
-        <TextBlock Text="{Binding Label}" FontSize="12" Grid.ColumnSpan="2" />
+        <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Text12}" Grid.ColumnSpan="2" />
         <Slider Grid.Row="1" Minimum="{Binding SliderLeast}" Maximum="{Binding SliderMost}" Value="{Binding Slide}"
                 SmallChange="{Binding Step}" LargeChange="{Binding Step}" VerticalAlignment="Center" Margin="0,0,10,0"
                 AutomationProperties.Name="{Binding Label}" />

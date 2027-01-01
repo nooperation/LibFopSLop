@@ -11,7 +11,7 @@
         AutomationProperties.Name="Keyboard shortcuts">
   <DockPanel Margin="20">
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,12">
-      <TextBlock Text="Keyboard shortcuts" FontSize="24" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Keyboard shortcuts" FontSize="{DynamicResource Text24}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Text="Every action in FopSLop Viewer is reachable without a mouse."
                  Classes="muted"
                  TextWrapping="Wrap" />

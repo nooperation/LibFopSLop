@@ -11,7 +11,7 @@
         ShowActivated="False"
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Script info">
-  <TabControl Margin="12">
+  <TabControl Margin="12" AutomationProperties.Name="Scripts by place">
     <TabItem Header="Parcel">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top" Spacing="2" Margin="0,6,0,8">

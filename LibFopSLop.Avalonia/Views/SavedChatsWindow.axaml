@@ -39,7 +39,7 @@
             <DataTemplate x:DataType="services:SavedChat">
               <StackPanel>
                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.Name="{Binding AccessibleName}" />
-                <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="12" />
+                <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" />
               </StackPanel>
             </DataTemplate>
           </ListBox.ItemTemplate>

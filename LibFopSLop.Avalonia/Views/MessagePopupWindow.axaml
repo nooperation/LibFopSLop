@@ -24,7 +24,7 @@
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="models:ChatMessage">
             <StackPanel Margin="0,0,0,4">
-              <TextBlock Text="{Binding SenderLabel}" Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis"
+              <TextBlock Text="{Binding SenderLabel}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis"
                          IsVisible="{Binding $parent[views:MessagePopupWindow].NamesSenders}" />
               <TextBlock views:LinkText.WrittenAt="{Binding Timestamp}" views:LinkText.Text="{Binding MessageText}" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis" />
             </StackPanel>

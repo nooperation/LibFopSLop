@@ -22,6 +22,14 @@ public sealed class WindowPlacementTests
         Assert.Equal((1920, 1040, (PixelPoint?)null), new WindowPlacement(2000, 60, 2500, 1300).Fit([s_main]));
     }
 
+    [Fact]
+    public void ASizeBelongsToTheTextSizeItWasChosenFor()
+    {
+        var placement = new WindowPlacement(50, 60, 600, 400) { Text = 2 };
+        Assert.Same(placement, placement.ForText(2));
+        Assert.Equal(new WindowPlacement(50, 60, 300, 200), placement.ForText(1));
+    }
+
     [Theory]
     [InlineData(100, -200)]
     [InlineData(100, 1035)]

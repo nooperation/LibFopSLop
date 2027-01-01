@@ -9,7 +9,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Confirmation">
   <StackPanel Margin="24" Spacing="14">
-    <TextBlock x:Name="HeadingText" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"
+    <TextBlock x:Name="HeadingText" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" TextWrapping="Wrap"
                AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="MessageText" TextWrapping="Wrap" />
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,10,0,0">

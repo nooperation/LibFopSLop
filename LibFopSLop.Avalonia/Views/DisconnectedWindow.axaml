@@ -9,7 +9,7 @@
         AutomationProperties.Name="You have been disconnected">
   <StackPanel Margin="24" Spacing="14">
     <TextBlock Text="You have been disconnected"
-               FontSize="23"
+               FontSize="{DynamicResource Text24}"
                FontWeight="SemiBold"
                AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="ReasonText"

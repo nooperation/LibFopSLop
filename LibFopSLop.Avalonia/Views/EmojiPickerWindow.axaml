@@ -46,7 +46,7 @@
     </StackPanel>
     <Border DockPanel.Dock="Bottom" Padding="4,6,4,0">
       <StackPanel Orientation="Horizontal" Spacing="10">
-        <TextBlock x:Name="PreviewIcon" FontSize="28" VerticalAlignment="Center" />
+        <TextBlock x:Name="PreviewIcon" FontSize="{DynamicResource Text28}" VerticalAlignment="Center" />
         <TextBlock x:Name="PreviewText" VerticalAlignment="Center" Classes="muted"
                    AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Emoji preview" />
       </StackPanel>
@@ -89,7 +89,7 @@
   </DockPanel>
   <Window.Styles>
     <Style Selector="Button.emoji, ToggleButton.emoji">
-      <Setter Property="FontSize" Value="20" />
+      <Setter Property="FontSize" Value="{DynamicResource Text20}" />
       <Setter Property="Width" Value="40" />
       <Setter Property="Height" Value="38" />
       <Setter Property="Padding" Value="0" />

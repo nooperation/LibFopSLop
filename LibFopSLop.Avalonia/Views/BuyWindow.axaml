@@ -11,7 +11,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Buy object">
   <StackPanel Margin="24" Spacing="10">
-    <TextBlock x:Name="HeadingText" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
+    <TextBlock x:Name="HeadingText" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
     <TextBlock x:Name="KindText" TextWrapping="Wrap" />
     <TextBlock x:Name="OwnerText" TextWrapping="Wrap" IsVisible="False" />
     <TextBlock x:Name="PermissionsText" TextWrapping="Wrap" />
@@ -22,7 +22,7 @@
         <DataTemplate x:DataType="services:BuyContent">
           <StackPanel>
             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding Details}" Classes="muted" FontSize="12" />
+            <TextBlock Text="{Binding Details}" Classes="muted" FontSize="{DynamicResource Text12}" />
           </StackPanel>
         </DataTemplate>
       </ListBox.ItemTemplate>

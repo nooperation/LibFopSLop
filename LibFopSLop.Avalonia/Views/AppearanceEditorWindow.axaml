@@ -83,7 +83,7 @@
                            AutomationProperties.Name="{Binding Description}" ToolTip.Tip="{Binding Description}" />
                   </Border>
                   <TextBox Grid.Column="1" Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" FontFamily="Consolas,monospace"
-                           FontSize="11" AutomationProperties.Name="{Binding Label}" ToolTip.Tip="Texture UUID"
+                           FontSize="{DynamicResource Text12}" AutomationProperties.Name="{Binding Label}" ToolTip.Tip="Texture UUID"
                            VerticalAlignment="Center" />
                 </Grid>
                 <WrapPanel>
@@ -139,19 +139,19 @@
                       <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasHints}" Margin="0,4,0,2">
                         <Button Classes="paramHint" Tag="min" Padding="0" Width="96" Height="96" Click="OnHintClick"
                                 ToolTip.Tip="{Binding LabelMin}" AutomationProperties.Name="{Binding LabelMin, StringFormat='Less: {0}'}">
-                          <Image Source="{Binding HintMin}" Stretch="UniformToFill" />
+                          <Image Source="{Binding HintMin}" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw" />
                         </Button>
                         <Button Grid.Column="2" Classes="paramHint" Tag="max" Padding="0" Width="96" Height="96" Click="OnHintClick"
                                 ToolTip.Tip="{Binding LabelMax}" AutomationProperties.Name="{Binding LabelMax, StringFormat='More: {0}'}">
-                          <Image Source="{Binding HintMax}" Stretch="UniformToFill" />
+                          <Image Source="{Binding HintMax}" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw" />
                         </Button>
                       </Grid>
                       <Grid ColumnDefinitions="Auto,*,Auto">
-                        <TextBlock Text="{Binding LabelMin}" Classes="muted" FontSize="11" VerticalAlignment="Center" MinWidth="56" />
+                        <TextBlock Text="{Binding LabelMin}" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Center" MinWidth="56" />
                         <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Percent}" Margin="6,0"
                                 SmallChange="1" LargeChange="10"
                                 AutomationProperties.Name="{Binding Label}" />
-                        <TextBlock Grid.Column="2" Text="{Binding LabelMax}" Classes="muted" FontSize="11" VerticalAlignment="Center"
+                        <TextBlock Grid.Column="2" Text="{Binding LabelMax}" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Center"
                                    MinWidth="56" TextAlignment="Right" />
                       </Grid>
                     </StackPanel>

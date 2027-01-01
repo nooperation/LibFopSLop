@@ -16,7 +16,7 @@
       <Image x:Name="Logo" Width="64" Height="64" Margin="0,0,12,0" VerticalAlignment="Top" IsVisible="False"
              AutomationProperties.Name="Experience logo" />
       <StackPanel Grid.Column="1" Spacing="2">
-        <SelectableTextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
+        <SelectableTextBlock Text="{Binding Name}" FontSize="{DynamicResource Text16}" FontWeight="SemiBold" TextWrapping="Wrap"
                              AutomationProperties.Name="Experience name" />
         <TextBlock Text="{Binding Maturity}" Classes="muted" />
         <TextBlock Text="{Binding Scope}" Classes="muted" />
@@ -42,7 +42,7 @@
       <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding Marketplace}" TextWrapping="Wrap" AutomationProperties.Name="Marketplace"
                            IsVisible="{Binding HasMarketplace}" />
       <TextBlock Grid.Row="4" Text="SLurl:" FontWeight="SemiBold" VerticalAlignment="Center" />
-      <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Slurl}" TextWrapping="Wrap" FontSize="11" AutomationProperties.Name="Experience SLurl" />
+      <SelectableTextBlock Grid.Row="4" Grid.Column="1" Text="{Binding Slurl}" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" AutomationProperties.Name="Experience SLurl" />
     </Grid>
     <TextBlock Text="{Binding PreferenceText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
     <StackPanel Orientation="Horizontal" Spacing="8">

@@ -10,6 +10,8 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public static class WindowPlacementKeeper
     {
+        private const double TitleBar = 40;
+
         private static ViewerSettings? s_settings;
 
         public static void Start(ViewerSettings settings)
@@ -28,8 +30,55 @@ namespace LibFopSLop.Avalonia.Services
             return window is not MainWindow && window.CanResize && window.SizeToContent == SizeToContent.Manual;
         }
 
+        /// <summary>Large text needs more room: a window grows with it, as far as the screen goes, and scrolls after that.</summary>
+        private static void GrowWithText(Window window)
+        {
+            var scale = TextSizes.Applied;
+            if (window is MainWindow || scale <= 1 || ScreensOf(window) is not [var (area, screenScale), ..])
+            {
+                return;
+            }
+
+            FollowText(window, scale);
+            if (window.SizeToContent == SizeToContent.Manual)
+            {
+                // Over its owner a tall one would begin above the screen
+                window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+            else
+            {
+                window.MaxHeight = (area.Height / screenScale) - TitleBar;
+                if (window.Content is Control content and not ScrollViewer)
+                {
+                    window.Content = null;
+                    window.Content = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = global::Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+                }
+            }
+        }
+
+        /// <param name="change">The new text size divided by the one the window has its size for.</param>
+        public static void FollowText(Window window, double change)
+        {
+            if (window is MainWindow || window.WindowState != WindowState.Normal || ScreensOf(window) is not [var (area, screenScale), ..])
+            {
+                return;
+            }
+
+            if (window.SizeToContent is SizeToContent.Manual or SizeToContent.Height)
+            {
+                window.Width = Math.Max(window.MinWidth, Math.Min(window.Width * change, area.Width / screenScale));
+            }
+
+            if (window.SizeToContent is SizeToContent.Manual or SizeToContent.Width)
+            {
+                window.Height = Math.Max(window.MinHeight, Math.Min(window.Height * change, (area.Height / screenScale) - TitleBar));
+            }
+        }
+
         private static void Restore(Window window)
         {
+            RoomForText.FitUnshown(window);
+            GrowWithText(window);
             if (IsKept(window) == false || s_settings is not { } settings)
             {
                 return;
@@ -41,7 +90,7 @@ namespace LibFopSLop.Avalonia.Services
                 return;
             }
 
-            var (width, height, place) = saved.Fit(ScreensOf(window));
+            var (width, height, place) = saved.ForText(TextSizes.Applied).Fit(ScreensOf(window));
             window.Width = Math.Max(window.MinWidth, width);
             window.Height = Math.Max(window.MinHeight, height);
             if (place is { } position && window.IsDialog == false && HasTwin(window) == false)
@@ -60,7 +109,10 @@ namespace LibFopSLop.Avalonia.Services
 
             var kind = window.GetType().Name;
             var position = window.Position;
-            var now = new WindowPlacement(position.X, position.Y, Math.Round(window.Bounds.Width), Math.Round(window.Bounds.Height));
+            // Not the bounds: those of a window that closes with a new text size are still the old ones
+            var width = double.IsNaN(window.Width) ? window.Bounds.Width : window.Width;
+            var height = double.IsNaN(window.Height) ? window.Bounds.Height : window.Height;
+            var now = new WindowPlacement(position.X, position.Y, Math.Round(width), Math.Round(height)) { Text = TextSizes.Applied };
             if (settings.WindowPlacements.TryGetValue(kind, out var before) == false || before != now)
             {
                 settings.WindowPlacements[kind] = now;

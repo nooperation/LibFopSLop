@@ -17,7 +17,7 @@
         <Panel x:Name="HueSaturationArea" Width="256" Height="256" Cursor="Cross"
                PointerPressed="OnAreaPointerPressed" PointerMoved="OnAreaPointerMoved" PointerReleased="OnPointerReleased"
                AutomationProperties.Name="Hue and saturation">
-          <Image x:Name="HueSaturationImage" Width="256" Height="256" Stretch="Fill" />
+          <Image x:Name="HueSaturationImage" Width="256" Height="256" Stretch="Fill" AutomationProperties.AccessibilityView="Raw" />
           <Canvas IsHitTestVisible="False">
             <Line x:Name="CrossHorizontal" Stroke="Black" StrokeThickness="1" />
             <Line x:Name="CrossVertical" Stroke="Black" StrokeThickness="1" />

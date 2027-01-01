@@ -17,25 +17,25 @@
       <Grid ColumnDefinitions="*,Auto">
         <StackPanel Spacing="4">
           <SelectableTextBlock Text="{Binding DisplayName}"
-                               FontSize="24"
+                               FontSize="{DynamicResource Text24}"
                                FontWeight="SemiBold"
                                AutomationProperties.HeadingLevel="1"
                                AutomationProperties.Name="{Binding DisplayName}" />
           <TextBlock Text="{Binding IdentityDetail}" IsVisible="{Binding HasIdentityDetail}"
-                     Classes="muted" FontSize="12" />
+                     Classes="muted" FontSize="{DynamicResource Text12}" />
           <TextBox Text="{Binding AgentIdText}"
                    IsReadOnly="True"
                    Width="340"
                    HorizontalAlignment="Left"
-                   FontSize="12"
+                   FontSize="{DynamicResource Text12}"
                    AutomationProperties.Name="Resident UUID"
                    AutomationProperties.HelpText="Read-only resident UUID. Select and copy it." />
           <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsOtherResident}">
-            <TextBox x:Name="LabelBox" Text="{Binding LabelText, UpdateSourceTrigger=LostFocus}" Width="220" MaxLength="63" FontSize="12"
+            <TextBox x:Name="LabelBox" Text="{Binding LabelText, UpdateSourceTrigger=LostFocus}" Width="220" MaxLength="63" FontSize="{DynamicResource Text12}"
                      PlaceholderText="My name for this person"
                      AutomationProperties.Name="My name for this person"
                      AutomationProperties.HelpText="Shown on their name tag, in lists and in chat. Only you see it." />
-            <ComboBox x:Name="LabelColorBox" ItemsSource="{Binding LabelColorOptions}" SelectedIndex="{Binding LabelColorIndex}" Width="112" FontSize="12"
+            <ComboBox x:Name="LabelColorBox" ItemsSource="{Binding LabelColorOptions}" SelectedIndex="{Binding LabelColorIndex}" Width="112" FontSize="{DynamicResource Text12}"
                       AutomationProperties.Name="Color for this person" />
           </StackPanel>
         </StackPanel>
@@ -43,7 +43,7 @@
           <TextBlock Text="{Binding OnlineText}"
                      Foreground="{Binding OnlineBrush}"
                      FontWeight="SemiBold"
-                     FontSize="15"
+                     FontSize="{DynamicResource Text15}"
                      HorizontalAlignment="Right"
                      AutomationProperties.Name="{Binding OnlineText}" />
           <ProgressBar IsIndeterminate="True"
@@ -115,7 +115,7 @@
               </Border>
               <TextBlock Text="{Binding ImageStatus}"
                          Classes="muted"
-                         FontSize="12"
+                         FontSize="{DynamicResource Text12}"
                          TextWrapping="Wrap"
                          AutomationProperties.LiveSetting="Polite" />
               <Button Content="Upload picture…" Command="{Binding UploadAvatarImageCommand}"
@@ -128,24 +128,24 @@
               <Border Classes="panel" Padding="14">
                 <StackPanel Spacing="10">
                   <TextBlock Text="Profile details"
-                             FontSize="16"
+                             FontSize="{DynamicResource Text16}"
                              FontWeight="SemiBold"
                              AutomationProperties.HeadingLevel="2" />
                   <Grid ColumnDefinitions="110,*"
                         RowDefinitions="Auto,Auto,Auto"
                         RowSpacing="10">
-                    <TextBlock Text="Member since" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Text="Member since" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Top" />
                     <TextBlock Grid.Column="1"
                                Text="{Binding MemberSince}"
                                TextWrapping="Wrap"
                                AutomationProperties.Name="{Binding MemberSince}" />
-                    <TextBlock Grid.Row="1" Text="Account" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Grid.Row="1" Text="Account" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Top" />
                     <TextBlock Grid.Row="1"
                                Grid.Column="1"
                                Text="{Binding AccountType}"
                                TextWrapping="Wrap"
                                AutomationProperties.Name="{Binding AccountType}" />
-                    <TextBlock Grid.Row="2" Text="Partner" Classes="muted" FontSize="12" VerticalAlignment="Top" />
+                    <TextBlock Grid.Row="2" Text="Partner" Classes="muted" FontSize="{DynamicResource Text12}" VerticalAlignment="Top" />
                     <TextBlock Grid.Row="2"
                                Grid.Column="1"
                                Text="{Binding PartnerText}"
@@ -167,7 +167,7 @@
               <Border Classes="panel" Padding="14">
                 <StackPanel Spacing="8">
                   <TextBlock Text="About"
-                             FontSize="16"
+                             FontSize="{DynamicResource Text16}"
                              FontWeight="SemiBold"
                              AutomationProperties.HeadingLevel="2" />
                   <!-- Another resident's description: links as in panel_profile_secondlife.xml sl_description_edit
@@ -194,7 +194,7 @@
               <Border Classes="panel" Padding="14" IsVisible="{Binding IsSelf}">
                 <StackPanel Spacing="6">
                   <TextBlock Text="Privacy"
-                             FontSize="16"
+                             FontSize="{DynamicResource Text16}"
                              FontWeight="SemiBold"
                              AutomationProperties.HeadingLevel="2" />
                   <CheckBox Content="Hide my age from my profile"
@@ -203,7 +203,7 @@
                             AutomationProperties.Name="Hide my age" />
                   <TextBlock Text="This server does not report the hide-age setting."
                              Classes="muted"
-                             FontSize="11"
+                             FontSize="{DynamicResource Text12}"
                              TextWrapping="Wrap"
                              IsVisible="{Binding HideAgeUnavailable}" />
                   <CheckBox Content="Allow my profile in search results"
@@ -241,7 +241,7 @@
                     <StackPanel Spacing="1">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="Group" Classes="muted" FontSize="12" />
+                      <TextBlock Text="Group" Classes="muted" FontSize="{DynamicResource Text12}" />
                     </StackPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
@@ -250,7 +250,7 @@
 
             <ScrollViewer Grid.Column="1">
               <StackPanel Spacing="8">
-                <TextBlock Text="{Binding SelectedGroupName}" FontSize="20" FontWeight="SemiBold"
+                <TextBlock Text="{Binding SelectedGroupName}" FontSize="{DynamicResource Text20}" FontWeight="SemiBold"
                            AutomationProperties.HeadingLevel="2" />
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasSelectedGroupImage}"
                         HorizontalAlignment="Left">
@@ -266,7 +266,7 @@
                            AutomationProperties.AccessibilityView="Raw" />
                   </Button>
                 </Border>
-                <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
+                <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="{DynamicResource Text12}" />
                 <TextBlock Text="{Binding GroupStats}" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding GroupMembership}" TextWrapping="Wrap" />
                 <TextBlock Text="{Binding GroupEnrollment}" TextWrapping="Wrap" />
@@ -314,7 +314,7 @@
 
             <ScrollViewer Grid.Column="1">
               <StackPanel Spacing="8">
-                <TextBlock Text="{Binding SelectedPickName}" FontSize="20" FontWeight="SemiBold"
+                <TextBlock Text="{Binding SelectedPickName}" FontSize="{DynamicResource Text20}" FontWeight="SemiBold"
                            AutomationProperties.HeadingLevel="2" />
                 <Border Classes="panel" Padding="4" IsVisible="{Binding HasPickSnapshot}"
                         HorizontalAlignment="Left">
@@ -386,7 +386,7 @@
               </WrapPanel>
               <ScrollViewer>
                 <StackPanel Spacing="8">
-                  <TextBlock Text="{Binding SelectedName}" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"
+                  <TextBlock Text="{Binding SelectedName}" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" TextWrapping="Wrap"
                              AutomationProperties.HeadingLevel="2" />
                   <Border Classes="panel" Padding="4" IsVisible="{Binding HasPicture}" HorizontalAlignment="Left">
                     <Button Classes="imageButton"

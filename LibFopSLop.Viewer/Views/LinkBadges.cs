@@ -66,7 +66,7 @@ namespace LibFopSLop.Avalonia.Views
             var stack = new StackPanel { Spacing = 8, Margin = new Thickness(6) };
             if (match is GridTimeMatch time)
             {
-                stack.Children.Add(new TextBlock { Text = time.Describe(TrueTime.Now, Use24HourClock), FontSize = 17, TextWrapping = TextWrapping.Wrap });
+                stack.Children.Add(new TextBlock { Text = time.Describe(TrueTime.Now, Use24HourClock), TextWrapping = TextWrapping.Wrap }.InSize(16));
                 return new ToolTip { Content = stack, MaxWidth = 760 };
             }
 
@@ -75,7 +75,7 @@ namespace LibFopSLop.Avalonia.Views
             var note = HoverNote(match, report);
             if (note.Length > 0)
             {
-                stack.Children.Add(new TextBlock { Text = note, FontSize = 15, TextWrapping = TextWrapping.Wrap });
+                stack.Children.Add(new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap }.InSize(15));
             }
 
             // The theme limits tooltips to a width that would break long addresses into slivers.
@@ -117,10 +117,9 @@ namespace LibFopSLop.Avalonia.Views
                     {
                         Text = "\u26A0  " + warning,
                         Foreground = WarningForeground,
-                        FontSize = 17,
                         FontWeight = FontWeight.SemiBold,
                         TextWrapping = TextWrapping.Wrap,
-                    },
+                    }.InSize(16),
                 });
             }
 
@@ -136,19 +135,18 @@ namespace LibFopSLop.Avalonia.Views
                     {
                         Text = "\u2713  " + OfficialText,
                         Foreground = OfficialForeground,
-                        FontSize = 17,
                         FontWeight = FontWeight.SemiBold,
                         TextWrapping = TextWrapping.Wrap,
-                    },
+                    }.InSize(16),
                 });
             }
         }
 
         /// <summary>The full address with its real host in bold.</summary>
-        internal static SelectableTextBlock CreateAddress(string url, LinkSafetyReport report, double fontSize)
+        internal static SelectableTextBlock CreateAddress(string url, LinkSafetyReport report, int size)
         {
             var text = ShownAddress(url, report);
-            var block = new SelectableTextBlock { FontSize = fontSize, TextWrapping = TextWrapping.Wrap };
+            var block = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap }.InSize(size);
             // The host follows "//" and any "name@" part; both are drawn plain so the eye lands on the real site.
             var start = report.IsWeb == true ? text.IndexOf("//", StringComparison.Ordinal) + 2 : -1;
             if (start >= 2 && report.Address is { UserInfo.Length: > 0 })

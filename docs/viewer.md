@@ -1231,6 +1231,14 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Moderating a group chat:** "Stop text chat" / "Allow text chat" in the participants' menu, for whom the grid calls a
   moderator. The one who is muted sees a line and a disabled chat box (`ConversationViewModel.IsSilenced`).
 - **An incoming group chat stays in the background.** It used to select itself, so the next line typed went to the group.
+- **Text size** (Preferences > Appearance, `UiScale`, 0 = "As in Windows", `TextSizes`): all windows, menus and hints. In a window file a text size is
+  always `{DynamicResource TextNN}`, never a number (`TextSizesTests`); text made in code uses `InSize(n)`. Fixed widths, heights and columns are
+  written for 100 %: `RoomForText` enlarges them, `WindowPlacementKeeper` the windows, as far as the screen goes. Round pictures and colour fields keep
+  their size. The side panels of the main window widen up to 30 % of it and scroll when too little height is left (`RoomyScroller`).
+- **Live regions** (`AnnouncementService`, `LiveLines`): a text stays for 500 ms, and what arrives meanwhile follows as one text. Set nothing else in those
+  two lines of the status bar, or a screen reader misses messages. A new status line needs `LiveSetting="Polite"`.
+- **Headings** come from the classes `heading` and `sectionTitle` (2) and `subheading` (3); the title of a window is set to 1 by hand.
+- **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.
 - **Nearby sounds** (View menu, `SoundJournal`, `MainViewModel.NearbySounds.cs`): what was heard, whose it is and how far
   away. "Silence this sound" goes by the sound, on this computer only, and stops a playing loop. Sound ids are not shown.
@@ -1496,7 +1504,7 @@ their value. Main groups:
 - **Dragging over windows:** `panelDrop` (`items`, `folder`, or `contents`: names of items in the open contents window; `window` type, `person`/`control`/`x`,`y`; `drop`) sends a drag through Avalonia's own drag
   device (`DragProbe`), so routing is the real one. Events: `panel-drop`, `outfit-undo`, `data-use`. `statistics` also reports `dataUsed`; `rosterFilter`
   takes `tell` (list name, empty for all).
-- **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count`, optional `owner` and `object`; made-up chat
+- **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count` (one Request is a dialog with twelve buttons), optional `owner` and `object`; made-up chat
   or dialogs on this computer only, returns the lines shown; never test this with real messages), `rosterFilter` (`friends`, `groups` texts, `show` a list,
   `putOn`/`takeOff` a list with `id`, `rename` with `to`, `delete`; returns the names shown and the lists), `gridStatus` (opens the window). Events: `flood`, `friend-presence`, `grid-status`.
 - **Objects in a file:** `blueprint` (`save` path with `ids`; `open` path shows the window; `build` path with `x`, `y`, `z`

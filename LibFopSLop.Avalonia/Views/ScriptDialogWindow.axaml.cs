@@ -3,6 +3,9 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Wire;
@@ -11,6 +14,8 @@ namespace LibFopSLop.Avalonia.Views
 {
     public partial class ScriptDialogWindow : Window
     {
+        private const int ButtonsInRow = 3;
+        private const int LongestShown = 14;
         private readonly MainViewModel? _owner;
         private readonly ScriptDialogRequest? _request;
         private bool _completed;
@@ -45,46 +50,63 @@ namespace LibFopSLop.Avalonia.Views
                 MessageText,
                 $"Owned by {ownerName}. Reply channel {request.Channel}. This prompt expires at {request.ExpiresAt.ToLocalTime():h:mm tt}.");
 
-            var buttonIndex = 0;
-            foreach (var label in request.Buttons)
-            {
-                if (label == SimMessages.ScriptTextBoxMarker)
-                {
-                    buttonIndex++;
-                    continue;
-                }
-
-                var index = buttonIndex;
-                var button = new Button
-                {
-                    Content = label,
-                    Width = 127,
-                    Height = 23,
-                    Margin = new Thickness(0, 0, 8, 4),
-                    FontSize = 13,
-                    Padding = new Thickness(4, 0),
-                };
-                AutomationProperties.SetName(button, $"Reply with {label}");
-                button.Click += async (_, _) =>
-                {
-                    if (_completed || _owner is null)
-                    {
-                        return;
-                    }
-
-                    _completed = true;
-                    Close();
-                    await _owner.ReplyScriptDialogAsync(request, index);
-                };
-                ButtonsPanel.Children.Add(button);
-                buttonIndex++;
-            }
-
+            AddButtons(request);
             TextAnswerPanel.IsVisible = request.IsTextBox;
             SubmitButton.IsVisible = request.IsTextBox;
             MuteButton.IsVisible = request.IsTextBox == false;
             IgnoreButton.MinWidth = request.IsTextBox ? 70 : 52;
             MessageText.Focus();
+        }
+
+        /// <summary>Three in a row and the first row at the bottom, as scripts expect it (lltoastnotifypanel.cpp:201).</summary>
+        internal static IEnumerable<int[]> RowsFromTheTop(int buttons) => Enumerable.Range(0, buttons).Chunk(ButtonsInRow).Reverse();
+
+        private void AddButtons(ScriptDialogRequest request)
+        {
+            var buttons = request.Buttons.Select(static (label, index) => (Label: label, Index: index))
+                .Where(static button => button.Label != SimMessages.ScriptTextBoxMarker)
+                .ToArray();
+            foreach (var row in RowsFromTheTop(buttons.Length))
+            {
+                var panel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    // One or two have the middle to themselves
+                    HorizontalAlignment = buttons.Length < ButtonsInRow ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+                };
+                panel.Children.AddRange(row.Select(place => CreateButton(request, buttons[place].Label, buttons[place].Index)));
+                ButtonsPanel.Children.Add(panel);
+            }
+        }
+
+        private Button CreateButton(ScriptDialogRequest request, string label, int index)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis },
+                Width = 127,
+                Height = 28,
+                Padding = new Thickness(4, 0),
+            }.InSize(13);
+            if (label.Length > LongestShown)
+            {
+                ToolTip.SetTip(button, label);
+            }
+
+            AutomationProperties.SetName(button, $"Reply with {label}");
+            button.Click += async (_, _) =>
+            {
+                if (_completed || _owner is null)
+                {
+                    return;
+                }
+
+                _completed = true;
+                Close();
+                await _owner.ReplyScriptDialogAsync(request, index);
+            };
+            return button;
         }
 
         private async void OnSubmitClick(object? sender, RoutedEventArgs e)

@@ -18,12 +18,12 @@
               AutomationProperties.Name="Close about window" />
     </StackPanel>
     <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
-      <TextBlock Text="FopSLop Viewer" FontSize="28" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="FopSLop Viewer" FontSize="{DynamicResource Text28}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock TextWrapping="Wrap" Text="A light, keyboard-first and screen-reader-friendly viewer for Second Life. It speaks to the grid through its own library, LibFopSLop." />
       <TextBlock x:Name="ReleaseNotes" views:LinkText.Text="" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
     </StackPanel>
     <TextBlock DockPanel.Dock="Bottom" Text="Second Life is a trademark of Linden Research, Inc. This viewer is not affiliated with or endorsed by Linden Lab."
-               Classes="muted" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,0" />
+               Classes="muted" TextWrapping="Wrap" FontSize="{DynamicResource Text12}" Margin="0,12,0,0" />
     <Border Classes="panel" Padding="12">
       <ScrollViewer>
         <SelectableTextBlock x:Name="SupportText" TextWrapping="Wrap" AutomationProperties.Name="Information for support" />

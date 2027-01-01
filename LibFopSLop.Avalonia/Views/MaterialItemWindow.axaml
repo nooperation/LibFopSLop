@@ -12,7 +12,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Material">
   <Grid Margin="18" RowDefinitions="Auto,*,Auto,Auto,Auto" RowSpacing="10">
-    <TextBlock Text="{Binding Name}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="{Binding Name}" FontSize="{DynamicResource Text18}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="1" />
 
     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Spacing="12" Margin="0,0,14,0" IsEnabled="{Binding CanEdit}">
@@ -22,13 +22,13 @@
               <Grid ColumnDefinitions="76,*,Auto,Auto" ColumnSpacing="10" Margin="0,0,0,8">
                 <Border Width="72" Height="72" Background="#40808080">
                   <Panel>
-                    <TextBlock Text="{Binding Note}" Classes="muted" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Note}" Classes="muted" FontSize="{DynamicResource Text12}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <Image Source="{Binding Image}" Stretch="Uniform" AutomationProperties.Name="{Binding Label}" />
                   </Panel>
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                   <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
-                  <TextBlock Text="{Binding Hint}" Classes="muted" FontSize="11" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Hint}" Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
                 </StackPanel>
                 <Button Grid.Column="2" Content="Pick…" Click="OnPickClick" VerticalAlignment="Center"
                         AutomationProperties.Name="{Binding Label, StringFormat='Pick the picture for {0}'}" />

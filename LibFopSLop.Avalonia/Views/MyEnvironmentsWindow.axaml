@@ -44,7 +44,7 @@
                   ToolTip.Tip="Start a day cycle from the shared one" AutomationProperties.Name="New day cycle" />
         </StackPanel>
       </DockPanel>
-      <TextBlock Text="{Binding Status}" Classes="muted" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding Status}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
     </StackPanel>
     <ListBox ItemsSource="{Binding Items}" SelectedItem="{Binding Selected}" DoubleTapped="OnRowDoubleTapped"
              AutomationProperties.Name="Environments">
@@ -66,7 +66,7 @@
         <DataTemplate x:DataType="vm:EnvironmentItem">
           <DockPanel AutomationProperties.Name="{Binding AccessibleName}">
             <TextBlock DockPanel.Dock="Left" Text="{Binding Glyph}" Width="20" ToolTip.Tip="{Binding KindText}" />
-            <TextBlock DockPanel.Dock="Right" Text="{Binding SourceText}" Classes="muted" FontSize="11" Margin="8,0,0,0"
+            <TextBlock DockPanel.Dock="Right" Text="{Binding SourceText}" Classes="muted" FontSize="{DynamicResource Text12}" Margin="8,0,0,0"
                        VerticalAlignment="Center" />
             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
           </DockPanel>

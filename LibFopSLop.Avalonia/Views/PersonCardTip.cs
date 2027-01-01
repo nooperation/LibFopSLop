@@ -6,6 +6,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Views
 {
@@ -147,7 +148,7 @@ namespace LibFopSLop.Avalonia.Views
             grid.Children.Add(lines);
             return grid;
 
-            static TextBlock Line(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+            static TextBlock Line(string text) => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }.InSize(12);
         }
     }
 }

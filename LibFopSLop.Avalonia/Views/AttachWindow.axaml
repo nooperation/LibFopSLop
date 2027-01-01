@@ -12,13 +12,13 @@
         AutomationProperties.Name="Attach item">
   <DockPanel Margin="20">
     <StackPanel DockPanel.Dock="Top" Spacing="8">
-      <TextBlock Text="Attach item" FontSize="21" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Attach item" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock x:Name="ItemText" Classes="muted" TextWrapping="Wrap" />
       <TextBlock Text="Attachment point"
                  FontWeight="SemiBold" />
       <TextBlock Text="Points already in use show the attached item in parentheses."
                  Classes="muted"
-                 FontSize="12"
+                 FontSize="{DynamicResource Text12}"
                  TextWrapping="Wrap" />
       <Grid ColumnDefinitions="*,170">
         <TextBox x:Name="SearchBox"
@@ -62,14 +62,14 @@
                 <TextBlock Text="{Binding Number}"
                            Foreground="White"
                            FontWeight="SemiBold"
-                           FontSize="11"
+                           FontSize="{DynamicResource Text12}"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center" />
               </Border>
               <TextBlock Grid.Column="1"
                          Text="{Binding Title}"
                          FontWeight="SemiBold"
-                         FontSize="13"
+                         FontSize="{DynamicResource Text13}"
                          Margin="8,0,0,0"
                          VerticalAlignment="Center"
                          TextTrimming="CharacterEllipsis"
@@ -77,7 +77,7 @@
               <TextBlock Grid.Column="2"
                          Text="{Binding GroupLabel}"
                          Classes="muted"
-                         FontSize="11"
+                         FontSize="{DynamicResource Text12}"
                          Margin="8,0,0,0"
                          VerticalAlignment="Center" />
             </Grid>

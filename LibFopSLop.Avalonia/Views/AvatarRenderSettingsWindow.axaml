@@ -26,7 +26,7 @@
         </ListBox.ItemTemplate>
       </ListBox>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-        <TextBlock x:Name="SearchStatus" Classes="muted" VerticalAlignment="Center" />
+        <TextBlock x:Name="SearchStatus" AutomationProperties.LiveSetting="Polite" Classes="muted" VerticalAlignment="Center" />
         <Button x:Name="AddAlwaysButton" Content="Always full detail" Click="OnAddAlwaysClick" IsEnabled="False" />
         <Button x:Name="AddNeverButton" Content="Never full detail" Click="OnAddNeverClick" IsEnabled="False" />
         <Button Content="Close" IsCancel="True" Click="OnCloseClick" MinWidth="80" />

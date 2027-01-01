@@ -60,6 +60,10 @@ public partial class App : Application
                 }
             }
 
+            TextSizes.ReadWindows();
+            TextSizes.Apply(settings.EffectiveUiScale);
+            RoomForText.Start();
+            EscapeCloses.Start();
             var announcer = new AnnouncementService(settings);
             var viewModel = new MainViewModel(settings, announcer);
             ViewerCaches.Register(viewModel);
@@ -172,6 +176,12 @@ public partial class App : Application
     /// <summary>Changes the theme when its time has come; signed in or not.</summary>
     internal static void FollowThemeClock(ViewerSettings settings, Window? window)
     {
+        if (TextSizes.ReadWindows())
+        {
+            ApplyTextSize(settings, window);
+            (window?.DataContext as MainViewModel)?.NoteTextSize();
+        }
+
         var theme = ViewerThemeManager.ThemeNow(settings);
         if (theme == _currentTheme)
         {
@@ -193,6 +203,7 @@ public partial class App : Application
         ViewerThemeManager.Apply(settings);
         _currentTheme = ViewerThemeManager.ActiveTheme;
         InterfaceFonts.Apply(settings.InterfaceFont);
+        ApplyTextSize(settings, window);
         foreach (var openWindow in Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
                      ? desktop.Windows
                      : (IEnumerable<Window>)Array.Empty<Window>())
@@ -203,6 +214,23 @@ public partial class App : Application
         if (window is not null)
         {
             SetHighContrast(window, _currentTheme == ViewerTheme.HighContrast);
+        }
+    }
+
+    private static void ApplyTextSize(ViewerSettings settings, Window? window)
+    {
+        if (TextSizes.Applied == settings.EffectiveUiScale)
+        {
+            return;
+        }
+
+        var change = settings.EffectiveUiScale / TextSizes.Applied;
+        TextSizes.Apply(settings.EffectiveUiScale);
+        (window as MainWindow)?.FitSidePanelsToText();
+        foreach (var open in (Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Windows ?? [])
+        {
+            RoomForText.FitAll(open);
+            WindowPlacementKeeper.FollowText(open, change);
         }
     }
 

@@ -13,7 +13,7 @@
         AutomationProperties.Name="Material file">
   <Grid Margin="18" RowDefinitions="Auto,*,Auto,Auto,Auto,Auto" RowSpacing="10">
     <StackPanel>
-      <TextBlock Text="{Binding FileName}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="{Binding FileName}" FontSize="{DynamicResource Text18}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="1" />
       <TextBlock Text="{Binding Summary}" Classes="muted" />
     </StackPanel>
 

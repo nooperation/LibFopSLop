@@ -171,7 +171,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         private bool _screenSpaceReflections;
         private bool _switchToSharedEnvironment;
 
-        private static readonly double[] ScaleValues = [1.0, 1.25, 1.5, 1.75, 2.0];
+        private static readonly double[] ScaleValues = [0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
         private readonly double[] _chatFontSizes;
         private static readonly int[] NeighborRegionValues = [0, 1, 2, 3, 4, 5, 6, 7, 8];
         private static readonly int[] NetworkBandwidthValues = [500, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
@@ -360,7 +360,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             ThemeOptions = ["Follow system", "Light", "Dark", "High contrast", "Custom"];
             ColorThemeOptions = ["Light", "Dark", "High contrast", "Custom"];
             NameFormatOptions = ["Legacy name (First Last)", "Display name (firstname.lastname)", "Display name only"];
-            ScaleOptions = ["100%", "125%", "150%", "175%", "200%"];
+            ScaleOptions = [$"As in Windows ({TextSizes.OfWindows:0%})", "100%", "125%", "150%", "175%", "200%", "250%"];
             NeighborRegionOptions = ["None (current region only)", "1 region", "2 regions", "3 regions", "4 regions", "5 regions", "6 regions", "7 regions", "8 regions"];
             NetworkBandwidthOptions = ["500 Kbps", "1000 Kbps", "1500 Kbps", "2000 Kbps", "3000 Kbps (default)", "5000 Kbps", "7500 Kbps", "10000 Kbps"];
             VolumeLodOptions = ["0.5× (lowest detail)", "0.75× (reduced)", "1× (default)", "1.25× (higher)", "1.5× (high)", "2× (highest)"];

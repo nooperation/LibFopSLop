@@ -29,7 +29,7 @@
         <DataTemplate x:DataType="vm:QuickSwitchEntry">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" AutomationProperties.Name="{Binding AccessibleName}">
             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
-            <TextBlock Grid.Column="1" Text="{Binding Kind}" Opacity="0.65" FontSize="12" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding Kind}" Opacity="0.65" FontSize="{DynamicResource Text12}" VerticalAlignment="Center" />
           </Grid>
         </DataTemplate>
       </ListBox.ItemTemplate>

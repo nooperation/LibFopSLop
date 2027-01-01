@@ -10,7 +10,7 @@
         Background="{DynamicResource ViewerWindowBackground}"
         AutomationProperties.Name="Local textures">
   <Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="8">
-    <TextBlock Text="Local textures" FontSize="19" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+    <TextBlock Text="Local textures" FontSize="{DynamicResource Text20}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
     <TextBlock Grid.Row="1" TextWrapping="Wrap" Classes="muted"
                Text="Image files from this computer, drawn only in this viewer. Faces using one follow the file when it is saved again. Other people see a missing texture." />
     <ListBox x:Name="UnitList" Grid.Row="2" SelectionMode="Single" DoubleTapped="OnUnitDoubleTapped"

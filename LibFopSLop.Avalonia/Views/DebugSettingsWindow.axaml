@@ -33,7 +33,7 @@
       </ListBox>
       <ScrollViewer Grid.Column="2" AllowAutoHide="False" IsVisible="{Binding HasSelection}">
         <StackPanel Spacing="8" Margin="0,0,8,0" DataContext="{Binding Selected}" x:DataType="vm:DebugSettingRow">
-          <SelectableTextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" />
+          <SelectableTextBlock Text="{Binding Name}" FontSize="{DynamicResource Text16}" FontWeight="SemiBold" />
           <TextBlock Classes="muted">
             <Run Text="Type: " /><Run Text="{Binding TypeName}" />
             <Run Text="   Default: " /><Run Text="{Binding DefaultText}" />

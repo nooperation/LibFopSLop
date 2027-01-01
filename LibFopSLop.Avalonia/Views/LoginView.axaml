@@ -17,7 +17,7 @@
             VerticalAlignment="Center">
       <StackPanel Spacing="14">
         <TextBlock Text="FopSLop Viewer"
-                   FontSize="30"
+                   FontSize="{DynamicResource Text30}"
                    FontWeight="SemiBold"
                    AutomationProperties.HeadingLevel="1" />
         <TextBlock Text="A keyboard-first, screen-reader-friendly Second Life text client."
@@ -107,7 +107,7 @@
                   AutomationProperties.HelpText="{Binding RememberPasswordHelp}" />
         <TextBlock Text="{Binding RememberPasswordHelp}"
                    TextWrapping="Wrap"
-                   FontSize="12"
+                   FontSize="{DynamicResource Text12}"
                    Foreground="{DynamicResource ViewerMutedForeground}" />
 
         <StackPanel Orientation="Horizontal" Spacing="12" Margin="0,8,0,0">
@@ -143,7 +143,7 @@
 
         <Separator Margin="0,6" />
         <TextBlock TextWrapping="Wrap"
-                   FontSize="12"
+                   FontSize="{DynamicResource Text12}"
                    Foreground="{DynamicResource ViewerMutedForeground}"
                    Text="Tip: every command in the viewer is reachable from the menu bar and from the keyboard. Press F1 after signing in to hear or read the shortcut list." />
       </StackPanel>

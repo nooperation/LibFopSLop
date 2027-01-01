@@ -13,7 +13,7 @@
     <TextBlock x:Name="RegionText" Foreground="Black" FontWeight="Bold" TextWrapping="Wrap"
                AutomationProperties.HeadingLevel="1" />
     <TextBlock Text="Seconds until restart" Foreground="Black" HorizontalAlignment="Center" />
-    <TextBlock x:Name="SecondsText" Foreground="Black" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center"
+    <TextBlock x:Name="SecondsText" Foreground="Black" FontSize="{DynamicResource Text28}" FontWeight="Bold" HorizontalAlignment="Center"
                AutomationProperties.LiveSetting="Polite" />
     <TextBlock x:Name="LeavingText" Text="You will be taken home one minute before the restart." Foreground="Black" TextWrapping="Wrap" />
     <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">

@@ -12,7 +12,7 @@
   <StackPanel Margin="12" Spacing="8" Width="300">
     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding NamesTip}" />
     <TextBlock Text="These items have different thumbnails; a new one replaces them all." IsVisible="{Binding MultipleThumbnails}"
-               Classes="muted" FontSize="12" TextWrapping="Wrap" />
+               Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
     <Border Width="256" Height="256" HorizontalAlignment="Center" BorderThickness="1"
             BorderBrush="{DynamicResource ViewerPanelBorder}">
       <Grid>
@@ -21,7 +21,7 @@
                    VerticalAlignment="Center" Opacity="0.6" />
       </Grid>
     </Border>
-    <SelectableTextBlock Text="{Binding ThumbnailText}" FontSize="11" HorizontalAlignment="Center" />
+    <SelectableTextBlock Text="{Binding ThumbnailText}" FontSize="{DynamicResource Text12}" HorizontalAlignment="Center" />
     <WrapPanel HorizontalAlignment="Center" IsEnabled="{Binding IsIdle}">
       <Button Content="Upload image…" Click="OnUploadClick" Margin="2"
               ToolTip.Tip="Upload a local image (at least 64 x 64; stretched to a square up to 256 x 256)" />
@@ -36,7 +36,7 @@
       <Button Content="Remove" Click="OnRemoveClick" IsEnabled="{Binding CanRemove}" Margin="2"
               ToolTip.Tip="Remove the thumbnail" />
     </WrapPanel>
-    <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Opacity="0.8" />
+    <TextBlock Text="{Binding Status}" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Opacity="0.8" />
     <Button Content="Close" IsCancel="True" HorizontalAlignment="Right" Click="OnCloseClick" MinWidth="80" />
   </StackPanel>
 </Window>

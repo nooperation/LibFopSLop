@@ -67,7 +67,9 @@ namespace LibFopSLop.Avalonia.Services
         public ViewerColorPalette HighContrastColors { get; set; } = ViewerColorPalette.CreateHighContrast();
         public ViewerColorPalette CustomColors { get; set; } = ViewerColorPalette.CreateCustom();
         public ViewerNameFormat NameFormat { get; set; } = ViewerNameFormat.DisplayNameWithUsername;
-        public double UiScale { get; set; } = 1.0;
+
+        /// <summary>The size of all text, 1 for 100 %; 0 for the one chosen in Windows.</summary>
+        public double UiScale { get; set; }
 
         /// <summary>Groups whose chat opens no conversation and counts, sounds and flashes for nothing.</summary>
         public List<Guid> QuietGroups { get; set; } = [];
@@ -1470,7 +1472,7 @@ namespace LibFopSLop.Avalonia.Services
         public const double MinimumChatFontSize = 9;
         public const double MaximumChatFontSize = 40;
 
-        public double EffectiveUiScale => Math.Clamp(UiScale, 0.8, 2.5);
+        public double EffectiveUiScale => UiScale > 0 ? Math.Clamp(UiScale, 0.8, 2.5) : TextSizes.OfWindows;
 
         /// <summary>Resolves the active palette. Follow-system themes use the named light or dark set.</summary>
         public ViewerColorPalette PaletteFor(ViewerTheme theme, bool systemDark)
@@ -1530,7 +1532,7 @@ namespace LibFopSLop.Avalonia.Services
             settings.ProtectedFolders ??= [];
             settings.Keys ??= [];
             settings.WatchedRegions = [.. (settings.WatchedRegions ?? []).Where(static name => string.IsNullOrWhiteSpace(name) == false)];
-            settings.UiScale = settings.EffectiveUiScale;
+            settings.UiScale = settings.UiScale > 0 ? settings.EffectiveUiScale : 0;
             settings.InterfaceFont = settings.InterfaceFont?.Trim() ?? string.Empty;
             settings.WorldChatLines = (WorldChatLineChoice)Math.Clamp((int)settings.WorldChatLines, 0, (int)WorldChatLineChoice.Everything);
             settings.ChatFontSize = settings.ChatFontSize > 0 ? Math.Clamp(settings.ChatFontSize, MinimumChatFontSize, MaximumChatFontSize) : 0;

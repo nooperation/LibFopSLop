@@ -13,7 +13,7 @@
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:EnvironmentEditorColorRow">
           <StackPanel Margin="0,0,12,8" Spacing="2">
-            <TextBlock Text="{Binding Label}" FontSize="12" />
+            <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Text12}" />
             <Button Click="OnColorClick" Padding="3" ToolTip.Tip="{Binding Hex}"
                     AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="Opens the colour picker.">
               <Border Width="72" Height="24" CornerRadius="2" Background="{Binding Brush}" />
@@ -26,13 +26,13 @@
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="vm:EnvironmentEditorTextureRow">
           <DockPanel Margin="0,0,0,6">
-            <TextBlock DockPanel.Dock="Top" Text="{Binding Label}" FontSize="12" />
-            <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}" IsVisible="{Binding HasError}" Classes="muted" FontSize="11"
+            <TextBlock DockPanel.Dock="Top" Text="{Binding Label}" FontSize="{DynamicResource Text12}" />
+            <TextBlock DockPanel.Dock="Bottom" Text="{Binding Error}" IsVisible="{Binding HasError}" Classes="muted" FontSize="{DynamicResource Text12}"
                        TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <Button DockPanel.Dock="Right" Content="Pick…" Margin="6,0,0,0" Click="OnTextureClick"
                     AutomationProperties.Name="Pick a texture" AutomationProperties.HelpText="{Binding Label}" />
             <Button DockPanel.Dock="Right" Content="Set" Margin="6,0,0,0" Command="{Binding CommitCommand}" />
-            <TextBox Text="{Binding Text}" FontFamily="Consolas,Menlo,monospace" FontSize="12"
+            <TextBox Text="{Binding Text}" FontFamily="Consolas,Menlo,monospace" FontSize="{DynamicResource Text12}"
                      AutomationProperties.Name="{Binding Label}">
               <TextBox.KeyBindings>
                 <KeyBinding Gesture="Enter" Command="{Binding CommitCommand}" />
@@ -47,8 +47,8 @@
         <DataTemplate x:DataType="vm:EnvironmentEditorFieldRow">
           <StackPanel>
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Label}" FontSize="12" VerticalAlignment="Bottom" />
-              <TextBox Grid.Column="1" Text="{Binding ValueText, Mode=OneWay}" Width="84" MinHeight="0" Padding="5,1" FontSize="12"
+              <TextBlock Text="{Binding Label}" FontSize="{DynamicResource Text12}" VerticalAlignment="Bottom" />
+              <TextBox Grid.Column="1" Text="{Binding ValueText, Mode=OneWay}" Width="84" MinHeight="0" Padding="5,1" FontSize="{DynamicResource Text12}"
                        TextAlignment="Right" LostFocus="OnNumberLeft" KeyDown="OnNumberKeyDown"
                        ToolTip.Tip="Type a number and press Enter; Esc puts the old one back."
                        AutomationProperties.Name="{Binding Label, StringFormat='{}{0} number'}" />

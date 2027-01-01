@@ -31,7 +31,7 @@
         </Border>
 
         <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
-          <TextBlock Text="{Binding GroupName}" FontSize="24" FontWeight="SemiBold"
+          <TextBlock Text="{Binding GroupName}" FontSize="{DynamicResource Text24}" FontWeight="SemiBold"
                      TextWrapping="Wrap" AutomationProperties.HeadingLevel="1" />
           <WrapPanel Orientation="Horizontal">
             <TextBlock Text="{Binding MemberCount}" FontWeight="SemiBold" Margin="0,0,16,0" />
@@ -54,7 +54,7 @@
           </StackPanel>
           <TextBlock Text="{Binding FounderText}" Classes="muted" TextWrapping="Wrap"
                      IsVisible="{Binding !HasFounder}" />
-          <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="12" />
+          <TextBlock Text="{Binding GroupImageStatus}" Classes="muted" FontSize="{DynamicResource Text12}" />
         </StackPanel>
       </Grid>
     </Border>
@@ -223,7 +223,7 @@
                          Margin="0,0,6,6"
                          AutomationProperties.Name="Filter group members"
                          AutomationProperties.HelpText="Filters the member list by name, title, or online status." />
-                <TextBlock Text="{Binding MembersStatus}" Classes="muted" VerticalAlignment="Center"
+                <TextBlock Text="{Binding MembersStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" VerticalAlignment="Center"
                            TextWrapping="Wrap" Margin="4,0,0,6" />
                 <TextBlock Text="{Binding MemberFilterStatus}" Classes="muted" VerticalAlignment="Center"
                            IsVisible="{Binding HasMemberFilter}"
@@ -241,7 +241,7 @@
                         Background="Transparent"
                         BorderThickness="0"
                         Padding="0"
-                        FontSize="11"
+                        FontSize="{DynamicResource Text12}"
                         FontWeight="SemiBold"
                         AutomationProperties.Name="Sort group members by name"
                         AutomationProperties.HelpText="{Binding MemberNameSortHelp}" />
@@ -253,7 +253,7 @@
                         Background="Transparent"
                         BorderThickness="0"
                         Padding="0"
-                        FontSize="11"
+                        FontSize="{DynamicResource Text12}"
                         FontWeight="SemiBold"
                         AutomationProperties.Name="Sort group members by title"
                         AutomationProperties.HelpText="{Binding MemberTitleSortHelp}" />
@@ -265,7 +265,7 @@
                         Background="Transparent"
                         BorderThickness="0"
                         Padding="0"
-                        FontSize="11"
+                        FontSize="{DynamicResource Text12}"
                         FontWeight="SemiBold"
                         AutomationProperties.Name="Sort group members by last login"
                         AutomationProperties.HelpText="{Binding MemberLastLoginSortHelp}" />
@@ -288,9 +288,9 @@
                           AutomationProperties.Name="{Binding AccessibleName}">
                       <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
                                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Text="{Binding Title}" Classes="muted" FontSize="11"
+                      <TextBlock Grid.Column="1" Text="{Binding Title}" Classes="muted" FontSize="{DynamicResource Text12}"
                                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Text="{Binding StatusText}" Classes="muted" FontSize="11"
+                      <TextBlock Grid.Column="2" Text="{Binding StatusText}" AutomationProperties.LiveSetting="Polite" Classes="muted" FontSize="{DynamicResource Text12}"
                                  TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                     </Grid>
                   </DataTemplate>
@@ -377,7 +377,7 @@
                   <DataTemplate x:DataType="vm:GroupRoleEditor">
                     <StackPanel Spacing="1">
                       <TextBlock Text="{Binding ListName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding ListDetail}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding ListDetail}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>
@@ -477,9 +477,9 @@
                     <StackPanel Spacing="1">
                       <TextBlock Text="{Binding Subject}" FontWeight="SemiBold"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="{Binding Sender}" Classes="muted" FontSize="12" />
-                      <TextBlock Text="{Binding SentText}" Classes="muted" FontSize="12" />
-                      <TextBlock Text="{Binding AttachmentText}" FontSize="12"
+                      <TextBlock Text="{Binding Sender}" Classes="muted" FontSize="{DynamicResource Text12}" />
+                      <TextBlock Text="{Binding SentText}" Classes="muted" FontSize="{DynamicResource Text12}" />
+                      <TextBlock Text="{Binding AttachmentText}" FontSize="{DynamicResource Text12}"
                                  Foreground="{DynamicResource ViewerAccent}" />
                     </StackPanel>
                   </DataTemplate>
@@ -519,7 +519,7 @@
                                 AutomationProperties.HelpText="Opens the inventory offer for this notice attachment." />
                       </WrapPanel>
                       <TextBlock Text="Receiving opens the inventory offer so you can accept or decline it."
-                                 Classes="muted" FontSize="12" TextWrapping="Wrap" />
+                                 Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
                     </StackPanel>
                   </Border>
                 </StackPanel>
@@ -560,7 +560,7 @@
           <Border Classes="section">
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
               <Button Content="Load again" AutomationProperties.Name="Load the group's land and account again" Command="{Binding LoadAccountCommand}" />
-              <TextBlock Grid.Column="1" Text="{Binding LandStatus}" Classes="muted"
+              <TextBlock Grid.Column="1" Text="{Binding LandStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted"
                          VerticalAlignment="Center" TextWrapping="Wrap" />
             </Grid>
           </Border>
@@ -572,7 +572,7 @@
                 <Button Classes="compact" Content="Earlier week" Command="{Binding EarlierWeekCommand}" />
                 <Button Classes="compact" Content="Later week" Command="{Binding LaterWeekCommand}" />
               </StackPanel>
-              <TextBlock DockPanel.Dock="Top" Text="{Binding PaymentsStatus}" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,6" />
+              <TextBlock DockPanel.Dock="Top" Text="{Binding PaymentsStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,6" />
               <ListBox ItemsSource="{Binding Payments}" Classes="condensed" AutomationProperties.Name="Group payments">
                 <ListBox.Styles>
                   <Style Selector="ListBoxItem">
@@ -621,7 +621,7 @@
                     <StackPanel Spacing="1">
                       <TextBlock Text="{Binding Entry.Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="{Binding Place}" Classes="muted" FontSize="12" />
+                      <TextBlock Text="{Binding Place}" Classes="muted" FontSize="{DynamicResource Text12}" />
                     </StackPanel>
                     <TextBlock Grid.Column="1" Text="{Binding Area}" VerticalAlignment="Center" Margin="8,0,18,0" />
                   </Grid>
@@ -648,7 +648,7 @@
                     <StackPanel Spacing="1">
                       <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
                                  AutomationProperties.Name="{Binding AccessibleName}" />
-                      <TextBlock Text="{Binding MaturityText}" Classes="muted" FontSize="12" />
+                      <TextBlock Text="{Binding MaturityText}" Classes="muted" FontSize="{DynamicResource Text12}" />
                     </StackPanel>
                   </DataTemplate>
                 </ListBox.ItemTemplate>

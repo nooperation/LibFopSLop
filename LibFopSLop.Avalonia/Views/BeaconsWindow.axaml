@@ -11,7 +11,7 @@
         AutomationProperties.Name="Beacons inspector">
   <ScrollViewer>
     <StackPanel Margin="16" Spacing="8">
-      <TextBlock Text="Beacons" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
+      <TextBlock Text="Beacons" FontSize="{DynamicResource Text22}" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1" />
       <TextBlock Classes="muted" TextWrapping="Wrap"
                  Text="Debug beacons over objects, matching the viewer's Beacons floater. Highlights tint matching faces red; the category toggles draw crosses over matching objects." />
       <CheckBox x:Name="BeaconsCheck" Content="Beacons" IsChecked="True"

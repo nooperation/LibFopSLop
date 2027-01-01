@@ -31,7 +31,7 @@
               <StackPanel>
                 <TextBlock Text="{Binding Entry.Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                            AutomationProperties.Name="{Binding AccessibleName}" />
-                <TextBlock Text="{Binding Place}" Classes="muted" FontSize="12" />
+                <TextBlock Text="{Binding Place}" Classes="muted" FontSize="{DynamicResource Text12}" />
               </StackPanel>
               <TextBlock Grid.Column="1" Text="{Binding Area}" VerticalAlignment="Center" Margin="8,0" />
             </Grid>

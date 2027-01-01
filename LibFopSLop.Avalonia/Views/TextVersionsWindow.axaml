@@ -27,7 +27,7 @@
           <DataTemplate x:DataType="views:TextVersionRow">
             <StackPanel>
               <TextBlock Text="{Binding Time}" />
-              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="11" />
+              <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>
@@ -47,7 +47,7 @@
           </Style>
           <Style Selector="TextBlock">
             <Setter Property="FontFamily" Value="Consolas, Cascadia Mono, monospace" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="{DynamicResource Text12}" />
           </Style>
         </ListBox.Styles>
         <ListBox.ItemTemplate>

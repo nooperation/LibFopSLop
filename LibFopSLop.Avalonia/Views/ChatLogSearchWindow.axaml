@@ -35,12 +35,12 @@
           <DataTemplate x:DataType="views:ChatLogHitRow">
             <StackPanel>
               <TextBlock Text="{Binding Line}" TextTrimming="CharacterEllipsis" MaxLines="1" />
-              <TextBlock Text="{Binding Conversation}" Classes="muted" FontSize="12" />
+              <TextBlock Text="{Binding Conversation}" Classes="muted" FontSize="{DynamicResource Text12}" />
             </StackPanel>
           </DataTemplate>
         </ListBox.ItemTemplate>
       </ListBox>
-      <GridSplitter Grid.Row="1" Height="8" ResizeDirection="Rows" Background="Transparent" />
+      <GridSplitter Grid.Row="1" Height="8" AutomationProperties.Name="Resize the results and the chat around the line" ResizeDirection="Rows" Background="Transparent" />
       <TextBox x:Name="ContextBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                AutomationProperties.Name="Chat around the selected line" />
     </Grid>

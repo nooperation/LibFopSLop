@@ -16,9 +16,9 @@
   <Border x:Name="WindowBackdrop" Background="{DynamicResource ViewerWindowBackground}" />
   <Grid RowDefinitions="Auto,*,Auto" Margin="6" RowSpacing="4">
     <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
-      <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="11" Margin="4,0" VerticalAlignment="Center"
+      <TextBlock Text="{Binding KindDescription}" Classes="muted" FontSize="{DynamicResource Text12}" Margin="4,0" VerticalAlignment="Center"
                  TextTrimming="CharacterEllipsis" />
-      <ComboBox Grid.Column="1" x:Name="SolidityBox" FontSize="11" MinHeight="0" Padding="8,2" VerticalAlignment="Center"
+      <ComboBox Grid.Column="1" x:Name="SolidityBox" FontSize="{DynamicResource Text12}" MinHeight="0" Padding="8,2" VerticalAlignment="Center"
                 SelectionChanged="OnSolidityChanged"
                 ToolTip.Tip="How much shows through chat windows while you are not using them"
                 AutomationProperties.Name="See-through when not in use">
@@ -48,7 +48,7 @@
                AutomationProperties.AutomationId="ChatWindowComposer"
                AutomationProperties.Name="{Binding InputLabel}"
                AutomationProperties.HelpText="Type a message and press Enter to send. Ctrl+Enter starts a new line." />
-      <Button Grid.Column="1" Content="😊" FontSize="16" MinWidth="38" VerticalAlignment="Stretch" Click="OnEmojiClick"
+      <Button Grid.Column="1" Content="😊" FontSize="{DynamicResource Text16}" MinWidth="38" VerticalAlignment="Stretch" Click="OnEmojiClick"
               ToolTip.Tip="Emoji" AutomationProperties.Name="Emoji picker" />
       <Button Grid.Column="2" x:Name="SendButton" Content="Send" MinWidth="64" Margin="0" VerticalAlignment="Stretch" Click="OnSendClick"
               AutomationProperties.Name="Send message" />
