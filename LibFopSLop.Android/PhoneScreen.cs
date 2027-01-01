@@ -68,8 +68,9 @@ internal sealed class PhoneScreen : Panel
         _voice = voice;
         _cards = new CardStack { HoldsBack = () => viewModel.IsDoNotDisturb };
         _personPages = new PersonPages(OpenChatWith, OpenProfile, OpenGroup, Give, (id, name) => ShowPage(new PicturePanel(viewModel, id, name, ClosePage)), OpenPick, voice, OpenVoice,
-            (id, name) => _cards.Show(VoicePanel.VoiceOf(viewModel, id, name)));
-        _placePages = new PlacePages(GoTo, place => ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace, place)), CopyLink, OpenPage);
+            (id, name) => _cards.Show(VoicePanel.VoiceOf(viewModel, id, name)),
+            (id, name) => OpenMap(MapGoal.OfFriend(viewModel, id, name)));
+        _placePages = new PlacePages(GoTo, place => OpenMap(MapGoal.Of(_viewModel, place)), CopyLink, OpenPage);
         _itemPages = new ItemPages(viewModel, _cards, _placePages, _personPages, ShowPage, ClosePage, LeaveForPlace, _toast.Tell);
         _noticePages = new NoticePages(viewModel, _placePages, OpenGroup, ShowPage, ClosePage);
         _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup);
@@ -818,7 +819,16 @@ internal sealed class PhoneScreen : Panel
 
     private void OpenPlaces() => ShowPage(new PlacesPanel(_viewModel, _cards, ClosePage, _placePages, LeaveForPlace, OpenMap, _music));
 
-    private void OpenMap() => ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace));
+    private void OpenMap() => OpenMap(null);
+
+    private void OpenMap(MapGoal? goal)
+    {
+        // Says why not
+        if (_viewModel.RlvPermits(RlvViewerFeature.WorldMap))
+        {
+            ShowPage(new MapPanel(_viewModel, ClosePage, LeaveForPlace, goal));
+        }
+    }
 
     private void CopyLink(LinkedPlace place)
     {

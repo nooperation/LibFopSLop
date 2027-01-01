@@ -13,6 +13,7 @@ internal static class PhoneIcons
     public static readonly Geometry Person = Of(Circle(12, 8, 4) + "M4,20.5 C4,16.5 7.5,14.5 12,14.5 C16.5,14.5 20,16.5 20,20.5");
     public static readonly Geometry People = Of(Circle(9, 8, 3.5) + "M2.5,20 C2.5,16.2 5.4,14.4 9,14.4 C12.6,14.4 15.5,16.2 15.5,20 M16,4.6 A3.5,3.5 0 0 1 16,11.4 M18,14.8 C20.2,15.5 21.5,17.2 21.5,20");
     public static readonly Geometry AddPerson = Of(Circle(9, 8, 3.5) + "M2.5,20 C2.5,16.2 5.4,14.4 9,14.4 C12.6,14.4 15.5,16.2 15.5,20 M19,8 V14 M16,11 H22");
+    public static readonly Geometry RemovePerson = Of(Circle(9, 8, 3.5) + "M2.5,20 C2.5,16.2 5.4,14.4 9,14.4 C12.6,14.4 15.5,16.2 15.5,20 M16,11 H22");
     public static readonly Geometry Settings = Of("M4,7 H13 M18,7 H20 M4,17 H6 M11,17 H20 " + Circle(15.5, 7, 2.5) + Circle(8.5, 17, 2.5));
     public static readonly Geometry World = Of("M12,3 L20,7.5 V16.5 L12,21 L4,16.5 V7.5 Z M4,7.5 L12,12 L20,7.5 M12,12 V21");
     public static readonly Geometry Quiet = Of("M19.5,14.5 A8,8 0 1 1 9.5,4.5 A6.5,6.5 0 0 0 19.5,14.5 Z");

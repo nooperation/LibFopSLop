@@ -1512,13 +1512,13 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Friends.GrantRightsAsync(friend.AgentId, (int)mask, _sessionLifetime.Token).ConfigureAwait(true);
-                Announcer.Announce($"Rights for {friend.Name} updated.", AnnouncementPriority.Polite);
+                Announcer.Announce($"Rights for {friend.FormattedName} updated.", AnnouncementPriority.Polite);
                 return true;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
                 Announcer.Announce(
-                    $"Rights for {friend.Name} could not be updated: {ErrorText.Describe(exception)}",
+                    $"Rights for {friend.FormattedName} could not be updated: {ErrorText.Describe(exception)}",
                     AnnouncementPriority.Assertive);
                 return false;
             }
@@ -1824,6 +1824,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             return _friendMap.ContainsKey(agentId);
         }
 
+        /// <summary>The friend with this id; null for anybody else.</summary>
+        public FriendViewModel? FindFriend(Guid agentId) => _friendMap.GetValueOrDefault(agentId);
+
         /// <summary>LLAvatarTracker::isBuddyOnline: a friend whose online status is known to be on.</summary>
         public bool IsFriendOnline(Guid agentId)
         {
@@ -1876,17 +1879,33 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            if (await LocateFriendAsync(agentId, name).ConfigureAwait(true) is { } target)
+            {
+                RequestMapFocus(target);
+            }
+        }
+
+        /// <summary>Where a friend is now, who is followed from then on until <see cref="StopTracking"/>; otherwise says why it is not known.</summary>
+        public async Task<LandmarkTarget?> LocateFriendAsync(Guid agentId, string name)
+        {
+            if (IsConnected == false || _session.Client is not { } client)
+            {
+                return null;
+            }
+
             if (_friendMap.TryGetValue(agentId, out var friend) == false
                 || (friend.RightsFrom & 2) == 0)
             {
                 Announcer.Announce(
                     $"{name} does not share their map location with you.",
                     AnnouncementPriority.Polite);
-                return;
+                return null;
             }
 
-            if (friend.GlobalLocation is null)
+            // Only the friend who is followed is kept up to date
+            if (friend.GlobalLocation is null || client.Friends.TrackedFriend != agentId)
             {
+                friend.ForgetLocation();
                 try
                 {
                     await client.Friends.TrackAsync(agentId, _sessionLifetime.Token).ConfigureAwait(true);
@@ -1899,14 +1918,15 @@ namespace LibFopSLop.Avalonia.ViewModels
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     ReportError(exception);
-                    return;
+                    return null;
                 }
             }
 
             if (friend.GlobalLocation is not { } global)
             {
                 Announcer.Announce($"{name}'s map location is not available right now.", AnnouncementPriority.Polite);
-                return;
+                StopFollowing(agentId);
+                return null;
             }
 
             var friendGridX = (int)Math.Floor(global.X / 256.0);
@@ -1914,9 +1934,10 @@ namespace LibFopSLop.Avalonia.ViewModels
             var localX = (float)(global.X - friendGridX * 256.0);
             var localY = (float)(global.Y - friendGridY * 256.0);
             var handle = RegionsClient.HandleFromGlobal(friendGridX * 256.0, friendGridY * 256.0);
-            RequestMapFocus(new LandmarkTarget(
+            var regionName = await RegionNameOfAsync(client, handle).ConfigureAwait(true);
+            return new LandmarkTarget(
                 name,
-                $"Region {friendGridX}, {friendGridY}",
+                regionName ?? $"Region {friendGridX}, {friendGridY}",
                 handle,
                 friendGridX,
                 friendGridY,
@@ -1926,8 +1947,25 @@ namespace LibFopSLop.Avalonia.ViewModels
             {
                 MarkerLabel = $"Resident: {name}",
                 IsFriend = true,
+                IsRegionKnown = regionName is not null,
                 AvatarId = agentId,
-            });
+            };
+        }
+
+        /// <summary>The name of a region the map knows; null when it does not answer soon.</summary>
+        private async Task<string?> RegionNameOfAsync(SecondLifeClient client, ulong handle)
+        {
+            try
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
+                limit.CancelAfter(TimeSpan.FromSeconds(2));
+                return (await client.Map.GetRegionByHandleAsync(handle, limit.Token).ConfigureAwait(true))?.Name;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or MapException or InvalidOperationException)
+            {
+                DiagnosticsHub.Record("map", "The region's name was not found.", new { handle });
+                return null;
+            }
         }
 
         public async Task RemoveFriendAsync(Guid agentId, string name, bool confirm = true)
@@ -1974,8 +2012,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var confirmed = await ConfirmAsync(
-                    $"Remove {friend.Name}?",
-                    $"This ends the friendship for both of you. {friend.Name} will be removed from your friends list.").ConfigureAwait(true);
+                    $"Remove {friend.FormattedName}?",
+                    $"This ends the friendship for both of you. {friend.FormattedName} will be removed from your friends list.").ConfigureAwait(true);
                 if (!confirmed)
                 {
                     return;
@@ -1986,7 +2024,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             try
             {
                 await client.Friends.TerminateAsync(friend.AgentId, _sessionLifetime.Token).ConfigureAwait(true);
-                AddSystemMessage($"Friendship with {friend.Name} ended.", ChatMessageKind.Notice);
+                AddSystemMessage($"Friendship with {friend.FormattedName} ended.", ChatMessageKind.Notice);
             }
             catch (Exception exception)
             {
@@ -3792,8 +3830,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Friends.Remove(friend);
                 if (endedHere == false)
                 {
-                    AddSystemMessage($"{friend.Name} ended your friendship.", ChatMessageKind.Notice);
-                    Announcer.Announce($"{friend.Name} ended your friendship.", AnnouncementPriority.Polite);
+                    AddSystemMessage($"{friend.FormattedName} ended your friendship.", ChatMessageKind.Notice);
+                    Announcer.Announce($"{friend.FormattedName} ended your friendship.", AnnouncementPriority.Polite);
                 }
 
                 NotifyRosterSummaries();

@@ -21,7 +21,7 @@ namespace LibFopSLop.Phone;
 /// <param name="OpenVoice">The page of the voice the user is in.</param>
 /// <param name="OpenVoiceOf">How loud one of those in it is heard.</param>
 internal sealed record PersonPages(Action<Guid, string> OpenChat, Action<Guid, string> OpenProfile, Action<Guid, string> OpenGroup, Action<Guid, string> Give, Action<Guid, string> OpenPicture, Action<Guid, Guid, string> OpenPick,
-    PhoneVoice Voice, Action OpenVoice, Action<Guid, string> OpenVoiceOf);
+    PhoneVoice Voice, Action OpenVoice, Action<Guid, string> OpenVoiceOf, Action<Guid, string> ShowOnMap);
 
 /// <summary>Who somebody is, as they tell it themselves. The own texts can be written here, and notes about others.</summary>
 internal sealed class ProfilePanel : Decorator, IReleasable
@@ -46,6 +46,9 @@ internal sealed class ProfilePanel : Decorator, IReleasable
     private readonly CancellationTokenSource _closed;
     private readonly PickWriter _writer;
     private bool _isLoadingPictures;
+    private readonly List<Action> _rights = [];
+    private FriendViewModel? _friend;
+    private Button? _mapRow;
 
     public ProfilePanel(MainViewModel viewModel, CardStack cards, Guid id, string name, PersonPages pages, PlacePages places, Action close)
     {
@@ -72,6 +75,7 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         _profile.ProfileGroups.CollectionChanged -= OnListChanged;
         _profile.ProfilePicks.CollectionChanged -= OnListChanged;
         _viewModel.OwnPickChanged -= OnPickChanged;
+        Follow(null);
         _closed.Cancel();
         _closed.Dispose();
         _profile.Detach();
@@ -194,12 +198,79 @@ internal sealed class ProfilePanel : Decorator, IReleasable
         {
             Section("Real life", _profile.FirstLifeAbout.Trim());
             Written("Your notes", _profile.Notes, "Nothing yet. Only you see what you write here.", ResidentProfileField.Notes);
+            AddRights();
         }
 
         Rows("Picks", _profile.ProfilePicks, pick => PhoneStyle.Row(PhoneIcons.Place, pick.Name, string.Empty, () => _pages.OpenPick(_profile.AgentId, pick.PickId, pick.Name)));
         AddPickRow();
         Rows("Groups", _profile.ProfileGroups, GroupRow);
         _ = LoadGroupPicturesAsync();
+    }
+
+    /// <summary>What a friend may see and do.</summary>
+    private void AddRights()
+    {
+        Follow(_viewModel.FindFriend(_profile.AgentId));
+        _rights.Clear();
+        if (_friend is not { } friend)
+        {
+            return;
+        }
+
+        _list.Children.Add(PhoneStyle.Heading("As your friend, they may"));
+        AddRight("See when you are online", string.Empty, () => friend.CanSeeOnline, isOn => friend.CanSeeOnline = isOn);
+        _mapRow = AddRight("See where you are", "On the map, while you are online", () => friend.CanSeeMap, isOn => friend.CanSeeMap = isOn);
+        AddRight("Edit your objects", "Also delete or take them", () => friend.CanModifyObjects, isOn => friend.CanModifyObjects = isOn);
+        UpdateRights();
+    }
+
+    private Button AddRight(string title, string detail, Func<bool> read, Action<bool> set)
+    {
+        var (row, update) = PhoneStyle.SwitchRow(title, detail, read, set);
+        _rights.Add(update);
+        _list.Children.Add(row);
+        return row;
+    }
+
+    private void Follow(FriendViewModel? friend)
+    {
+        if (_friend == friend)
+        {
+            return;
+        }
+
+        if (_friend is not null)
+        {
+            _friend.PropertyChanged -= OnFriendChanged;
+        }
+
+        _friend = friend;
+        if (friend is not null)
+        {
+            friend.PropertyChanged += OnFriendChanged;
+        }
+    }
+
+    private void OnFriendChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(FriendViewModel.RightsText) or nameof(FriendViewModel.CanModifyObjects))
+        {
+            UpdateRights();
+        }
+    }
+
+    /// <summary>In place, so that the switches are seen to move: one right can take another with it.</summary>
+    private void UpdateRights()
+    {
+        foreach (var update in _rights)
+        {
+            update();
+        }
+
+        if (_mapRow is not null && _friend is not null)
+        {
+            _mapRow.IsEnabled = _friend.CanChangeMap;
+        }
     }
 
     /// <summary>The own picks begin with the place one is at, as nearly everybody makes them.</summary>

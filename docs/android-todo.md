@@ -399,6 +399,15 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH72 What friends may do, where they are, and ending a friendship.** None of it could be done on the phone. A friend's profile has
+  "As your friend, they may" with three switches (see when you are online, see where you are, edit your objects; the last asks first, and
+  without the first the second is off and grey). The menu of a friend who is online and allows it has "Show on the map": the map opens at
+  once, says "Looking for ..." and then the region's name, and stops following when it is left. Shared with the desktop
+  (`MainViewModel.LocateFriendAsync`): a friend who is not followed is looked for anew instead of shown where they were the last time, and
+  the region has its name instead of its numbers. "Remove friend" in the menu asks first. The map on the phone keeps to RLV's
+  `@showworldmap`, as on the desktop. Seen on the Pixel 7 Pro with the other test account on 2026-12-31: the online and the map right given and
+  taken arrived there, the account was found in another region, and the friendship ended on both sides. Not seen: the right to edit objects
+  given (its question was answered with No), and a map forbidden by RLV.
 - [x] **PH71 The base of Avalonia once in memory.** Of 359 MB in text only (Pixel 7 Pro, Dore, 100 s after signing in) the managed heap is
   33. 30 MB were `.bss`, where Android's loader unpacks the libraries of the common store, and 24 the copies the runtime makes of them
   (`/nativememory` `maps`). PH22 left there what is needed before the first line of the app: Android asks for the class of the app, and that is

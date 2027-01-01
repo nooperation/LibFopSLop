@@ -19,16 +19,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             if (name is null && refused.DestinationHandle != 0 && Client is { } client)
             {
                 // The refusal does not name the region
-                try
-                {
-                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(_sessionLifetime.Token);
-                    limit.CancelAfter(TimeSpan.FromSeconds(2));
-                    name = (await client.Map.GetRegionByHandleAsync(refused.DestinationHandle, limit.Token).ConfigureAwait(true))?.Name;
-                }
-                catch (Exception exception) when (exception is OperationCanceledException or MapException or InvalidOperationException)
-                {
-                    DiagnosticsHub.Record("content-rating", "The region's name was not found.", new { refused.DestinationHandle });
-                }
+                name = await RegionNameOfAsync(client, refused.DestinationHandle).ConfigureAwait(true);
             }
 
             await OfferRatingChangeAsync(name, refused.Rating, refused.IsOurs && Client?.Teleport.CanTryAgain == true).ConfigureAwait(true);

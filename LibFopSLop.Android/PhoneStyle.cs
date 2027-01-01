@@ -312,6 +312,26 @@ internal static class PhoneStyle
         Focusable = false,
     };
 
+    /// <summary>A row with a switch: all of it is tapped. The second part brings it up to date after a change from elsewhere.</summary>
+    public static (Button Row, Action Update) SwitchRow(string title, string detail, Func<bool> read, Action<bool> set)
+    {
+        var shown = Switch(read());
+        Button? row = null;
+        row = Row(null, title, detail, () =>
+        {
+            set(read() == false);
+            Update();
+        }, shown);
+        Update();
+        return (row, Update);
+
+        void Update()
+        {
+            shown.IsChecked = read();
+            AutomationProperties.SetName(row!, $"{title}, {(read() ? "on" : "off")}{(detail.Length > 0 ? $", {detail}" : string.Empty)}");
+        }
+    }
+
     /// <summary>A round button over the world. It can be seen through, and holding it is told apart from tapping it.</summary>
     public static Button RoundButton(Geometry icon, string name, Action? pressed = null, Action<bool>? held = null)
     {

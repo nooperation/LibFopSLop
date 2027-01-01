@@ -137,22 +137,7 @@ internal sealed class SettingsPanel : Decorator
                 Fill();
             }) { Icon = choice.IsNow ? PhoneIcons.Chosen : PhoneIcons.NotChosen })]) { IsMenu = true })));
 
-    private void Switch(string title, string detail, Func<bool> read, Action<bool> set)
-    {
-        // The whole row is tapped; the switch only shows how it stands
-        var shown = PhoneStyle.Switch(read());
-        Button? row = null;
-        row = PhoneStyle.Row(null, title, detail, () =>
-        {
-            set(read() == false);
-            shown.IsChecked = read();
-            Name();
-        }, shown);
-        Name();
-        _list.Children.Add(row);
-
-        void Name() => AutomationProperties.SetName(row!, $"{title}, {(read() ? "on" : "off")}, {detail}");
-    }
+    private void Switch(string title, string detail, Func<bool> read, Action<bool> set) => _list.Children.Add(PhoneStyle.SwitchRow(title, detail, read, set).Row);
 
     private void Volume(string name, double percent, Action<double> set)
     {

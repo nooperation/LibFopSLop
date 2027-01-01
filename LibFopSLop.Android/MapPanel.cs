@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using LibFopSLop.Avalonia.Controls;
+using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
@@ -22,18 +23,32 @@ internal sealed record PlacePages(Action<LinkedPlace> Go, Action<LinkedPlace> Sh
     ];
 }
 
+/// <summary>What the map is opened for.</summary>
+/// <param name="Before">Told while it is looked for.</param>
+/// <param name="FindAsync">Null when it is not known; why is told by then.</param>
+/// <param name="Found">Told when it is shown.</param>
+internal sealed record MapGoal(string Before, Func<Task<LandmarkTarget?>> FindAsync, Func<LandmarkTarget, string> Found)
+{
+    public static MapGoal Of(MainViewModel viewModel, LinkedPlace place) =>
+        new(place.Text, () => viewModel.ResolveChatLinkLocationAsync(place.Region, place.Position, place.Text), _ => place.Text);
+
+    public static MapGoal OfFriend(MainViewModel viewModel, Guid id, string name) =>
+        new($"Looking for {name}…", async () => await viewModel.LocateFriendAsync(id, name).ConfigureAwait(true) is { } found ? found with { MarkerLabel = name } : null, target => target.IsRegionKnown ? $"{name} is in {viewModel.RlvLocationText(target.RegionName)}" : $"{name} is here");
+}
+
 /// <summary>The world map: move and zoom it with the fingers, tap a place, go there.</summary>
 internal sealed class MapPanel : Decorator, IReleasable
 {
     private const double MostFoundHeight = 220;
 
     private readonly MapViewModel _map;
-    private string _statusOfPlace = string.Empty;
+    private string _statusOfGoal = string.Empty;
+    private string _told = string.Empty;
     private readonly Action _showStatus;
 
     /// <param name="left">A teleport was asked for.</param>
-    /// <param name="place">What to show instead of where the avatar is.</param>
-    public MapPanel(MainViewModel viewModel, Action close, Action left, LinkedPlace? place = null)
+    /// <param name="goal">What to show instead of where the avatar is.</param>
+    public MapPanel(MainViewModel viewModel, Action close, Action left, MapGoal? goal = null)
     {
         _map = new MapViewModel(viewModel);
         DataContext = _map;
@@ -77,7 +92,7 @@ internal sealed class MapPanel : Decorator, IReleasable
 
         var status = PhoneStyle.Text(size: 14);
         // How many regions were loaded, and where on the grid, is nothing to tell
-        void ShowStatus() => status.Text = place is not null && _map.Status == _statusOfPlace ? place.Text : _map.IsStatusAboutPlace || _map.IsBusy ? _map.Status : "Tap a place on the map to go there.";
+        void ShowStatus() => status.Text = _told.Length > 0 && (_statusOfGoal.Length == 0 || _map.Status == _statusOfGoal) ? _told : _map.IsStatusAboutPlace || _map.IsBusy ? _map.Status : "Tap a place on the map to go there.";
         _map.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(MapViewModel.Status) or nameof(MapViewModel.IsBusy))
@@ -116,13 +131,13 @@ internal sealed class MapPanel : Decorator, IReleasable
 
         AttachedToVisualTree += (_, _) =>
         {
-            if (place is null)
+            if (goal is null)
             {
                 Run(_map.RefreshCommand);
             }
             else
             {
-                _ = ShowAsync(viewModel, place);
+                _ = ShowAsync(viewModel, goal);
             }
         };
         // Its arrow in the 3D world would stay, with nothing here to take it away
@@ -131,20 +146,41 @@ internal sealed class MapPanel : Decorator, IReleasable
 
     public void Release() => _map.Dispose();
 
-    private async Task ShowAsync(MainViewModel viewModel, LinkedPlace place)
+    private async Task ShowAsync(MainViewModel viewModel, MapGoal goal)
     {
-        if (await viewModel.ResolveChatLinkLocationAsync(place.Region, place.Position, place.Text).ConfigureAwait(true) is not { } target)
+        _told = goal.Before;
+        _showStatus();
+        var target = await goal.FindAsync().ConfigureAwait(true);
+        if (TopLevel.GetTopLevel(this) is null)
         {
-            // Said by the viewer already
-            Run(_map.RefreshCommand);
+            // Left meanwhile
+            if (target is not null)
+            {
+                viewModel.StopFollowing(target.AvatarId);
+            }
+
+            return;
         }
-        else if (TopLevel.GetTopLevel(this) is not null)
+
+        if (target is null)
         {
-            await _map.FocusLandmarkAsync(target).ConfigureAwait(true);
-            // The viewer's own line is long, and full of grid coordinates
-            _statusOfPlace = _map.Status;
+            _told = string.Empty;
             _showStatus();
+            Run(_map.RefreshCommand);
+            return;
         }
+
+        await _map.FocusLandmarkAsync(target).ConfigureAwait(true);
+        if (TopLevel.GetTopLevel(this) is null)
+        {
+            _map.StopTracking();
+            return;
+        }
+
+        // The viewer's own line is long, and full of grid coordinates
+        _told = goal.Found(target);
+        _statusOfGoal = _map.Status;
+        _showStatus();
     }
 
     /// <summary>What the search found when it was more than one region.</summary>

@@ -49,6 +49,13 @@ namespace LibFopSLop.LiveTests.Features
                             case "friend":
                                 await client.Friends.OfferAsync(target, text, token);
                                 break;
+                            case "rights":
+                                // What the target may do as a friend: online 1, map 2, objects 4
+                                await client.Friends.GrantRightsAsync(target, int.Parse(text, System.Globalization.CultureInfo.InvariantCulture), token);
+                                break;
+                            case "buddy":
+                                Report("Buddy", client.Friends.Buddies.FirstOrDefault(buddy => buddy.AgentId == target));
+                                continue;
                             case "conference":
                                 conference = await client.Chat.StartConferenceAsync([target], token);
                                 await client.Chat.SendConferenceMessageAsync(conference, text, token);
@@ -129,7 +136,7 @@ namespace LibFopSLop.LiveTests.Features
 
                     if (received is InstantMessageReceivedEvent or InstantMessageTypingEvent or ConferenceMessageReceivedEvent or ConferenceInvitationEvent
                         or TeleportMessageEvent or SystemInstantMessageEvent or NearbyChatTypingEvent or RegionEnteredEvent
-                        or FriendshipAcceptedEvent
+                        or FriendshipAcceptedEvent or FriendshipTerminatedEvent or FriendRightsChangedEvent
                         || received.GetType().Name.Contains("Offer", StringComparison.Ordinal))
                     {
                         Report(received.GetType().Name, new { text = received.ToString() });

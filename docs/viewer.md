@@ -1965,7 +1965,7 @@ their value. Main groups:
   ProfileImage, Disconnect, GroupChat, Presence, PictureInfo). Fixtures live in `LibFopSLop.LiveTests`
   (`gui-script-fixture`, `gui-group-notice-fixture`, `gui-debug-chat-fixture`, `gui-peer-walk`, `gui-peer-away`,
   `gui-peer-pointat`, `gui-peer-reset`, `gui-peer-effects`). `gui-peer-console --target <viewer agent>` takes commands on standard input
-  (`im`, `typing`, `lure`, `request`, `friend`, `offer`, `conference`, `confsay`, `confaccept`, `confleave`, `quit`) and prints
+  (`im`, `typing`, `lure`, `request`, `friend`, `rights <mask>`, `buddy`, `offer`, `conference`, `confsay`, `confaccept`, `confleave`, `quit`) and prints
   what NopBot receives. `gui-peer-effects` prints every BEAM/POINT/SPHERE/SPIRAL
   row it receives for 150 s and passes once a SPHERE arrives; the GUI records each sent effect as a `viewer-effect`
   event. `gui-debug-chat-fixture` rezzes a self-deleting DEBUG_CHANNEL talker and so

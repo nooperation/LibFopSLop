@@ -48,6 +48,11 @@ internal static class PersonMenu
             rows.Insert(0, new CardChoice("Their voice", () => pages.OpenVoiceOf(id, name)) { Icon = PhoneIcons.Loud });
         }
 
+        if (viewModel.IsFriendOnline(id) && viewModel.FriendSharesMap(id))
+        {
+            rows.Add(new CardChoice("Show on the map", () => pages.ShowOnMap(id, name)) { Icon = PhoneIcons.Map });
+        }
+
         tiles.Add(new CardChoice("Offer a teleport", () => _ = viewModel.OfferTeleportToAsync(id, name)) { Icon = PhoneIcons.Place });
         tiles.Add(new CardChoice("Ask to join them", () => _ = viewModel.RequestTeleportFromAsync(id, name)) { Icon = PhoneIcons.Walk });
         if (viewModel.IsFriend(id) == false)
@@ -64,7 +69,12 @@ internal static class PersonMenu
         }
 
         rows.Add(new CardChoice("Give something", () => pages.Give(id, name)) { Icon = PhoneIcons.Gift });
-        // The view model asks before it blocks
+        // The view model asks before it does either
+        if (viewModel.IsFriend(id))
+        {
+            rows.Add(new CardChoice("Remove friend", () => _ = viewModel.RemoveFriendAsync(id, name)) { Icon = PhoneIcons.RemovePerson, IsGrave = true });
+        }
+
         rows.Add(new CardChoice("Block", () => _ = viewModel.BlockResidentAsync(id, name)) { Icon = PhoneIcons.Block, IsGrave = true });
         return new PhoneCard(nameof(PersonMenu), name, detail, rows) { IsMenu = true, Tiles = tiles };
     }

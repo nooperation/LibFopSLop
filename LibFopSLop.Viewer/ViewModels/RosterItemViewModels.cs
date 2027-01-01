@@ -359,11 +359,15 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public System.Numerics.Vector2? GlobalLocation { get; private set; }
 
+        /// <summary>Before asking anew: where they were an hour ago says nothing.</summary>
+        internal void ForgetLocation() => GlobalLocation = null;
+
         public void UpdateLocation(string text, bool tracked, double? globalX = null, double? globalY = null)
         {
             LocationText = text;
             IsTracked = tracked;
-            if (globalX is { } x && globalY is { } y && double.IsFinite(x) == true && double.IsFinite(y) == true)
+            // Zero stands for not known (LLFloaterWorldMap::centerOnTarget, llfloaterworldmap.cpp:1517)
+            if (globalX is { } x && globalY is { } y && (x != 0 || y != 0) && double.IsFinite(x) == true && double.IsFinite(y) == true)
             {
                 GlobalLocation = new System.Numerics.Vector2((float)x, (float)y);
             }

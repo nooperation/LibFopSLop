@@ -1035,6 +1035,9 @@ settings.
   `{conversation_id, limit: 100, before_msg_id}`; direct id = both lowercase account ids sorted and joined with `_`;
   pages must echo the id; message ids are descending UUIDv1, so they also tell the time. A page with fewer than 100 rows is the last. The list also has system
   messages (null participant) and, live, a row with the account itself; the library leaves both out. Live: 1,328 messages in 14 pages back to 2026-11-25.
+- **`ChangeUserRights` to the friend leaves out the online bit**: a grant of 3 (online and map) arrived as 2, the online right taken away as 0 (live,
+  2026-12-31); whether a friend is seen online comes by `OnlineNotification`/`OfflineNotification`. The official viewer stores the value as it
+  comes (`llcallingcard.cpp:685`).
 - **A friend's right to edit objects** (`ChangeUserRights`; `llcallingcard.cpp:664-686`, `llselectmgr.cpp` processObjectProperties): object flags do not change by themselves; `RequestMultipleObjects`
   brings them. Live: asked at once the simulator still answers with the old flags, asked 2 s later with the new ones, for granting and for taking back.
 - **ViewerAsset** (`llviewerassetstorage.cpp:439-674`): `<cap>/?<type>_id=<uuid>` with names `texture`, `sound`,

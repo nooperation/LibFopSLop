@@ -106,6 +106,15 @@ namespace LibFopSLop.Avalonia.ViewModels
             TrackingChanged?.Invoke(this, EventArgs.Empty);
         }
 
+        /// <summary>Ends what <see cref="LocateFriendAsync"/> began, for a friend who is not shown after all.</summary>
+        public void StopFollowing(Guid friendId)
+        {
+            if (friendId != Guid.Empty && _trackedTarget?.AvatarId != friendId && IsConnected && _session.Client is { } client && client.Friends.TrackedFriend == friendId)
+            {
+                _ = StopFriendTrackingAsync(client);
+            }
+        }
+
         /// <summary>Distance from the agent with the official per-kind z attenuation (getDistanceToDestination).</summary>
         public static double TrackingDistance(WorldTrackingTarget target, double agentX, double agentY, double agentZ)
         {
