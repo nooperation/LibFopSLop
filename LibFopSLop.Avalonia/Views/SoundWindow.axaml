@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.SoundWindow"
         x:DataType="vm:SoundWindowViewModel"
@@ -42,22 +43,22 @@
         <Border Classes="panel" Padding="10">
           <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Text="Kind" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding KindText, StringFormat='Kind: {0}'}" />
             <TextBlock Grid.Row="1" Text="Duration" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding DurationText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="1" Grid.Column="1" Text="{Binding DurationText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding DurationText, StringFormat='Duration: {0}'}" />
             <TextBlock Grid.Row="2" Text="Format" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding FormatText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="2" Grid.Column="1" Text="{Binding FormatText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding FormatText, StringFormat='Format: {0}'}" />
             <TextBlock Grid.Row="3" Text="Size" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SizeText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="3" Grid.Column="1" Text="{Binding SizeText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding SizeText, StringFormat='Size: {0}'}" />
             <TextBlock Grid.Row="4" Text="Item UUID" Classes="muted" Margin="0,0,8,4" />
             <WrapPanel Grid.Row="4" Grid.Column="1" Margin="0,0,0,4">
-              <SelectableTextBlock Text="{Binding ItemIdText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <views:FactText Text="{Binding ItemIdText}" VerticalAlignment="Center" Margin="0,0,8,0" AutomationProperties.Name="{Binding ItemIdText, StringFormat='Item UUID: {0}'}" />
               <Button Classes="compact" Content="Copy" Click="OnCopyItemIdClick"
                       AutomationProperties.Name="Copy item UUID" />
             </WrapPanel>
             <TextBlock Grid.Row="5" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
             <WrapPanel Grid.Row="5" Grid.Column="1" Margin="0,0,0,4">
-              <SelectableTextBlock Text="{Binding AssetIdText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <views:FactText Text="{Binding AssetIdText}" VerticalAlignment="Center" Margin="0,0,8,0" AutomationProperties.Name="{Binding AssetIdText, StringFormat='Asset UUID: {0}'}" />
               <Button Classes="compact" Content="Copy" Click="OnCopyAssetIdClick"
                       AutomationProperties.Name="Copy asset UUID" />
             </WrapPanel>
@@ -69,7 +70,7 @@
                     IsEnabled="{Binding CanViewCreator}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open creator profile" />
+                    AutomationProperties.Name="{Binding CreatorText, StringFormat='Creator {0}, open profile'}" />
             <TextBlock Grid.Row="7" Text="Owner" Classes="muted" Margin="0,0,8,4" />
             <Button Grid.Row="7" Grid.Column="1"
                     Classes="chatSender"
@@ -78,9 +79,9 @@
                     IsEnabled="{Binding CanViewOwner}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open owner profile" />
+                    AutomationProperties.Name="{Binding OwnerText, StringFormat='Owner {0}, open profile'}" />
             <TextBlock Grid.Row="8" Text="Created" Classes="muted" Margin="0,0,8,0" />
-            <SelectableTextBlock Grid.Row="8" Grid.Column="1" Text="{Binding CreatedText}" />
+            <views:FactText Grid.Row="8" Grid.Column="1" Text="{Binding CreatedText}" AutomationProperties.Name="{Binding CreatedText, StringFormat='Created: {0}'}" />
           </Grid>
         </Border>
         <TextBlock Text="Play in world is audible to nearby residents. Preview locally uses this computer's audio output and is heard only by you."

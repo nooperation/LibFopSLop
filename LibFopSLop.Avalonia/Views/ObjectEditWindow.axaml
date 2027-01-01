@@ -39,7 +39,7 @@
     </StackPanel>
 
     <TabControl x:Name="EditTabs" AutomationProperties.Name="Object editor tabs">
-      <TabItem Header="Object" AutomationProperties.Name="Object tab">
+      <TabItem Header="Object">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">
@@ -162,7 +162,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Features" AutomationProperties.Name="Features tab">
+      <TabItem Header="Features">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">
@@ -342,7 +342,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Texture" AutomationProperties.Name="Texture tab">
+      <TabItem Header="Texture">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">
@@ -535,7 +535,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="PBR" AutomationProperties.Name="PBR tab">
+      <TabItem Header="PBR">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">
@@ -627,7 +627,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem x:Name="ContentTab" Header="Content" AutomationProperties.Name="Content tab">
+      <TabItem x:Name="ContentTab" Header="Content">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">
@@ -648,7 +648,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="General" AutomationProperties.Name="General tab">
+      <TabItem Header="General">
         <ScrollViewer>
           <StackPanel Spacing="12" Margin="6,12,6,6">
             <Border Classes="panel" Padding="12">

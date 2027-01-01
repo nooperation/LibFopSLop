@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:keys="using:LibFopSLop.Avalonia.Input">
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
@@ -89,6 +90,25 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="8" />
     <Setter Property="Padding" Value="12" />
+  </Style>
+  <!-- On the colour of the window instead of a field's white: nothing can be written here -->
+  <Style Selector="TextBox[(views|Facts.CanChange)=False], NumericUpDown[(views|Facts.CanChange)=False], ComboBox:fact">
+    <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
+  </Style>
+  <Style Selector="CheckBox:fact:unchecked /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{DynamicResource ViewerWindowBackground}" />
+  </Style>
+  <!-- A name that leads nowhere is plain text, not something that is switched off -->
+  <Style Selector="Button.chatSender:disabled /template/ ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerForeground}" />
+  </Style>
+  <!-- Settings that can be read and not changed (Views/Facts.cs): the text keeps its contrast, the box loses its accent -->
+  <Style Selector="CheckBox:fact:checked /template/ Border#NormalRectangle">
+    <Setter Property="Background" Value="{DynamicResource ViewerMutedForeground}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ViewerMutedForeground}" />
+  </Style>
+  <Style Selector="ComboBox:fact /template/ PathIcon#DropDownGlyph">
+    <Setter Property="IsVisible" Value="False" />
   </Style>
   <Style Selector="TabControl.viewerTabs">
     <Setter Property="Background" Value="Transparent" />

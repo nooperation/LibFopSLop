@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:LibFopSLop.Avalonia.Views"
         xmlns:vm="using:LibFopSLop.Avalonia.ViewModels"
         x:Class="LibFopSLop.Avalonia.Views.ItemPropertiesWindow"
         x:DataType="vm:ItemPropertiesViewModel"
@@ -72,11 +73,11 @@
         <Border Classes="panel" Padding="10">
           <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" >
             <TextBlock Grid.Row="0" Text="Type" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding KindText, StringFormat='Type: {0}'}" />
             <TextBlock Grid.Row="1" Text="Item UUID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ItemIdText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="1" Grid.Column="1" Text="{Binding ItemIdText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding ItemIdText, StringFormat='Item UUID: {0}'}" />
             <TextBlock Grid.Row="2" Text="Asset UUID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="2" Grid.Column="1" Text="{Binding AssetIdText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding AssetIdText, StringFormat='Asset UUID: {0}'}" />
             <TextBlock Grid.Row="3" Text="Creator" Classes="muted" Margin="0,0,8,4" />
             <Button Grid.Row="3" Grid.Column="1"
                     Classes="chatSender"
@@ -85,7 +86,7 @@
                     IsEnabled="{Binding CanViewCreator}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open creator profile" />
+                    AutomationProperties.Name="{Binding CreatorText, StringFormat='Creator {0}, open profile'}" />
             <TextBlock Grid.Row="4" Text="Owner" Classes="muted" Margin="0,0,8,4" />
             <Button Grid.Row="4" Grid.Column="1"
                     Classes="chatSender"
@@ -94,13 +95,13 @@
                     IsEnabled="{Binding CanViewOwner}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open owner profile" />
+                    AutomationProperties.Name="{Binding OwnerText, StringFormat='Owner {0}, open profile'}" />
             <TextBlock Grid.Row="5" Text="Created" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="5" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding CreatedText, StringFormat='Created: {0}'}" />
             <TextBlock Grid.Row="6" Text="Sale" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="6" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="6" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding SaleText, StringFormat='Sale: {0}'}" />
             <TextBlock Grid.Row="7" Text="Group members" Classes="muted" Margin="0,0,8,0" />
-            <SelectableTextBlock Grid.Row="7" Grid.Column="1" Text="{Binding GroupRightsText}" />
+            <views:FactText Grid.Row="7" Grid.Column="1" Text="{Binding GroupRightsText}" AutomationProperties.Name="{Binding GroupRightsText, StringFormat='Group members: {0}'}" />
           </Grid>
         </Border>
 
@@ -110,28 +111,28 @@
           <Border Classes="panel" Padding="10">
             <StackPanel Spacing="4">
               <TextBlock Text="You can" FontWeight="SemiBold" />
-              <CheckBox Content="Modify" IsChecked="{Binding OwnerModify, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Modify" IsChecked="{Binding OwnerModify, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="You can modify" />
-              <CheckBox Content="Copy" IsChecked="{Binding OwnerCopy, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Copy" IsChecked="{Binding OwnerCopy, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="You can copy" />
-              <CheckBox Content="Transfer" IsChecked="{Binding OwnerTransfer, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Transfer" IsChecked="{Binding OwnerTransfer, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="You can transfer" />
             </StackPanel>
           </Border>
           <Border Grid.Column="1" Classes="panel" Padding="10">
             <StackPanel Spacing="4">
               <TextBlock Text="Next owner can" FontWeight="SemiBold" />
-              <CheckBox Content="Modify" IsChecked="{Binding NextModify, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Modify" IsChecked="{Binding NextModify, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="Next owner can modify" />
-              <CheckBox Content="Copy" IsChecked="{Binding NextCopy, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Copy" IsChecked="{Binding NextCopy, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="Next owner can copy" />
-              <CheckBox Content="Transfer" IsChecked="{Binding NextTransfer, Mode=TwoWay}"
-                        IsEnabled="{Binding CanEdit}"
+              <views:FactCheckBox Content="Transfer" IsChecked="{Binding NextTransfer, Mode=TwoWay}"
+                        views:Facts.CanChange="{Binding CanEdit}"
                         AutomationProperties.Name="Next owner can transfer" />
             </StackPanel>
           </Border>

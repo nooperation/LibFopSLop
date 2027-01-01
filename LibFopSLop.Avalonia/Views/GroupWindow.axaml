@@ -93,7 +93,7 @@
     <TabControl x:Name="Tabs" Classes="viewerTabs"
                 SelectionChanged="OnTabSelectionChanged"
                 AutomationProperties.Name="Group sections">
-      <TabItem x:Name="GeneralTab" Header="General" AutomationProperties.Name="Group general tab">
+      <TabItem x:Name="GeneralTab" Header="General">
         <ScrollViewer>
           <Grid Margin="0,14,0,0" ColumnDefinitions="3*,2*" ColumnSpacing="14">
             <StackPanel Spacing="12">
@@ -204,7 +204,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem x:Name="MembersTab" Header="Members" AutomationProperties.Name="Group members tab">
+      <TabItem x:Name="MembersTab" Header="Members">
         <Grid Margin="0,14,0,0" RowDefinitions="3*,2*" RowSpacing="12">
           <Border Classes="section">
             <DockPanel>
@@ -358,7 +358,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem x:Name="RolesTab" Header="Roles" AutomationProperties.Name="Group roles tab">
+      <TabItem x:Name="RolesTab" Header="Roles">
         <Grid Margin="0,14,0,0" ColumnDefinitions="2*,3*" ColumnSpacing="14">
           <Border Classes="section">
             <DockPanel>
@@ -404,15 +404,15 @@
                 <StackPanel DataContext="{Binding SelectedEditor}" x:DataType="vm:GroupRoleEditor" Spacing="8" Margin="0,0,14,0">
                   <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
                     <TextBlock Text="Name" VerticalAlignment="Center" />
-                    <TextBox Grid.Column="1" Text="{Binding Name, Mode=TwoWay}" IsEnabled="{Binding CanEditName}" MaxLength="20" AutomationProperties.Name="Role name" />
+                    <TextBox Grid.Column="1" Text="{Binding Name, Mode=TwoWay}" views:Facts.CanChange="{Binding CanEditName}" MaxLength="20" AutomationProperties.Name="Role name" />
                     <TextBlock Grid.Row="1" Text="Title" VerticalAlignment="Center" />
-                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Title, Mode=TwoWay}" IsEnabled="{Binding CanEditTitle}" MaxLength="20" AutomationProperties.Name="Role title"
+                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Title, Mode=TwoWay}" views:Facts.CanChange="{Binding CanEditTitle}" MaxLength="20" AutomationProperties.Name="Role title"
                              AutomationProperties.HelpText="Shown over the heads of members who wear this title." />
                     <TextBlock Grid.Row="2" Text="Description" VerticalAlignment="Top" Margin="0,6,0,0" />
-                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Description, Mode=TwoWay}" IsEnabled="{Binding CanEditDescription}" MaxLength="254"
+                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Description, Mode=TwoWay}" views:Facts.CanChange="{Binding CanEditDescription}" MaxLength="254"
                              TextWrapping="Wrap" MinHeight="60" AutomationProperties.Name="Role description" />
                   </Grid>
-                  <CheckBox Content="Everyone may see who has this role" IsChecked="{Binding MembersVisible, Mode=TwoWay}" IsEnabled="{Binding CanEditVisibility}" />
+                  <views:FactCheckBox Content="Everyone may see who has this role" IsChecked="{Binding MembersVisible, Mode=TwoWay}" views:Facts.CanChange="{Binding CanEditVisibility}" />
                   <TextBlock Text="Abilities" Classes="sectionTitle" />
                   <ItemsControl ItemsSource="{Binding AbilityGroups}" AutomationProperties.Name="Abilities of this role">
                     <ItemsControl.ItemTemplate>
@@ -422,7 +422,7 @@
                           <ItemsControl ItemsSource="{Binding Abilities}">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate x:DataType="vm:GroupAbilityOption">
-                                <CheckBox Content="{Binding Name}" IsChecked="{Binding IsOn, Mode=TwoWay}" IsEnabled="{Binding IsEnabled}" Margin="0,1" />
+                                <views:FactCheckBox Content="{Binding Name}" IsChecked="{Binding IsOn, Mode=TwoWay}" views:Facts.CanChange="{Binding IsEnabled}" Margin="0,1" />
                               </DataTemplate>
                             </ItemsControl.ItemTemplate>
                           </ItemsControl>
@@ -437,7 +437,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem x:Name="BansTab" Header="Ban list" AutomationProperties.Name="Group ban list tab">
+      <TabItem x:Name="BansTab" Header="Ban list">
         <Border Classes="section" Margin="0,14,0,0">
           <DockPanel>
             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8" ItemSpacing="6" LineSpacing="6">
@@ -465,7 +465,7 @@
         </Border>
       </TabItem>
 
-      <TabItem x:Name="NoticesTab" Header="Notices" AutomationProperties.Name="Group notices tab">
+      <TabItem x:Name="NoticesTab" Header="Notices">
         <Grid Margin="0,14,0,0" ColumnDefinitions="2*,3*" ColumnSpacing="14">
           <Border Classes="section">
             <DockPanel>
@@ -641,7 +641,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem x:Name="ExperiencesTab" Header="Experiences" AutomationProperties.Name="Group experiences tab">
+      <TabItem x:Name="ExperiencesTab" Header="Experiences">
         <Grid Margin="0,14,0,0" ColumnDefinitions="2*,3*" ColumnSpacing="14">
           <Border Classes="section">
             <DockPanel>

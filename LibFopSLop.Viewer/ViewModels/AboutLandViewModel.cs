@@ -768,7 +768,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 AccessSummary = AllowedResidents.Count == 0 && BannedResidents.Count == 0
-                    ? "No access or ban entries."
+                    ? CanManageAccess || CanManageBans ? "No access or ban entries." : "The region shows no allowed or banned residents here. It may show them only to who manages the land."
                     : $"{AllowedResidents.Count} allowed and {BannedResidents.Count} banned resident{(BannedResidents.Count == 1 ? string.Empty : "s")}.";
             }
             catch (Exception) when (token.IsCancellationRequested == false)

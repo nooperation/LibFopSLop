@@ -90,7 +90,7 @@
     </StackPanel>
 
     <TabControl AutomationProperties.Name="Profile sections">
-      <TabItem Header="About" AutomationProperties.Name="About tab">
+      <TabItem Header="About">
         <ScrollViewer>
           <Grid Margin="8" ColumnDefinitions="196,*">
             <StackPanel Width="184" Spacing="6" Margin="0,0,14,0">
@@ -218,7 +218,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Groups" AutomationProperties.Name="Groups tab">
+      <TabItem Header="Groups">
         <DockPanel Margin="8">
           <TextBlock DockPanel.Dock="Top"
                      Text="{Binding GroupsSummary}"
@@ -291,7 +291,7 @@
         </DockPanel>
       </TabItem>
 
-      <TabItem Header="Picks" AutomationProperties.Name="Picks tab">
+      <TabItem Header="Picks">
         <DockPanel Margin="8">
           <TextBlock DockPanel.Dock="Top" Text="{Binding PicksSummary}" Classes="muted" Margin="0,0,0,8" />
           <Grid ColumnDefinitions="270,*">
@@ -353,7 +353,7 @@
         </DockPanel>
       </TabItem>
 
-      <TabItem x:Name="ClassifiedsTab" Header="Classifieds" AutomationProperties.Name="Classifieds tab" DataContext="{Binding Classifieds}"
+      <TabItem x:Name="ClassifiedsTab" Header="Classifieds" DataContext="{Binding Classifieds}"
                x:DataType="vm:ProfileClassifiedsViewModel">
         <DockPanel Margin="8">
           <TextBlock DockPanel.Dock="Top" Text="{Binding Summary}" Classes="muted" Margin="0,0,0,8" TextWrapping="Wrap"
@@ -409,7 +409,7 @@
         </DockPanel>
       </TabItem>
 
-      <TabItem Header="First Life" AutomationProperties.Name="First life tab">
+      <TabItem Header="First Life">
         <ScrollViewer>
           <DockPanel Margin="8">
             <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
@@ -459,7 +459,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Notes" AutomationProperties.Name="Notes tab">
+      <TabItem Header="Notes">
         <DockPanel Margin="8">
           <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,8">
             <TextBlock Text="Private notes are visible only to you." Classes="muted" />

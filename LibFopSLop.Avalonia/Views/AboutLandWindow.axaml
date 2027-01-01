@@ -58,7 +58,7 @@
     </Border>
 
     <TabControl x:Name="Tabs" Classes="viewerTabs" AutomationProperties.Name="Land sections">
-      <TabItem Header="General" AutomationProperties.Name="General land information">
+      <TabItem Header="General">
         <ScrollViewer>
           <Grid Margin="0,14,0,0" ColumnDefinitions="3*,2*" ColumnSpacing="14">
             <StackPanel Spacing="12">
@@ -125,7 +125,7 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Covenant" AutomationProperties.Name="Covenant tab">
+      <TabItem Header="Covenant">
         <Grid Margin="0,14,0,0" RowDefinitions="Auto,Auto,*" RowSpacing="8">
           <TextBlock Text="{Binding CovenantSummary}" Classes="sectionTitle" />
           <TextBlock Grid.Row="1" Text="{Binding CovenantStatus}" AutomationProperties.LiveSetting="Polite" Classes="muted" TextWrapping="Wrap" />
@@ -138,7 +138,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem Header="Objects" AutomationProperties.Name="Objects tab">
+      <TabItem Header="Objects">
         <Border Classes="section" Margin="0,14,0,0">
           <DockPanel>
             <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
@@ -206,52 +206,52 @@
         </Border>
       </TabItem>
 
-      <TabItem Header="Options" AutomationProperties.Name="Options tab">
+      <TabItem Header="Options">
         <ScrollViewer>
           <StackPanel Margin="0,14,0,0" Spacing="12">
-            <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeParcelOptions}">
               <StackPanel Spacing="10">
                 <TextBlock Text="Allow other Residents to:" Classes="sectionTitle" />
                 <Grid ColumnDefinitions="220,110,110" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
                   <TextBlock Text="Edit terrain" Classes="muted" VerticalAlignment="Center" />
-                  <CheckBox Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowTerraform, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowTerraform, Mode=TwoWay}"
                             AutomationProperties.Name="Everyone can edit terrain" />
                   <TextBlock Grid.Row="1" Text="Fly" Classes="muted" VerticalAlignment="Center" />
-                  <CheckBox Grid.Row="1" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowFly, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="1" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowFly, Mode=TwoWay}"
                             AutomationProperties.Name="Everyone can fly" />
                   <TextBlock Grid.Row="2" Text="Build" Classes="muted" VerticalAlignment="Center" />
-                  <CheckBox Grid.Row="2" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowBuildEveryone, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="2" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowBuildEveryone, Mode=TwoWay}"
                             AutomationProperties.Name="Everyone can build" />
-                  <CheckBox Grid.Row="2" Grid.Column="2" Content="Group" IsChecked="{Binding AllowBuildGroup, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="2" Grid.Column="2" Content="Group" IsChecked="{Binding AllowBuildGroup, Mode=TwoWay}"
                             AutomationProperties.Name="Group can build" />
                   <TextBlock Grid.Row="3" Text="Object entry" Classes="muted" VerticalAlignment="Center" />
-                  <CheckBox Grid.Row="3" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowObjectEntryEveryone, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="3" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowObjectEntryEveryone, Mode=TwoWay}"
                             AutomationProperties.Name="Everyone can move objects in" />
-                  <CheckBox Grid.Row="3" Grid.Column="2" Content="Group" IsChecked="{Binding AllowObjectEntryGroup, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="3" Grid.Column="2" Content="Group" IsChecked="{Binding AllowObjectEntryGroup, Mode=TwoWay}"
                             AutomationProperties.Name="Group can move objects in" />
                   <TextBlock Grid.Row="4" Text="Run scripts" Classes="muted" VerticalAlignment="Center" />
-                  <CheckBox Grid.Row="4" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowScriptsEveryone, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="4" Grid.Column="1" Content="Everyone" IsChecked="{Binding AllowScriptsEveryone, Mode=TwoWay}"
                             AutomationProperties.Name="Everyone can run scripts" />
-                  <CheckBox Grid.Row="4" Grid.Column="2" Content="Group" IsChecked="{Binding AllowScriptsGroup, Mode=TwoWay}"
+                  <views:FactCheckBox Grid.Row="4" Grid.Column="2" Content="Group" IsChecked="{Binding AllowScriptsGroup, Mode=TwoWay}"
                             AutomationProperties.Name="Group can run scripts" />
                 </Grid>
               </StackPanel>
             </Border>
 
-            <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeParcelOptions}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Safety and listing" Classes="sectionTitle" />
                 <WrapPanel Orientation="Horizontal">
-                  <CheckBox Content="Safe (no damage)" IsChecked="{Binding Safe, Mode=TwoWay}"
+                  <views:FactCheckBox Content="Safe (no damage)" IsChecked="{Binding Safe, Mode=TwoWay}"
                             Margin="0,0,22,6" AutomationProperties.Name="Safe no damage" />
-                  <CheckBox Content="No Pushing" IsChecked="{Binding NoPushing, Mode=TwoWay}"
+                  <views:FactCheckBox Content="No Pushing" IsChecked="{Binding NoPushing, Mode=TwoWay}"
                             Margin="0,0,22,6" AutomationProperties.Name="No pushing" />
-                  <CheckBox Content="Moderate Content" IsChecked="{Binding ModerateContent, Mode=TwoWay}"
+                  <views:FactCheckBox Content="Moderate Content" IsChecked="{Binding ModerateContent, Mode=TwoWay}"
                             Margin="0,0,22,6" AutomationProperties.Name="Moderate content" />
                 </WrapPanel>
-                <CheckBox Content="Show Place in Search (L$30/week)"
+                <views:FactCheckBox Content="Show Place in Search (L$30/week)"
                           IsChecked="{Binding ShowInSearch, Mode=TwoWay}" />
-                <CheckBox Content="Avatars on other parcels can see and chat with avatars on this parcel"
+                <views:FactCheckBox Content="Avatars on other parcels can see and chat with avatars on this parcel"
                           IsChecked="{Binding SeeAvatars, Mode=TwoWay}"
                           AutomationProperties.Name="Avatars on other parcels can see and chat with avatars on this parcel" />
               </StackPanel>
@@ -263,7 +263,7 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Snapshot UUID" VerticalAlignment="Center" />
                   <TextBox Text="{Binding SnapshotIdText, Mode=TwoWay}" Width="330"
-                           IsEnabled="{Binding CanChangeParcelOptions}"
+                           views:Facts.CanChange="{Binding CanChangeParcelOptions}"
                            AutomationProperties.Name="Parcel snapshot UUID" />
                 </StackPanel>
                 <TextBlock Text="{Binding LandingPointText, StringFormat='Landing point: {0}'}"
@@ -280,9 +280,9 @@
                 </WrapPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <TextBlock Text="Teleport routing" VerticalAlignment="Center" />
-                  <ComboBox ItemsSource="{Binding TeleportRoutingOptions}"
+                  <views:FactComboBox ItemsSource="{Binding TeleportRoutingOptions}"
                             SelectedIndex="{Binding LandingTypeIndex, Mode=TwoWay}"
-                            IsEnabled="{Binding CanChangeLandingPoint}"
+                            views:Facts.CanChange="{Binding CanChangeLandingPoint}"
                             MinWidth="160"
                             AutomationProperties.Name="Teleport routing" />
                 </StackPanel>
@@ -292,9 +292,9 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Media" AutomationProperties.Name="Media tab">
+      <TabItem Header="Media">
         <ScrollViewer>
-          <Border Classes="section" Margin="0,14,0,0" IsEnabled="{Binding CanChangeMedia}">
+          <Border Classes="section" Margin="0,14,0,0" views:Facts.CanChange="{Binding CanChangeMedia}">
             <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
               <TextBlock Text="Media type" Classes="muted" VerticalAlignment="Center" />
               <TextBox Grid.Column="1" Text="{Binding MediaType, Mode=TwoWay}"
@@ -309,7 +309,7 @@
               <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MediaTextureIdText, Mode=TwoWay}"
                        AutomationProperties.Name="Parcel media replacement texture UUID" />
               <TextBlock Grid.Row="4" Text="Auto scale" Classes="muted" VerticalAlignment="Center" />
-              <CheckBox Grid.Row="4" Grid.Column="1" Content="Scale the media to fit the parcel texture"
+              <views:FactCheckBox Grid.Row="4" Grid.Column="1" Content="Scale the media to fit the parcel texture"
                         IsChecked="{Binding MediaAutoScale, Mode=TwoWay}" />
               <TextBlock Grid.Row="5" Text="Size" Classes="muted" VerticalAlignment="Center" />
               <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Spacing="8">
@@ -321,7 +321,7 @@
                 <TextBlock Text="pixels; leave 0 for the default size." Classes="muted" VerticalAlignment="Center" />
               </StackPanel>
               <TextBlock Grid.Row="6" Text="Options" Classes="muted" VerticalAlignment="Center" />
-              <CheckBox Grid.Row="6" Grid.Column="1" Content="Loop"
+              <views:FactCheckBox Grid.Row="6" Grid.Column="1" Content="Loop"
                         IsChecked="{Binding MediaLoop, Mode=TwoWay}"
                         AutomationProperties.Name="Loop parcel media" />
               <TextBlock Grid.Row="7" Grid.Column="1"
@@ -332,10 +332,10 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Sound" AutomationProperties.Name="Sound tab">
+      <TabItem Header="Sound">
         <ScrollViewer>
           <StackPanel Margin="0,14,0,0" Spacing="12">
-            <Border Classes="section" IsEnabled="{Binding CanChangeMedia}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeMedia}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Parcel music stream" Classes="sectionTitle" />
                 <TextBox Text="{Binding MusicUrl, Mode=TwoWay}"
@@ -344,35 +344,35 @@
                            Classes="muted" FontSize="{DynamicResource Text12}" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
-            <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeParcelOptions}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Sound" Classes="sectionTitle" />
-                <CheckBox Content="Restrict gesture and object sounds to this parcel"
+                <views:FactCheckBox Content="Restrict gesture and object sounds to this parcel"
                           IsChecked="{Binding SoundLocal, Mode=TwoWay}"
                           AutomationProperties.Name="Restrict gesture and object sounds to this parcel" />
                 <TextBlock Text="Avatar sounds" FontWeight="SemiBold" Margin="0,4,0,0" />
                 <WrapPanel Orientation="Horizontal">
-                  <CheckBox Content="Everyone" IsChecked="{Binding AllowAnyAvatarSounds, Mode=TwoWay}"
+                  <views:FactCheckBox Content="Everyone" IsChecked="{Binding AllowAnyAvatarSounds, Mode=TwoWay}"
                             Margin="0,0,22,0" AutomationProperties.Name="Allow avatar sounds from everyone" />
-                  <CheckBox Content="Group" IsChecked="{Binding AllowGroupAvatarSounds, Mode=TwoWay}"
+                  <views:FactCheckBox Content="Group" IsChecked="{Binding AllowGroupAvatarSounds, Mode=TwoWay}"
                             AutomationProperties.Name="Allow avatar sounds from group members" />
                 </WrapPanel>
               </StackPanel>
             </Border>
-            <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeParcelOptions}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Voice" Classes="sectionTitle" />
-                <CheckBox Content="Enable Voice" IsChecked="{Binding VoiceEnabled, Mode=TwoWay}"
+                <views:FactCheckBox Content="Enable Voice" IsChecked="{Binding VoiceEnabled, Mode=TwoWay}"
                           AutomationProperties.Name="Enable voice on this parcel" />
-                <CheckBox Content="Restrict Voice to this parcel"
+                <views:FactCheckBox Content="Restrict Voice to this parcel"
                           IsChecked="{Binding VoiceRestrictedToParcel, Mode=TwoWay}"
                           AutomationProperties.Name="Restrict voice to this parcel" />
               </StackPanel>
             </Border>
-            <Border Classes="section" IsEnabled="{Binding CanChangeParcelOptions}">
+            <Border Classes="section" views:Facts.CanChange="{Binding CanChangeParcelOptions}">
               <StackPanel Spacing="8">
                 <TextBlock Text="Media" Classes="sectionTitle" />
-                <CheckBox Content="Restrict media on a prim (MOAP) to this parcel"
+                <views:FactCheckBox Content="Restrict media on a prim (MOAP) to this parcel"
                           IsChecked="{Binding ObscureMoap, Mode=TwoWay}" />
               </StackPanel>
             </Border>
@@ -380,27 +380,28 @@
         </ScrollViewer>
       </TabItem>
 
-      <TabItem Header="Access" AutomationProperties.Name="Access tab">
+      <TabItem Header="Access">
         <Grid Margin="0,14,0,0" RowDefinitions="Auto,*" ColumnDefinitions="*,*" RowSpacing="12" ColumnSpacing="12">
-          <Border Grid.ColumnSpan="2" Classes="section">
+          <Border Grid.ColumnSpan="2" Classes="section" views:Facts.CanChange="{Binding CanManageAccess}">
             <StackPanel Spacing="4">
-              <CheckBox Content="Anyone can visit (otherwise ban lines are shown)" IsChecked="{Binding IsPublicAccess, Mode=TwoWay}"
-                        IsEnabled="{Binding CanManageAccess}" />
+              <views:FactCheckBox Content="Anyone can visit (otherwise ban lines are shown)" IsChecked="{Binding IsPublicAccess, Mode=TwoWay}" />
               <WrapPanel Margin="26,0,0,0">
-                <CheckBox Content="Must be 18 or older" IsChecked="{Binding NeedsAge, Mode=TwoWay}" IsEnabled="{Binding CanLimitVisitors}" Margin="0,0,18,0" />
-                <CheckBox Content="Must have payment info on file" IsChecked="{Binding NeedsPaymentInfo, Mode=TwoWay}" IsEnabled="{Binding CanLimitVisitors}" />
+                <views:FactCheckBox Content="Must be 18 or older" IsChecked="{Binding NeedsAge, Mode=TwoWay}" IsEnabled="{Binding HasVisitorLimits}" Margin="0,0,18,0" />
+                <views:FactCheckBox Content="Must have payment info on file" IsChecked="{Binding NeedsPaymentInfo, Mode=TwoWay}" IsEnabled="{Binding HasVisitorLimits}" />
               </WrapPanel>
-              <CheckBox Content="{Binding AllowGroupText}" IsChecked="{Binding AllowsGroup, Mode=TwoWay}" IsEnabled="{Binding CanAllowGroup}" />
+              <views:FactCheckBox Content="{Binding AllowGroupText}" IsChecked="{Binding AllowsGroup, Mode=TwoWay}" IsEnabled="{Binding HasGroup}" />
               <StackPanel Orientation="Horizontal" Spacing="10">
-                <CheckBox Content="Sell passes" IsChecked="{Binding SellsPasses, Mode=TwoWay}" IsEnabled="{Binding CanSellPasses}" />
+                <views:FactCheckBox Content="Sell passes" IsChecked="{Binding SellsPasses, Mode=TwoWay}" IsEnabled="{Binding HasPasses}" />
                 <TextBlock Text="L$" VerticalAlignment="Center" />
                 <NumericUpDown Value="{Binding PassPrice, Mode=TwoWay}" Minimum="0" Maximum="500" Increment="1" FormatString="0" Width="120"
-                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Pass price in Linden dollars" />
+                               IsEnabled="{Binding HasPassPrice}" AutomationProperties.Name="Pass price in Linden dollars" />
                 <TextBlock Text="Hours" VerticalAlignment="Center" />
                 <NumericUpDown Value="{Binding PassHours, Mode=TwoWay}" Minimum="0" Maximum="24" Increment="0.25" FormatString="0.##" Width="120"
-                               IsEnabled="{Binding CanSetPass}" AutomationProperties.Name="Hours a pass is good for" />
+                               IsEnabled="{Binding HasPassPrice}" AutomationProperties.Name="Hours a pass is good for" />
               </StackPanel>
-              <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="{DynamicResource Text12}" />
+              <TextBlock Text="Saved with the button below. The two lists change at once." Classes="muted" FontSize="{DynamicResource Text12}"
+                         IsVisible="{Binding CanManageAccess}" />
+              <TextBlock Text="{Binding AccessSummary}" Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
           <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,*" ColumnSpacing="12">
@@ -446,7 +447,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem Header="Experiences" AutomationProperties.Name="Experiences tab">
+      <TabItem Header="Experiences">
         <Grid Margin="0,14,0,0" ColumnDefinitions="2*,3*" ColumnSpacing="14">
           <Border Classes="section">
             <ListBox ItemsSource="{Binding Experiences}"
@@ -475,7 +476,7 @@
         </Grid>
       </TabItem>
 
-      <TabItem Header="Environment" AutomationProperties.Name="Environment tab">
+      <TabItem Header="Environment">
         <Border Classes="section" Margin="0,14,0,0">
           <StackPanel Spacing="8">
             <TextBlock Text="Parcel environment" Classes="sectionTitle" />

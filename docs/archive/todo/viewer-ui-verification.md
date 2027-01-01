@@ -40,6 +40,17 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **Facts that can be read** (FR1-FR5, 2027-01-01). About Land, object and item properties and group roles, in Dore.
+  - FR1. What a visitor may not change was disabled: pale, left out by the Tab key, and its text could not be copied, so the rules of the land were out of
+    reach without a mouse. `Facts.CanChange` (`Views/Facts.cs`) leaves it readable: fields are read-only, check boxes and choices take the focus, say
+    "Read-only" and keep their value. They stand on grey instead of white. `IsEnabled` stays for what has no meaning at the moment.
+  - FR2. The flags and permissions in the object properties refused the focus altogether. They are facts too.
+  - FR3. Values beside a label were stops of the Tab key that said only "0, 0, 0". The peer of a text ignores `AutomationProperties.Name`; `FactText` says
+    "Position: 0, 0, 0". The links to the owner and the creator say who it is.
+  - FR4. Tabs were named "Covenant tab", which is heard as "Covenant tab, tab". 26 names removed.
+  - FR5. About Land told visitors "No access or ban entries", which it cannot know; it says that the region may not show them.
+  - Seen in the tree that Windows gives to screen readers. Not tried: an item that may not be changed, sounds and animations, and a real screen reader.
+    The gesture window and the check boxes of the object editor still disable what may not be changed.
 - **The same answer twice, and refused numbers** (RN1-RN3, 2027-01-01). Found in the object editor, in Dore with a worn object.
   - RN1. Who pressed a button again and got the same answer heard nothing, since the text of the status line did not change. Status lines are written with
     `LiveRegions.Show`, which tells an unchanged text again within a second of a command: a button, Enter, Space or Delete outside a text field, a function

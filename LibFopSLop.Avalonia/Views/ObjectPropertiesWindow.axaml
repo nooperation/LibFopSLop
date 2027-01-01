@@ -51,21 +51,21 @@
       <StackPanel Spacing="10">
         <StackPanel Spacing="3">
           <TextBlock Text="Name" FontWeight="SemiBold" />
-          <SelectableTextBlock Text="{Binding NameText}" TextWrapping="Wrap" />
+          <views:FactText Text="{Binding NameText}" TextWrapping="Wrap" AutomationProperties.Name="{Binding NameText, StringFormat='Name: {0}'}" />
         </StackPanel>
         <StackPanel Spacing="3">
           <TextBlock Text="Description" FontWeight="SemiBold" />
-          <SelectableTextBlock Text="{Binding DescriptionText}" TextWrapping="Wrap" />
+          <views:FactText Text="{Binding DescriptionText}" TextWrapping="Wrap" AutomationProperties.Name="{Binding DescriptionText, StringFormat='Description: {0}'}" />
         </StackPanel>
 
         <Border Classes="panel" Padding="10">
           <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
             <TextBlock Grid.Row="0" Text="Kind" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="0" Grid.Column="1" Text="{Binding KindText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding KindText, StringFormat='Kind: {0}'}" />
             <TextBlock Grid.Row="1" Text="Object UUID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="1" Grid.Column="1" Text="{Binding ObjectIdText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="1" Grid.Column="1" Text="{Binding ObjectIdText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding ObjectIdText, StringFormat='Object UUID: {0}'}" />
             <TextBlock Grid.Row="2" Text="Local ID" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="2" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="2" Grid.Column="1" Text="{Binding LocalIdText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding LocalIdText, StringFormat='Local ID: {0}'}" />
             <TextBlock Grid.Row="3" Text="Owner" Classes="muted" Margin="0,0,8,4" />
             <Button Grid.Row="3" Grid.Column="1"
                     Classes="chatSender"
@@ -74,7 +74,7 @@
                     IsEnabled="{Binding CanViewOwner}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open owner profile" />
+                    AutomationProperties.Name="{Binding OwnerText, StringFormat='Owner {0}, open profile'}" />
             <TextBlock Grid.Row="4" Text="Creator" Classes="muted" Margin="0,0,8,4" />
             <Button Grid.Row="4" Grid.Column="1"
                     Classes="chatSender"
@@ -83,25 +83,25 @@
                     IsEnabled="{Binding CanViewCreator}"
                     HorizontalAlignment="Left"
                     Margin="0,0,0,4"
-                    AutomationProperties.Name="Open creator profile" />
+                    AutomationProperties.Name="{Binding CreatorText, StringFormat='Creator {0}, open profile'}" />
             <TextBlock Grid.Row="5" Text="Group" Classes="muted" Margin="0,0,8,4" />
             <views:ObjectGroupPanel x:Name="GroupPanel" Grid.Row="5" Grid.Column="1" Margin="0,0,0,4" />
             <TextBlock Grid.Row="6" Text="Region" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="6" Grid.Column="1" Text="{Binding RegionText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="6" Grid.Column="1" Text="{Binding RegionText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding RegionText, StringFormat='Region: {0}'}" />
             <TextBlock Grid.Row="7" Text="Position" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="7" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="7" Grid.Column="1" Text="{Binding PositionText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding PositionText, StringFormat='Position: {0}'}" />
             <TextBlock Grid.Row="8" Text="Click action" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="8" Grid.Column="1" Text="{Binding ClickActionText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="8" Grid.Column="1" Text="{Binding ClickActionText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding ClickActionText, StringFormat='Click action: {0}'}" />
             <TextBlock Grid.Row="9" Text="Touch text" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="9" Grid.Column="1" Text="{Binding TouchText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="9" Grid.Column="1" Text="{Binding TouchText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding TouchText, StringFormat='Touch text: {0}'}" />
             <TextBlock Grid.Row="10" Text="Sit text" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="10" Grid.Column="1" Text="{Binding SitText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="10" Grid.Column="1" Text="{Binding SitText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding SitText, StringFormat='Sit text: {0}'}" />
             <TextBlock Grid.Row="11" Text="Sale" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="11" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="11" Grid.Column="1" Text="{Binding SaleText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding SaleText, StringFormat='Sale: {0}'}" />
             <TextBlock Grid.Row="12" Text="Created" Classes="muted" Margin="0,0,8,4" />
-            <SelectableTextBlock Grid.Row="12" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" />
+            <views:FactText Grid.Row="12" Grid.Column="1" Text="{Binding CreatedText}" Margin="0,0,0,4" AutomationProperties.Name="{Binding CreatedText, StringFormat='Created: {0}'}" />
             <TextBlock Grid.Row="13" Text="Attachment item UUID" Classes="muted" Margin="0,0,8,0" />
-            <SelectableTextBlock Grid.Row="13" Grid.Column="1" Text="{Binding AttachmentItemIdText}" />
+            <views:FactText Grid.Row="13" Grid.Column="1" Text="{Binding AttachmentItemIdText}" AutomationProperties.Name="{Binding AttachmentItemIdText, StringFormat='Attachment item UUID: {0}'}" />
           </Grid>
         </Border>
 
@@ -109,29 +109,29 @@
           <StackPanel Spacing="10">
             <TextBlock Text="Flags" FontWeight="SemiBold" />
             <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="4">
-              <CheckBox Content="Scripted" IsChecked="{Binding FlagScripted, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Content="Scripted" IsChecked="{Binding FlagScripted, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Scripted" />
-              <CheckBox Grid.Column="1" Content="Touchable" IsChecked="{Binding FlagTouchable, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Column="1" Content="Touchable" IsChecked="{Binding FlagTouchable, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Touchable" />
-              <CheckBox Grid.Row="1" Content="Takes money" IsChecked="{Binding FlagTakesMoney, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="1" Content="Takes money" IsChecked="{Binding FlagTakesMoney, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Takes money" />
-              <CheckBox Grid.Row="1" Grid.Column="1" Content="Owned by you" IsChecked="{Binding FlagOwnedByYou, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="1" Grid.Column="1" Content="Owned by you" IsChecked="{Binding FlagOwnedByYou, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Owned by you" />
-              <CheckBox Grid.Row="2" Content="Group-owned" IsChecked="{Binding FlagGroupOwned, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="2" Content="Group-owned" IsChecked="{Binding FlagGroupOwned, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Group-owned" />
-              <CheckBox Grid.Row="2" Grid.Column="1" Content="Temporary" IsChecked="{Binding FlagTemporary, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="2" Grid.Column="1" Content="Temporary" IsChecked="{Binding FlagTemporary, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Temporary" />
-              <CheckBox Grid.Row="3" Content="Phantom" IsChecked="{Binding FlagPhantom, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="3" Content="Phantom" IsChecked="{Binding FlagPhantom, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Phantom" />
-              <CheckBox Grid.Row="3" Grid.Column="1" Content="Physical" IsChecked="{Binding FlagPhysical, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False"
+              <views:FactCheckBox Grid.Row="3" Grid.Column="1" Content="Physical" IsChecked="{Binding FlagPhysical, Mode=OneWay}"
+                        views:Facts.CanChange="False"
                         AutomationProperties.Name="Physical" />
             </Grid>
 
@@ -142,26 +142,26 @@
               <TextBlock Grid.Column="2" Text="Copy" Classes="muted" />
               <TextBlock Grid.Column="3" Text="Transfer" Classes="muted" />
               <TextBlock Grid.Row="1" Text="You" VerticalAlignment="Center" />
-              <CheckBox Grid.Row="1" Grid.Column="1" Content="Modify" IsChecked="{Binding YouCanModify, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can modify" />
-              <CheckBox Grid.Row="1" Grid.Column="2" Content="Copy" IsChecked="{Binding YouCanCopy, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can copy" />
-              <CheckBox Grid.Row="1" Grid.Column="3" Content="Transfer" IsChecked="{Binding YouCanTransfer, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="You can transfer" />
+              <views:FactCheckBox Grid.Row="1" Grid.Column="1" Content="Modify" IsChecked="{Binding YouCanModify, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="You can modify" />
+              <views:FactCheckBox Grid.Row="1" Grid.Column="2" Content="Copy" IsChecked="{Binding YouCanCopy, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="You can copy" />
+              <views:FactCheckBox Grid.Row="1" Grid.Column="3" Content="Transfer" IsChecked="{Binding YouCanTransfer, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="You can transfer" />
               <TextBlock Grid.Row="2" Text="Everyone" VerticalAlignment="Center" />
-              <CheckBox Grid.Row="2" Grid.Column="1" Content="Modify" IsChecked="{Binding EveryoneCanModify, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can modify" />
-              <CheckBox Grid.Row="2" Grid.Column="2" Content="Copy" IsChecked="{Binding EveryoneCanCopy, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can copy" />
-              <CheckBox Grid.Row="2" Grid.Column="3" Content="Transfer" IsChecked="{Binding EveryoneCanTransfer, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Everyone can transfer" />
+              <views:FactCheckBox Grid.Row="2" Grid.Column="1" Content="Modify" IsChecked="{Binding EveryoneCanModify, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Everyone can modify" />
+              <views:FactCheckBox Grid.Row="2" Grid.Column="2" Content="Copy" IsChecked="{Binding EveryoneCanCopy, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Everyone can copy" />
+              <views:FactCheckBox Grid.Row="2" Grid.Column="3" Content="Transfer" IsChecked="{Binding EveryoneCanTransfer, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Everyone can transfer" />
               <TextBlock Grid.Row="3" Text="Next owner" VerticalAlignment="Center" />
-              <CheckBox Grid.Row="3" Grid.Column="1" Content="Modify" IsChecked="{Binding NextOwnerCanModify, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can modify" />
-              <CheckBox Grid.Row="3" Grid.Column="2" Content="Copy" IsChecked="{Binding NextOwnerCanCopy, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can copy" />
-              <CheckBox Grid.Row="3" Grid.Column="3" Content="Transfer" IsChecked="{Binding NextOwnerCanTransfer, Mode=OneWay}"
-                        IsHitTestVisible="False" Focusable="False" AutomationProperties.Name="Next owner can transfer" />
+              <views:FactCheckBox Grid.Row="3" Grid.Column="1" Content="Modify" IsChecked="{Binding NextOwnerCanModify, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Next owner can modify" />
+              <views:FactCheckBox Grid.Row="3" Grid.Column="2" Content="Copy" IsChecked="{Binding NextOwnerCanCopy, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Next owner can copy" />
+              <views:FactCheckBox Grid.Row="3" Grid.Column="3" Content="Transfer" IsChecked="{Binding NextOwnerCanTransfer, Mode=OneWay}"
+                        views:Facts.CanChange="False" AutomationProperties.Name="Next owner can transfer" />
             </Grid>
             <TextBlock Text="Change permissions" FontWeight="SemiBold" Margin="0,8,0,0" />
             <CheckBox x:Name="GroupShareCheck" Content="Share with group"

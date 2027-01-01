@@ -76,10 +76,11 @@ namespace LibFopSLop.Avalonia.ViewModels
             set => ChangeRules(_accessRules with { PassHours = (float)(value ?? (decimal)_accessRules.PassHours) });
         }
 
-        public bool CanLimitVisitors => CanManageAccess && IsPublicAccess;
-        public bool CanSellPasses => CanManageAccess && IsPublicAccess == false;
-        public bool CanSetPass => CanSellPasses && SellsPasses;
-        public bool CanAllowGroup => CanManageAccess && _parcel.GroupId != Guid.Empty;
+        // What has a meaning with the other rules; who may not change them can still read them all
+        public bool HasVisitorLimits => CanManageAccess == false || IsPublicAccess;
+        public bool HasPasses => CanManageAccess == false || IsPublicAccess == false;
+        public bool HasPassPrice => CanManageAccess == false || (HasPasses && SellsPasses);
+        public bool HasGroup => CanManageAccess == false || _parcel.GroupId != Guid.Empty;
         public string AllowGroupText => _accessGroupName.Length == 0 ? "Allow the parcel's group" : $"Allow the group {_accessGroupName}";
 
         private void ChangeRules(ParcelAccessRules rules)
@@ -96,7 +97,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             foreach (var name in new[]
             {
                 nameof(IsPublicAccess), nameof(NeedsPaymentInfo), nameof(NeedsAge), nameof(AllowsGroup), nameof(SellsPasses), nameof(PassPrice),
-                nameof(PassHours), nameof(CanLimitVisitors), nameof(CanSellPasses), nameof(CanSetPass), nameof(CanAllowGroup), nameof(AllowGroupText),
+                nameof(PassHours), nameof(HasVisitorLimits), nameof(HasPasses), nameof(HasPassPrice), nameof(HasGroup), nameof(AllowGroupText),
                 nameof(CanManageAccess), nameof(CanManageBans), nameof(CanChangeAllowed), nameof(CanChangeBanned),
             })
             {
