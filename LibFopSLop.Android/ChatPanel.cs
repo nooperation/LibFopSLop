@@ -21,13 +21,17 @@ using LibFopSLop.Client;
 namespace LibFopSLop.Phone;
 
 /// <summary>One chat: what was said, and the line to write in.</summary>
-internal sealed class ChatPanel : Decorator
+internal sealed class ChatPanel : Decorator, IGoesBack
 {
     private readonly MainViewModel _viewModel;
     private readonly CardStack _cards;
     private readonly ChatMenus _menus;
     private readonly Action _close;
     private static readonly TimeSpan s_together = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan s_shownFound = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Of 100 messages each, for one tap.</summary>
+    private const int MostPagesAtOnce = 5;
 
     private readonly ListBox _lines;
     private readonly TextBox _input;
@@ -41,6 +45,17 @@ internal sealed class ChatPanel : Decorator
     private ConversationViewModel? _shown;
     private bool _isAtEnd = true;
     private bool _hasVoiceButton;
+    private readonly TextBox _find = PhoneStyle.SearchBox("Find in this chat");
+    private readonly Control _writing;
+    private readonly DockPanel _findFoot = new() { HorizontalSpacing = 8, Margin = new Thickness(16, 8), MinHeight = PhoneStyle.TouchHeight, IsVisible = false };
+    private readonly TextBlock _foundCount = PhoneStyle.Text(size: 14);
+    private readonly Button _further;
+    private bool _isFinding;
+    private bool _isLookingFurther;
+
+    /// <summary>What is looked for; empty while the whole chat is shown.</summary>
+    private string _wanted = string.Empty;
+    private IReadOnlyList<ChatMessage> _found = [];
 
     /// <summary>The chat to select again when the page that covers this one is closed: what is typed goes to the selected one.</summary>
     public ConversationViewModel? Covered { get; set; }
@@ -70,7 +85,14 @@ internal sealed class ChatPanel : Decorator
             if (_lines.SelectedItem is ChatMessage message)
             {
                 _lines.SelectedItem = null;
-                ShowMessage(message);
+                if (_wanted.Length > 0)
+                {
+                    StopFinding(message);
+                }
+                else
+                {
+                    ShowMessage(message);
+                }
             }
         };
 
@@ -144,17 +166,45 @@ internal sealed class ChatPanel : Decorator
         writing.Children.Add(input);
 
         var content = new DockPanel();
-        DockPanel.SetDock(writing, Dock.Bottom);
-        DockPanel.SetDock(typing, Dock.Bottom);
-        content.Children.Add(writing);
-        content.Children.Add(typing);
+        var foot = new StackPanel();
+        foot.Children.Add(typing);
+        foot.Children.Add(writing);
+        _writing = foot;
+        _further = PhoneStyle.Button("Look further back", () => _ = LookFurtherAsync());
+        // The keyboard stays as it is
+        _further.Focusable = false;
+        DockPanel.SetDock(_further, Dock.Right);
+        _foundCount.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetLiveSetting(_foundCount, AutomationLiveSetting.Polite);
+        _findFoot.Children.Add(_further);
+        _findFoot.Children.Add(_foundCount);
+        _find.TextChanged += (_, _) => Find();
+        _find.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                // Found already; takes the keyboard away from over the lines
+                TopLevel.GetTopLevel(this)?.FocusManager?.Focus(null);
+            }
+        };
+        DockPanel.SetDock(foot, Dock.Bottom);
+        DockPanel.SetDock(_findFoot, Dock.Bottom);
+        content.Children.Add(foot);
+        content.Children.Add(_findFoot);
         var middle = new Panel();
         middle.Children.Add(_lines);
         middle.Children.Add(empty);
         middle.Children.Add(_older);
         middle.Children.Add(_newest);
         content.Children.Add(middle);
-        Child = PhoneStyle.PageOf(_title, close, content);
+        Child = PhoneStyle.PageOf(_title, () =>
+        {
+            if (GoBack() == false)
+            {
+                close();
+            }
+        }, content);
 
         AttachedToVisualTree += (_, _) =>
         {
@@ -172,6 +222,186 @@ internal sealed class ChatPanel : Decorator
             viewModel.ChatLinkLabelsChanged -= OnLinkLabelsChanged;
             Follow(null);
         };
+    }
+
+    public bool GoBack()
+    {
+        if (_isFinding == false)
+        {
+            return false;
+        }
+
+        StopFinding(null);
+        return true;
+    }
+
+    private void StartFinding()
+    {
+        _isFinding = true;
+        _find.Text = string.Empty;
+        _title.Child = _find;
+        _writing.IsVisible = false;
+        ShowOlder();
+        // After the sheet it was chosen from is gone
+        Dispatcher.UIThread.Post(() => _find.Focus(), DispatcherPriority.Background);
+    }
+
+    /// <param name="message">What to show in the whole chat; the newest when null.</param>
+    private void StopFinding(ChatMessage? message)
+    {
+        _isFinding = false;
+        _find.Text = string.Empty;
+        // At once, and not when the box tells of its change
+        Find();
+        _writing.IsVisible = true;
+        ShowTitle();
+        ShowOlder();
+        if (message is not null)
+        {
+            ShowIn(message);
+        }
+    }
+
+    private void Find()
+    {
+        var wanted = TextFind.Wanted(_isFinding ? _find.Text : null);
+        if (wanted == _wanted)
+        {
+            return;
+        }
+
+        _wanted = wanted;
+        _found = [];
+        if (wanted.Length == 0)
+        {
+            _findFoot.IsVisible = false;
+            _lines.ItemsSource = _shown?.DisplayMessages;
+        }
+        else
+        {
+            ShowFound(isNew: true);
+        }
+
+        ScrollToEnd();
+    }
+
+    private void ShowFound(bool isNew = false)
+    {
+        if (_shown is not { } chat)
+        {
+            return;
+        }
+
+        IReadOnlyList<ChatMessage> found = [.. chat.DisplayMessages.Where(message => TextFind.Has(ShownText(message), _wanted) || TextFind.Has(message.Translation, _wanted))];
+        if (isNew || found.SequenceEqual(_found) == false)
+        {
+            _found = found;
+            _lines.ItemsSource = found;
+        }
+
+        var since = chat.DisplayMessages.Count == 0 ? string.Empty : DayOf(chat.DisplayMessages[0].Timestamp) switch
+        {
+            "Today" => " today",
+            "Yesterday" => " since yesterday",
+            var day => $" since {day}",
+        };
+        _foundCount.Text = $"{(found.Count == 0 ? "Nothing" : found.Count == 1 ? "1 message" : $"{found.Count:N0} messages")} found{since}";
+        _further.IsVisible = chat.HasOlder;
+        _further.IsEnabled = _isLookingFurther == false;
+        _further.Content = _isLookingFurther ? "Looking…" : "Look further back";
+        _findFoot.IsVisible = true;
+    }
+
+    /// <summary>Reads on until something is found, but not for ever.</summary>
+    private async Task LookFurtherAsync()
+    {
+        if (_isLookingFurther || _shown is not { } chat)
+        {
+            return;
+        }
+
+        var wanted = _wanted;
+        var before = _found.Count;
+        _isLookingFurther = true;
+        ShowFound();
+        try
+        {
+            for (var page = 0; page < MostPagesAtOnce && chat.HasOlder && IsSame() && _found.Count <= before; page++)
+            {
+                if (await _viewModel.LoadOlderMessagesAsync(chat).ConfigureAwait(true) == 0)
+                {
+                    break;
+                }
+
+                if (IsSame())
+                {
+                    ShowFound();
+                }
+            }
+        }
+        finally
+        {
+            _isLookingFurther = false;
+        }
+
+        if (_wanted.Length > 0)
+        {
+            ShowFound();
+        }
+
+        if (IsSame() && _found.Count - before is > 0 and var added)
+        {
+            // The newest of those that came; the others stand above it
+            _isAtEnd = false;
+            Dispatcher.UIThread.Post(() => _lines.ScrollIntoView(added - 1), DispatcherPriority.Background);
+        }
+
+        bool IsSame() => ReferenceEquals(chat, _shown) && wanted == _wanted;
+    }
+
+    /// <summary>Shows a line among the others, and for a moment which one it is.</summary>
+    private void ShowIn(ChatMessage message)
+    {
+        _isAtEnd = false;
+        _isPlacing = true;
+        // The list is measured first, then the line has its place, then it can be moved from the edge
+        Dispatcher.UIThread.Post(() =>
+        {
+            _lines.ScrollIntoView(message);
+            Dispatcher.UIThread.Post(() =>
+            {
+                _isPlacing = false;
+                if (_lines.ContainerFromItem(message) is not ContentControl line || _lines.Scroll is not { } scroll)
+                {
+                    return;
+                }
+
+                if (line.TranslatePoint(default, _lines)?.Y is { } top)
+                {
+                    scroll.Offset = scroll.Offset.WithY(Math.Max(0, scroll.Offset.Y + top - scroll.Viewport.Height / 3));
+                }
+
+                line.Background = PhoneStyle.Raised;
+                DispatcherTimer.RunOnce(() => line.ClearValue(TemplatedControl.BackgroundProperty), s_shownFound);
+            }, DispatcherPriority.Background);
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>The words of a line as they stand on the screen, without who said them.</summary>
+    private string ShownText(ChatMessage message)
+    {
+        if (message.IsHistory && message.SenderLabel.Length == 0 && Logged(message) is { } words)
+        {
+            return MessageParts.Text(words.Text, LinksOf(message, words), _viewModel.ChatLinkNames);
+        }
+
+        return MessageParts.Text(message.MessageText, message.Links, _viewModel.ChatLinkNames);
+    }
+
+    private static IEnumerable<SlUrlMatch> LinksOf(ChatMessage message, LoggedChatLine words)
+    {
+        var start = words.TextStart(message.Text);
+        return message.Links.Select(link => link with { Start = link.Start - start });
     }
 
     /// <summary>What can be given besides words. A place only comes into the box: it is sent when the user sends it.</summary>
@@ -235,7 +465,7 @@ internal sealed class ChatPanel : Decorator
             var day = PhoneStyle.Text(DayOf(message.Timestamp), PhoneStyle.Quiet, 13);
             day.HorizontalAlignment = HorizontalAlignment.Center;
             // Under the button that stands over the first line
-            day.Margin = new Thickness(0, before is null && _shown is { HasOlder: true } ? 72 : 12, 0, 4);
+            day.Margin = new Thickness(0, before is null && _isFinding == false && _shown is { HasOlder: true } ? 72 : 12, 0, 4);
             line.Children.Add(day);
             before = null;
         }
@@ -274,10 +504,9 @@ internal sealed class ChatPanel : Decorator
 
         if (logged is { } words)
         {
-            var start = words.TextStart(message.Text);
-            foreach (var part in MessageParts.Of(words.Text, message.Links.Select(link => link with { Start = link.Start - start }), _viewModel.ChatLinkNames))
+            foreach (var part in MessageParts.Of(words.Text, LinksOf(message, words), _viewModel.ChatLinkNames))
             {
-                Add(text, part.Text, part.IsLink);
+                AddMarked(text, part.Text, part.IsLink);
             }
         }
         else
@@ -291,7 +520,10 @@ internal sealed class ChatPanel : Decorator
         if (message.Translation.Length > 0)
         {
             content.Children.Add(text);
-            content.Children.Add(PhoneStyle.Text(message.Translation, PhoneStyle.Quiet, 14));
+            var translation = PhoneStyle.Text(brush: PhoneStyle.Quiet, size: 14);
+            translation.Inlines = [];
+            AddMarked(translation, message.Translation);
+            content.Children.Add(translation);
             content.Children.Add(foot);
         }
         else
@@ -315,20 +547,37 @@ internal sealed class ChatPanel : Decorator
         {
             foreach (var part in MessageParts.Of(message.MessageText, message.Links, _viewModel.ChatLinkNames))
             {
-                Add(block, part.Text, part.IsLink);
+                AddMarked(block, part.Text, part.IsLink);
             }
         }
 
-        void Add(TextBlock block, string part, bool isLink = false)
+        void AddMarked(TextBlock block, string part, bool isLink = false)
         {
-            if (part.Length > 0)
+            foreach (var (piece, isFound) in TextFind.Split(part, _wanted))
             {
-                block.Inlines!.Add(new Run(part)
-                {
-                    FontStyle = message.IsEmote ? FontStyle.Italic : FontStyle.Normal,
-                    TextDecorations = isLink ? TextDecorations.Underline : null,
-                });
+                Add(block, piece, isLink, isFound);
             }
+        }
+
+        void Add(TextBlock block, string part, bool isLink = false, bool isFound = false)
+        {
+            if (part.Length == 0)
+            {
+                return;
+            }
+
+            var run = new Run(part)
+            {
+                FontStyle = message.IsEmote ? FontStyle.Italic : FontStyle.Normal,
+                TextDecorations = isLink ? TextDecorations.Underline : null,
+            };
+            if (isFound)
+            {
+                run.Background = PhoneStyle.Name;
+                run.Foreground = PhoneStyle.Page;
+            }
+
+            block.Inlines!.Add(run);
         }
     }
 
@@ -346,7 +595,7 @@ internal sealed class ChatPanel : Decorator
 
     private ChatMessage? Before(ChatMessage message)
     {
-        var lines = _shown?.DisplayMessages;
+        IReadOnlyList<ChatMessage>? lines = _wanted.Length > 0 ? _found : _shown?.DisplayMessages;
         // Mostly one of the last
         for (var index = (lines?.Count ?? 0) - 1; index > 0; index--)
         {
@@ -370,17 +619,16 @@ internal sealed class ChatPanel : Decorator
     private Control TitleOf(ConversationViewModel chat)
     {
         var title = PhoneStyle.Line(chat.ShownTitle, size: 18, isBold: true);
-        if (chat.Kind == ConversationKind.Nearby)
-        {
-            return title;
-        }
-
         var content = new DockPanel { HorizontalSpacing = 12 };
         var isDirect = chat.Kind == ConversationKind.Direct;
-        var state = isDirect ? string.Empty : StateOf(chat);
-        var picture = PersonMenu.Picture(chat.Initial, chat.InitialBrush, chat.AvatarImage, 36);
-        DockPanel.SetDock(picture, Dock.Left);
-        content.Children.Add(picture);
+        var state = isDirect || chat.Kind == ConversationKind.Nearby ? string.Empty : StateOf(chat);
+        if (chat.Kind != ConversationKind.Nearby)
+        {
+            var picture = PersonMenu.Picture(chat.Initial, chat.InitialBrush, chat.AvatarImage, 36);
+            DockPanel.SetDock(picture, Dock.Left);
+            content.Children.Add(picture);
+        }
+
         if (state.Length == 0)
         {
             content.Children.Add(title);
@@ -409,11 +657,11 @@ internal sealed class ChatPanel : Decorator
         {
             if (isDirect)
             {
-                _cards.Show(PersonMenu.For(_viewModel, chat.TargetId, chat.Title, _pages, place: PersonMenuPlace.Chat));
+                _cards.Show(PersonMenu.For(_viewModel, chat.TargetId, chat.Title, _pages, place: PersonMenuPlace.Chat, more: chat.IsEmpty ? [] : [ChatMenus.FindIn(StartFinding)]));
             }
             else
             {
-                _menus.Show(chat);
+                _menus.Show(chat, chat.IsEmpty ? null : StartFinding);
             }
         };
         return button;
@@ -469,7 +717,7 @@ internal sealed class ChatPanel : Decorator
 
     private void ShowTitle()
     {
-        if (_shown is { } chat)
+        if (_shown is { } chat && _isFinding == false)
         {
             _title.Child = WithVoice(chat, TitleOf(chat));
         }
@@ -530,7 +778,7 @@ internal sealed class ChatPanel : Decorator
     /// <summary>Only for who has scrolled up to the first line. The button is for a chat too short to scroll, and for a screen reader.</summary>
     private void ShowOlder()
     {
-        _older.IsVisible = _shown is { HasOlder: true } && IsAtStart;
+        _older.IsVisible = _shown is { HasOlder: true } && IsAtStart && _isFinding == false;
         _older.IsEnabled = _shown?.IsLoadingOlder != true;
         _older.Content = _older.IsEnabled ? "Earlier messages" : "Loading…";
     }
@@ -613,6 +861,11 @@ internal sealed class ChatPanel : Decorator
             _shown.PropertyChanged -= OnShownChanged;
         }
 
+        if (_isFinding && conversation is not null)
+        {
+            StopFinding(null);
+        }
+
         _shown = conversation;
         _lines.ItemsSource = conversation?.DisplayMessages;
         if (conversation is not null)
@@ -628,6 +881,17 @@ internal sealed class ChatPanel : Decorator
 
     private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        if (_wanted.Length > 0)
+        {
+            // Once for all that comes together
+            if (_isLookingFurther == false)
+            {
+                ShowFound();
+            }
+
+            return;
+        }
+
         // Somebody who reads further up is left there
         if (_isAtEnd)
         {
@@ -659,7 +923,7 @@ internal sealed class ChatPanel : Decorator
 
         _newest.IsVisible = _isAtEnd == false;
         ShowOlder();
-        if (e.OffsetDelta.Y < 0 && _isPlacing == false && _isAtEnd == false && IsAtStart && _shown is { HasOlder: true, IsLoadingOlder: false })
+        if (e.OffsetDelta.Y < 0 && _isPlacing == false && _isFinding == false && _isAtEnd == false && IsAtStart && _shown is { HasOlder: true, IsLoadingOlder: false })
         {
             _ = LoadOlderAsync();
         }

@@ -73,7 +73,7 @@ internal sealed class PhoneScreen : Panel
         _placePages = new PlacePages(GoTo, place => OpenMap(MapGoal.Of(_viewModel, place)), CopyLink, OpenPage);
         _itemPages = new ItemPages(viewModel, _cards, _placePages, _personPages, ShowPage, ClosePage, LeaveForPlace, _toast.Tell);
         _noticePages = new NoticePages(viewModel, _placePages, OpenGroup, ShowPage, ClosePage);
-        _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup);
+        _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup, OpenPeople);
         _questions = new PhoneQuestions(viewModel, voice, _cards, _itemPages, OpenProfile, ShowSelectedChat);
         Background = PhoneStyle.Page;
         // The world goes behind the bars of the system, what is read and tapped does not

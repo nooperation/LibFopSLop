@@ -3,16 +3,29 @@ using LibFopSLop.Avalonia.ViewModels;
 namespace LibFopSLop.Phone;
 
 /// <summary>What can be done with a whole chat, the same from the list and from its title.</summary>
-internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action<ConversationViewModel> openPeople, Action<Guid, string> openGroup)
+internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action<ConversationViewModel> openPeople, Action<Guid, string> openGroup, Action openNearby)
 {
     /// <summary>A group was made quiet, or is not any more.</summary>
     public event Action? QuietChanged;
 
     public bool IsQuiet(ConversationViewModel chat) => chat.Kind == ConversationKind.Group && viewModel.IsGroupQuiet(chat.TargetId);
 
-    public void Show(ConversationViewModel chat)
+    /// <param name="find">Looks for words in the chat; only where the chat is on the screen.</param>
+    public void Show(ConversationViewModel chat, Action? find = null)
     {
         var choices = new List<CardChoice>();
+        if (find is not null)
+        {
+            choices.Add(FindIn(find));
+        }
+
+        if (chat.Kind == ConversationKind.Nearby)
+        {
+            choices.Add(new CardChoice("Who is near you", openNearby) { Icon = PhoneIcons.People });
+            cards.Show(new PhoneCard(chat, chat.ShownTitle, "Everybody near you reads what is said here.", choices) { IsMenu = true });
+            return;
+        }
+
         if (chat.HasParticipants)
         {
             choices.Add(new CardChoice($"Who is here ({chat.ParticipantCount})", () => openPeople(chat)) { Icon = PhoneIcons.People });
@@ -35,6 +48,8 @@ internal sealed class ChatMenus(MainViewModel viewModel, CardStack cards, Action
         choices.Add(new CardChoice(chat.Kind == ConversationKind.Direct ? "Close the chat" : "Leave the chat", () => viewModel.CloseOrLeave(chat)) { Icon = PhoneIcons.Close, IsGrave = true });
         cards.Show(new PhoneCard(chat, chat.ShownTitle, chat.KindDescription, choices) { IsMenu = true });
     }
+
+    public static CardChoice FindIn(Action find) => new("Find in this chat", find) { Icon = PhoneIcons.Search };
 
     private void AskHowLong(ConversationViewModel chat)
     {

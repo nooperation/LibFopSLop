@@ -399,6 +399,13 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH73 Finding words in a chat.** "Find in this chat" stands in the menu behind the title of every chat that is not empty; the title of nearby chat can be
+  tapped for it now, and has "Who is near you" too. The title becomes the box, only the lines with the words stay, with the place marked
+  (`TextFind`, tests: capitals and accents do not matter; what is searched is what stands on the screen, not the spoken line with its time and
+  "says", which the desktop's filter goes by). Under them stands how many were found and since which day, and where the grid keeps more
+  "Look further back", which reads up to five pages of 100 until something comes. A tap on a line goes to it in the whole chat and marks it for
+  a moment; Back leaves the search first. Seen on the Pixel 7 Pro on 2026-12-31 in the chat with the other test account. Not seen: a search in a
+  group chat with messages, and a line found in a translation.
 - [x] **PH72 What friends may do, where they are, and ending a friendship.** None of it could be done on the phone. A friend's profile has
   "As your friend, they may" with three switches (see when you are online, see where you are, edit your objects; the last asks first, and
   without the first the second is off and grey). The menu of a friend who is online and allows it has "Show on the map": the map opens at
