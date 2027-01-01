@@ -322,9 +322,9 @@
     <Border DockPanel.Dock="Top" Classes="toolbar" IsVisible="{Binding ShowMainToolbar}">
       <!-- One row, like the official top info bar plus status bar (MB1). The avatar name is in the window title, and
            Find, Next unread, My profile and Preferences are in the menus with shortcuts. When the window narrows the
-           region text trims first, then the parcel chips, music and master volume drop out in that order. -->
+           region text trims first, then the voice status, parcel chips, music and master volume drop out in that order. -->
       <controls:ToolbarRowPanel Spacing="8">
-        <Button Classes="compact" MinWidth="130" VerticalAlignment="Center" HorizontalContentAlignment="Stretch"
+        <Button Classes="compact" MinWidth="{DynamicResource RoomForPlace}" VerticalAlignment="Center" HorizontalContentAlignment="Stretch"
                 controls:ToolbarRowPanel.Stretch="True"
                 Click="OnRegionClick"
                 ToolTip.Tip="{Binding SelfSummary, StringFormat='{}{0}. Open About Land'}"
@@ -419,13 +419,15 @@
                        Value="{Binding VoiceMicLevel}"
                        ToolTip.Tip="Your microphone level"
                        AutomationProperties.Name="Microphone level" />
-          <TextBlock Text="{Binding VoiceStateText}" Classes="muted" VerticalAlignment="Center" MaxWidth="100"
-                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding VoiceStateText}" />
-          <Button Classes="compact" Content="Hang up" IsVisible="{Binding InVoiceCall}" Click="OnHangUpClick"
-                  ToolTip.Tip="End the call and go back to nearby voice"
-                  AutomationProperties.Name="Hang up"
-                  AutomationProperties.HelpText="End the voice call and go back to nearby voice." />
         </StackPanel>
+        <TextBlock Text="{Binding VoiceStateShort}" Classes="muted" VerticalAlignment="Center" MaxWidth="170"
+                   controls:ToolbarRowPanel.DropPriority="4" IsVisible="{Binding VoiceEnabledSetting}"
+                   TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding VoiceStateText}" />
+        <Button Classes="compact" Content="Hang up" IsVisible="{Binding InVoiceCall}" Click="OnHangUpClick"
+                VerticalAlignment="Center"
+                ToolTip.Tip="End the call and go back to nearby voice"
+                AutomationProperties.Name="Hang up"
+                AutomationProperties.HelpText="End the voice call and go back to nearby voice." />
         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                     IsVisible="{Binding HasIncomingVoiceCall}"
                     AutomationProperties.Name="Incoming voice call">
@@ -754,35 +756,37 @@
                       Padding="8,4"
                       Margin="0,0,0,4"
                       CornerRadius="6">
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="6">
-                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding SelectedConversation.ShownTitle}" FontWeight="SemiBold"
+                <controls:TitleRowPanel>
+                  <DockPanel HorizontalSpacing="6" VerticalAlignment="Center">
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding SelectedConversation.ShownTitle}" FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{Binding SelectedConversation.KindDescription}" Classes="muted"
-                               FontSize="{DynamicResource Text12}" VerticalAlignment="Center" />
-                  </StackPanel>
-                  <ToggleButton Grid.Column="1" Classes="compact"
-                                Content="{Binding SelectedConversation.ParticipantsButtonText}"
-                                IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
-                                IsVisible="{Binding SelectedConversation.HasParticipants}"
-                                AutomationProperties.Name="Show chat participants"
-                                AutomationProperties.HelpText="Shows or hides the residents currently in this group chat or conference." />
-                  <Button Grid.Column="2" Classes="compact" Content="Group info"
-                          IsVisible="{Binding SelectedConversation.IsGroupChat}"
-                          Click="OnChatGroupInfoClick"
-                          AutomationProperties.Name="Open group info for this group chat" />
-                  <Button Grid.Column="3" Classes="compact" Content="Add people…"
-                          IsVisible="{Binding SelectedConversation.CanAddPeople}"
-                          Click="OnChatAddPeopleClick"
-                          AutomationProperties.Name="Add people to this conversation"
-                          AutomationProperties.HelpText="Invites others to a conference. From an instant message it starts a new conversation with everyone." />
-                  <Button Grid.Column="4" Classes="compact" Content="Voice call"
-                          IsVisible="{Binding SelectedConversation.CanVoiceCall}"
-                          IsEnabled="{Binding CanStartVoiceCall}"
-                          Click="OnChatVoiceCallClick"
-                          AutomationProperties.Name="Start a voice call in this conversation"
-                          AutomationProperties.HelpText="Calls this resident, or joins the voice call of this group or conference. Nearby voice pauses until you hang up." />
-                </Grid>
+                               FontSize="{DynamicResource Text12}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  </DockPanel>
+                  <WrapPanel ItemSpacing="6" LineSpacing="6" VerticalAlignment="Center">
+                    <ToggleButton Classes="compact"
+                                  Content="{Binding SelectedConversation.ParticipantsButtonText}"
+                                  IsChecked="{Binding SelectedConversation.IsParticipantsVisible, Mode=TwoWay}"
+                                  IsVisible="{Binding SelectedConversation.HasParticipants}"
+                                  AutomationProperties.Name="Show chat participants"
+                                  AutomationProperties.HelpText="Shows or hides the residents currently in this group chat or conference." />
+                    <Button Classes="compact" Content="Group info"
+                            IsVisible="{Binding SelectedConversation.IsGroupChat}"
+                            Click="OnChatGroupInfoClick"
+                            AutomationProperties.Name="Open group info for this group chat" />
+                    <Button Classes="compact" Content="Add people…"
+                            IsVisible="{Binding SelectedConversation.CanAddPeople}"
+                            Click="OnChatAddPeopleClick"
+                            AutomationProperties.Name="Add people to this conversation"
+                            AutomationProperties.HelpText="Invites others to a conference. From an instant message it starts a new conversation with everyone." />
+                    <Button Classes="compact" Content="Voice call"
+                            IsVisible="{Binding SelectedConversation.CanVoiceCall}"
+                            IsEnabled="{Binding CanStartVoiceCall}"
+                            Click="OnChatVoiceCallClick"
+                            AutomationProperties.Name="Start a voice call in this conversation"
+                            AutomationProperties.HelpText="Calls this resident, or joins the voice call of this group or conference. Nearby voice pauses until you hang up." />
+                  </WrapPanel>
+                </controls:TitleRowPanel>
               </Border>
 
               <StackPanel Grid.Row="1">
@@ -1628,13 +1632,13 @@
           <controls:RoomyScroller>
           <DockPanel Margin="8">
             <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,8">
-              <Grid ColumnDefinitions="*,Auto">
+              <controls:TitleRowPanel>
                 <TextBlock Text="Nearby people" Classes="heading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="2" />
-                <ComboBox Grid.Column="1" ItemsSource="{Binding NearbySortNames}" SelectedIndex="{Binding NearbySort, Mode=TwoWay}"
+                <ComboBox ItemsSource="{Binding NearbySortNames}" SelectedIndex="{Binding NearbySort, Mode=TwoWay}"
                           FontSize="{DynamicResource Text12}" MinHeight="26" Padding="8,2" VerticalAlignment="Center"
                           ToolTip.Tip="Order of the list"
                           AutomationProperties.Name="Order of nearby people" />
-              </Grid>
+              </controls:TitleRowPanel>
               <Grid ColumnDefinitions="*,Auto,Auto">
                 <TextBox Text="{Binding NearbyFilter, Mode=TwoWay}"
                          PlaceholderText="Filter nearby people"

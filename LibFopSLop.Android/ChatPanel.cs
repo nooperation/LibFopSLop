@@ -457,9 +457,7 @@ internal sealed class ChatPanel : Decorator, IGoesBack
         var before = Before(message);
         var line = new StackPanel();
         // Links are read out by what they lead to, as they are shown
-        AutomationProperties.SetName(line, message.Links.Count == 0 || message.MessageText.Length == 0
-            ? message.AccessibleText
-            : message.AccessibleText.Replace(message.MessageText, MessageParts.Text(message.MessageText, message.Links, _viewModel.ChatLinkNames), StringComparison.Ordinal));
+        AutomationProperties.SetName(line, message.AccessibleTextWith(_viewModel.ChatLinkNames));
         if (before is null || before.Timestamp.ToLocalTime().Date != message.Timestamp.ToLocalTime().Date)
         {
             var day = PhoneStyle.Text(DayOf(message.Timestamp), PhoneStyle.Quiet, 13);

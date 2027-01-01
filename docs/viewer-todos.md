@@ -10,11 +10,8 @@ QL1-QL331 (features other viewers have) are done, see the archive.
 
 Accessibility and ease of use of all windows (user request 2026-12-31), from a check of all 143 window files and pictures at 100 % and 200 %:
 
-AX1 (text size), AX2 (headings), AX3 (status lines), AX4 (names), AX5 (colours), AX6 (Escape), AX7 (script dialogs), AX8 (number boxes), AX10 (reading chat) and AX11 (links in texts) are done, see the archive.
+AX1 to AX11 are done, see the archive. Not tried: a real screen reader, and high contrast turned on in Windows itself.
 
-- [ ] **AX7b. Small targets.** Look for other buttons lower than 24.
-- [ ] **AX9. Large text, windows that need a sign-in.** Seen at 200 % and fine: Inventory, About Land, Profile, Search, Map, Objects, Attachments, Outfits,
-  Gestures, Notices, Payments, Friends. Still to look at: Group, Object Edit, an instant message.
 
 - [ ] **LO1. Objects on land, with rights.** Setting the return time, Show, Return and the owner list in About Land are coded and unit tested, but no test
   account has land. To check on land of the user: the outline after Show, one Return, a changed return time, an owner list of more than one page.

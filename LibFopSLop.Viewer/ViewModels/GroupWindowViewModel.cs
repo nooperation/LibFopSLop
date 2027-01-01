@@ -1584,8 +1584,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Notices.Add(new GroupNoticeRow(notice));
             }
 
-            Status = $"{Notices.Count} group notices.";
-            _owner.Announcer.Announce($"{Notices.Count} group notices loaded.", AnnouncementPriority.Polite);
+            Status = Counted.Of(Notices.Count, "group notice") + ".";
+            _owner.Announcer.Announce($"{Counted.Of(Notices.Count, "group notice")} loaded.", AnnouncementPriority.Polite);
         }
 
         private void ResetNoticeAttachment(bool hasAttachment)

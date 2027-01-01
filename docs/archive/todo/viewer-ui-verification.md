@@ -35,6 +35,11 @@ with a UI Automation client that listens as a screen reader does.
 - Signed in at 200 % (Dore): "Online" in a profile was light green on white; names on the maps, the frame graph and the day timeline are painted and had
   not grown. List rows of 16 windows were read with the client, all have words. A `TextBlock` always reads its text: its `AutomationProperties.Name` is
   ignored, so it hides nothing and helps nothing.
+- **AX7b. Small targets**: measured in 24 windows signed in; lower than 24 are only names inside chat lines and the lines that divide columns.
+- **AX9. Large text signed in** (200 %, Dore): 16 windows, the group window, object editing and an instant message. Mended: the buttons over an instant
+  message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
+  position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
+- New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
 - Two quick presses of Ctrl+, opened two Preferences windows, and the one saved last undid the other.
 
 ## Link safety, address rules, guarded parcel music, text alerts (LS1-LS4, UF1-UF3, TA1, RV1, done 2026-12-24)

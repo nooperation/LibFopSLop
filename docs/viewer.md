@@ -1247,6 +1247,7 @@ Few of these are in the official viewer. They change nothing for other people ex
   their names, suspicious ones with a warning. New lines do not scroll the message away that is read.
 - **Links in a text** (`LinkText`): a text with links is a stop for Tab (not in the row of a list), Enter opens a menu with them.
 - **Painted texts** (maps, graphs) take their size from `TextSizes.Painted`. Counts in sentences come from `Counted.Of`.
+- **A title with buttons beside it** goes in a `TitleRowPanel`: with large text the buttons move below the title.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.

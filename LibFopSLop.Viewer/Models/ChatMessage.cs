@@ -268,11 +268,20 @@ namespace LibFopSLop.Avalonia.Models
         /// <summary>A spoken form that avoids punctuation-only cues and names the message kind.</summary>
         public string AccessibleText { get; }
 
+        /// <summary>The same with the names of people, groups and places instead of their addresses, which are mostly an id.</summary>
+        public string AccessibleTextWith(ISlUrlNameSource? names)
+        {
+            return Links.Count == 0 || MessageText.Length == 0
+                ? AccessibleText
+                : AccessibleText.Replace(MessageText, MessageParts.Text(MessageText, Links, names), StringComparison.Ordinal);
+        }
+
         /// <summary>The same for the voice, without the time: it is read as it comes in.</summary>
-        public string TextToHear(ViewerSettings settings)
+        public string TextToHear(ViewerSettings settings, ISlUrlNameSource? names = null)
         {
             var time = $"At {FormatSpokenTime(Timestamp, settings)}, ";
-            return AccessibleText.StartsWith(time, StringComparison.Ordinal) ? AccessibleText[time.Length..] : AccessibleText;
+            var text = AccessibleTextWith(names);
+            return text.StartsWith(time, StringComparison.Ordinal) ? text[time.Length..] : text;
         }
 
         /// <summary>Plain text used by copy-transcript.</summary>

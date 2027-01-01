@@ -76,8 +76,17 @@ namespace LibFopSLop.Avalonia.ViewModels
         public string VoiceStateText
         {
             get => _voiceStateText;
-            private set => SetProperty(ref _voiceStateText, value);
+            private set
+            {
+                if (SetProperty(ref _voiceStateText, value))
+                {
+                    OnPropertyChanged(nameof(VoiceStateShort));
+                }
+            }
         }
+
+        /// <summary>For the toolbar: without what stands in brackets, which its tip says.</summary>
+        public string VoiceStateShort => VoiceStateText.Split(" (")[0];
 
         /// <summary>True while the spatial channel is up (the Speak button is usable).</summary>
         public bool VoiceConnected

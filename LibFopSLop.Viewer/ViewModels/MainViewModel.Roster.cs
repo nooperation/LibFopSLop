@@ -1290,7 +1290,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 contextName: action);
             if (_settings.AnnounceOnlyWhenUnfocused == false || IsWindowActive == false)
             {
-                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
+                AnnounceMessage(message);
             }
         }
 

@@ -292,6 +292,18 @@ public sealed class ChatMessageTests
     }
 
     [Fact]
+    public void LinksAreAnnouncedByNameAndWebAddressesInFull()
+    {
+        var place = ChatMessage.Create(DateTimeOffset.Now, Guid.Empty, "Alex", "come to http://maps.secondlife.com/secondlife/Ahern/10/20/30 now",
+            ChatMessageKind.Nearby, false, PlainSettings);
+        Assert.DoesNotContain("http", place.AccessibleTextWith(null));
+        Assert.Contains("Ahern", place.AccessibleTextWith(null));
+        Assert.EndsWith(" now", place.TextToHear(PlainSettings, null));
+        var web = ChatMessage.Create(DateTimeOffset.Now, Guid.Empty, "Alex", "see https://example.com/a", ChatMessageKind.Nearby, false, PlainSettings);
+        Assert.Equal(web.AccessibleText, web.AccessibleTextWith(null));
+    }
+
+    [Fact]
     public void CopyTextIsPlainAndUnescaped()
     {
         var message = ChatMessage.Create(

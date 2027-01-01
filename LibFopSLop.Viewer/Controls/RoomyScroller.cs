@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -10,7 +11,7 @@ namespace LibFopSLop.Avalonia.Controls
     /// </summary>
     public sealed class RoomyScroller : ScrollViewer
     {
-        /// <summary>What the last child gets at least.</summary>
+        /// <summary>What the last child gets at least, at the usual text size.</summary>
         public const double FillHeight = 80;
 
         public RoomyScroller()
@@ -32,7 +33,7 @@ namespace LibFopSLop.Avalonia.Controls
                     docked += child.DesiredSize.Height;
                 }
 
-                dock.Height = Math.Max(availableSize.Height - dock.Margin.Top - dock.Margin.Bottom, docked + FillHeight);
+                dock.Height = Math.Max(availableSize.Height - dock.Margin.Top - dock.Margin.Bottom, docked + TextSizes.Painted(FillHeight));
             }
 
             return base.MeasureOverride(availableSize);

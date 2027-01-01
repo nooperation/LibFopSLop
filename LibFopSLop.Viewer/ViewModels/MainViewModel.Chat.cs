@@ -565,7 +565,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             TouchConversationLog(conversation);
             if (_settings.SpeakSentMessages == true)
             {
-                Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
+                AnnounceMessage(message);
             }
         }
 
@@ -1374,7 +1374,12 @@ namespace LibFopSLop.Avalonia.ViewModels
                 conversation.Title,
                 senderKind,
                 ownerId);
-            Announcer.Announce(message.AccessibleText, AnnouncementPriority.Polite, message.TextToHear(_settings));
+            AnnounceMessage(message);
+        }
+
+        private void AnnounceMessage(ChatMessage message, AnnouncementPriority priority = AnnouncementPriority.Polite)
+        {
+            Announcer.Announce(message.AccessibleTextWith(_chatLinkNames), priority, message.TextToHear(_settings, _chatLinkNames));
         }
 
         private void AnnounceSystemMessage(ChatMessage message, bool urgent = false)
@@ -1389,7 +1394,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
-            Announcer.Announce(message.AccessibleText, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite, message.TextToHear(_settings));
+            AnnounceMessage(message, urgent ? AnnouncementPriority.Assertive : AnnouncementPriority.Polite);
         }
 
         /// <summary>
@@ -1472,7 +1477,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ChatMessageKind.Direct,
                 false,
                 _settings);
-            Announcer.Announce(chatMessage.AccessibleText, AnnouncementPriority.Polite, chatMessage.TextToHear(_settings));
+            AnnounceMessage(chatMessage);
         }
 
         /// <summary>Whether a group's chat is to leave the resident alone.</summary>

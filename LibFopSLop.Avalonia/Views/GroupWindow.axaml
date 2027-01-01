@@ -70,15 +70,19 @@
                      TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive" />
         </StackPanel>
         <WrapPanel Grid.Column="1" Orientation="Horizontal"
-                   HorizontalAlignment="Right" VerticalAlignment="Center"
-                   IsVisible="{Binding IsGeneralTabSelected}">
-          <Button Classes="compact" Content="Group chat" Command="{Binding OpenChatCommand}" Margin="0,0,6,4" />
+                   HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button Classes="compact" Content="Group chat" Command="{Binding OpenChatCommand}" Margin="0,0,6,4"
+                  IsVisible="{Binding IsGeneralTabSelected}" />
           <Button Classes="compact" Content="Voice call" Command="{Binding VoiceCallCommand}" Margin="0,0,6,4"
+                  IsVisible="{Binding IsGeneralTabSelected}"
                   AutomationProperties.Name="Group voice call"
                   AutomationProperties.HelpText="Join this group's voice call. Members are invited; nearby voice pauses until you hang up." />
-          <Button Classes="compact" Content="Make active group" Command="{Binding ActivateCommand}" Margin="0,0,6,4" />
-          <Button Classes="compact" Content="Join group" Command="{Binding JoinCommand}" Margin="0,0,6,4" />
-          <Button Classes="compact" Content="Leave group" Command="{Binding LeaveCommand}" Margin="0,0,6,4" />
+          <Button Classes="compact" Content="Make active group" Command="{Binding ActivateCommand}" Margin="0,0,6,4"
+                  IsVisible="{Binding IsGeneralTabSelected}" />
+          <Button Classes="compact" Content="Join group" Command="{Binding JoinCommand}" Margin="0,0,6,4"
+                  IsVisible="{Binding IsGeneralTabSelected}" />
+          <Button Classes="compact" Content="Leave group" Command="{Binding LeaveCommand}" Margin="0,0,6,4"
+                  IsVisible="{Binding IsGeneralTabSelected}" />
           <Button Classes="compact" Content="Close" IsDefault="True" IsCancel="True"
                   Click="OnCloseClick" MinWidth="90" Margin="0,0,0,4" />
         </WrapPanel>
@@ -362,26 +366,28 @@
                 <Button Classes="compact" Content="Copy role" Command="{Binding CopyRoleCommand}" />
                 <Button Classes="compact" Content="Delete role" Command="{Binding DeleteRoleCommand}" />
               </WrapPanel>
-              <DockPanel DockPanel.Dock="Bottom" Height="190" Margin="0,10,0,0">
-                <TextBlock DockPanel.Dock="Top" Text="{Binding RoleMembersTitle}" Classes="sectionTitle" Margin="0,0,0,4" />
-                <ListBox ItemsSource="{Binding RoleMemberNames}" Classes="condensed" AutomationProperties.Name="Members with this role" />
-              </DockPanel>
-              <ListBox ItemsSource="{Binding RoleEditors}" SelectedItem="{Binding SelectedEditor, Mode=TwoWay}" Classes="roster"
-                       AutomationProperties.Name="Group roles">
-                <ListBox.Styles>
-                  <Style Selector="ListBoxItem">
-                    <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
-                  </Style>
-                </ListBox.Styles>
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:GroupRoleEditor">
-                    <StackPanel Spacing="1">
-                      <TextBlock Text="{Binding ListName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                      <TextBlock Text="{Binding ListDetail}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
+              <Grid RowDefinitions="*,*" RowSpacing="10">
+                <DockPanel Grid.Row="1">
+                  <TextBlock DockPanel.Dock="Top" Text="{Binding RoleMembersTitle}" Classes="sectionTitle" Margin="0,0,0,4" />
+                  <ListBox ItemsSource="{Binding RoleMemberNames}" Classes="condensed" AutomationProperties.Name="Members with this role" />
+                </DockPanel>
+                <ListBox ItemsSource="{Binding RoleEditors}" SelectedItem="{Binding SelectedEditor, Mode=TwoWay}" Classes="roster"
+                         AutomationProperties.Name="Group roles">
+                  <ListBox.Styles>
+                    <Style Selector="ListBoxItem">
+                      <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
+                    </Style>
+                  </ListBox.Styles>
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:GroupRoleEditor">
+                      <StackPanel Spacing="1">
+                        <TextBlock Text="{Binding ListName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding ListDetail}" Classes="muted" FontSize="{DynamicResource Text12}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+              </Grid>
             </DockPanel>
           </Border>
           <Border Grid.Column="1" Classes="section">
@@ -492,6 +498,7 @@
             <StackPanel Spacing="12">
               <Border Classes="section">
                 <StackPanel Spacing="8">
+                  <TextBlock Text="Choose a notice to read it." Classes="muted" IsVisible="{Binding !HasNoticeDetailTitle}" />
                   <TextBlock Text="{Binding NoticeDetailTitle}" Classes="sectionTitle"
                              IsVisible="{Binding HasNoticeDetailTitle}"
                              TextWrapping="Wrap" />
@@ -499,6 +506,7 @@
                                        Classes="readOnlyText"
                                        TextWrapping="Wrap"
                                        MinHeight="120"
+                                       IsVisible="{Binding HasNoticeDetailTitle}"
                                        AutomationProperties.AutomationId="GroupNoticeDetail"
                                        AutomationProperties.HelpText="Notice text" />
                   <Border Classes="attachment" IsVisible="{Binding HasNoticeAttachment}">

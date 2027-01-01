@@ -74,6 +74,8 @@ namespace LibFopSLop.Avalonia.Services
             }
 
             resources["LineOfText14"] = Of(20, scale);
+            // The name of a region and the position in the toolbar
+            resources["RoomForPlace"] = Of(160, scale);
             // What the theme gives buttons, boxes, lists and menus, and hints
             resources["ControlContentThemeFontSize"] = Of(Usual, scale);
             resources["ToolTipContentThemeFontSize"] = Of(UsualOfHints, scale);
