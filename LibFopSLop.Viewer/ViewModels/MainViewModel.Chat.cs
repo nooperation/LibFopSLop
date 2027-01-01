@@ -2204,7 +2204,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var list = Friends.Take(40).Select(friend => $"{friend.Name} ({(friend.Online ? "online" : "offline")})");
-            return $"{Friends.Count} friends. {string.Join("; ", list)}{(Friends.Count > 40 ? "; and more." : ".")}";
+            return $"{Counted.Of(Friends.Count, "friend")}. {string.Join("; ", list)}{(Friends.Count > 40 ? "; and more." : ".")}";
         }
 
         private string BuildGroupsSummary()
@@ -2215,7 +2215,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             }
 
             var list = Groups.Take(40).Select(group => group.IsActive ? $"{group.Name} (active)" : group.Name);
-            return $"{Groups.Count} groups: {string.Join("; ", list)}{(Groups.Count > 40 ? "; and more." : ".")}";
+            return $"{Counted.Of(Groups.Count, "group")}: {string.Join("; ", list)}{(Groups.Count > 40 ? "; and more." : ".")}";
         }
 
         private async Task HandleImCommandAsync(string argument, ConversationViewModel fallback)

@@ -62,7 +62,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var objectId = sameObject == Guid.Empty ? Guid.NewGuid() : sameObject;
                     HandleScriptDialog(new ScriptDialogRequestEvent(new ScriptDialogRequest(
-                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", $"Dialog {index + 1}", -1, Guid.Empty, buttons, [owner], TrueTime.UtcNow.AddMinutes(1))));
+                        Guid.NewGuid(), objectId, "Flood", "Probe", "Flood probe", text.Length > 0 ? text : $"Dialog {index + 1}", -1, Guid.Empty, buttons, [owner], TrueTime.UtcNow.AddMinutes(1))));
                 }
             }
 

@@ -2,7 +2,7 @@
 
 > Archived 2026-12-16 from `docs/viewer-todos.md`: completed GUI and live verification records.
 
-## Accessibility of all windows (AX1-AX8, AX10, done 2027-01-01)
+## Accessibility of all windows (AX1-AX8, AX10, AX11, done 2027-01-01)
 
 User request: easy to use, and accessible for people who see little or nothing. Checked offline with the fixture, with pictures at 100 % and 200 % and
 with a UI Automation client that listens as a screen reader does.
@@ -30,6 +30,11 @@ with a UI Automation client that listens as a screen reader does.
 - **AX10. Reading chat with the keyboard.** The transcript was one text of up to 200 lines for a screen reader, and links and names in it needed a
   mouse. Now Tab leads to the newest or first new message, the arrow keys from one to the next, Enter to its links and actions. Checked with the
   client: each step is a focus change with the words of that message. A plain `Border` has no element for a screen reader, so the first try was silent.
+- **AX11. Links in other texts** (profiles, notices, descriptions, script dialogs) needed a mouse: Tab stops at a text with links now, Enter shows them.
+  Seen in a made-up script dialog, where the link colours of the theme could not be read on the blue either (2 to 1, now 5.8).
+- Signed in at 200 % (Dore): "Online" in a profile was light green on white; names on the maps, the frame graph and the day timeline are painted and had
+  not grown. List rows of 16 windows were read with the client, all have words. A `TextBlock` always reads its text: its `AutomationProperties.Name` is
+  ignored, so it hides nothing and helps nothing.
 - Two quick presses of Ctrl+, opened two Preferences windows, and the one saved last undid the other.
 
 ## Link safety, address rules, guarded parcel music, text alerts (LS1-LS4, UF1-UF3, TA1, RV1, done 2026-12-24)

@@ -1,7 +1,9 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Media;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -13,7 +15,7 @@ namespace LibFopSLop.Avalonia.Controls
     internal sealed class FrameStageGraph : Control
     {
         public const int FrameCount = 180;
-        private const double LegendHeight = 36;
+        private static double LegendHeight => TextSizes.Painted(36);
 
         internal static readonly (string Name, IBrush Brush)[] Stages =
         [
@@ -86,6 +88,7 @@ namespace LibFopSLop.Avalonia.Controls
 
         public override void Render(DrawingContext context)
         {
+            var (size, brush) = (TextSizes.Painted(12), TextElement.GetForeground(this) ?? Brushes.Gray);
             var width = Bounds.Width;
             var graphHeight = Math.Max(20, Bounds.Height - LegendHeight);
             if (width <= 0)
@@ -132,7 +135,7 @@ namespace LibFopSLop.Avalonia.Controls
             {
                 var y = graphHeight - (milliseconds * scale);
                 context.DrawLine(s_guide, new Point(0, y), new Point(width, y));
-                Text(context, label, new Point(2, y - 13), Brushes.Gray, 10);
+                Text(context, label, new Point(2, y - (size * 1.3)), brush, size);
             }
 
             // Legend: a swatch and the average for each stage, wrapped over two rows.
@@ -141,15 +144,15 @@ namespace LibFopSLop.Avalonia.Controls
             for (var stage = 0; stage < Stages.Length; stage++)
             {
                 var label = string.Create(CultureInfo.InvariantCulture, $"{Stages[stage].Name} {_averages[stage]:0.0}");
-                var text = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, s_typeface, 11, Brushes.Gray);
+                var text = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, s_typeface, size, brush);
                 var itemWidth = 14 + text.Width + 12;
                 if (legendX + itemWidth > width && legendX > 0)
                 {
                     legendX = 0;
-                    legendY += 16;
+                    legendY += Math.Round(size * 1.4);
                 }
 
-                context.FillRectangle(Stages[stage].Brush, new Rect(legendX, legendY + 3, 10, 10));
+                context.FillRectangle(Stages[stage].Brush, new Rect(legendX, legendY + (size / 4), 10, 10));
                 context.DrawText(text, new Point(legendX + 14, legendY));
                 legendX += itemWidth;
             }

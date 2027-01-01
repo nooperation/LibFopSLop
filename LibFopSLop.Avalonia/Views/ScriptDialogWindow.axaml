@@ -9,6 +9,13 @@
         Background="#45A8FF"
         Foreground="#0D0D0D"
         AutomationProperties.Name="Script dialog">
+  <Window.Resources>
+    <!-- Links on the blue of the dialog: those of the themes cannot be read there -->
+    <SolidColorBrush x:Key="ViewerChatLink" Color="#00206B" />
+    <SolidColorBrush x:Key="ViewerChatLinkQuery" Color="#1F2933" />
+    <SolidColorBrush x:Key="ViewerChatMention" Color="#00206B" />
+    <SolidColorBrush x:Key="ViewerChatSelfMention" Color="#0D0D0D" />
+  </Window.Resources>
   <Window.Styles>
     <Style Selector="Button">
       <Setter Property="Background" Value="#3F6C94" />

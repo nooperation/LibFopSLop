@@ -45,6 +45,9 @@ namespace LibFopSLop.Avalonia.Services
 
         public static double Of(double size, double scale) => Math.Round(size * scale);
 
+        /// <summary>For a text a control paints itself. What is painted once has to be painted again when <see cref="Applied"/> changes.</summary>
+        public static double Painted(double size) => Of(size, Applied);
+
         /// <summary>For a text or a button made in code, one of <see cref="All"/>.</summary>
         public static T InSize<T>(this T text, int size) where T : Control
         {

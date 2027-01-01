@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Input;
@@ -112,6 +113,23 @@ namespace LibFopSLop.Avalonia.Views
             return result;
         }
 
+        /// <summary>A link as an entry of a menu, with everything that can be done with it: the way to a link without a mouse.</summary>
+        internal static MenuItem EntryFor(ILinkHost host, SlUrlMatch match, string label, LinkSafetyReport safety, bool trusted)
+        {
+            var entry = new MenuItem { Header = new TextBlock { Text = $"Link: {label}", MaxWidth = 420, TextTrimming = TextTrimming.CharacterEllipsis } };
+            AutomationProperties.SetName(entry, $"{(safety.HasWarning ? "Suspicious link" : "Link")}: {label}");
+            AutomationProperties.SetHelpText(entry, match.Url);
+            var menu = host.BuildLinkMenu(match, label, safety, trusted);
+            var choices = menu.Items.ToArray();
+            menu.Items.Clear();
+            foreach (var choice in choices)
+            {
+                entry.Items.Add(choice);
+            }
+
+            return entry;
+        }
+
         private static void Render(TextBlock block)
         {
             var state = block.GetValue(StateProperty);
@@ -133,6 +151,7 @@ namespace LibFopSLop.Avalonia.Views
             private ILinkHost? _subscribedHost;
             private RenderedLink? _hovered;
             private bool _waitsForNames;
+            private bool _isTabStop;
 
             public LinkState(TextBlock block)
             {
@@ -141,6 +160,7 @@ namespace LibFopSLop.Avalonia.Views
                 block.AddHandler(InputElement.PointerExitedEvent, (_, _) => SetHovered(null), RoutingStrategies.Bubble);
                 block.AddHandler(InputElement.TappedEvent, OnTapped, RoutingStrategies.Bubble, handledEventsToo: true);
                 block.AddHandler(Control.ContextRequestedEvent, OnContextRequested, RoutingStrategies.Tunnel);
+                block.KeyDown += OnKeyDown;
                 block.AttachedToVisualTree += (_, _) => OnAttached();
                 block.DetachedFromVisualTree += (_, _) =>
                 {
@@ -156,6 +176,53 @@ namespace LibFopSLop.Avalonia.Views
             public IReadOnlyList<RenderedLink> Links => _links;
 
             public void Render()
+            {
+                RenderText();
+                OfferKeyboard();
+            }
+
+            /// <summary>
+            /// Tab stops at a text with links, and Enter shows them. Not in the row of a list, where the arrow keys would stop working:
+            /// the window shows that text elsewhere too.
+            /// </summary>
+            private void OfferKeyboard()
+            {
+                var wanted = _links.Count > 0 && _block.FindAncestorOfType<ListBoxItem>() is null;
+                if (wanted)
+                {
+                    AutomationProperties.SetHelpText(_block, SpokenMessage.Help(_links.Count, isFirst: false));
+                }
+                else if (_isTabStop)
+                {
+                    _block.ClearValue(AutomationProperties.HelpTextProperty);
+                }
+
+                if (_block is not SelectableTextBlock && wanted != _isTabStop)
+                {
+                    _block.Focusable = wanted;
+                }
+
+                _isTabStop = wanted;
+            }
+
+            private void OnKeyDown(object? sender, KeyEventArgs e)
+            {
+                if (_isTabStop == false || e.Key is not (Key.Enter or Key.Space) || e.KeyModifiers != KeyModifiers.None || Host is not { } host)
+                {
+                    return;
+                }
+
+                e.Handled = true;
+                var menu = new ContextMenu();
+                foreach (var link in _links)
+                {
+                    menu.Items.Add(EntryFor(host, link.Match, link.Label, link.Safety, GetTrusted(_block)));
+                }
+
+                menu.Open(_block);
+            }
+
+            private void RenderText()
             {
                 // Closes the hover of a link that is about to go.
                 SetHovered(null);
@@ -285,6 +352,10 @@ namespace LibFopSLop.Avalonia.Views
                 {
                     // Names that came while the text was out of the window (another tab) were not heard.
                     Render();
+                }
+                else
+                {
+                    OfferKeyboard();
                 }
             }
 

@@ -289,22 +289,10 @@ namespace LibFopSLop.Avalonia.Views
             var at = 0;
             foreach (var link in span.Links ?? [])
             {
-                if (_host?.BuildChatLinkMenu(link.Match, link.Label, link.Safety) is not { } linkMenu)
+                if (_host is { } host)
                 {
-                    continue;
+                    menu.Items.Insert(at++, LinkText.EntryFor(host, link.Match, link.Label, link.Safety, trusted: false));
                 }
-
-                var entry = new MenuItem { Header = new TextBlock { Text = $"Link: {link.Label}", MaxWidth = 420, TextTrimming = global::Avalonia.Media.TextTrimming.CharacterEllipsis } };
-                AutomationProperties.SetName(entry, $"{(link.Safety.HasWarning ? "Suspicious link" : "Link")}: {link.Label}");
-                AutomationProperties.SetHelpText(entry, link.Match.Url);
-                var choices = linkMenu.Items.ToArray();
-                linkMenu.Items.Clear();
-                foreach (var choice in choices)
-                {
-                    entry.Items.Add(choice);
-                }
-
-                menu.Items.Insert(at++, entry);
             }
 
             if (at > 0)

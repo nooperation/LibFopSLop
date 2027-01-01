@@ -404,7 +404,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string MemberFilterStatus => FilteredMembers.Count == Members.Count
             ? string.Empty
-            : $"Showing {FilteredMembers.Count} of {Members.Count} members.";
+            : $"Showing {FilteredMembers.Count} of {Counted.Of(Members.Count, "member")}.";
 
         public bool IsGeneralTabSelected
         {
@@ -746,7 +746,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var profile = await client.Groups.GetProfileAsync(GroupId, timeout.Token).ConfigureAwait(true);
                 Charter = string.IsNullOrWhiteSpace(profile.Settings.Charter) ? "No charter is shown." : profile.Settings.Charter;
                 _groupMemberCount = profile.MemberCount;
-                MemberCount = $"{profile.MemberCount:N0} members";
+                MemberCount = Counted.Of(profile.MemberCount, "member");
 
                 // The grid leaves out the role everyone has (llgroupmgr.cpp:1127)
                 RoleCount = $"{profile.RoleCount + 1:N0} roles";
@@ -1030,7 +1030,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 ApplyMemberFilter();
                 // The count of the profile can be a different one; the one of the list is shown then (llgroupmgr.cpp:2430)
                 _groupMemberCount = Members.Count;
-                MemberCount = $"{Members.Count:N0} members";
+                MemberCount = Counted.Of(Members.Count, "member");
                 var owner = Members.FirstOrDefault(row => row.IsOwner);
                 if (owner is not null)
                 {
@@ -1038,7 +1038,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     OwnerName = owner.Name;
                 }
 
-                var shownCount = $"Loaded {Members.Count} members";
+                var shownCount = $"Loaded {Counted.Of(Members.Count, "member")}";
                 MembersStatus = shownCount + ".";
                 Status = MembersStatus;
                 _owner.Announcer.Announce(shownCount + ".", AnnouncementPriority.Polite);

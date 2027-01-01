@@ -603,7 +603,15 @@ namespace LibFopSLop.Avalonia.Controls
                 // from hiding neighbouring region labels at tighter zoom levels.
                 using (context.PushClip(cell.Intersect(new Rect(Bounds.Size))))
                 {
-                    var text = ShapeText(ShowCoordinates ? LabelWithCoordinates(label) : label.Name, Math.Clamp(scale / 14, 9, 13), LabelForeground);
+                    var name = ShowCoordinates ? LabelWithCoordinates(label) : label.Name;
+                    var usual = Math.Clamp(scale / 14, 9, 13);
+                    var text = ShapeText(name, TextSizes.Painted(usual), LabelForeground);
+                    if (text.Width > cell.Width - 3)
+                    {
+                        // Large text that does not fit says less than small text that does
+                        text = ShapeText(name, usual, LabelForeground);
+                    }
+
                     var x = cell.X + 3;
                     var y = cell.Y + 2;
                     context.FillRectangle(LabelBackground, new Rect(x - 3, y - 1, text.Width + 6, text.Height + 2), 3);
@@ -685,7 +693,7 @@ namespace LibFopSLop.Avalonia.Controls
                     continue;
                 }
 
-                var text = ShapeText(entry.Dot.IsSelf == true ? "You" : entry.Dot.Name, 11, LabelForeground);
+                var text = ShapeText(entry.Dot.IsSelf == true ? "You" : entry.Dot.Name, TextSizes.Painted(11), LabelForeground);
                 var radius = entry.Dot.IsSelf == true || entry.Dot.IsLandmark == true ? 7 : 5;
                 if (TryFindLabelOrigin(text, entry.X, entry.Y, radius, occupied, out var origin) == false)
                 {

@@ -727,7 +727,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                     await RefreshOutfitAsync().ConfigureAwait(true);
                 }
 
-                Status = $"{(replace ? "Wearing" : "Added")} {wearables.Count + objects.Count + gestures.Count} items.";
+                Status = $"{(replace ? "Wearing" : "Added")} {Counted.Of(wearables.Count + objects.Count + gestures.Count, "item")}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -1417,7 +1417,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 var result = await client.Appearance.SaveCurrentOutfitAsAsync(name, _owner.SessionToken).ConfigureAwait(true);
                 await ApplyOutfitWithResolutionAsync(result.CurrentOutfit.CurrentOutfit).ConfigureAwait(true);
                 await ShowCreatedOutfitFolderAsync(result.SavedOutfit.Folder).ConfigureAwait(true);
-                Status = $"Saved outfit {result.SavedOutfit.Folder.Name} with {result.SavedOutfit.Links.Count} items.";
+                Status = $"Saved outfit {result.SavedOutfit.Folder.Name} with {Counted.Of(result.SavedOutfit.Links.Count, "item")}.";
                 _owner.Announcer.Announce(Status, AnnouncementPriority.Polite);
             }
             catch (Exception exception)
@@ -4442,7 +4442,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 }
 
                 var counts = await CopyPersonalFolderAsync(client, entry.TargetId, destination.Id, _owner.SessionToken).ConfigureAwait(true);
-                return $"Copied folder {entry.Name}: {counts.Items} items, {counts.Folders} folders, {counts.Links} links"
+                return $"Copied folder {entry.Name}: {Counted.Of(counts.Items, "item")}, {Counted.Of(counts.Folders, "folder")}, {Counted.Of(counts.Links, "link")}"
                     + (counts.Failures > 0 ? $", {counts.Failures} failed" : string.Empty)
                     + ".";
             }

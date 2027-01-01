@@ -1,8 +1,10 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Media;
+using LibFopSLop.Avalonia.Services;
 
 namespace LibFopSLop.Avalonia.Controls
 {
@@ -16,7 +18,7 @@ namespace LibFopSLop.Avalonia.Controls
     internal sealed class DayCycleTimeline : Control
     {
         private const double ThumbHalfWidth = 6;
-        private const double BarTop = 22;
+        private static double BarTop => TextSizes.Painted(22);
         private const double BarHeight = 8;
         private static readonly IBrush s_bar = new SolidColorBrush(Color.FromArgb(0x40, 0x80, 0x80, 0x80));
         private static readonly IBrush s_thumb = new SolidColorBrush(Color.FromRgb(0x4C, 0x8F, 0xD6));
@@ -27,6 +29,8 @@ namespace LibFopSLop.Avalonia.Controls
         private static readonly Typeface s_typeface = new(FontFamily.Default);
 
         private FormattedText[]? _labels;
+        private double _labelSize;
+        private IBrush? _labelBrush;
         private float[] _keyframes = [];
         private float? _selected;
         private float _time;
@@ -79,9 +83,15 @@ namespace LibFopSLop.Avalonia.Controls
             }
 
             // Hour ticks every 12.5% with percentage labels, like the floater's scale.
+            var (size, brush) = (TextSizes.Painted(12), TextElement.GetForeground(this) ?? Brushes.Gray);
+            if (_labelSize != size || ReferenceEquals(_labelBrush, brush) == false)
+            {
+                (_labels, _labelSize, _labelBrush) = (null, size, brush);
+            }
+
             _labels ??= Enumerable.Range(0, 9)
                 .Select(step => new FormattedText((step * 12.5).ToString("0.#", CultureInfo.InvariantCulture) + "%", CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight, s_typeface, 9, s_tick.Brush))
+                    FlowDirection.LeftToRight, s_typeface, size, brush))
                 .ToArray();
             for (var step = 0; step <= 8; step++)
             {

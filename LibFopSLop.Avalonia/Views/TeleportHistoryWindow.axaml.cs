@@ -84,7 +84,7 @@ namespace LibFopSLop.Avalonia.Views
             EntryList.SelectedItem = rows.FirstOrDefault(row => row.Entry == selected);
             StatusText.Text = store.Count == 0
                 ? "No places yet. Places you log in to or teleport to are listed here."
-                : $"{rows.Count} of {store.Count} places.";
+                : $"{rows.Count} of {Counted.Of(store.Count, "place")}.";
             UpdateButtons();
         }
 

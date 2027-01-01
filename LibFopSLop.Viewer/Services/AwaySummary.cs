@@ -43,7 +43,7 @@ namespace LibFopSLop.Avalonia.Services
             var parts = chats.Take(MostNamed).Select(static entry => entry.Describe()).ToList();
             if (chats.Length > MostNamed)
             {
-                parts.Add(Plural(chats.Length - MostNamed, "other chat"));
+                parts.Add(Counted.Of(chats.Length - MostNamed, "other chat"));
             }
 
             AddCount(parts, groupNotices, "group notice");
@@ -51,7 +51,7 @@ namespace LibFopSLop.Avalonia.Services
             AddCount(parts, payments, "payment");
             if (_nearbyLines > 0)
             {
-                parts.Add(Plural(_nearbyLines, "line") + " of nearby chat" + MentionText(_nearbyMentions));
+                parts.Add(Counted.Of(_nearbyLines, "line") + " of nearby chat" + MentionText(_nearbyMentions));
             }
 
             return parts.Count == 0 ? null : $"While you were away for {DurationText(now - Since)}: {string.Join(", ", parts)}.";
@@ -62,9 +62,9 @@ namespace LibFopSLop.Avalonia.Services
             var minutes = Math.Max(1, (int)Math.Round(time.TotalMinutes));
             return (minutes / 60, minutes % 60) switch
             {
-                (0, var rest) => Plural(rest, "minute"),
-                (var hours, 0) => Plural(hours, "hour"),
-                var (hours, rest) => $"{Plural(hours, "hour")} and {Plural(rest, "minute")}",
+                (0, var rest) => Counted.Of(rest, "minute"),
+                (var hours, 0) => Counted.Of(hours, "hour"),
+                var (hours, rest) => $"{Counted.Of(hours, "hour")} and {Counted.Of(rest, "minute")}",
             };
         }
 
@@ -72,11 +72,9 @@ namespace LibFopSLop.Avalonia.Services
         {
             if (count > 0)
             {
-                parts.Add(Plural(count, what));
+                parts.Add(Counted.Of(count, what));
             }
         }
-
-        private static string Plural(int count, string what) => $"{count} {what}{(count == 1 ? string.Empty : "s")}";
 
         private static string MentionText(int mentions) => mentions == 0 ? string.Empty : $" ({mentions} with your name)";
 
@@ -90,9 +88,9 @@ namespace LibFopSLop.Avalonia.Services
             {
                 return Kind switch
                 {
-                    ConversationKind.Direct => $"{Plural(Count, "message")} from secondlife:///app/agent/{targetId}/about",
-                    ConversationKind.Group => $"{Plural(Count, "line")} in secondlife:///app/group/{targetId}/about{MentionText(Mentions)}",
-                    _ => $"{Plural(Count, "line")} in {title}{MentionText(Mentions)}",
+                    ConversationKind.Direct => $"{Counted.Of(Count, "message")} from secondlife:///app/agent/{targetId}/about",
+                    ConversationKind.Group => $"{Counted.Of(Count, "line")} in secondlife:///app/group/{targetId}/about{MentionText(Mentions)}",
+                    _ => $"{Counted.Of(Count, "line")} in {title}{MentionText(Mentions)}",
                 };
             }
         }

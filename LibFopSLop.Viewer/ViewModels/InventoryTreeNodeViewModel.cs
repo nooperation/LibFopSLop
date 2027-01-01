@@ -561,11 +561,9 @@ namespace LibFopSLop.Avalonia.ViewModels
                 {
                     var itemCount = RecursiveItemCount;
                     var folderCount = RecursiveFolderCount;
-                    var folderWord = folderCount == 1 ? "folder" : "folders";
-                    var itemWord = itemCount == 1 ? "item" : "items";
                     return IsLoaded == false && AllItems.Count == 0 && AllLinks.Count == 0
-                        ? $"{folderCount} {folderWord}"
-                        : $"{folderCount} {folderWord}, {itemCount} {itemWord}";
+                        ? Counted.Of(folderCount, "folder")
+                        : $"{Counted.Of(folderCount, "folder")}, {Counted.Of(itemCount, "item")}";
                 }
 
                 if (Kind == InventoryNodeKind.LoadMore)
@@ -594,7 +592,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         public string AccessibleName => Kind switch
         {
-            InventoryNodeKind.Folder => $"{Name}, folder, {RecursiveFolderCount} subfolders, {RecursiveItemCount} items{(IsProtected ? ", protected" : string.Empty)}",
+            InventoryNodeKind.Folder => $"{Name}, folder{(RecursiveFolderCount == 0 ? string.Empty : $", {Counted.Of(RecursiveFolderCount, "subfolder")}")}, {Counted.Of(RecursiveItemCount, "item")}{(IsProtected ? ", protected" : string.Empty)}",
             InventoryNodeKind.LoadMore or InventoryNodeKind.Placeholder => Name,
             _ => $"{Name}, {KindText}{(IsWorn == true ? $", {WornText}" : string.Empty)}{(HasPermissionTags ? $", {PermissionTagsText}" : string.Empty)}",
         };

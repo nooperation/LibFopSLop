@@ -110,6 +110,7 @@ namespace LibFopSLop.Avalonia.Services
             Grid grid => grid.Children.Any(static child => child is GridSplitter) == false,
             Button or TextBox or TextBlock or ComboBox or NumericUpDown or CheckBox or ListBox or AutoCompleteBox => true,
             StackPanel or DockPanel or ScrollViewer => true,
+            Controls.FrameStageGraph or Controls.DayCycleTimeline => true,
             Border border => border.IsSet(Layoutable.WidthProperty) == false || border.IsSet(Layoutable.HeightProperty) == false,
             _ => false,
         };

@@ -153,6 +153,15 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="AutomationProperties.Name" Value="{ReflectionBinding AccessibleName}" />
   </Style>
+  <Style Selector="TextBlock.status">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerMutedForeground}" />
+  </Style>
+  <Style Selector="TextBlock.status.good">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerSuccessForeground}" />
+  </Style>
+  <Style Selector="TextBlock.status.bad">
+    <Setter Property="Foreground" Value="{DynamicResource ViewerErrorForeground}" />
+  </Style>
   <!-- The frame around the message that is read with the arrow keys -->
   <Style Selector="Border.messageReader">
     <Setter Property="Focusable" Value="True" />

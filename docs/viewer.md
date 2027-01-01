@@ -1245,6 +1245,8 @@ Few of these are in the official viewer. They change nothing for other people ex
   first new one; Up, Down, Page Up, Page Down, Home and End move it, Enter opens the menu of the message with its links first, Ctrl+C copies it. Two
   frames take turns, as a screen reader always reads a focus that moves, but not always a name that changes. `SpokenMessage` has the words: links by
   their names, suspicious ones with a warning. New lines do not scroll the message away that is read.
+- **Links in a text** (`LinkText`): a text with links is a stop for Tab (not in the row of a list), Enter opens a menu with them.
+- **Painted texts** (maps, graphs) take their size from `TextSizes.Painted`. Counts in sentences come from `Counted.Of`.
 - **Number boxes** get their name, help and limits for the inner text box from `NumberBoxNames`; `AutomationProperties.Name` with the unit is enough.
 - **Escape** closes every window but the main one and a chat window (`EscapeCloses`). A window that needs the key itself marks it handled.
 - **Chat text size** (Preferences > Appearance, or Ctrl and the wheel over a transcript): the transcript and both chat boxes.
@@ -1512,7 +1514,7 @@ their value. Main groups:
 - **Dragging over windows:** `panelDrop` (`items`, `folder`, or `contents`: names of items in the open contents window; `window` type, `person`/`control`/`x`,`y`; `drop`) sends a drag through Avalonia's own drag
   device (`DragProbe`), so routing is the real one. Events: `panel-drop`, `outfit-undo`, `data-use`. `statistics` also reports `dataUsed`; `rosterFilter`
   takes `tell` (list name, empty for all).
-- **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count` (one Request is a dialog with twelve buttons), optional `owner`, `object` and `text` of the chat; made-up chat
+- **Floods, filters, grid status:** `flood` (`kind` ObjectChat or Request, `count` (one Request is a dialog with twelve buttons), optional `owner`, `object` and `text`; made-up chat
   or dialogs on this computer only, returns the lines shown; never test this with real messages), `rosterFilter` (`friends`, `groups` texts, `show` a list,
   `putOn`/`takeOff` a list with `id`, `rename` with `to`, `delete`; returns the names shown and the lists), `gridStatus` (opens the window). Events: `flood`, `friend-presence`, `grid-status`.
 - **Objects in a file:** `blueprint` (`save` path with `ids`; `open` path shows the window; `build` path with `x`, `y`, `z`

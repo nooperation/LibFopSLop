@@ -255,10 +255,10 @@ namespace LibFopSLop.Avalonia.ViewModels
                 Selected = entries.FirstOrDefault(entry => entry.Notice.Id == kept);
             }
 
-            var answered = $"{_book.Groups} of {_wanted} groups";
+            var answered = $"{_book.Groups} of {Counted.Of(_wanted, "group")}";
             Status = _wanted == 0 ? "You are in no group."
-                : IsReading ? $"Reading… {answered} answered, {entries.Count} notices."
-                : $"{(entries.Count == 1 ? "1 notice" : $"{entries.Count} notices")}{(entries.Count == _book.Count ? string.Empty : $" of {_book.Count}")}. {(_book.Groups >= _wanted ? "All groups answered." : $"{answered} answered; some show their notices only to certain members.")}";
+                : IsReading ? $"Reading… {answered} answered, {Counted.Of(entries.Count, "notice")}."
+                : $"{Counted.Of(entries.Count, "notice")}{(entries.Count == _book.Count ? string.Empty : $" of {_book.Count}")}. {(_book.Groups >= _wanted ? "All groups answered." : $"{answered} answered; some show their notices only to certain members.")}";
         }
     }
 }

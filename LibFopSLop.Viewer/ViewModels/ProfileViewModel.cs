@@ -2,9 +2,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.Numerics;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
-using Avalonia.Media.Immutable;
 using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Client;
 using LibFopSLop.Protocol.Http;
@@ -62,9 +60,6 @@ namespace LibFopSLop.Avalonia.ViewModels
         private string _about = string.Empty;
         private string _firstLifeAbout = string.Empty;
         private string _notes = string.Empty;
-        private static readonly IBrush OnlineBrushValue = new ImmutableSolidColorBrush(Color.Parse("#45E07E"));
-        private static readonly IBrush OfflineBrushValue = new ImmutableSolidColorBrush(Color.Parse("#E55353"));
-        private static readonly IBrush UnknownBrushValue = new ImmutableSolidColorBrush(Color.Parse("#9AA7B4"));
         private string _memberSince = "Unknown";
         private DateTimeOffset? _memberSinceDate;
         private string _online = string.Empty;
@@ -214,12 +209,9 @@ namespace LibFopSLop.Avalonia.ViewModels
             _ => string.Empty,
         };
 
-        public IBrush OnlineBrush => Online switch
-        {
-            "Online" => OnlineBrushValue,
-            "Offline" => OfflineBrushValue,
-            _ => UnknownBrushValue,
-        };
+        public bool IsShownOnline => Online == "Online";
+
+        public bool IsShownOffline => Online == "Offline";
 
         public RelayCommand FindOnMapCommand { get; }
         public RelayCommand PayCommand { get; }
@@ -351,7 +343,8 @@ namespace LibFopSLop.Avalonia.ViewModels
                 if (SetProperty(ref _online, value))
                 {
                     OnPropertyChanged(nameof(OnlineText));
-                    OnPropertyChanged(nameof(OnlineBrush));
+                    OnPropertyChanged(nameof(IsShownOnline));
+                    OnPropertyChanged(nameof(IsShownOffline));
                 }
             }
         }
@@ -905,7 +898,7 @@ namespace LibFopSLop.Avalonia.ViewModels
                 GroupCharter = string.IsNullOrWhiteSpace(profile.Settings.Charter)
                     ? "No charter is shown."
                     : profile.Settings.Charter;
-                GroupStats = $"{profile.MemberCount:N0} members, {profile.RoleCount:N0} roles, L${profile.Balance:N0} balance.";
+                GroupStats = $"{Counted.Of(profile.MemberCount, "member")}, {Counted.Of(profile.RoleCount, "role")}, L${profile.Balance:N0} balance.";
                 // Membership comes from the agent's own group list. GroupProfileReply powers are a
                 // role mask and must not make Leave/Activate available for a group we only view.
                 _selectedGroupIsMember = client.Groups.Memberships.Any(membership => membership.GroupId == group.GroupId);

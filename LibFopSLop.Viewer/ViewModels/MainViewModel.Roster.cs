@@ -505,7 +505,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             get
             {
                 var online = Friends.Count(friend => friend.Online);
-                return Friends.Count == 0 ? "No friends loaded." : $"{online} online of {Friends.Count} friends.";
+                return Friends.Count == 0 ? "No friends loaded." : $"{online} online of {Counted.Of(Friends.Count, "friend")}.";
             }
         }
 
