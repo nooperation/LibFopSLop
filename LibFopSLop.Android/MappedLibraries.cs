@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 
 namespace LibFopSLop.Phone;
@@ -10,19 +9,34 @@ namespace LibFopSLop.Phone;
 /// </summary>
 internal static class MappedLibraries
 {
+    private const string Runtime = "/libcoreclr.so";
+
     private static string? s_directory;
 
-    // Before the first line of the app: it needs them at once
-#pragma warning disable CA2255
-    [ModuleInitializer]
     internal static void Attach() => AssemblyLoadContext.Default.Resolving += Find;
-#pragma warning restore CA2255
 
     private static Assembly? Find(AssemblyLoadContext context, AssemblyName name)
     {
-        s_directory ??= Android.App.Application.Context.ApplicationInfo?.NativeLibraryDir ?? string.Empty;
+        s_directory ??= RuntimeDirectory();
         // Android unpacks only what is named like a native library
         var path = Path.Combine(s_directory, $"lib{name.Name}.dll.so");
         return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+    }
+
+    /// <summary>
+    /// Where Android unpacked the package, by the runtime that runs from there. Android itself would tell, but only through the class
+    /// of the app, which is what is being looked for.
+    /// </summary>
+    private static string RuntimeDirectory()
+    {
+        foreach (var line in File.ReadLines("/proc/self/maps"))
+        {
+            if (line.EndsWith(Runtime, StringComparison.Ordinal) && line.IndexOf('/') is var start and >= 0)
+            {
+                return line[start..^Runtime.Length];
+            }
+        }
+
+        return string.Empty;
     }
 }

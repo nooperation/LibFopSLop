@@ -31,6 +31,8 @@
          picture comes after 0.94 s instead of 1.07 s. With compilebubblegenerics it would be 0.73 s, but text only
          then takes 90 MB more. -->
     <PublishReadyToRunCrossgen2ExtraArgs>--inputbubble</PublishReadyToRunCrossgen2ExtraArgs>
+    <!-- For StartupHook.cs -->
+    <StartupHookSupport>true</StartupHookSupport>
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <!-- As in the desktop viewer; why is in LibFopSLop.Avalonia.csproj. -->
     <TieredPGO>false</TieredPGO>
@@ -68,12 +70,16 @@
     <AndroidEnvironment Include="Environment.txt" />
   </ItemGroup>
 
-  <!-- See MappedLibraries.cs. Only what is first needed after our own code has begun: not the base of Avalonia, not what the runtime starts with. -->
+  <!-- See MappedLibraries.cs. Only what is first needed after StartupHook.cs: not what the runtime starts with. -->
   <ItemGroup>
     <MappedLibrary Include="LibFopSLop.Viewer;LibFopSLop.Client;LibFopSLop.Protocol;LibFopSLop.Opus;LibFopSLop.Rlv;LibFopSLop.Jpeg2000" />
     <MappedLibrary Include="LibFopSLop.WebRtc;Avalonia.Themes.Fluent2;Avalonia.Skia;Avalonia.OpenGL;SkiaSharp" />
     <MappedLibrary Include="System.Linq.Expressions;System.Text.Json;System.Private.Xml;System.Net.Http;System.Text.RegularExpressions" />
     <MappedLibrary Include="System.Security.Cryptography;System.Net.Security;System.Net.Sockets;System.Net.WebSockets" />
+    <MappedLibrary Include="Avalonia.Base;Avalonia.Controls;Avalonia.Android;Avalonia.Vulkan;Avalonia.Dialogs;NAudio.Core;NAudio.Wasapi;NVorbis" />
+    <MappedLibrary Include="System.Collections.Immutable;System.Runtime.Numerics;System.ComponentModel.TypeConverter;System.Formats.Asn1" />
+    <MappedLibrary Include="System.Diagnostics.DiagnosticSource;System.Reflection.Metadata;System.Net.Primitives" />
+    <!-- Without AndroidSkipCompression for the rest (the core library, Mono.Android): the loader copies those not packed small too. -->
   </ItemGroup>
 
   <!-- Because of inputbubble: compiled all or none. With only the changed ones compiled anew the app ends at its start with

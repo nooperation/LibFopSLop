@@ -76,8 +76,8 @@ Status: `[ ]` open, `[x]` done and verified (say how), `[~]` partly done (say wh
 - [x] **PH22 Program code once in memory instead of three times.** A library in Android's common store is copied by the loader
   (99 MB), again by the runtime (80 MB), and the store itself is mapped (95 MB). `MappedLibrary` in the project file packs
   a library as `lib<name>.dll.so`, which the installer unpacks; `MappedLibraries` has the runtime open it there, and only the pages in use are
-  read, which the system can drop again. Text only in Dore: 587 to 449 MB. Not possible for what is needed before our first line
-  of code: the base of Avalonia, `Mono.Android`, the core library.
+  read, which the system can drop again. Text only in Dore: 587 to 449 MB. Since PH71 also for the base of
+  Avalonia; not possible for what the runtime itself starts with, `Mono.Android` and the core library.
   - The rest of the store is compressed again (smaller mapping, one copy): 384 MB with the next point. Three more groups of libraries: 366 MB.
   - **The emulator cannot judge this, nor the time to start.** .NET 11 throws all precompiled code away on an x64 processor without
     AVX2, without a word, whatever instruction set it was compiled for; the emulator's has none, so 55,000 methods are compiled at each
@@ -399,6 +399,17 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH71 The base of Avalonia once in memory.** Of 359 MB in text only (Pixel 7 Pro, Dore, 100 s after signing in) the managed heap is
+  33. 30 MB were `.bss`, where Android's loader unpacks the libraries of the common store, and 24 the copies the runtime makes of them
+  (`/nativememory` `maps`). PH22 left there what is needed before the first line of the app: Android asks for the class of the app, and that is
+  one of Avalonia's. `StartupHook` now attaches `MappedLibraries` at the end of the runtime's own start (`DOTNET_STARTUP_HOOKS` in
+  `Environment.txt`, `StartupHookSupport`; hot reload uses the same), so 15 more libraries, 5 of them Avalonia's, are read from files.
+  335 MB, one screen buffer of 10 MB fewer by chance; memory that the system cannot drop: 23 MB less. The start takes 0.90 s, 0.915 before
+  (12 each, in turn). The 3D world, settings and map open as before.
+  - The hook may not ask Android for anything: `Application.Context` needs the class that is being looked for. The folder comes from `/proc/self/maps`.
+  - Tried: `AndroidSkipCompression` for the core library and `Mono.Android`. The loader then copies them to the native heap: nothing gained.
+  - Left: 18 MB of `.bss` and 14 of copies for those, 42 of compiled code and type data, 40-50 of screen buffers (Android keeps 4 or 5), 32 of the
+    graphics driver and Skia, 39 of native heap.
 - [x] **PH70 Gestures.** There was no way to play one on the phone. "Gestures" under "You" and in the menu of the 3D world lists them
   (`GesturesPanel`), those in use first with their chat word and what they do (`GestureSummary`, tests), above all what they say aloud. A tap
   plays or stops; in the world the page closes, so that one sees it. What one not in use does is not known, so it asks first. Seen on
