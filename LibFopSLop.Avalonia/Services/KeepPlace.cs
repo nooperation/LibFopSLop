@@ -55,7 +55,7 @@ namespace LibFopSLop.Avalonia.Services
                 {
                     // It leaves the keyboard to the world view. Who opened it with the keyboard wants to go there; those that open by themselves wait
                     if (window is { ShowActivated: false, IsActive: false, IsVisible: true } and not (MessagePopupWindow or RegionRestartWindow or ScriptDebugWindow)
-                        && s_isWithKeys && DateTime.UtcNow - s_lastPress < s_justNow)
+                        && Interruption.IsWaiting(window) == false && s_isWithKeys && DateTime.UtcNow - s_lastPress < s_justNow)
                     {
                         window.Activate();
                     }

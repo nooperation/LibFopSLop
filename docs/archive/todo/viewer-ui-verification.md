@@ -40,6 +40,16 @@ with a UI Automation client that listens as a screen reader does.
   message lay on the person's name and now stand below it (`TitleRowPanel`; a horizontal `StackPanel` never shortens its texts); the toolbar kept the
   position and lost the region's name; the list of chats had room for one row; the group window showed one role, and Close only on its first tab.
 - New chat was announced with the addresses of its links, ids included. People, groups and places are named now, web addresses stay whole.
+- **What comes while somebody writes** (IW1-IW5, 2027-01-01). Tried signed in to Dore with made-up offers, dialogs and page requests.
+  - IW1. **Offers, dialogs of scripts and their questions for permissions took the keyboard** from who was writing: the rest of the sentence went into them,
+    and a space pressed the button that had the focus. While a text is begun (last key less than 30 seconds ago), or somebody walks with the keys (2 seconds),
+    they now open beside the work (`Interruption`). The status line tells that they wait, and Ctrl+F6 goes to them first.
+  - IW2. Alerts of the region and questions about web pages stop all else; they wait until the text is sent or 30 seconds pass without a key.
+  - IW3. Chat was announced with the time, "At 9:27 AM, object ...", for each line. The time is left to the transcript.
+  - IW4. The same line many times at once is said once: "ping, 3 times".
+  - IW5. The list of the script editor is read out (left open in AN3). With every further letter the same row was said again: not within 3 seconds now.
+    The text box is called "Script text" or "Notecard text" instead of both.
+  - Not tried: a real screen reader, a real offer or script, walking with the keys while something arrives.
 - **What is announced** (AN1-AN6, 2027-01-01). Heard with a UI Automation client that reads nothing beforehand, as a screen reader does.
   - AN1. **Most status lines were silent.** Avalonia tells Windows about a change only of controls a client has looked at before, and nobody looks at a line
     without the focus. The client of AX3 had read the whole window first, which hid it. `LiveRegions` makes the lines known when they appear. Needed a part

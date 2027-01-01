@@ -2,6 +2,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using LibFopSLop.Avalonia.Services;
 using LibFopSLop.Avalonia.ViewModels;
 
 namespace LibFopSLop.Avalonia.Views
@@ -11,7 +12,7 @@ namespace LibFopSLop.Avalonia.Views
         public OfferWindow()
         {
             InitializeComponent();
-            Opened += (_, _) => MessageText.Focus();
+            Interruption.BeginAt(this, MessageText);
         }
 
         public OfferWindow(

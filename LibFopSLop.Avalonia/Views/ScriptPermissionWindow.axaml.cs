@@ -74,7 +74,7 @@ namespace LibFopSLop.Avalonia.Views
                 SenderText.Text,
                 _checks.Count == 0 ? "It asks only for permissions this viewer does not support."
                     : $"It asks for: {string.Join(", ", _checks.Values.Select(AutomationProperties.GetName))}.");
-            Opened += (_, _) => DenyButton.Focus();
+            Interruption.BeginAt(this, DenyButton);
         }
 
         public void SetWaiting(int count)

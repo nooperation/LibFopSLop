@@ -58,6 +58,17 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(wrong);
         }
 
+        [Theory]
+        [InlineData(5, true, false, true)]
+        [InlineData(31, true, false, false)]
+        [InlineData(1, false, true, true)]
+        [InlineData(3, false, true, false)]
+        [InlineData(1, false, false, false)]
+        public void OnlyWhoWritesOrWalksIsNotInterrupted(int seconds, bool isInText, bool isInWorld, bool expected)
+        {
+            Assert.Equal(expected, Interruption.IsInterrupting(TimeSpan.FromSeconds(seconds), isInText, isInWorld));
+        }
+
         /// <summary>Changes of status lines are told through a part of Avalonia that is not public; a new version may have renamed it.</summary>
         [Fact]
         public void StatusLinesCanBeMadeKnownToScreenReaders()

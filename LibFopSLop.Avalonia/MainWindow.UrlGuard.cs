@@ -76,6 +76,7 @@ public partial class MainWindow
             return;
         }
 
+        await Interruption.UntilFreeAsync();
         // Judged when it is shown, not when it arrived: an earlier answer in the queue may have settled it.
         var verdict = viewModel.EvaluateUrl(address, UrlUse.RequestedPage);
         if (verdict == UrlVerdict.Block)

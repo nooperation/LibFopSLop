@@ -55,7 +55,7 @@ namespace LibFopSLop.Avalonia.Views
             SubmitButton.IsVisible = request.IsTextBox;
             MuteButton.IsVisible = request.IsTextBox == false;
             IgnoreButton.MinWidth = request.IsTextBox ? 70 : 52;
-            MessageText.Focus();
+            Interruption.BeginAt(this, MessageText);
         }
 
         /// <summary>Three in a row and the first row at the bottom, as scripts expect it (lltoastnotifypanel.cpp:201).</summary>

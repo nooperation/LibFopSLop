@@ -106,6 +106,7 @@ namespace LibFopSLop.Avalonia.Views
         {
             var viewModel = new EditorViewModel(owner, itemId, name, kind, source, live);
             DataContext = viewModel;
+            global::Avalonia.Automation.AutomationProperties.SetName(EditorText, viewModel.IsScript ? "Script text" : "Notecard text");
             viewModel.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(EditorViewModel.Keywords))

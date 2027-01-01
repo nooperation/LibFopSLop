@@ -42,7 +42,8 @@ namespace LibFopSLop.Avalonia.Services
 
             e.Handled = true;
             var step = e.KeyModifiers.HasFlag(KeyModifiers.Shift) ? windows.Length - 1 : 1;
-            var next = windows[(index + step) % windows.Length];
+            // What opened while somebody was writing comes first
+            var next = Array.Find(windows, Interruption.IsWaiting) ?? windows[(index + step) % windows.Length];
             if (next.WindowState == WindowState.Minimized)
             {
                 next.WindowState = WindowState.Normal;

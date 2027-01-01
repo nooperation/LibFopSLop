@@ -41,6 +41,18 @@ namespace LibFopSLop.Avalonia.Tests
         }
 
         [Fact]
+        public void TheSameLineManyTimesIsSaidOnceWithTheNumber()
+        {
+            _lines.Add("first");
+            _lines.Add("ping");
+            _lines.Add("ping");
+            _lines.Add("ping");
+            _lines.Add("other");
+            _later.Dequeue()();
+            Assert.Equal("ping, 3 times; other", Said()[^1]);
+        }
+
+        [Fact]
         public void OfVeryManyTheLastAreSaid()
         {
             _lines.Add("first");

@@ -40,9 +40,23 @@ namespace LibFopSLop.Avalonia.Services
                 return;
             }
 
-            var leftOut = _waiting.Count - MostAtOnce;
-            var text = string.Join("; ", _waiting.Skip(leftOut));
+            // An object that says the same again and again is heard once
+            var lines = new List<(string Text, int Times)>();
+            foreach (var line in _waiting)
+            {
+                if (lines.Count > 0 && lines[^1].Text == line)
+                {
+                    lines[^1] = (line, lines[^1].Times + 1);
+                }
+                else
+                {
+                    lines.Add((line, 1));
+                }
+            }
+
             _waiting.Clear();
+            var leftOut = lines.Count - MostAtOnce;
+            var text = string.Join("; ", lines.Skip(leftOut).Select(static line => line.Times == 1 ? line.Text : $"{line.Text}, {line.Times} times"));
             // The same text again would be no change, and not be read
             _suffix = _suffix == '\u200b' ? '\u200c' : '\u200b';
             show((leftOut > 0 ? $"{leftOut} lines left out. " : string.Empty) + text + _suffix);

@@ -13,6 +13,7 @@ namespace LibFopSLop.Avalonia.Services
     public static class SayAside
     {
         private static readonly TimeSpan s_settled = TimeSpan.FromMilliseconds(300);
+        private static readonly TimeSpan s_sameAgain = TimeSpan.FromSeconds(3);
 
         /// <summary>The list that shows what the filter in this text box found.</summary>
         public static readonly AttachedProperty<ItemsControl?> FoundInProperty =
@@ -81,6 +82,8 @@ namespace LibFopSLop.Avalonia.Services
             private readonly TextBlock _line = new() { Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false };
             private readonly DispatcherTimer _timer;
             private Func<string>? _next;
+            private string _said = string.Empty;
+            private long _saidAt;
 
             public Speaker(OverlayLayer layer)
             {
@@ -92,8 +95,11 @@ namespace LibFopSLop.Avalonia.Services
                     _timer.Stop();
                     var text = _next?.Invoke() ?? string.Empty;
                     _next = null;
-                    if (text.Length > 0)
+                    // With every letter of a word the same row may be the first again
+                    if (text.Length > 0 && (text != _said || Environment.TickCount64 - _saidAt > s_sameAgain.TotalMilliseconds))
                     {
+                        _said = text;
+                        _saidAt = Environment.TickCount64;
                         // The same words again would be no change
                         _line.Text = _line.Text == text ? text + '\u200b' : text;
                     }

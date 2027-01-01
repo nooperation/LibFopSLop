@@ -1379,7 +1379,9 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         private void AnnounceMessage(ChatMessage message, AnnouncementPriority priority = AnnouncementPriority.Polite)
         {
-            Announcer.Announce(message.AccessibleTextWith(_chatLinkNames), priority, message.TextToHear(_settings, _chatLinkNames));
+            // It is now: the time is only worth hearing in the transcript
+            var text = message.TextToHear(_settings, _chatLinkNames);
+            Announcer.Announce(text, priority, text);
         }
 
         private void AnnounceSystemMessage(ChatMessage message, bool urgent = false)

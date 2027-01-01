@@ -158,6 +158,11 @@ items from the same scan (PF1, SN1, AL1, NT1) are in `parity-todo.md`.
       general events, with zero rows inside DarkWood (grid 996,1003) or Lusk (998,1002). The viewer
       is showing every row the map service provides; the missing rows are absent upstream.
 
+- [ ] **IW6. A page question once came while a text was begun.** One of 14 tries (2027-01-01, `Interruption.UntilFreeAsync`); the other 13 waited as they
+      should, and what differed is not known. If it happens again, record the active window and the focused control in `IsBusy`.
+- [ ] **AN7. Announcements with a real screen reader.** Whether NVDA or Narrator says lines of the main window while another window of the viewer is in
+      front is not known; only the events were checked. Needs a person with one.
+
 ## Known capability gaps
 
 - Group abilities are defined per role, not per member. The selected member's Allowed abilities

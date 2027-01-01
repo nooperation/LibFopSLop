@@ -3280,7 +3280,7 @@ public partial class MainWindow : Window
         var window = new ScriptDialogWindow(_viewModel, request);
         _scriptDialogWindows[request.Id] = window;
         window.Closed += (_, _) => _scriptDialogWindows.Remove(request.Id);
-        window.Show(this);
+        Interruption.Show(window, this, _viewModel.Announcer, $"The dialog of \"{request.ObjectName}\"");
     }
 
     /// <summary>"Close All Dialogs" of the script icons (menu_script_chiclet.xml); questions for permissions are denied, as their window does.</summary>
@@ -6102,7 +6102,7 @@ public partial class MainWindow : Window
         };
         window.Closed += (_, _) => _offerToasts.Remove(window);
         _offerToasts.Add(window);
-        window.Show(this);
+        Interruption.Show(window, this, _viewModel?.Announcer, offer.Title);
         return window;
     }
 
@@ -6392,6 +6392,7 @@ public partial class MainWindow : Window
     {
         EnqueueInteraction(async () =>
         {
+            await Interruption.UntilFreeAsync();
             await ShowOfferAsync(
                 "Region alert",
                 "The region sent an alert",

@@ -64,7 +64,7 @@ public partial class MainWindow
             DenyWaitingScriptQuestions();
             window.Close();
         };
-        window.Show(this);
+        Interruption.Show(window, this, _viewModel?.Announcer, $"A question for permissions from \"{request.ObjectName}\"");
     }
 
     private void ForgetScriptQuestion(Guid requestId)
