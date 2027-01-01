@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LibFopSLop.Avalonia.Audio;
 using LibFopSLop.Avalonia.Models;
 using LibFopSLop.Avalonia.Services;
@@ -939,6 +940,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             // @showloc/@shownames: region, parcel and nearby names inside system alerts (llviewermessage.cpp process_alert_core)
             alert = alert with { Message = RlvFilterText(text) };
+            _lastAlert = (text, Stopwatch.GetTimestamp());
 
             AddSystemMessage(alert.Message, alert.Modal ? ChatMessageKind.Error : ChatMessageKind.Notice);
             Notifications.Add(new NotificationHistoryEntry(

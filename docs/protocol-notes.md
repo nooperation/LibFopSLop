@@ -1247,7 +1247,9 @@ settings.
 - **Money:** `MoneyTransferRequest` (source, dest, flags, amount, two `AP_EMPTY` bytes, type, description;
   `TRANS_GIFT` 5001, `TRANS_OBJECT_SALE` 5000; `llviewermessage.cpp:376-405`); `ObjectBuy` (group, category, rows of
   local id/sale type/price; `llselectmgr.cpp:5773-5790`). The result is a `MoneyBalanceReply` with that type; a
-  refusal is `Success=false` with text. Bought objects carry next-owner perms (may be no-modify).
+  refusal is `Success=false` with text. Bought objects carry next-owner perms (may be no-modify). A sale for L$0 is answered
+  too. A price that is no longer the object's gets no reply, only the alert "Sale of (name) cancelled.  Price does not match
+  expected." (live, 2026-12-31).
 - **RegionHandleRequest → RegionIDAndHandleReply** (`lllandmark.cpp:210-300`). The grid still gave the handle of a region that
   is gone; the map block at that handle then came back empty. **MapItemRequest** (flags, estate,
   godlike, item type, handle; `llworldmapmessage.cpp:55-72`); layers (`indra_constants.h:168-177`): telehub 1, PG event

@@ -1,5 +1,6 @@
 using LibFopSLop.Avalonia.Audio;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Numerics;
 using Avalonia.Threading;
 using LibFopSLop.Avalonia.Models;
@@ -1733,11 +1734,7 @@ namespace LibFopSLop.Avalonia.ViewModels
 
             try
             {
-                var properties = await client.Objects.GetPropertiesAsync(objectId, _sessionLifetime.Token).ConfigureAwait(true);
-                var saleType = Enum.IsDefined(typeof(ObjectSaleType), properties.SaleType)
-                    ? (ObjectSaleType)properties.SaleType
-                    : ObjectSaleType.NotForSale;
-                return new ObjectSaleInfo(saleType, properties.SalePrice, properties.Name, properties.NextOwnerMask);
+                return await ReadSaleAsync(client, objectId, _sessionLifetime.Token).ConfigureAwait(true);
             }
             catch (Exception exception)
             {
@@ -1748,7 +1745,8 @@ namespace LibFopSLop.Avalonia.ViewModels
 
         /// <summary>
         /// Buys an object for sale with the viewer's ObjectBuy flow and reports the balance carried by the
-        /// MoneyBalanceReply. A null sale type/price asks the object's live properties (ObjectsClient.BuyAsync).
+        /// MoneyBalanceReply. The type and the price are those the user agreed to: the region refuses them when the owner has
+        /// changed them since.
         /// </summary>
         public async Task BuyObjectAsync(Guid objectId, string objectName, ObjectSaleType saleType, int salePrice)
         {
@@ -1758,16 +1756,30 @@ namespace LibFopSLop.Avalonia.ViewModels
                 return;
             }
 
+            var began = Stopwatch.GetTimestamp();
             try
             {
                 var reply = await client.Objects.BuyAsync(
                     objectId,
-                    saleType == ObjectSaleType.NotForSale ? null : saleType,
-                    salePrice > 0 ? salePrice : null,
+                    saleType,
+                    salePrice,
                     cancellationToken: _sessionLifetime.Token).ConfigureAwait(true);
+                if (reply.Success == false)
+                {
+                    var refusal = $"{objectName} was not bought.{(string.IsNullOrWhiteSpace(reply.Description) ? string.Empty : $" {reply.Description}")}";
+                    AddSystemMessage(refusal, ChatMessageKind.Error);
+                    Announcer.Announce(refusal, AnnouncementPriority.Assertive);
+                    return;
+                }
+
                 var balance = $" Balance: L${reply.Amount:N0}.";
                 AddSystemMessage($"Bought {objectName}.{balance}", ChatMessageKind.Notice);
                 Announcer.Announce($"Bought {objectName}.", AnnouncementPriority.Polite);
+            }
+            catch (MoneyException exception) when (exception.Code == "ObjectBuyTimeout" && HasRegionNamed(objectName, began))
+            {
+                // The region has said already why not
+                DiagnosticsHub.Record("buy", "Refused by the region.", new { objectId });
             }
             catch (Exception exception)
             {

@@ -15,6 +15,7 @@ namespace LibFopSLop.LiveTests.Features
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
             using var events = client.Subscribe<ClientEvent>();
             var conference = Guid.Empty;
+            var shop = new GuiPeerShop(client);
             var watching = WatchAsync(events, invited => conference = invited, stop.Token);
             Report("Ready", null);
             try
@@ -88,6 +89,16 @@ namespace LibFopSLop.LiveTests.Features
                             case "offer":
                                 await client.Inventory.OfferItemAsync(target, await FindItemAsync(client, text, token), token);
                                 break;
+                            case "shop":
+                                // A box that takes money and is for sale; "price" changes what it costs, "close" deletes it
+                                Report("Shop", new { id = await shop.OpenAsync(token) });
+                                break;
+                            case "price":
+                                await shop.SetPriceAsync(int.Parse(text, System.Globalization.CultureInfo.InvariantCulture), token);
+                                break;
+                            case "close":
+                                await shop.CloseAsync();
+                                break;
                             default:
                                 Report("Unknown", new { command = parts[0] });
                                 continue;
@@ -105,6 +116,7 @@ namespace LibFopSLop.LiveTests.Features
             {
                 await stop.CancelAsync();
                 await watching;
+                await shop.CloseAsync();
             }
         }
 

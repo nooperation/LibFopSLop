@@ -1,3 +1,4 @@
+using System.Globalization;
 using LibFopSLop.Client;
 
 namespace LibFopSLop.Avalonia.Services
@@ -32,6 +33,17 @@ namespace LibFopSLop.Avalonia.Services
             ArgumentNullException.ThrowIfNull(price);
             var amount = price.DefaultPayPrice is PriceHide or PriceDefault or int.MinValue ? 0 : Math.Abs(price.DefaultPayPrice);
             return new PayChoices([.. price.PayButtons.Take(MostButtons).Where(static button => button > 0)], price.DefaultPayPrice != PriceHide, amount);
+        }
+
+        /// <summary>What is wrong with a typed amount; empty when it can be paid. An unknown balance is left to the grid.</summary>
+        public static string Problem(string? typed, int? balance, out int amount)
+        {
+            if (int.TryParse(typed?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out amount) == false || amount <= 0)
+            {
+                return "Enter a whole number of L$, greater than zero.";
+            }
+
+            return balance is { } known && amount > known ? $"You do not have L${amount.ToString("N0", CultureInfo.CurrentCulture)}." : string.Empty;
         }
 
         public static bool NeedsConfirmation(int amount, int above) => above >= 0 && amount > above;

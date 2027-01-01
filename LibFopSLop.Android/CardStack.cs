@@ -22,6 +22,9 @@ internal sealed record PhoneCard(object Key, string Title, string Text, IReadOnl
     /// <summary>The user opened it: it goes when something else is tapped. A question stays until it is answered.</summary>
     public bool IsMenu { get; init; }
 
+    /// <summary>A question that follows from what the user does just now: it goes before what waits.</summary>
+    public bool GoesFirst { get; init; }
+
     /// <summary>Left without an answer it is kept aside, to be answered later.</summary>
     public bool CanWait { get; init; }
 
@@ -138,7 +141,7 @@ internal sealed class CardStack : Panel
             _aside.Add(card);
             AsideChanged?.Invoke();
         }
-        else if (card.IsMenu)
+        else if (card.IsMenu || card.GoesFirst)
         {
             _cards.Insert(0, card);
         }
@@ -222,6 +225,7 @@ internal sealed class CardStack : Panel
         Children.Clear();
         PhoneStyle.ForgetGone(this);
         _sheet = null;
+        var isNextStep = next is not null && _shown is { } before && Equals(before.Key, next.Key);
         _shown = next;
         IsVisible = next is not null;
         if (next is null)
@@ -241,7 +245,11 @@ internal sealed class CardStack : Panel
         };
         Place();
         Children.Add(_sheet);
-        SlideIn(_sheet);
+        if (isNextStep == false)
+        {
+            SlideIn(_sheet);
+        }
+
         if (next.TypeInto is { } box)
         {
             Dispatcher.UIThread.Post(() => box.Focus(), DispatcherPriority.Loaded);

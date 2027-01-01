@@ -43,4 +43,26 @@ public sealed class PayChoicesTests
     [InlineData(int.MaxValue, PayChoices.NeverConfirm, false)]
     public void LargePaymentsAreConfirmed(int amount, int above, bool expected) =>
         Assert.Equal(expected, PayChoices.NeedsConfirmation(amount, above));
+
+    [Theory]
+    [InlineData("50", 270, 50)]
+    [InlineData(" 270 ", 270, 270)]
+    [InlineData("5", null, 5)]
+    public void AnAmountThatCanBePaidIsTaken(string typed, int? balance, int expected)
+    {
+        Assert.Empty(PayChoices.Problem(typed, balance, out var amount));
+        Assert.Equal(expected, amount);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("1.50")]
+    [InlineData("1,000")]
+    [InlineData("99999999999")]
+    [InlineData("271")]
+    public void WhatCannotBePaidIsExplained(string? typed) =>
+        Assert.NotEmpty(PayChoices.Problem(typed, 270, out _));
 }

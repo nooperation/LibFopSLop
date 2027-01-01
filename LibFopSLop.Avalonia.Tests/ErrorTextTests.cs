@@ -55,6 +55,17 @@ public sealed class ErrorTextTests
         Assert.Contains("404", text);
     }
 
+    [Theory]
+    [InlineData("MoneyTransferTimeout")]
+    [InlineData("MoneyTransferClosed")]
+    [InlineData("ObjectBuyTimeout")]
+    public void WhereMoneyMayHaveGoneTheBalanceIsToBeLookedAtFirst(string code) =>
+        Assert.Contains("your balance", ErrorText.Describe(new MoneyException(code)));
+
+    [Fact]
+    public void ARefusedPaymentSaysThatNothingWasPaid() =>
+        Assert.Contains("Nothing was paid", ErrorText.Describe(new MoneyException("MoneyTransferFailed")));
+
     [Fact]
     public void MissingLandmarkRegionExplainsTheTimeout()
     {

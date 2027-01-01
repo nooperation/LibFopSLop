@@ -720,6 +720,7 @@ Few of these are in the official viewer. They change nothing for other people ex
 - **Pay window** (`PayWindow`, `Services/PayChoices.cs`; `llfloaterpay.cpp`): asks an object for the prices that its script set with
   `llSetPayPrice` (up to four buttons, an amount to type unless hidden) and who owns it; L$1, 5, 10 and 20 for a resident. Payments over
   L$200 are confirmed, the limit is in Preferences, Privacy (`PayConfirmAbove`). `openPay` opens the window and pays nothing.
+  A purchase sends the type and the price that were agreed to, read from the root of the object (`ReadSaleAsync`).
 - **Text floating over objects** (Preferences, Viewing): `FloatingTextDistance`, 8 m as in `llhudtext.cpp:97`, fading over 4 m more.
 - **Flying again** (`FlyAgain` in `MainViewModel.Movement.cs`, `FlyingAtExit`): who was flying when signing out or losing the connection flies again after
   signing in at the last location, at once and also where taking off is not allowed. Not at home or elsewhere; the official viewer does it there too.
@@ -1965,7 +1966,8 @@ their value. Main groups:
   ProfileImage, Disconnect, GroupChat, Presence, PictureInfo). Fixtures live in `LibFopSLop.LiveTests`
   (`gui-script-fixture`, `gui-group-notice-fixture`, `gui-debug-chat-fixture`, `gui-peer-walk`, `gui-peer-away`,
   `gui-peer-pointat`, `gui-peer-reset`, `gui-peer-effects`). `gui-peer-console --target <viewer agent>` takes commands on standard input
-  (`im`, `typing`, `lure`, `request`, `friend`, `rights <mask>`, `buddy`, `offer`, `conference`, `confsay`, `confaccept`, `confleave`, `quit`) and prints
+  (`im`, `typing`, `lure`, `request`, `friend`, `rights <mask>`, `buddy`, `offer`, `conference`, `confsay`, `confaccept`, `confleave`, `quit`; `shop` puts up
+  a box that takes money and is for sale for L$0, `price <L$>` changes that, `close` or `quit` deletes it: Sandbox Island only) and prints
   what NopBot receives. `gui-peer-effects` prints every BEAM/POINT/SPHERE/SPIRAL
   row it receives for 150 s and passes once a SPHERE arrives; the GUI records each sent effect as a `viewer-effect`
   event. `gui-debug-chat-fixture` rezzes a self-deleting DEBUG_CHANNEL talker and so

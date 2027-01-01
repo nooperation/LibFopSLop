@@ -53,6 +53,8 @@ internal static class PhoneIcons
     public static readonly Geometry Hanger = Of("M9.5,7 A2.5,2.5 0 1 1 12,9.5 V11 L21,17 C22,18 21.5,19 20.5,19 H3.5 C2.5,19 2,18 3,17 L12,11");
     public static readonly Geometry Undo = Of("M8,5 L4,9 L8,13 M4,9 H14.5 A5,5 0 0 1 14.5,19 H8");
     public static readonly Geometry Gift = Of("M4,11 H20 V21 H4 Z M3,7 H21 V11 H3 Z M12,7 V21 M12,7 C10,2 6,3 7.5,6 C8,7 12,7 12,7 C12,7 16,7 16.5,6 C18,3 14,2 12,7");
+    public static readonly Geometry Cart = Of("M2.5,4 H5.5 L8,15 H18 L20.5,7.5 H6.3 " + Circle(9.5, 19, 1.3) + Circle(16.5, 19, 1.3));
+    public static readonly Geometry Money = Of(Circle(12, 12, 8.5) + "M10,7.5 V16 H15");
     public static readonly Geometry Folder = Of("M3,6 H10 L12,8.5 H21 V19 H3 Z");
     public static readonly Geometry Picture = Of("M3,5 H21 V19 H3 Z M3,16 L9,11 L14,15.5 L17,13 L21,16.5 " + Circle(16, 9, 1.4));
     public static readonly Geometry Music = Of("M9,17.5 V5 L19,3 V15.5 " + Circle(6.5, 17.5, 2.5) + Circle(16.5, 15.5, 2.5));

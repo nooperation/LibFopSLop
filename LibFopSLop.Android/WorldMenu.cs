@@ -1,12 +1,13 @@
 using LibFopSLop.Avalonia.Controls;
 using LibFopSLop.Avalonia.ViewModels;
+using LibFopSLop.Client;
 
 namespace LibFopSLop.Phone;
 
 /// <summary>What can be done with what a finger was held on.</summary>
 internal static class WorldMenu
 {
-    public static PhoneCard? For(MainViewModel viewModel, WorldView world, WorldViewport.WorldObjectContextRequest request, PersonPages pages)
+    public static PhoneCard? For(MainViewModel viewModel, WorldView world, WorldViewport.WorldObjectContextRequest request, PersonPages pages, MainViewModel.ObjectSaleInfo? told = null)
     {
         var choices = new List<CardChoice>();
         var title = "Here";
@@ -31,7 +32,8 @@ internal static class WorldMenu
         else if (request.ObjectId != Guid.Empty)
         {
             var id = request.ObjectId;
-            var name = title = viewModel.ResolveObjectDisplayName(id);
+            var known = viewModel.ResolveObjectDisplayName(id);
+            var name = title = string.IsNullOrWhiteSpace(known) ? told?.Name ?? string.Empty : known;
             var state = viewModel.ResolveObjectInteraction(id);
             if (state.HandlesTouch)
             {
@@ -45,6 +47,17 @@ internal static class WorldMenu
             else
             {
                 choices.Add(Do("Sit here", PhoneIcons.Sit, () => viewModel.SitOnObjectAsync(id, name)));
+            }
+
+            var spoken = string.IsNullOrWhiteSpace(name) ? "this object" : name;
+            if (state.TakesMoney)
+            {
+                choices.Add(new CardChoice("Pay", () => viewModel.RequestPayAsync(id, spoken, isObject: true)) { Icon = PhoneIcons.Money });
+            }
+
+            if (told is { SaleType: not ObjectSaleType.NotForSale } sale)
+            {
+                choices.Add(new CardChoice(sale.SalePrice == 0 ? "Get it for free" : $"Buy for L${sale.SalePrice:N0}", () => viewModel.RequestBuyAsync(id, spoken)) { Icon = PhoneIcons.Cart });
             }
 
             choices.Add(Look(world, request));

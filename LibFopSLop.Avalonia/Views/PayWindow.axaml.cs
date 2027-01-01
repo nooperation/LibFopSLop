@@ -138,9 +138,10 @@ namespace LibFopSLop.Avalonia.Views
 
         private async void OnPayClick(object? sender, RoutedEventArgs e)
         {
-            if (!int.TryParse(AmountBox.Text?.Trim(), out var amount) || amount <= 0)
+            var problem = PayChoices.Problem(AmountBox.Text, _request?.Balance, out var amount);
+            if (problem.Length > 0)
             {
-                ShowError("Enter a payment amount greater than zero.");
+                ShowError(problem);
                 AmountBox.Focus();
                 return;
             }

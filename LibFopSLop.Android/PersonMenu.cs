@@ -69,6 +69,7 @@ internal static class PersonMenu
         }
 
         rows.Add(new CardChoice("Give something", () => pages.Give(id, name)) { Icon = PhoneIcons.Gift });
+        rows.Add(new CardChoice("Pay", () => viewModel.RequestPayAsync(id, name)) { Icon = PhoneIcons.Money });
         // The view model asks before it does either
         if (viewModel.IsFriend(id))
         {

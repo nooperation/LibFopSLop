@@ -45,6 +45,7 @@ internal sealed class PhoneScreen : Panel
     private readonly SignInPanel _signIn;
     private readonly CardStack _cards;
     private readonly PhoneQuestions _questions;
+    private readonly PhonePayments _payments;
     private readonly PersonPages _personPages;
     private readonly ChatMenus _chatMenus;
     private readonly PlacePages _placePages;
@@ -75,6 +76,7 @@ internal sealed class PhoneScreen : Panel
         _noticePages = new NoticePages(viewModel, _placePages, OpenGroup, ShowPage, ClosePage);
         _chatMenus = new ChatMenus(viewModel, _cards, OpenChatPeople, OpenGroup, OpenPeople);
         _questions = new PhoneQuestions(viewModel, voice, _cards, _itemPages, OpenProfile, ShowSelectedChat);
+        _payments = new PhonePayments(viewModel, _cards, _toast.Tell);
         Background = PhoneStyle.Page;
         // The world goes behind the bars of the system, what is read and tapped does not
         TopLevel.SetAutoSafeAreaPadding(this, false);
@@ -189,6 +191,7 @@ internal sealed class PhoneScreen : Panel
         _viewModel.PropertyChanged += OnChanged;
         _viewModel.MessagePopupRequested += OnMessage;
         _questions.Attach();
+        _payments.Attach();
         _topLevel = TopLevel.GetTopLevel(this);
         if (_topLevel is not null)
         {
@@ -216,6 +219,7 @@ internal sealed class PhoneScreen : Panel
         _viewModel.PropertyChanged -= OnChanged;
         _viewModel.MessagePopupRequested -= OnMessage;
         _questions.Detach();
+        _payments.Detach();
         if (_topLevel is not null)
         {
             _topLevel.BackRequested -= OnBack;
