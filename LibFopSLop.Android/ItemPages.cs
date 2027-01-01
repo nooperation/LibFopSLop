@@ -61,7 +61,7 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
         {
             if (OwnThings.CanRename(item))
             {
-                choices.Add(new CardChoice("Rename", () => AskName(item, changed)) { Icon = PhoneIcons.Edit });
+                choices.Add(new CardChoice("Rename", () => AskName(item.Name, name => viewModel.RenameItemAsync(item, name), changed)) { Icon = PhoneIcons.Edit });
             }
 
             choices.Add(new CardChoice("Move to the Trash", () => Change(() => viewModel.TrashItemAsync(item))) { Icon = PhoneIcons.Trash });
@@ -72,10 +72,36 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
         void Change(Func<Task<string>> change) => _ = ChangeAsync(item.Name, change, changed);
     }
 
-    private void AskName(InventoryItem item, Action changed)
+    public void ShowMenu(InventoryFolder folder, string about, Action changed)
+    {
+        if (viewModel.Client?.Inventory.GetSkeleton() is not { } skeleton)
+        {
+            return;
+        }
+
+        var choices = new List<CardChoice>();
+        if (OwnThings.IsInTrash(skeleton, folder.Id))
+        {
+            choices.Add(new CardChoice("Put it back", () => Change(() => viewModel.RestoreFolderAsync(folder))) { Icon = PhoneIcons.Undo });
+            choices.Add(new CardChoice("Delete it for good", () => Change(() => viewModel.DeleteTrashedFolderAsync(folder))) { Icon = PhoneIcons.Trash, IsGrave = true });
+        }
+        else
+        {
+            choices.Add(new CardChoice("Rename", () => AskName(folder.Name, name => viewModel.RenameFolderAsync(folder, name), changed)) { Icon = PhoneIcons.Edit });
+            choices.Add(new CardChoice("Move to the Trash", () => Change(() => viewModel.TrashFolderAsync(folder))) { Icon = PhoneIcons.Trash });
+        }
+
+        cards.Show(new PhoneCard(nameof(ShowMenu), folder.Name, about, choices) { IsMenu = true });
+
+        void Change(Func<Task<string>> change) => _ = ChangeAsync(folder.Name, change, changed);
+    }
+
+    public void EmptyTrash(Action changed) => _ = ChangeAsync("Trash", viewModel.EmptyTrashAsync, changed);
+
+    private void AskName(string before, Func<string, Task> rename, Action changed)
     {
         var name = PhoneStyle.Box("Name");
-        name.Text = item.Name;
+        name.Text = before;
         name.MaxLength = InventoryNames.MaximumNameLength;
         // Mostly the whole name is another one
         name.SelectAll();
@@ -88,11 +114,11 @@ internal sealed class ItemPages(MainViewModel viewModel, CardStack cards, PlaceP
                     return false;
                 }
 
-                if (wanted != item.Name)
+                if (wanted != before)
                 {
-                    _ = ChangeAsync(item.Name, async () =>
+                    _ = ChangeAsync(before, async () =>
                     {
-                        await viewModel.RenameItemAsync(item, wanted).ConfigureAwait(true);
+                        await rename(wanted).ConfigureAwait(true);
                         return $"It is called {wanted} now.";
                     }, changed);
                 }

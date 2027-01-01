@@ -17,6 +17,8 @@ namespace LibFopSLop.Avalonia.Services
         private const uint ModifyRight = 0x4000;
         private const int Snapshot = 15;
         private const int CurrentOutfit = 46;
+        private const int OrdinaryFolder = -1;
+        private const int SavedOutfit = 47;
         private const int DeepestFolder = 64;
 
         private static readonly int[] s_firstTypes = [Notecard, Landmark, Texture, Snapshot];
@@ -132,6 +134,66 @@ namespace LibFopSLop.Avalonia.Services
                 .. cache.FindLinksTo(itemId, isFolderLink: false, InventorySource.Personal)
                     .Where(link => IsIn(folders, link.ParentId, static folder => folder.PreferredType is Trash or CurrentOutfit) == false)
                     .Select(link => folders.TryGetValue(link.ParentId, out var folder) ? folder.Name : string.Empty),
+            ];
+        }
+
+        /// <summary>The names of the folders outside a folder with a link to something in it, one for each link, as <see cref="FoldersLinkingTo"/>.</summary>
+        public static IReadOnlyList<string> FoldersLinkingInto(InventorySkeleton skeleton, InventoryCacheService cache, Guid folderId)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(cache);
+            var folders = FoldersById(skeleton);
+            var names = new List<string>();
+            foreach (var folder in folders.Values)
+            {
+                if (cache.FindFolderLinks(folder.Id, InventorySource.Personal) is not { Count: > 0 } links
+                    || IsIn(folders, folder.Id, around => around.Id == folderId || around.PreferredType is Trash or CurrentOutfit))
+                {
+                    continue;
+                }
+
+                var leading = links.Count(link => IsIn(folders, link.IsFolderLink ? link.TargetId : cache.TryGetItem(link.TargetId, out var item) ? item.ParentId : Guid.Empty, around => around.Id == folderId));
+                names.AddRange(Enumerable.Repeat(folder.Name, leading));
+            }
+
+            return names;
+        }
+
+        /// <summary>Whether a folder is one of these, lies in one or has one in it. Those in the Trash do not count.</summary>
+        public static bool HoldsOrIsHeldBy(InventorySkeleton skeleton, Guid folderId, IReadOnlyCollection<Guid> others)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(others);
+            if (others.Count == 0)
+            {
+                return false;
+            }
+
+            var folders = FoldersById(skeleton);
+            return IsIn(folders, folderId, folder => others.Contains(folder.Id))
+                || others.Any(other => IsInTrash(folders, other) == false && IsIn(folders, other, folder => folder.Id == folderId));
+        }
+
+        /// <summary>A folder somebody made, or a saved outfit; those of the system keep their name and place.</summary>
+        public static bool CanChange(InventoryFolder folder)
+        {
+            ArgumentNullException.ThrowIfNull(folder);
+            return folder.PreferredType is OrdinaryFolder or SavedOutfit;
+        }
+
+        /// <summary>What came in last, from all folders but the Trash, the newest first.</summary>
+        public static IReadOnlyList<InventoryItem> Newest(InventorySkeleton skeleton, InventoryCacheService cache, int count)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(cache);
+            var folders = FoldersById(skeleton);
+            return
+            [
+                .. cache.FindItems(InventorySource.Personal, static item => item.CreatedAt > 0)
+                    .OrderByDescending(static item => item.CreatedAt)
+                    .ThenBy(static item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .Where(item => folders.ContainsKey(item.ParentId) && IsInTrash(folders, item.ParentId) == false)
+                    .Take(count),
             ];
         }
 

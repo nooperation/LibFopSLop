@@ -20,6 +20,9 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
     private const int RowsAtOnce = 60;
     private const int FewItems = 12;
     private const int FewFolders = 3;
+    private const int MostNewest = 200;
+    // No folder of the grid: what came in last, wherever it lies
+    private static readonly InventoryFolder s_newest = new(Guid.NewGuid(), Guid.Empty, "Newest things", -1, 0);
     private static readonly TimeSpan s_typingPause = TimeSpan.FromMilliseconds(250);
 
     private readonly MainViewModel _viewModel;
@@ -125,11 +128,13 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
     // Comes from another thread
     private void OnAllRead(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
-        if (_way.Count == 0 && SoughtEverywhere.Length > 0)
+        if (_way.Count == 0 ? SoughtEverywhere.Length > 0 : IsNewest)
         {
-            _ = FindAsync();
+            ReadAgain();
         }
     });
+
+    private bool IsNewest => _way.TryPeek(out var folder) && folder.Id == s_newest.Id;
 
     /// <summary>Through all folders, beside the screen's thread: there may be a hundred thousand things.</summary>
     private async Task FindAsync()
@@ -185,6 +190,14 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
             return;
         }
 
+        if (folder.Id == s_newest.Id)
+        {
+            Fill();
+            await ReadNewestAsync().ConfigureAwait(true);
+            ScrollTo(leftAt?.Offset);
+            return;
+        }
+
         _contents = OwnThings.KnownContents(_viewModel.InventoryCache, folder);
         Fill();
         if (_contents is not null)
@@ -218,6 +231,20 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         }
     }
 
+    private async Task ReadNewestAsync()
+    {
+        if (_viewModel.Client?.Inventory.GetSkeleton() is { } skeleton)
+        {
+            var cache = _viewModel.InventoryCache;
+            var items = await Task.Run(() => OwnThings.Newest(skeleton, cache, MostNewest)).ConfigureAwait(true);
+            if (IsNewest)
+            {
+                _contents = new InventoryContents(s_newest, [], items, []);
+                Fill();
+            }
+        }
+    }
+
     /// <summary>Back to where a folder was left, which needs its rows to be laid out.</summary>
     private void ScrollTo(double? offset)
     {
@@ -234,7 +261,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         var folder = _way.TryPeek(out var current) ? current : null;
         _title.Text = folder?.Name ?? _choice?.Title ?? "Your things";
         _filter.IsVisible = folder is null || (_contents is { } filled && filled.Items.Count + filled.Links.Count > FewItems);
-        _filter.PlaceholderText = folder is null ? "Find in your things" : "Find in this folder";
+        _filter.PlaceholderText = folder is null ? "Find in your things" : IsNewest ? "Find in these" : "Find in this folder";
         AutomationProperties.SetName(_filter, _filter.PlaceholderText);
         if (_viewModel.Client?.Inventory.GetSkeleton() is not { } skeleton)
         {
@@ -250,6 +277,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
 
         if (folder is null)
         {
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Clock, s_newest.Name, "What came in last", () => Open(s_newest)));
             var first = OwnThings.FirstFolders(skeleton);
             foreach (var known in first)
             {
@@ -271,6 +299,11 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         var folders = OwnThings.FoldersIn(skeleton, folder.Id).Where(inner => inner.Name.Contains(wanted, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         // Whoever looks into the Trash mostly wants back what went there last
         var isTrash = folder.Id == OwnThings.TrashOf(skeleton)?.Id;
+        if (isTrash && wanted.Length == 0 && _contents is { } thrown && folders.Length + thrown.Items.Count + thrown.Links.Count > 0)
+        {
+            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Close, "Empty the Trash", string.Empty, () => _items.EmptyTrash(ReadAgain), brush: PhoneStyle.Trouble));
+        }
+
         if (isTrash == false || _contents is null)
         {
             AddFolders(folders);
@@ -288,7 +321,14 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
         }
 
         var items = OwnThings.ItemsOf(contents, wanted);
-        AddItems([.. items.Select(static item => (item, DetailOf(item)))]);
+        var within = IsNewest ? skeleton.Folders.DistinctBy(static known => known.Id).ToDictionary(static known => known.Id, static known => known.Name) : null;
+        AddItems([.. items.Select(item => (item, within?.GetValueOrDefault(item.ParentId) is { } place && item.ParentId != skeleton.RootId ? $"{DetailOf(item)} · in {place}" : DetailOf(item)))]);
+        if (IsNewest && _viewModel.InventoryCache.IsSyncing)
+        {
+            Say("Your things are still being read. There may be more.");
+            return;
+        }
+
         if (isTrash)
         {
             AddFolders(folders);
@@ -315,7 +355,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
             var shown = _showsAllFolders ? RowsAtOnce : found.Folders.Count <= FewFolders + 1 ? found.Folders.Count : FewFolders;
             foreach (var (place, within) in found.Folders.Take(shown))
             {
-                _list.Children.Add(PhoneStyle.Row(PhoneIcons.Folder, place.Name, within.Length > 0 ? $"In {within}" : string.Empty, () => Open(place)).InTwoLines());
+                _list.Children.Add(RowOf(place, within.Length > 0 ? $"In {within}" : string.Empty));
             }
 
             if (_showsAllFolders == false && found.Folders.Count > shown)
@@ -352,7 +392,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
             var isOffered = _choice is null || _choice.CanChoose(item);
             var row = PhoneStyle.Row(IconOf(item.AssetType), item.Name, isOffered ? detail : _choice!.Refusal, () => Tapped(item)).InTwoLines();
             row.IsEnabled = isOffered;
-            _list.Children.Add(CanChange(item) ? WithMenu(row, item, detail) : row);
+            _list.Children.Add(CanChange(item) ? WithMenu(row, item.Name, () => _items.ShowMenu(item, detail, ReadAgain)) : row);
         }
 
         if (items.Count > _shown)
@@ -366,11 +406,17 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
     }
 
     /// <summary>A link stands for something that lies elsewhere: thrown away here it would be gone there.</summary>
-    private bool CanChange(InventoryItem item) => _choice is null && (_way.TryPeek(out var folder) == false || item.ParentId == folder.Id);
+    private bool CanChange(InventoryItem item) => _choice is null && (_way.TryPeek(out var folder) == false || IsNewest || item.ParentId == folder.Id);
 
-    private DockPanel WithMenu(Button row, InventoryItem item, string detail)
+    private Control RowOf(InventoryFolder folder, string detail)
     {
-        var more = PhoneStyle.IconButton(PhoneIcons.More, $"More for {item.Name}", () => _items.ShowMenu(item, detail, ReadAgain));
+        var row = PhoneStyle.Row(PhoneIcons.Folder, folder.Name, detail, () => Open(folder)).InTwoLines();
+        return _choice is null && OwnThings.CanChange(folder) ? WithMenu(row, folder.Name, () => _items.ShowMenu(folder, detail, ReadAgain)) : row;
+    }
+
+    private static DockPanel WithMenu(Button row, string name, Action showMenu)
+    {
+        var more = PhoneStyle.IconButton(PhoneIcons.More, $"More for {name}", showMenu);
         more.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(more, Dock.Right);
         var line = new DockPanel();
@@ -384,7 +430,18 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
     {
         if (_way.TryPeek(out var folder) == false)
         {
-            _ = FindAsync();
+            if (SoughtEverywhere.Length > 0)
+            {
+                _ = FindAsync();
+            }
+            else
+            {
+                Fill();
+            }
+        }
+        else if (IsNewest)
+        {
+            _ = ReadNewestAsync();
         }
         else if (_contents is { } contents && _viewModel.InventoryCache.FindFolderItems(folder.Id, InventorySource.Personal, static _ => true) is { } items)
         {
@@ -409,7 +466,7 @@ internal sealed class ThingsPanel : Decorator, IGoesBack, IReleasable
     {
         foreach (var folder in folders)
         {
-            _list.Children.Add(PhoneStyle.Row(PhoneIcons.Folder, folder.Name, string.Empty, () => Open(folder)).InTwoLines());
+            _list.Children.Add(RowOf(folder, string.Empty));
         }
     }
 

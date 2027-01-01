@@ -399,6 +399,13 @@ unless it says otherwise.
   when the map says that the region does not exist the page says so and offers no teleport. Places and web addresses in
   "About", "Real life" and the text of a group are rows below it (`LinkedText.AddPart`); before, they could not be tapped. The groups
   show their pictures. "In Second Life since" has the month and the age.
+- [x] **PH79 Newest things, folders, emptying the Trash.** "Newest things" on top of "Your things" lists the last 200 that came in, from all folders
+  but the Trash, with the folder each lies in (`OwnThings.Newest`, tests): what somebody gave is found without knowing where it went. Folders
+  somebody made, and outfits, have the menu of PH78 (`MainViewModel.OwnFolders.cs`). Before one goes to the Trash a question says how much is in it and
+  which outfits need it (`FoldersLinkingInto`, tests); one with something worn, a gesture in use or a protected folder in it is refused. "Empty the
+  Trash" stands first there and asks with the amount. Seen on the Pixel on 2027-01-01: an old test outfit put back, renamed, thrown away and deleted;
+  the folder of a gesture in use refused; the questions about a folder that outfits need and about emptying, both cancelled. Not seen: the Trash
+  really emptied from the phone (the same call as on the desktop), a protected folder. Left: several items at once.
 - [x] **PH78 Order among one's things.** Items could be opened on the phone but not renamed or thrown away. Three dots beside each one in "Your things"
   (`ItemPages.ShowMenu`, `MainViewModel.OwnItems.cs`): "Open", "Rename" where the rights allow it (`OwnThings.CanRename`, tests) and "Move to the
   Trash". That can be undone, so it asks only when outfits or other links lead to the item (`FoldersLinkingTo`, tests); what is worn or in a protected
@@ -406,8 +413,7 @@ unless it says otherwise.
   it was if it went there since the sign-in, else to the folder for its kind, `RestoreFolderType`) and "Delete it for good", which asks. A link, as in an outfit, has no menu: it stands for something elsewhere. A
   gesture opened here can be played and a calling card leads to the profile; both said they need a computer. Seen on the Pixel on 2027-01-01: a notecard
   renamed twice, thrown away, put back to its kind's folder and to where it was, and deleted; a worn watch refused; the card of a gesture, a
-  calling card. Not seen: the question about links, a protected folder, throwing a gesture away. Left: folders, several items at once, emptying
-  the Trash.
+  calling card. Not seen: the question about links, a protected folder, throwing a gesture away. The rest is PH79.
 - [x] **PH77 Gestures in and out of use, and questions with verbs.** The three dots beside a gesture (`GesturesPanel`) open a menu: what it does, its
   chat word, "Play", and "Use it" or "Stop using it" (`ToggleGesturesAsync`, as on the desktop). The grid takes up to ten seconds, so the row says "One
   moment…" until then, and only one change is made at a time. Names have two lines: many differ only at their end. A question's button says what it does

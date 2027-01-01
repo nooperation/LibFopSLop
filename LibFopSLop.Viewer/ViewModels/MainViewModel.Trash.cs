@@ -15,10 +15,7 @@ namespace LibFopSLop.Avalonia.ViewModels
         internal int? TrashLimitOverride { get; set; }
 
         internal TrashContents? CountTrash() => Client?.Inventory.GetSkeleton() is { } skeleton
-            ? TrashContents.Count(skeleton, folderId =>
-                InventoryCache.FindFolderItems(folderId, InventorySource.Personal, static _ => true) is { } items
-                    ? items.Count + (InventoryCache.FindFolderLinks(folderId, InventorySource.Personal)?.Count ?? 0)
-                    : null)
+            ? TrashContents.Count(skeleton, CountKnownItems)
             : null;
 
         private void WatchTrash()
@@ -63,7 +60,7 @@ namespace LibFopSLop.Avalonia.ViewModels
             var isOverfull = trash.Total >= (TrashLimitOverride ?? TrashContents.Limit);
             if (isOverfull && _wasTrashOverfull == false)
             {
-                var text = $"Trash holds {trash.Describe()}. So much in it may cause problems signing in. Inventory > Empty Trash deletes it for good; look through it first.";
+                var text = $"Trash holds {trash.Describe()}. So much in it may cause problems signing in. Emptying it deletes that for good; look through it first.";
                 Notifications.Add(new NotificationHistoryEntry(NotificationHistoryTab.System, "TrashIsFull", "Trash is very full", text, string.Empty, TrueTime.UtcNow, isCaution: true));
                 AddSystemMessage(text, ChatMessageKind.Notice);
                 DiagnosticsHub.Record("inventory", "Trash is very full.", trash);

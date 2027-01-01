@@ -19,16 +19,18 @@ namespace LibFopSLop.Avalonia.Services
         public static TrashContents Count(InventorySkeleton skeleton, Func<Guid, int?> countItems)
         {
             ArgumentNullException.ThrowIfNull(skeleton);
-            ArgumentNullException.ThrowIfNull(countItems);
             var trash = skeleton.Folders.FirstOrDefault(folder => folder.PreferredType == TrashFolderType && folder.ParentId == skeleton.RootId);
-            if (trash is null)
-            {
-                return new TrashContents(0, 0, true);
-            }
+            return trash is null ? new TrashContents(0, 0, true) : CountIn(skeleton, trash.Id, countItems);
+        }
 
+        /// <summary>The same for any folder; the folder itself does not count.</summary>
+        public static TrashContents CountIn(InventorySkeleton skeleton, Guid within, Func<Guid, int?> countItems)
+        {
+            ArgumentNullException.ThrowIfNull(skeleton);
+            ArgumentNullException.ThrowIfNull(countItems);
             var children = skeleton.Folders.ToLookup(static folder => folder.ParentId, static folder => folder.Id);
             // A damaged inventory may hold a circle
-            var seen = new HashSet<Guid> { trash.Id };
+            var seen = new HashSet<Guid> { within };
             var open = new Queue<Guid>(seen);
             var items = 0;
             var isComplete = true;

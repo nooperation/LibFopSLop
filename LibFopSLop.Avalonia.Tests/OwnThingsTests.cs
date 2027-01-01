@@ -86,6 +86,55 @@ namespace LibFopSLop.Avalonia.Tests
             Assert.Empty(OwnThings.FoldersLinkingTo(skeleton, cache, Guid.NewGuid()));
         }
 
+        [Fact]
+        public void AFolderIsNotThrownAwayUnseen()
+        {
+            var trash = Folder("Trash", 14);
+            var clothes = Folder("Clothes", -1);
+            var hats = Folder("Hats", -1) with { ParentId = clothes.Id };
+            var outfit = Folder("Evening", 47);
+            var inner = Folder("Inner", 47) with { ParentId = clothes.Id };
+            var skeleton = new InventorySkeleton(s_root, [new InventoryFolder(s_root, Guid.Empty, "My Inventory", 8, 1), trash, clothes, hats, outfit, inner]);
+            var hat = Item("Hat", 10) with { ParentId = hats.Id };
+            using var cache = new InventoryCacheService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            cache.RememberItem(hat);
+            foreach (var folder in new[] { outfit, inner })
+            {
+                cache.Store(new InventoryContents(folder, [], [], [new InventoryLink(Guid.NewGuid(), folder.Id, "Hat", string.Empty, hat.Id, false, null, null)]), InventorySource.Personal);
+            }
+
+            // The link of the outfit that goes along does not matter
+            Assert.Equal(["Evening"], OwnThings.FoldersLinkingInto(skeleton, cache, clothes.Id));
+            Assert.Empty(OwnThings.FoldersLinkingInto(skeleton, cache, outfit.Id));
+
+            Assert.True(OwnThings.HoldsOrIsHeldBy(skeleton, clothes.Id, [hats.Id]));
+            Assert.True(OwnThings.HoldsOrIsHeldBy(skeleton, hats.Id, [clothes.Id]));
+            Assert.False(OwnThings.HoldsOrIsHeldBy(skeleton, outfit.Id, [clothes.Id]));
+            Assert.False(OwnThings.CanChange(trash));
+            Assert.True(OwnThings.CanChange(outfit));
+        }
+
+        [Fact]
+        public void TheNewestThingsComeFromAllFoldersButTheTrash()
+        {
+            var trash = Folder("Trash", 14);
+            var notecards = Folder("Notecards", 7);
+            var skeleton = new InventorySkeleton(s_root, [new InventoryFolder(s_root, Guid.Empty, "My Inventory", 8, 1), trash, notecards]);
+            var old = Item("Old", 10);
+            var fresh = Item("Fresh", 30) with { ParentId = notecards.Id };
+            var middle = Item("Middle", 20);
+            var gone = Item("Gone", 40) with { ParentId = trash.Id };
+            var undated = Item("Undated", 0);
+            using var cache = new InventoryCacheService(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            foreach (var item in new[] { old, fresh, middle, gone, undated })
+            {
+                cache.RememberItem(item);
+            }
+
+            Assert.Equal([fresh, middle], OwnThings.Newest(skeleton, cache, 2));
+            Assert.Equal([fresh, middle, old], OwnThings.Newest(skeleton, cache, 10));
+        }
+
         [Theory]
         [InlineData(7, 0x7FFFFFFFu, true)]
         [InlineData(7, null, true)]
