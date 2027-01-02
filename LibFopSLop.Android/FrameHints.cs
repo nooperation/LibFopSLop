@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.Versioning;
 using Android.Content;
 using Android.OS;
@@ -32,6 +33,9 @@ internal sealed class FrameHints : IFrameWorkListener
     private static FrameHints? s_current;
     // Off for a comparison
     private static bool s_isOn = true;
+    // Of the time a frame may take. Told all of it, Android lowers the clock rates until a frame only just fits, and whatever else
+    // comes into view makes the next ones late (docs/android-todo.md PH86).
+    private static double s_targetShare = 2.0 / 3.0;
 
     public long Reports { get; private set; }
 
@@ -44,7 +48,8 @@ internal sealed class FrameHints : IFrameWorkListener
         }
     }
 
-    /// <summary>The diagnostics action <c>app</c> with the name "frameHints" and the value "on", "off" or anything else to look only.</summary>
+    /// <summary>The diagnostics action <c>app</c> with the name "frameHints" and the value "on", "off", a number for the share
+    /// of a frame's time that Android is told (0.2-2), or anything else to look only.</summary>
     internal static object? Try(string name, string value)
     {
         if (name != "frameHints")
@@ -53,7 +58,12 @@ internal sealed class FrameHints : IFrameWorkListener
         }
 
         s_isOn = value switch { "on" => true, "off" => false, _ => s_isOn };
-        return new { isOn = s_isOn, reports = s_current?.Reports, target = s_current?._target, hasSession = s_current?._session is not null };
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var share) && share is >= 0.2 and <= 2)
+        {
+            s_targetShare = share;
+        }
+
+        return new { isOn = s_isOn, targetShare = s_targetShare, reports = s_current?.Reports, target = s_current?._target, hasSession = s_current?._session is not null };
     }
 
     public void PictureShown()
@@ -80,7 +90,7 @@ internal sealed class FrameHints : IFrameWorkListener
 
         if (OperatingSystem.IsAndroidVersionAtLeast(31))
         {
-            Tell(started, processorMilliseconds, graphicsMilliseconds, targetMilliseconds);
+            Tell(started, processorMilliseconds, graphicsMilliseconds, targetMilliseconds * s_targetShare);
         }
     }
 

@@ -378,6 +378,25 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH86 Some reserve for what comes into view.** Turning in Ahern, every look past the crowd began with a few frames of 30-45 ms, then the same view took
+  13. Android was told the whole time a frame may take and lowered the clock rates until one only just fitted: with the particles left out the other frames
+  became longer, 17 ms instead of 15. `FrameHints` now names two thirds of that time. Pixel 7 Pro, "Light", 2027-01-01, late frames in 30 s (over 40 ms at
+  the limit of 30, over 33 without one) and the power of the whole phone; three rounds in turn, means:
+
+  | Ahern | all of the time | two thirds | half |
+  |---|---|---|---|
+  | limit 30, turning | 88, 1.60 W | 61, 1.72 W | 41, 1.81 W |
+  | limit 30, standing | 34, 1.52 W | 12, 1.65 W | 10, 1.74 W |
+  | no limit, turning | 42, 2.12 W | 30, 2.44 W | |
+
+  Half only while the camera turns would be the next step. For comparisons: action `app` with `frameHints` and the share as the value.
+  - Tried without a gain, do not repeat: telling Android of more work ahead when the triangles in view jump (`APerformanceHint_notifyWorkloadIncrease`, Android
+    16, accepted each time: 59 late frames with, 63 without, four rounds); a young generation of 64 MB (`DOTNET_GCgen0size`, hexadecimal: 7 collections in 30 s
+    instead of 60 and less than half the stops, but no fewer late frames).
+  - The dynamic resolution changed its scale about 50 times in 36 s there and gained nothing: 58 and 51 late frames with it, 47 and 45 without. Left open.
+  - Left: a third of the late frames go away without particles. The white cloud beside the camera still takes 3 ms of the chip; its light and fog, worked
+    out for each pixel though they hardly differ across a puff, are at most 1 ms of that (`liteMode shading=2`). `MemoryBudget` stops the app
+    for 230-300 ms about once a minute there ("growth").
 - [x] **PH85 The 3D world opens at once.** "3D world" from text only hid the world for about 3.5 s although all 5,588 objects of Dore were there after 0.6 s:
   - The cover (PH18) waited for 1.5 s without a new object and looked once a second. It looks every 100 ms now (`WorldSettling`), and where the objects
     come from what the app knows already it goes as soon as their geometry can be drawn (`WorldScene.ShownStaticRevision`).
