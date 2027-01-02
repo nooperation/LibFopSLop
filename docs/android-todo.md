@@ -378,6 +378,25 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH88 Fewer stops of the collector.** At a limit of 30 a fifth of the late frames fell on a collection. Two changes:
+  - The youngest generation holds 64 MB (`DOTNET_GCgen0size=4000000`, hexadecimal, in `Environment.txt`). About 9 MB a second are allocated in a crowd.
+  - `MemoryBudget` compacted the heap each minute in a crowd ("growth", 240-375 ms), and a minute later it was as large as before. The interval now doubles, up
+    to 5 minutes, while it grows back at once; a closed view sets it back, and the critical level compacts as before.
+
+  Pixel 7 Pro in Ahern, turning, limit 30, per 30 s (means of rounds of 30 s, 2027-01-01, in this order):
+
+  | | late starts | with a collection | collections | pictures shown unevenly | gaps over 40 ms |
+  |---|---|---|---|---|---|
+  | before, 10 rounds | 61 | 13 | 34 | 13% | 71 |
+  | 64 MB, 6 rounds | 40 | 1 | 1 | 7% | 42 |
+  | before again, 6 rounds | 59 | 9 | 26 | 11% | 62 |
+  | 64 MB and the interval, 7 rounds | 40 | 1 | 2 | 6% | 40 |
+
+  Power with 64 MB 1.42 W, without 1.48 W. The process was 1.6 GB and 1.5 GB in size.
+  - An earlier try of the same 64 MB was judged without a frame limit, and there it does not show: most late frames have too much work.
+  - Left: 40 late starts in 30 s. They wait rather than work (34 ms idle, 27 in a normal frame).
+  - Each build compiled everything ahead anew, because `link.flag` is written after the target that compared with it. With the trimmer's semaphore a build
+    without changes in the code takes under a minute with the sign-in, not 6 to 10.
 - [x] **PH87 Pictures shown evenly.** At a limit of 30 nearly every late frame had its work done in 8 ms and then waited: of 92 only one had too much to do.
   The window is drawn with a refresh of the screen, and a frame that just misses one slips by all of it. `PictureTimes` tells Android when each picture is to
   appear (`EGL_ANDROID_presentation_time`); `PresentationPacer` (tests) takes times as far apart as the limit says, on refreshes of the screen, half a frame later
@@ -419,7 +438,7 @@ unless it says otherwise.
     frames, so pixels are not what makes most of them late. Left open.
   - Left: a third of the late frames go away without particles. The white cloud beside the camera still takes 3 ms of the chip; its light and fog, worked
     out for each pixel though they hardly differ across a puff, are at most 1 ms of that (`liteMode shading=2`). `MemoryBudget` stops the app
-    for 230-300 ms about once a minute there ("growth").
+    for 230-300 ms about once a minute there ("growth"): PH88.
 - [x] **PH85 The 3D world opens at once.** "3D world" from text only hid the world for about 3.5 s although all 5,588 objects of Dore were there after 0.6 s:
   - The cover (PH18) waited for 1.5 s without a new object and looked once a second. It looks every 100 ms now (`WorldSettling`), and where the objects
     come from what the app knows already it goes as soon as their geometry can be drawn (`WorldScene.ShownStaticRevision`).

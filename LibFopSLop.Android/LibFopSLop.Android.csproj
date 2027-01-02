@@ -83,10 +83,11 @@
   </ItemGroup>
 
   <!-- Because of inputbubble: compiled all or none. With only the changed ones compiled anew the app ends at its start with
-       "MVID mismatch". link.flag is written each time the libraries were trimmed. The two files outside of R2R say that
-       its copies are up to date: left there, packing fails on the missing folder R2R/shrunk. -->
+       "MVID mismatch". The semaphore is written each time the libraries were trimmed; link.flag comes only after this target,
+       which would then run in each build. The two files outside of R2R say that its copies are up to date: left there,
+       packing fails on the missing folder R2R/shrunk. -->
   <Target Name="CompileAllAheadTogether" AfterTargets="ILLink" BeforeTargets="_PrepareForReadyToRunCompilation"
-          Inputs="$(IntermediateOutputPath)link.flag" Outputs="$(IntermediateOutputPath)together.flag">
+          Inputs="$(_LinkSemaphore)" Outputs="$(IntermediateOutputPath)together.flag">
     <RemoveDir Directories="$(IntermediateOutputPath)R2R" />
     <Delete Files="$(IntermediateOutputPath)../android/assets/shrunk/shrunk.flag" />
     <Delete Files="$(IntermediateOutputPath)../stamp/_AdditionalPostLinkerSteps.stamp" />

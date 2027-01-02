@@ -2442,7 +2442,7 @@ their value. Main groups:
   `uniqueMaterials`/`estimatedMaterialBytes`), `dotnet-gcdump collect -p <pid>` + `dotnet-gcdump report`
   for a type census (first column is one object's size; multiply by the count), `/allocations?seconds=&top=`
   for allocation rate by type. `LIBFOPSLOP_MEMORY_BUDGET_MB=<n>` fixes the budget (the default is 40% of
-  physical memory, at least 2 GB; on a phone 15%, 0.8-2 GB, with a compaction after 256 MB of growth, `MemoryBudgetOptions.Phone`); a value below the process floor shows the behaviour of a small machine. A
+  physical memory, at least 2 GB; on a phone 15%, 0.8-2 GB, with a compaction after 256 MB of growth, at most once a minute, up to 5 minutes while it grows back at once (`growthIntervalSeconds`), `MemoryBudgetOptions.Phone`); a value below the process floor shows the behaviour of a small machine. A
   trim at Elevated that releases under 1% of the budget doubles the interval of the next one (10 s up to 5 min,
   `elevatedTrimIntervalSeconds`), unless the process grew by 2% of the budget: a small machine stays Elevated for good. A
   compaction that leaves the level Critical doubles the compaction interval (30 s up to 5 min) however much it

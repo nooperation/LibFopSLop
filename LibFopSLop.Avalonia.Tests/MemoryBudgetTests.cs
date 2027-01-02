@@ -573,6 +573,40 @@ public sealed class MemoryBudgetTests
     }
 
     [Fact]
+    public void GrowthThatComesBackAtOnceIsCompactedMoreAndMoreSeldom()
+    {
+        const long MiB = 1024 * 1024;
+        var status = new FixedStatus { Status = Process(900 * MiB) };
+        var time = new ManualTime();
+        var at = new List<double>();
+        using var budget = new MemoryBudget(MemoryBudgetOptions.Phone, status, time, () =>
+        {
+            at.Add(time.Now.TotalMinutes);
+            status.Status = Process(900 * MiB);
+        });
+
+        void Run(int fromSecond, int toSecond)
+        {
+            for (var second = fromSecond; second < toSecond; second += 2)
+            {
+                time.Now = TimeSpan.FromSeconds(second);
+                budget.Tick();
+                // Back within a few seconds
+                status.Status = Process(1300 * MiB);
+            }
+        }
+
+        Run(0, 20 * 60);
+        Assert.Equal([1, 2, 4, 8, 13, 18], at.Select(minutes => Math.Round(minutes)));
+
+        // The view was closed: as at the start
+        at.Clear();
+        budget.CompactAfter("closed", TimeSpan.Zero);
+        Run(20 * 60, (22 * 60) + 30);
+        Assert.Equal([20, 21], at.Select(minutes => Math.Round(minutes)));
+    }
+
+    [Fact]
     public void AClosedViewIsCompactedOnceHoweverLittleItGivesBack()
     {
         const long MiB = 1024 * 1024;

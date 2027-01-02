@@ -164,8 +164,9 @@ namespace LibFopSLop.Avalonia.Services
 
         /// <summary>
         /// Compacts whenever the process grew by this much since the last time, at most every
-        /// <see cref="CompactionInterval"/>, and between two touches of the screen unless it grew by twice as much. Zero, for a
-        /// desktop, disables it: there the pause is up to 0.7 s.
+        /// <see cref="CompactionInterval"/> (up to <see cref="MaximumCompactionInterval"/> while it grows back at once), and
+        /// between two touches of the screen unless it grew by twice as much. Zero, for a desktop, disables it: there the
+        /// pause is up to 0.7 s.
         /// </summary>
         public long CompactionGrowthBytes { get; init; }
 
@@ -279,6 +280,7 @@ namespace LibFopSLop.Avalonia.Services
     /// </summary>
     public sealed class MemoryBudget : IDisposable
     {
+        private const string GrowthReason = "growth";
         internal const double ElevatedEnterRatio = 0.85;
         internal const double ElevatedExitRatio = 0.75;
         internal const double CriticalEnterRatio = 1.00;
@@ -322,6 +324,7 @@ namespace LibFopSLop.Avalonia.Services
         private long _lastCompactionTimestamp;
         private bool _hasCompacted;
         private TimeSpan _compactionInterval;
+        private TimeSpan _growthInterval;
         private TimeSpan _elevatedTrimInterval;
         private long _processAtLastTrim;
         private long _compactions;
@@ -387,6 +390,7 @@ namespace LibFopSLop.Avalonia.Services
             _collectInBackground = collectInBackground ?? CollectInBackground;
             _quietInterval = options.QuietInterval;
             _compactionInterval = options.CompactionInterval;
+            _growthInterval = options.CompactionInterval;
             _elevatedTrimInterval = options.ElevatedTrimInterval;
         }
 
@@ -864,6 +868,7 @@ namespace LibFopSLop.Avalonia.Services
                 _plannedCompactions = planned.Delays.Length > 1 ? planned with { Delays = planned.Delays[1..] } : null;
                 // It does what any other request waits for
                 _requestedCompactionReason = null;
+                _growthInterval = _options.CompactionInterval;
                 if (_options.TrimmingEnabled == false)
                 {
                     return;
@@ -892,12 +897,12 @@ namespace LibFopSLop.Avalonia.Services
                 var isTouched = _time.GetElapsedTime(Volatile.Read(ref _lastUserActivity), now) < s_untouchedTime;
                 if (_options.CompactionGrowthBytes <= 0
                     || _lastStatus.ProcessBytes - _lastCompactionAfterBytes < _options.CompactionGrowthBytes * (isTouched ? 2 : 1)
-                    || _time.GetElapsedTime(_hasCompacted ? _lastCompactionTimestamp : _started, now) < _options.CompactionInterval)
+                    || _time.GetElapsedTime(_hasCompacted ? _lastCompactionTimestamp : _started, now) < _growthInterval)
                 {
                     return;
                 }
 
-                _requestedCompactionReason = "growth";
+                _requestedCompactionReason = GrowthReason;
                 _requestedCompactionWorthwhileBytes = 0;
             }
         }
@@ -1038,6 +1043,16 @@ namespace LibFopSLop.Avalonia.Services
             var after = _provider.Sample();
             lock (_gate)
             {
+                if (reason == GrowthReason)
+                {
+                    // Grown back soon after the last one: what the view needs, as in a crowd. Each time it costs a stop of
+                    // 0.3 s on a phone. Should it grow on, the critical level compacts it
+                    var isBackSoon = _hasCompacted && _time.GetElapsedTime(_lastCompactionTimestamp, now) < _growthInterval * 2;
+                    _growthInterval = isBackSoon
+                        ? TimeSpan.FromTicks(Math.Min(_growthInterval.Ticks * 2, _options.MaximumCompactionInterval.Ticks))
+                        : _options.CompactionInterval;
+                }
+
                 _hasCompacted = true;
                 _lastCompactionTimestamp = now;
                 _compactions++;
@@ -1183,6 +1198,7 @@ namespace LibFopSLop.Avalonia.Services
                     compactions = _compactions,
                     backgroundCollections = _backgroundCollections,
                     compactionIntervalSeconds = _compactionInterval.TotalSeconds,
+                    growthIntervalSeconds = _growthInterval.TotalSeconds,
                     elevatedTrimIntervalSeconds = _elevatedTrimInterval.TotalSeconds,
                     requestedCompactions = _requestedCompactions,
                     requestedCompactionsSkipped = _requestedCompactionsSkipped,
