@@ -26,6 +26,7 @@ internal sealed class FrameHints : IFrameWorkListener
     private int _sessionShowing;
     private double _target;
     private bool _hasFailed;
+    private readonly PictureTimes _times = new(static () => MainActivity.Current?.Window?.DecorView.Display);
 
     [SupportedOSPlatform("android31.0")]
     private FrameHints(PerformanceHintManager manager) => _manager = manager;
@@ -52,6 +53,12 @@ internal sealed class FrameHints : IFrameWorkListener
     /// of a frame's time that Android is told (0.2-2), or anything else to look only.</summary>
     internal static object? Try(string name, string value)
     {
+        if (name == "pictureTimes")
+        {
+            PictureTimes.IsOn = value switch { "on" => true, "off" => false, _ => PictureTimes.IsOn };
+            return s_current?._times.Diagnostics;
+        }
+
         if (name != "frameHints")
         {
             return null;
@@ -66,8 +73,13 @@ internal sealed class FrameHints : IFrameWorkListener
         return new { isOn = s_isOn, targetShare = s_targetShare, reports = s_current?.Reports, target = s_current?._target, hasSession = s_current?._session is not null };
     }
 
-    public void PictureShown()
+    public void PictureShown(bool isNew)
     {
+        if (isNew)
+        {
+            _times.PictureShown();
+        }
+
         if (_showingManaged != System.Environment.CurrentManagedThreadId)
         {
             _showingManaged = System.Environment.CurrentManagedThreadId;
@@ -75,8 +87,11 @@ internal sealed class FrameHints : IFrameWorkListener
         }
     }
 
-    public void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds)
+    public void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds, double intervalMilliseconds)
     {
+        _times.FramePrepared(
+            started + (long)((processorMilliseconds + graphicsMilliseconds) * NanosecondsPerMillisecond),
+            (long)(intervalMilliseconds * NanosecondsPerMillisecond));
         if (_hasFailed)
         {
             return;

@@ -7449,7 +7449,8 @@ namespace LibFopSLop.Avalonia.Controls
                 frameTimestamp,
                 renderMilliseconds + (_frameUpdatingSeconds * 1000.0),
                 Math.Max(0, _dynamicGpuLastFrameMilliseconds),
-                1000.0 / (MaximumFrameRate > 0 ? MaximumFrameRate : 60));
+                1000.0 / (MaximumFrameRate > 0 ? MaximumFrameRate : 60),
+                EffectiveMaximumFrameRate > 0 ? 1000.0 / EffectiveMaximumFrameRate : 0);
             // All render-callback exit paths funnel through here, including the no-geometry and
             // settling frames, so the gap diagnostic never spans skipped frames.
             _lastRenderEndTimestamp = Stopwatch.GetTimestamp();

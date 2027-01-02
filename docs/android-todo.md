@@ -378,6 +378,27 @@ unless it says otherwise.
   - At a limit of 30 the frames took 22 and 45 ms in turn. A frame asked for after a wait takes longer to come than one asked for right after
     another, and the wait was shortened by the mean of both. Now only those after a wait count (`_isRequestedAfterWait`), and a frame up to a tenth of the
     interval early is on time (`FramePacer`): 33.3 ms with a spread of 1.5; 45 and 60 likewise. On the desktop 0.3-0.7.
+- [x] **PH87 Pictures shown evenly.** At a limit of 30 nearly every late frame had its work done in 8 ms and then waited: of 92 only one had too much to do.
+  The window is drawn with a refresh of the screen, and a frame that just misses one slips by all of it. `PictureTimes` tells Android when each picture is to
+  appear (`EGL_ANDROID_presentation_time`); `PresentationPacer` (tests) takes times as far apart as the limit says, on refreshes of the screen, half a frame later
+  than possible, so that the next slip is not seen. Pixel 7 Pro in Ahern, turning, 2027-01-01, pictures that came a refresh or more too early or too late,
+  off and on in turn:
+
+  | limit | off | on |
+  |---|---|---|
+  | 30, five rounds | 22-29% | 11-19% |
+  | 30, later, fewer people about, two rounds | 15% | 9-13% |
+  | 60, three rounds | 9-11% | 7-11% |
+
+  The frames drawn stay as many (31 a second), power 1.51 and 1.56 W within the spread. Pictures come later by about a refresh of the screen: reckoned, not
+  measured. Nothing changes without a limit.
+  - **Left: the long gaps are as many as before** (82 and 78 in 30 s at a limit of 30). There a frame did come too late: 17 of 46 late starts fell on a stop of the
+    collector, others on the thread getting a processor late.
+  - Left: what moves is still drawn for the moment its frame began, which is uneven. About one window in eight shows the same picture of the world again.
+  - To measure: `dumpsys SurfaceFlinger --latency` on the app's `SurfaceView ... (BLAST)` has the wanted time, the time on the screen and when the chip was done for
+    each picture. Set the limit in the app's settings: the action `frameCap` leaves the screen at 120 refreshes, which looks far worse.
+  - Tried without a gain: asking for a frame in the middle between two refreshes. The toolkit calls back at once, not with a refresh.
+  - Needed: when the chip will be done with the frame. Without it 138 of 477 pictures were ready only as Android needed them, and slipped.
 - [x] **PH86 Some reserve for what comes into view.** Turning in Ahern, every look past the crowd began with a few frames of 30-45 ms, then the same view took
   13. Android was told the whole time a frame may take and lowered the clock rates until one only just fitted: with the particles left out the other frames
   became longer, 17 ms instead of 15. `FrameHints` now names two thirds of that time. Pixel 7 Pro, "Light", 2027-01-01, late frames in 30 s (over 40 ms at
@@ -393,7 +414,9 @@ unless it says otherwise.
   - Tried without a gain, do not repeat: telling Android of more work ahead when the triangles in view jump (`APerformanceHint_notifyWorkloadIncrease`, Android
     16, accepted each time: 59 late frames with, 63 without, four rounds); a young generation of 64 MB (`DOTNET_GCgen0size`, hexadecimal: 7 collections in 30 s
     instead of 60 and less than half the stops, but no fewer late frames).
-  - The dynamic resolution changed its scale about 50 times in 36 s there and gained nothing: 58 and 51 late frames with it, 47 and 45 without. Left open.
+  - The dynamic resolution changed its scale about 50 times in 36 s there. Without a limit it is no better than all pixels: 35 and 31 late frames, 14.1 and 13.8 ms
+    (three rounds). With it off lite mode draws at 0.75, not at all pixels: set `renderScale scale=1` too, or two sizes are compared. 44% fewer pixels: 25 late
+    frames, so pixels are not what makes most of them late. Left open.
   - Left: a third of the late frames go away without particles. The white cloud beside the camera still takes 3 ms of the chip; its light and fog, worked
     out for each pixel though they hardly differ across a puff, are at most 1 ms of that (`liteMode shading=2`). `MemoryBudget` stops the app
     for 230-300 ms about once a minute there ("growth").

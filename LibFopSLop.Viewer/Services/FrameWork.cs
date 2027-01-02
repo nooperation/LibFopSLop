@@ -8,10 +8,12 @@ namespace LibFopSLop.Avalonia.Services
         /// <param name="processorMilliseconds">What the thread worked for it.</param>
         /// <param name="graphicsMilliseconds">What the graphics chip worked on a frame shortly before, 0 when that is unknown.</param>
         /// <param name="targetMilliseconds">How long a frame may take.</param>
-        void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds);
+        /// <param name="intervalMilliseconds">From one frame to the next, 0 when they follow as fast as they can.</param>
+        void FramePrepared(long started, double processorMilliseconds, double graphicsMilliseconds, double targetMilliseconds, double intervalMilliseconds);
 
-        /// <summary>Called on the thread that puts the picture into the window, each time it does.</summary>
-        void PictureShown();
+        /// <summary>Called on the thread that puts the picture into the window, each time it does, with the window's surface current.</summary>
+        /// <param name="isNew">Not the same picture once more because something over it changed.</param>
+        void PictureShown(bool isNew);
 
         /// <summary>No more frames for now: the 3D world was left or hidden.</summary>
         void FramesEnded();

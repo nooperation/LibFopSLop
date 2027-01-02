@@ -360,8 +360,8 @@ internal sealed class SharedPictures : IGlPictures
 
             _returning.Clear();
             fences.QueueWaitAndDelete(picture.ExchangeDrawn(IntPtr.Zero));
+            FrameWork.Listener?.PictureShown(isNew: _isShownDrawn == false);
             _isShownDrawn = true;
-            FrameWork.Listener?.PictureShown();
             LentPictures.DrawImage(lease, image, picture.Size, EffectiveSize);
         }
 
